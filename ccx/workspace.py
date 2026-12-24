@@ -50,8 +50,14 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
+def worktree_places(checkout: Path) -> tuple[Path, Path]:
+    """Where `worktree_path` puts the worktrees of this checkout, beside it and inside; elsewhere when a folder on the way
+    is a link."""
+    return worktree_path(checkout, "x").parent, worktree_path(checkout, "x", "inside").parent
+
+
 def made_by_ccx(folder: Path) -> bool:
-    """Is it a place where ccx puts worktrees (`worktree_path`), of any project?"""
+    """Is it, by its name, a place where ccx puts worktrees (`worktree_path`), of any project?"""
     up = folder.parent
     return up.parent.name == SIBLING_WORKTREE_DIR or (up.name, up.parent.name) == ("worktrees", ".ccx")
 
@@ -1681,11 +1687,15 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
         return False
 
 
-def handoff_visible(cwd: Path, timeout: float) -> bool:
+def handoff_visible(cwd: Path, timeout: float, ignored: list[str] | None = None) -> bool:
     """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
     one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
-    presence leaves the contribution uncertain."""
+    presence leaves the contribution uncertain. `ignored`: gets the ignored files and folders ("dir/") instead, from the
+    top of the repository, for a caller that looks out for them itself."""
     def seen(entry: bytes) -> bool:
+        if ignored is not None and entry.startswith(b"! "):
+            ignored.append(entry[2:].decode("utf-8", "surrogateescape"))
+            return True
         # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
         if entry.startswith(b"? "):
             path = entry[2:]
@@ -1755,6 +1765,31 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return out is not None and all(seen(x) for x in out.split(b"\0") if x)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
+
+
+def handover_border(cwd: Path, timeout: float) -> dict:
+    """The files as one company's agent hands them to the next one, for its attempt's record: `handover_tree`, and as a
+    git blob the names .gitignore kept out of it then (`handover_ignored`): who wrote those is not known, should they be
+    in the change later. {} when something else is hidden there (handoff_visible) or git cannot tell."""
+    import tempfile
+    names: list[str] = []
+    try:
+        if not handoff_visible(cwd, timeout, names):
+            return {}
+        tree = full_tree(cwd, timeout=timeout)
+        if not tree or not handoff_content_matches(cwd, tree, timeout):
+            return {}
+        if not names:
+            return {"handover_tree": tree}
+        with tempfile.TemporaryDirectory(prefix="ccx-border-") as d:
+            f = Path(d) / "ignored"
+            f.write_bytes("\0".join(names).encode("utf-8", "surrogateescape"))
+            r = run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
+                         stdin=subprocess.DEVNULL, env=real_objects())
+        blob = r.stdout.decode().strip()
+        return {"handover_tree": tree, "handover_ignored": blob} if r.returncode == 0 and blob else {}
+    except Exception:  # noqa: BLE001 — not known, so not guessed; the run goes on
+        return {}
 
 
 def has_content_baseline(snap: dict | None) -> bool:

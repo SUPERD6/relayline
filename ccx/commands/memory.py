@@ -890,7 +890,7 @@ def cmd_project(a) -> int:
         return 1 if out["mode"] == "refused" else 0
     elif a.project_cmd == "reopen":
         from .. import closing
-        out = closing.reopen(root, paths(), anyway=a.anyway)
+        out = closing.reopen(root, paths(), anyway=a.anyway, cwd=Path.cwd())
         _out(out)
         return 1 if out["mode"] == "partly" else 0
     elif a.project_cmd == "prune":

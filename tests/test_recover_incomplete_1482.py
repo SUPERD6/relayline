@@ -1,9 +1,10 @@
 """#1482: close a synthetic run once even when its current attempt lost identity fields."""
 import os
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import learn, ledger, ledger_repair, recover
 from ccx.config import Paths
@@ -757,7 +758,7 @@ def test_first_live_reading_in_the_start_second(tmp_path, monkeypatch, records):
     when = 1_750_000_000.75
     with (patch.dict(os.environ, env, clear=True), patch.object(time, "time", return_value=when),
           patch.object(time, "gmtime", return_value=time.gmtime(when)),
-          patch.object(time, "sleep", side_effect=InterruptedError), pytest.raises(InterruptedError)):
+          patch.object(time, "sleep", own_sleep(Mock(side_effect=InterruptedError))), pytest.raises(InterruptedError)):
         runpy.run_path(str(fakes / "fake_codex.py"), run_name="__main__")
 
     spent, _ = recover._codex_attempt("sample", when - 0.25, tmp_path)

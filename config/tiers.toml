@@ -102,6 +102,8 @@ namecheck = "warn"        # 写入运行后，静态查改动过的函数里有�
 [check]
 baseline = "off"         # experimental: on_fail reruns a failed check on the clean dispatch-time Git tree
 sensitivity = "off"      # experimental: off | warn | escalate; compare passing checks too (one baseline per command)
+# reach = after a check that passed, run it again on a copy with the change taken out: still green = it did not test it
+# reach = 检查过了以后，在拿掉这次改动的副本里再跑一遍：还是绿的，就是没测到（docs/check-baseline.zh.md）
 no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
 # directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
 # repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
@@ -599,6 +601,12 @@ mode = "read"
 # Empty = preserve the existing candidate. These do not enable test review or affect read review.
 tests_model = ""
 tests_effort = ""
+# Experimental, off. true: work that is due a review when nobody from another company can give one (out of quota) is
+# marked "not reviewed yet" and reviewed later by itself (see `ccx owed`), instead of by the company that wrote it.
+# When companies wrote it one after the other and there is no other one, each part is reviewed by one that did not write it: "reviewed by each other".
+# 实验性，默认关：该另请一家审、可别家都没额度时，标「还没审」，等额度回来自动补审，不拿写的那家自己审当审过。
+# 几家先后都写过、又没有别家时，每段由没写它的那家审，标「互审」。见 docs/late-review.zh.md。
+late = false
 # Experimental, offline-only contract extraction in a source-free process. No model calls;
 # citations/hash and evidence labels only; does not change review/acceptance verdicts.
 # 实验性离线契约诊断；默认关，不调用模型、不改变验收判定。见 docs/review-contract-diag.zh.md。

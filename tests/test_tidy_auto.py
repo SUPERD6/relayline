@@ -213,6 +213,72 @@ def test_the_worker_of_a_session_start_does_it_for_the_folder_it_started_in(proj
     assert auto["on"] is on and (auto["last"]["reports"] == 1 if on else "last" not in auto)
 
 
+@pytest.mark.parametrize("bad", ["{", "", "[]"])
+def test_what_came_back_is_not_taken_again_when_the_list_of_it_is_damaged(proj, bad):  # noqa: F811
+    root, p = proj
+    a, b = report(root, "a.log"), report(root, "b.log")
+    name = guardrails.tidy_now(p, root, ON)["pack"]
+    tidy.bring_back(root, p.runs, name)
+    d = printed(p, root, "r-1")
+    listed = tidy.folder(root) / "restored.json"
+    listed.write_text(bad, encoding="utf-8")
+
+    def next_day():
+        (tidy.folder(root) / "auto.json").unlink()
+        return guardrails.tidy_now(p, root, ON)
+    out = next_day()
+    assert out["state"] == "failed" and str(listed) in out["error"] and "Once you remove" in out["error"], out
+    assert a.exists() and b.exists() and (d / "events.0.log").exists() and text(listed) == bad
+    looked = guardrails.prune_project(root, p, prune_worktrees=False)       # by hand: said, and the list is there to look at
+    assert [e["name"] for e in looked["handoffs"]["errors"]] == ["restored.json"] and len(looked["reports"]["candidates"]) == 2
+    # Bringing something back writes the list anew: the damaged one is kept, and what it named is still not known.
+    tidy.bring_back(root, p.runs, name)
+    (kept,) = tidy.folder(root).glob("restored.json.bad-*")
+    assert text(kept) == bad and len(json.loads(text(listed))) == 2
+    listed.write_text("{}", encoding="utf-8")
+    assert next_day()["state"] == "failed" and a.exists()
+    os.utime(kept, (time.time() - 31 * DAY,) * 2)                           # all it can name came back before that
+    assert next_day()["state"] == "done" and not a.exists()
+
+
+@pytest.mark.parametrize("from_call", [1, 2])
+def test_what_came_back_is_not_taken_again_while_the_list_of_it_cannot_be_read(proj, monkeypatch, from_call):  # noqa: F811
+    root, p = proj
+    a = report(root, "a.log")
+    tidy.bring_back(root, p.runs, guardrails.tidy_now(p, root, ON)["pack"])
+    (tidy.folder(root) / "auto.json").unlink()
+    listed, read, asked = tidy.folder(root) / "restored.json", tidy.tailread.read_json, []
+
+    report(root, "b.log")                       # something to put away, so that it is asked a second time
+
+    def refuse(path):                           # from the start, or once the pack is ready
+        if path == listed:
+            asked.append(1)
+            if len(asked) >= from_call:
+                raise PermissionError(13, "in use", str(path))
+        return read(path)
+    monkeypatch.setattr(tidy.tailread, "read_json", refuse)
+    out = guardrails.tidy_now(p, root, ON)
+    assert a.exists() and (root / ".ccx" / "reports" / "b.log").exists() and len(asked) == from_call, out
+    said = out["error"] if from_call == 1 else out["errors"][0]["error"]
+    assert out["state"] == ("failed" if from_call == 1 else "done") and "cannot be read" in said and "remove" not in said, out
+
+
+def test_a_restore_that_is_cut_off_has_named_the_files_already(proj, monkeypatch):  # noqa: F811
+    root, p = proj
+    a, b = report(root, "a.log"), report(root, "b.log")
+    name, back = guardrails.tidy_now(p, root, ON)["pack"], tidy.packs.restore
+
+    def cut(*args, **kw):
+        back(*args, **kw)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(tidy.packs, "restore", cut)
+    with pytest.raises(KeyboardInterrupt):
+        tidy.bring_back(root, p.runs, name)
+    (tidy.folder(root) / "auto.json").unlink()
+    assert guardrails.tidy_now(p, root, ON)["state"] == "done" and a.exists() and b.exists()
+
+
 def test_the_list_is_there_when_the_settings_cannot_be_read(proj):  # noqa: F811
     root, p = proj
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
