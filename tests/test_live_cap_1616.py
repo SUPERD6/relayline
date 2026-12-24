@@ -230,7 +230,7 @@ class TestCount(unittest.TestCase):
         from ccx.cliparts import Invocation
         from ccx.runners import execute
         with (tempfile.TemporaryDirectory() as d, mock.patch("ccx.runners.kill_tree", lambda pid: True),   # it was just gone
-              mock.patch("ccx.runners._AgentJob.end", lambda self: None)):
+              mock.patch("ccx.runners._AgentJob.end", lambda self, tree=None: None)):
             env = {**os.environ, "FAKE_STATUS": "hang", "FAKE_HANG_S": "1", "CODEX_HOME": d, "CODEX_SQLITE_HOME": d}
             inv = Invocation(argv=[sys.executable, str(FAKES / "fake_codex.py"), "exec"], stdin="x", cwd=Path(d))
             said = []
