@@ -487,9 +487,9 @@ def plain_l0(p, cfg, cwd) -> dict | None:
             seen.add(k)
             cands.append(c)
     if start not in tops:                      # a folder inside the repository may have an L0 of its own
-        info = autonomy.level_for(autonomy.in_folder(None, start), p, {})
-        if info["level"] == "L0":
-            return info
+        alone = autonomy.in_folder(None, start)
+        if autonomy.hub_level(p, alone, None).get("level") == "L0":
+            return autonomy.level_for(alone, p, {})
     entry = None
     for c in cands:
         try:

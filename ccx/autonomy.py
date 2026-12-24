@@ -153,7 +153,8 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     Any other is not known to be about this project (it is listed under a new name; one of the two folders is a link by
     now; the catalog cannot say), so it may only make the level stricter (`lowers`), and only while no entry was set for
     this name in this folder: one set for this folder; else, by an older ccx, one that says no folder and whose name the
-    catalog does not have, for a folder called like it, and for every folder when the catalog is of no use."""
+    catalog does not have, for a folder called like it that is in no other project, and for every folder when the
+    catalog is of no use."""
     data, wrong = hub_levels(p)
     rows, places = data.get("projects") or {}, [_place(x) for k in ("path", "worktree_of") if (x := (e or {}).get(k))]
     if wrong:
@@ -163,23 +164,26 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
         return _strictest(p, rows, [name] if name in rows else [])
     at = {n: _folder(own) for n, own in rows.items()}
     here = [n for n, f in at.items() if f and _place(f) in places]
-    if guessed := bool(here and not name):
-        name = (projects.by_folder(projects.load(p)).get(places[0]) or {}).get("name")
+    cat, odd = projects.read(p)
+    known = projects.by_folder(cat)
+    if guessed := not name:                    # the caller could not tell: the entry of that name gives no leave then
+        name = (known.get(places[0]) or {}).get("name")
     own = _strictest(p, rows, [name] if name in here or name in rows and not at[name] else [])
     if name in here and own["level"]:
-        return {**own, "lowers": True} if guessed else own      # the caller could not tell the name: no leave comes of it
+        return {**own, "lowers": True} if guessed else own
     less = _strictest(p, rows, [n for n in rows if n in here and n != name or n == name and n not in here and at[n]])
     if not own.get("level") and not less.get("level"):
-        cat, odd = projects.read(p)
         listed = {x["name"] for x in cat.get("projects") or []}
         loose = [n for n in rows if not at[n] and n not in listed and n != name]
-        if odd and places[0] not in projects.by_folder(cat):
+        if odd and places[0] not in known:
             if (less := _strictest(p, rows, loose)).get("level"):
                 less = {"level": less["level"], "source": LOST, "project": None, "problem": lost(p, loose, odd)}
-        else:
+        elif places[0] in known or not any(str(x) in known for x in Path(places[0]).parents):
             called = {os.path.basename(x).casefold() for x in places}
             less = _strictest(p, rows, [n for n in loose if n.rpartition("/")[2].casefold() in called])
-    return {**less, "lowers": True} if less.get("level") and less["level"] < (own.get("level") or "L9") else own
+    stricter = bool(less.get("level")) and less["level"] < (own.get("level") or "L9")
+    out = less if stricter else own
+    return {**out, "lowers": True} if out and (stricter or guessed) else out
 
 
 def _strictest(p: Paths, rows: dict, names: list[str]) -> dict:
@@ -279,6 +283,9 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
     if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
+    if not e and os.path.isabs(project) and (
+            here := [n for n, own in held.items() if (f := _folder(own)) and _place(f) == _place(project)]):
+        e = {"name": _strictest(p, held, here)["project"]}
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, "
                          "`ccx projects scan` looks for them again. Where several have one name, give the folder")

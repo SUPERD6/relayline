@@ -383,6 +383,39 @@ def test_a_folder_inside_a_project_keeps_its_own(tmp_path, listed):
     assert plain_l0(p, {}, pkg) is None and plain_l0(p, {}, pkg / "sub") is None
 
 
+def test_a_folder_inside_a_project_that_is_called_like_another_name(tmp_path):
+    """A repository that was renamed, with a package of the old name in it: an older level goes by the project, a level
+    that was set for the package itself is kept, and what a refusal says to give changes that one."""
+    from ccx.commands.delegation import plain_l0, set_around
+    from test_autonomy_plain_run import repo
+    p, main = paths(), repo(tmp_path / "my-tool").resolve()
+    pkg = main / "mytool"
+    (pkg / "sub").mkdir(parents=True)
+    cat = catalog_of(main, "my-tool")
+    cat["projects"][0]["aliases"] = ["mytool"]
+    projects.save(p, cat)
+    older(mytool={"level": "L0"}, **{"my-tool": {"level": "L2"}})
+    for f in (pkg, pkg / "sub", main):
+        assert plain_l0(p, {}, f) is None and set_around(p, f, main) == []
+    older(mytool={"level": "L0", "folder": str(pkg)}, **{"my-tool": {"level": "L2"}})
+    for f in (pkg, pkg / "sub"):
+        got = plain_l0(p, {}, f)
+        assert got["project"] == str(pkg) == set_around(p, f, main)[0]["project"], got
+    assert autonomy.set_level(p, "L1", str(pkg)) == {"project": "mytool", "level": "L1"}
+    assert plain_l0(p, {}, pkg) is None and autonomy.level_for("my-tool", p, {})["level"] == "L2"
+
+
+def test_two_older_levels_and_the_name_in_the_list_counts(tmp_path):
+    from ccx.commands.delegation import plain_l0
+    p, at = paths(), tmp_path / "w" / "x"
+    at.mkdir(parents=True)
+    projects.save(p, catalog_of(at, "w/x"))
+    older(x={"level": "L0"}, **{"w/x": {"level": "L2"}})
+    assert plain_l0(p, {}, at) is None
+    older(x={"level": "L0"})
+    assert plain_l0(p, {}, at)["project"] == "w/x"
+
+
 def test_the_nearest_folder_counts(tmp_path):
     from ccx.commands.delegation import set_around
     from test_autonomy_plain_run import repo
