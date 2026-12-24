@@ -29,7 +29,7 @@ class Request:
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
+    mcp: bool | None = None         # load MCP tools (Claude: their schemas; Codex: ~/.codex servers); default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
     handover: bool = False          # resume_run is the leg before this one: the same job, a conversation of its own (handover.py)
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
@@ -70,6 +70,7 @@ class Request:
     caps_named: tuple[str, ...] = ()    # those of them this very command named; the others are kept from the run before
     chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
+    walk_setup: dict | None = field(default=None, repr=False)     # #1903: how the first run found `ccx walk` set ({}: not; "cannot": why)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -77,6 +78,7 @@ class Request:
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
+    not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume

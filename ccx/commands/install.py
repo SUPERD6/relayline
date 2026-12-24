@@ -78,10 +78,10 @@ def cmd_sync(a) -> int:
 
 def _migrate_hub(p) -> list[str]:
     """Bring an older hub up to HUB_FORMAT. Each step is idempotent and only adds/renames ccx's own files."""
-    from ..doctor import HUB_FORMAT
-    vf = p.state / "version.json"
-    cur = json.loads(vf.read_text(encoding="utf-8")).get("hub_format", 1) if vf.exists() else 1
-    done = []
+    from ..doctor import HUB_FORMAT, hub_format
+    vf, cur, done = p.state / "version.json", hub_format(p), []
+    if type(cur) is not int or cur > HUB_FORMAT:        # not an older ccx's: putting the number back would hide it
+        return done
     if cur < 2:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
         p.state.mkdir(parents=True, exist_ok=True)
@@ -283,9 +283,12 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     if not readme.exists():
         readme.write_text((seed / "ccx-README.md").read_text(encoding="utf-8"), encoding="utf-8")
     migrated = _migrate_hub(p)
+    from ..doctor import HUB_FORMAT, hub_format, hub_format_note
+    now = hub_format(p)
     return {"hub": str(p.hub), "hub_saved_in": str(saved) if saved else None,
             "layout": {k: v for k, v in p.layout.items()},
             "memory": str(p.memory_index), "mcp_registry": str(reg), "migrated": migrated,
+            **({"hub_format": "not migrated: the hub's format is " + hub_format_note(now)} if now != HUB_FORMAT else {}),
             "next": "ccx doctor, then ccx sync (dry run), then ccx sync --apply"}
 
 
@@ -321,10 +324,32 @@ def cmd_doctor(a) -> int:
             print(f"kind backfill: {r['added']} outcome(s) of {r['runs']} run(s) put under their kind; "
                   f"{r['skipped']} stay unknown" + ("" if r["done"] else " (no learned history yet: nothing marked)"))
         return 0
+    if a.self_check:
+        return _self_check(a.self_check)
     from .common import lead_identity
     ok = doctor(paths(), codex_lead=bool(getattr(a, "codex_lead", False)) or lead_identity() == "codex",
                 verbose=bool(getattr(a, "verbose", False)))
     return 0 if ok else 1
+
+
+def _self_check(only: str) -> int:
+    from .. import agents, oslock, selfcheck
+    p = paths()
+    cfg = load_config(p)
+    try:
+        rows = selfcheck.look(p, cfg, only)
+    except oslock.Busy as e:
+        print(f"ccx: {e}")
+        return 1
+    for agent, row in rows.items():
+        print(f"{agent}: {': '.join(selfcheck.line(row))}")
+    if not rows:
+        print("nothing to check: " + ("no tool changed" if only == "due" else "no tool ccx can check is installed"))
+    bad = any(row["result"] == "broken" for row in rows.values())
+    if bad:
+        print("New work goes to the other tools until it passes." if agents.self_check_on(cfg) else
+              "ccx still hands it work, only no read-only work when that limit does not hold: `ccx config set routing.self_check on` sends new work to the other tools.")
+    return 1 if bad else 0
 
 
 def register(sub) -> None:
@@ -380,6 +405,10 @@ def register(sub) -> None:
     dr.add_argument("--backfill-kinds", action="store_true",
                     help="one-off: put learned outcomes from before the per-kind cold-start check under their kind "
                          "of work, rebuilt from old run records (adds only; repeating does nothing)")
+    dr.add_argument("--self-check", nargs="?", const="all", choices=["all", "due", *DELEGATE_AGENTS], metavar="AGENT",
+                    help="experimental: run Claude Code and Codex (or the one named) against a pretend service on this "
+                         "computer: are ccx's options accepted, its answers readable, read-only work read-only? No login, "
+                         "no quota; `due`: only those that changed since the last look")
     dr.add_argument("--verbose", "-v", action="store_true",
                     help="also the rows about ccx's own workings (routing prior, tier policy, hub layout, ...) "
                          "when they are ok")

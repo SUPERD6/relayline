@@ -11,6 +11,7 @@
 |---|---|
 | [install](install.zh.md) | 安装、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
 | [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
+| [settings](settings.zh.md) | 日常用的设置，一个一行；以及实测后不推荐的开关 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
 | [pipeline](pipeline.zh.md) | 一句话流水线（`ccx way --preset`，实验性）：配自己的阵容、先预览、停和续、花费上限、撤回 |
@@ -26,6 +27,7 @@
 | [brief-check](brief-check.zh.md) | 启动智能体之前，对任务简报里的明显矛盾做的廉价静态检查和提醒 |
 | [capacity](capacity.zh.md) | 「模型已满载」失败怎样和额度、认证、传输错误区分开 |
 | [check-baseline](check-baseline.zh.md) | `check.baseline` / `check.sensitivity`：失败的 `--check` 在干净的树上重跑，看是不是本来就失败 |
+| [walk](walk.zh.md) | `ccx walk`：审查之前把改过的网页照步骤点一遍，留截图（实验性） |
 | [check-shell](check-shell.zh.md) | Windows 上 `--check` 命令由哪个 shell 运行，以及不可信仓库用的 `check.no_cwd_exe` |
 | [dispatch](dispatch.zh.md) | `dispatch.cheap_first`：有独立 `--check` 时，写任务先从更便宜的一档开始 |
 | [git-pending](git-pending.zh.md) | 每次运行都记录的 `git_pending` 字段：冲突、没暂存的已解决路径、没收尾的 merge 或 rebase |
@@ -44,6 +46,7 @@
 | [relay](relay.zh.md) | 实验性的额度接力：一边用完额度，换另一边接着做 |
 | [relay-demo](relay-demo.zh.md) | 手动触发的接力演示（不是真的撞到额度） |
 | [quota-event-log](quota-event-log.zh.md) | 记录一次真实额度事件的模板和步骤 |
+| [demo-script](assets/demo-script.zh.md) | 自己录一段真实派活用的 60 秒录屏脚本 |
 
 ## 三、内部记录和历史
 

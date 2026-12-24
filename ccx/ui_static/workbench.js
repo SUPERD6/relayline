@@ -141,8 +141,8 @@
                                "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
-    queue_unreadable:["队列文件（.ccx/queue/queue.jsonl）现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看报的是什么错，修好文件或关掉那个程序后再验收或退回。",
-                      "A queue file (.ccx/queue/queue.jsonl) cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says what is wrong: repair the file or close that program, then decide."],
+    queue_unreadable:["队列文件现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看是哪个文件、什么错，修好它或关掉那个程序后再验收或退回。",
+                      "A queue file cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says which file it is and what is wrong: repair it or close that program, then decide."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
              "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
     stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
@@ -249,7 +249,7 @@
     $("filters").replaceChildren(...Object.entries(filters).map(([id,[title,symbol]]) => {
       const b = button(title,"",() => choose(project,id),symbol);
       b.setAttribute("aria-pressed",filter === id);
-      b.append(dom("strong","",rows.filter(r => matches(r,id)).length)); return b;
+      b.append(dom("strong","",rows.filter(r => matches(r,id)).length + (id === "attention" ? asksHere().length : 0))); return b;
     }));
     $("projectSearch").hidden=data.projects.length<9;
     const query=$("projectSearch").hidden?"":$("projectQuery").value.trim().toLowerCase();
@@ -260,13 +260,14 @@
     const names=new Map();
     for (const p of data.projects) names.set(p.name,(names.get(p.name)||0)+1);
     // Many projects with nothing recent would push the busy ones away: fold them, unless searching or chosen.
-    const idle = p => !Object.values(p.counts).some(Boolean) && p.key!==project;
+    const asksOf = p => (data.asks || []).filter(a => !a.told && a.project === p.key).length;
+    const idle = p => !Object.values(p.counts).some(Boolean) && !asksOf(p) && p.key!==project;
     const folded = query || idleOpen ? [] : projects.filter(idle);
     const list = projects.filter(p => !folded.includes(p)).map(p => {
       const b = button("","",() => choose(p.key,filter));
       b.setAttribute("aria-pressed",p.key === project); b.title = p.path;
       const active = p.counts.running || 0, count = Object.values(p.counts).reduce((a,n)=>a+n,0);
-      const need = data.attention.reduce((n,k) => n+(p.counts[k]||0),0);
+      const need = data.attention.reduce((n,k) => n+(p.counts[k]||0),asksOf(p));
       const mark = span(null,"mark t"+(active?1:need?2:0)); mark.append(icon(active?"work":need?"inbox":"project"));
       const info = [need && need + t(" 待处理"," waiting"),active && active + t(" 执行中"," active")].filter(Boolean);
       const desc = span(p.name,"projectInfo");
@@ -400,6 +401,46 @@
     }
     renderHealthBar();
   }
+  const asksHere = () => (data.asks || []).filter(a => !a.told).filter(a => !project || !a.project || a.project === project);
+  // What waits for the person and is no task (ccx/waiting.py): shown above the list, with what to do or type.
+  function askBox(a) {
+    const box = dom("div","task ask"), who = name(a.who), say = {
+      job_level:t("同意的话，在终端输入：","If you agree, type in a terminal:"),
+      job_rules:t("这个项目写了自己的审批规矩。同意的话，给 "+who+" 的这条连接加上 --rules-ok，再重启它。",
+        "This project has its own rules on approval. If you agree, add --rules-ok to "+who+"'s connection and restart it."),
+      job_again:t("ccx 之前停在这个仓库，现在已经放行了。只差让 "+who+" 把同一件活再发一次。",
+        "ccx had stopped in this repository; that is settled. Have "+who+" send the same job again."),
+      job_held:t("先处理写着「ccx 停在这里」的那一条。","First settle the entry that says ccx stopped here."),
+      big_merge:t("它想把干完的活放进项目的分支。同意的话，在终端输入：","It wants to land finished work in the project's branch. If you agree, type in a terminal:"),
+      big_cap:t("它想改能花多少。同意的话，在终端输入：","It wants to change what may be spent. If you agree, type in a terminal:"),
+      big_write:t("它想改 AI 在项目里能做什么。同意的话，在终端输入：","It wants to change what AIs may do in a project. If you agree, type in a terminal:"),
+      big_publish:t("它想把你的东西放上 GitHub。同意的话，在终端输入：","It wants to put something of yours on GitHub. If you agree, type in a terminal:"),
+      big_settings:t("它想改 ccx 的设置。同意的话，在终端输入：","It wants to change ccx's settings. If you agree, type in a terminal:"),
+      big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
+      big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
+        "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
+      held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
+        "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
+      queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "ccx did not write this, and it does nothing until you take it over. To see what it is, type in a terminal (that changes nothing yet):"),
+      queue_moved:t("这个文件夹可能是改了名、搬来或重建的，先等你说原来的队列接不接着用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "This folder may have been renamed, moved here or made anew, so its old queue waits for your word. To see it, type in a terminal (that changes nothing yet):"),
+      queue_other:t("在 "+a.path+" 里打开终端，输入 ccx q confirm 先看清楚，看的时候什么也不会改。",
+        "Open a terminal in "+a.path+" and type ccx q confirm to see what it is (that changes nothing yet)."),
+      issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
+    const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
+      big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
+      held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
+      queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
+      issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
+    box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
+      dom("p","small",say[a.need] || a.do));
+    if (a.cmd) box.append(dom("code","mono",a.cmd));
+    if (a.kind === "big") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
+    if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
+      "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
+    return box;
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
@@ -408,17 +449,21 @@
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
+    const asks = ["all","attention"].includes(filter) && !q ? asksHere() : [];
     const title = filterNames()[filter][0];
     $("heading").textContent = projectOf(project)?.name || title;
     $("summary").textContent = [project ? title : null,shown.length + t(" 项"," items"),
       project ? null : new Set(shown.map(r=>r.project)).size + t(" 个项目"," projects"),t("近 ","Last ") + data.days + t(" 天"," days")].filter(Boolean).join(" · ");
     const existing = shown.find(r=>r.key===selected);
     const active = existing || shown[0];
-    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,data.projects]);
+    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects]);
     if (lastList !== signature) {
       lastList = signature;
       sidebar(rows);
       const list = [];
+      if (asks.length) {
+        const h = dom("div","group",t("等你拍板","Needs your decision")); h.append(span(asks.length)); list.push(h,...asks.map(askBox));
+      }
       for (const [key,label,test] of [
         ["wait",t("需要你","Needs you"), r => matches(r,"attention")],
         ["live",t("正在进行","In progress"), r => ["running","queued"].includes(r.status)],
@@ -957,7 +1002,7 @@
         if (initial && next.tasks.some(r=>r.key===initial[1])) body.classList.add("showItem");
         else if (initial) toast(t("未找到该任务，已显示当前列表。","That task is unavailable. Showing the current list."));
       }
-      const sig=JSON.stringify([next.projects,next.tasks,next.seen]);
+      const sig=JSON.stringify([next.projects,next.tasks,next.seen,next.asks]);
       const redraw=manual || !online || sig!==lastIndex;
       data=next; lastIndex=sig;
       if (redraw) shell();

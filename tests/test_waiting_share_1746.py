@@ -28,7 +28,7 @@ def slow_count(clock, steps=50, n=9):
         for _ in range(steps):
             hookbudget.check()
             clock.t += 0.1
-        return n
+        return dict.fromkeys(range(n))
     return waiting
 
 
@@ -48,7 +48,7 @@ class TestWaitingShare(Env):
         at = self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(2.0, clock)), \
-             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock)):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock)):
             n, when = waitcount.waiting_count(self.p, share=0.6)
             self.assertEqual((n, when), (4, at))
             self.assertLess(clock.t - 1000.0, 0.8)          # it stopped near its share, not at the hook's 2 s
@@ -59,7 +59,7 @@ class TestWaitingShare(Env):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(2.0, clock)), \
-             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=3, n=7)):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock, steps=3, n=7)):
             n, when = waitcount.waiting_count(self.p, share=0.6)
         self.assertEqual(n, 7)
         self.assertGreater(when, time.time() - 60)
@@ -67,23 +67,23 @@ class TestWaitingShare(Env):
     def test_with_no_count_yet_it_counts_in_full(self):
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(30.0, clock)), \
-             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=5)):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock, steps=20, n=5)):
             self.assertEqual(waitcount.waiting_count(self.p, share=0.6)[0], 5)
 
     def test_without_a_share_or_outside_a_hook_nothing_is_cut(self):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(30.0, clock)), \
-             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=6)):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock, steps=20, n=6)):
             self.assertEqual(waitcount.waiting_count(self.p)[0], 6)
-        with mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=8)):
+        with mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock, steps=20, n=8)):
             self.assertEqual(waitcount.waiting_count(self.p, ttl=0, share=0.0)[0], 8)    # no hook budget: no limit
 
     def test_the_hook_deadline_still_wins_inside_a_share(self):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(0.3, clock)), \
-             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock)):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=slow_count(clock)):
             with self.assertRaises(hookbudget.Exhausted):
                 waitcount.waiting_count(self.p, share=0.6)
 
@@ -189,7 +189,7 @@ class TestTheStartGivesTheShare(Base):
             for _ in range(200):                                                     # 10 s unless it is stopped
                 hookbudget.check()
                 time.sleep(0.05)
-            return 9
+            return dict.fromkeys(range(9))
         buf = io.StringIO()
         t0 = time.monotonic()
         real_out, real_err = sys.stdout, sys.stderr
@@ -198,7 +198,7 @@ class TestTheStartGivesTheShare(Base):
         try:
             with mock.patch.object(ss, "schedule", return_value=True), \
                  mock.patch.object(hooktimeout.os, "_exit", side_effect=AssertionError("hook cut")), \
-                 mock.patch.object(needsyou, "waiting", side_effect=slow), redirect_stdout(buf):
+                 mock.patch.object(needsyou, "waiting_runs", side_effect=slow), redirect_stdout(buf):
                 rc = hooktimeout.run("mem delta", lambda: cmd_mem(SimpleNamespace(
                     mem_cmd="delta", as_="codex", peek=False, full=False)), self.p, timeout=10.0)
         finally:
@@ -206,6 +206,6 @@ class TestTheStartGivesTheShare(Base):
         self.assertEqual(rc, 0)
         self.assertLess(time.monotonic() - t0, 5.0)
         out = buf.getvalue()
-        self.assertIn("5 delegated piece(s) wait for you", out)
+        self.assertIn("5 item(s) wait for you", out)
         self.assertIn("counted " + ss.clock(old), out)
         self.assertFalse(hooktimeout.log_file(self.p).exists())                    # not cut

@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from .agents import NAMES, acp
-from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, Paths, check_names, worktree_fetch_timeout
+from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
 from .rungs import parse_list
 
 
@@ -152,6 +152,9 @@ SETTINGS = {
                                       "separated by ';' (replaces the whole list; a provider run never gets a Claude "
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
+    "codex_subagent.write_reach": Setting(str, "project | network | config: what a write-mode Codex run may reach: its own "
+                                          "folder without network (default), with network (to install or download), "
+                                          "or all that your own Codex config.toml opens", choices=WRITE_REACHES),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
@@ -225,6 +228,9 @@ SETTINGS = {
     "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "
                                    "which models the account has (no model is asked); a new one is said once and shown "
                                    "by `ccx models`, never used by itself (default false)"),
+    "routing.self_check": (_bool, "true | false: experimental: after Claude Code or Codex was updated, run it against a pretend "
+                                  "service on this computer (no login, no quota), in the background; one that ccx can no "
+                                  "longer work with gets no new work until it passes (default true)"),
     "routing.cold_start": (_bool, "true | false: experimental: with no learned outcome yet for the candidate "
                                   "vendors, task-routing's first rung takes its tier from the [cold_start] table "
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
@@ -375,13 +381,13 @@ SETTINGS = {
 }
 
 
-def _toml_value(v) -> str:
+def toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
         return repr(v)
     if isinstance(v, list):
-        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
     return json.dumps(str(v), ensure_ascii=False)
 
 
@@ -450,6 +456,6 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
         lines = ["# written by `ccx config set`; edit with that command"]
         for s, vals in cur.items():
             lines.append(f"\n[{s}]")
-            lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+            lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
         _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}

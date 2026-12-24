@@ -12,6 +12,7 @@ bilingual in one file. This page moves, renames and removes nothing; it only poi
 |---|---|
 | [install](install.md) | Install, the first commands, and a credential-free walkthrough from a clone |
 | [faq](faq.md) | Common questions, and how relayline differs from similarly named projects |
+| [settings](settings.md) | The settings used day to day, one line each, and the switches not recommended after measuring |
 | [advanced](advanced.md) | Every command, option and config key on one page, each labelled Shipped, Experimental or Measured |
 | [features](features.md) | What ccx does and how, feature by feature, with the limits of each |
 | [pipeline](pipeline.md) | A fixed pipeline from one sentence (`ccx way --preset`, experimental): set up your own lineup, preview, stop and go on, a spending cap, put it back |
@@ -27,6 +28,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [brief-check](brief-check.md) | The cheap static check that warns about contradictions in a task brief before an agent starts |
 | [capacity](capacity.md) | How a "model is at capacity" failure is told apart from quota, auth and transport errors |
 | [check-baseline](check-baseline.md) | `check.baseline` / `check.sensitivity`: rerun a failed `--check` on the clean tree to see if it was already failing |
+| [walk](walk.md) | `ccx walk`: go through a changed page's steps in a browser before the review, with pictures (experimental) |
 | [check-shell](check-shell.md) | Which shell runs a `--check` command on Windows, and `check.no_cwd_exe` for untrusted repos |
 | [dispatch](dispatch.md) | `dispatch.cheap_first`: start a write task on a cheaper rung when an independent `--check` exists |
 | [git-pending](git-pending.md) | The `git_pending` field every run records: conflicts, unstaged resolutions, merge or rebase left open |
@@ -45,6 +47,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [relay](relay.md) | The experimental quota relay: continue on the other agent when one hits its limit |
 | [relay-demo](relay-demo.md) | A manual-trigger relay demo (not a natural quota event) |
 | [quota-event-log](quota-event-log.md) | A template and steps for recording a real quota event |
+| [demo-script](assets/demo-script.md) | A 60-second video script for recording a real hand-off by hand |
 
 ## 3. Internal records and history
 

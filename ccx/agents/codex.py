@@ -186,13 +186,123 @@ def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
     return ["-c", f"projects={{ {table} }}", *policy]
 
 
+def reach_args(reach: str) -> list[str]:
+    """Arguments for [codex_subagent] write_reach (config.py). They outrank config.toml, where the person may have opened
+    the network or other folders for their own sessions; `approval_policy`, because Codex can be set to let an AI reviewer
+    allow a command outside the sandbox. In front of what [permissions.codex] says, so that a line there still counts.
+    Checked with codex-cli 0.180.0 and a stand-in model, exec and exec resume, 2026-12-24."""
+    if reach == "config":
+        return []
+    return ["-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.writable_roots=[]",
+            "-c", f"sandbox_workspace_write.network_access={'true' if reach == 'network' else 'false'}"]
+
+
+_OPENS = re.compile(r"sandbox|approv|permissions|profile|^--(add-dir|full-auto|yolo)|^-[sp]")
+
+
+def own_write_args(cfg: dict, provider: list[str] = ()) -> str:
+    """Where somebody wrote arguments of their own that come after `reach_args` and can open more: "[permissions.codex]
+    write", or the `args` of the provider that runs."""
+    own = ((cfg.get("permissions") or {}).get("codex") or {}).get("write")
+    if own is not None and own != ["-c", 'sandbox_mode="workspace-write"']:
+        return "[permissions.codex] write"
+    return "the provider's args" if any(_OPENS.search(x) for x in provider) else ""
+
+
+def write_reach(reach: str, cfg: dict, provider: list[str], record: dict) -> list[str]:
+    """`reach_args` for one attempt of a run; the record says what it got, and the person is told once what is left out."""
+    own = own_write_args(cfg, provider)
+    if "codex_write_reach" not in record and not own and (line := reach_note(reach)):
+        print(f"ccx: note: {line}", file=sys.stderr, flush=True)
+    record["codex_write_reach"] = f"{reach}, then {own}" if own else reach
+    return reach_args(reach)
+
+
+def reach_note(reach: str) -> str:
+    """For somebody whose config.toml opens more than a write run gets: what is left out, and the setting for it."""
+    try:
+        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    ws = cfg.get("sandbox_workspace_write")
+    ws = ws if isinstance(ws, dict) else {}
+    out = [*(["the network"] if ws.get("network_access") is True and reach == "project" else []),
+           *(["other folders"] if ws.get("writable_roots") and reach != "config" else [])]
+    if not out:
+        return ""
+    ask = "`ccx config set codex_subagent.write_reach "
+    return (f"your Codex config.toml opens {' and '.join(out)}; a Codex sub-agent that ccx starts does not get that. "
+            + (f"For a task that installs or downloads something: {ask}network` (project files and network). " * (
+                reach == "project")) + f"For all that config.toml opens: {ask}config` "
+            "(not with security.credential_guard on: it never uses these settings)")
+
+
+def user_mcp_servers() -> list[str]:
+    """The MCP servers ~/.codex/config.toml starts (an `enabled = false` one is left out). Only these: `-c
+    mcp_servers.<name>.enabled=false` for a server no loaded config defines stops Codex with "invalid transport"
+    (codex-cli 0.177.3 with a stand-in model, 2026-12-24), and a repository's own .codex/config.toml is loaded only in
+    a folder the person trusted, which ccx does not decide."""
+    home = codex_home()
+    if not home.is_absolute():               # read from another folder by the child: not the same file (childenv too)
+        return []
+    try:
+        cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    servers = cfg.get("mcp_servers")
+    # a plain name only: how Codex splits a quoted dotted -c key is not checked (a `projects."<path>"` one is refused,
+    # see without_repo_settings), and a wrong split would name an undefined server: such a server stays on
+    return [n for n, v in servers.items() if isinstance(v, dict) and v.get("enabled", True) is not False
+            and re.fullmatch(r"[A-Za-z0-9_-]+", n)] if isinstance(servers, dict) else []
+
+
+def mcp_off_args(names: list[str]) -> list[str]:
+    out = []
+    for n in names:
+        out += ["-c", f"mcp_servers.{n}.enabled=false"]
+    return out
+
+
+def mcp_off_note(names: list[str]) -> str:
+    return ("[ccx note: tools] This run starts without the MCP servers of the machine's Codex settings ("
+            + ", ".join(names) + "). If the task cannot be done well without one of them (looking up papers, "
+            "reverse engineering a program, driving a browser or the desktop, reading this machine's processes), "
+            "do not make up for it some other way: say so in open_questions, naming the server: ccx then goes on once "
+            "with the servers on (the lead can also run it again with --mcp).\n\n")
+
+
+def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: dict) -> dict:
+    """codex_invocation's keywords for this attempt: memories off ([subagent] codex_memories = false, every Codex
+    rung), and the person's MCP servers off ([codex_subagent] mcp = false and no --mcp, the run has not gone on with
+    them: record's mcp_retry). The servers are named from the CODEX_HOME ccx sees, so only when the child reads that
+    same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
+    server the child's config lacks and Codex does not start."""
+    kw = {} if switches["codex_memories"] else {"memories": False}
+    same_home = not extra.get("CODEX_HOME") and (
+        bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
+    if same_home and "mcp_retry" not in record and not (
+            mcp if mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
+        kw["mcp"] = False
+    return kw
+
+
+def mcp_asked_for(off, result) -> list[str]:
+    """The servers of `off` (an attempt's mcp_off) that the sub-agent names in its open_questions, as a whole word
+    (a name is letters, digits, _ and -: user_mcp_servers), in the order of `off`."""
+    qs = result.get("open_questions") if isinstance(result, dict) else None
+    text = "\n".join(map(str, qs)) if isinstance(qs, list) else str(qs or "")
+    return [n for n in (off or []) if text and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(n)}(?![A-Za-z0-9_-])", text, re.I)]
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True, repo_settings: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True, mcp: bool = True) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
     provider and sandbox settings.
-    repo_settings=False (a read run): see without_repo_settings."""
+    repo_settings=False (a read run): see without_repo_settings.
+    mcp=False ([codex_subagent] mcp = false and no --mcp): the MCP servers of ~/.codex/config.toml are turned off
+    for this run and the prompt says which; nothing changes when the user config is not loaded (lean, isolate)."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
@@ -207,14 +317,18 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         common += ["--ignore-rules", *ISOLATE_SETTINGS]
     elif not memories:
         common += list(MEMORIES_OFF)
-    prompt = EXEC_NOTE + prompt                  # every system, fresh exec and exec resume alike
+    # perm can carry --ignore-user-config of its own ([permissions] / [providers] args): those servers are not loaded
+    off = [] if mcp or lean or isolate or "--ignore-user-config" in perm else user_mcp_servers()
+    common += mcp_off_args(off)
+    # EXEC_NOTE on every system, fresh exec and resume alike; the tools line once, the session keeps it
+    prompt = EXEC_NOTE + (mcp_off_note(off) if off and not resume_id else "") + prompt
     if resume_id:
         argv = [*bin_argv("codex"), "exec", "resume", resume_id, *common, "-"]
     else:
         argv = [*bin_argv("codex"), "exec", *common, "-C", str(cwd), "-"]
         if os.name == "nt":
             prompt = WINDOWS_SHELL + prompt
-    return Invocation(argv, prompt, cwd, last)
+    return Invocation(argv, prompt, cwd, last, mcp_off=off or None)
 
 
 # Codex's exec_command returns {output, exit_code?, session_id?}; a command still running when the yield ends
@@ -448,7 +562,7 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota, ask_models=ask_models,
     live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
-    turn_hook=False, model_args=MODEL_ARGS,
+    turn_hook=False, model_args=MODEL_ARGS, stand_in="ccx.agents.standin_codex:TOOL",
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     services=("https://chatgpt.com", "https://api.openai.com"),
     label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)

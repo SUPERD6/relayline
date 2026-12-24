@@ -16,10 +16,11 @@ from pathlib import Path
 
 from .. import allowlist, diskroom, grants, holds, jobcost, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, require_space, run
+from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_listed, require_installed,
+                        require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -67,7 +68,7 @@ def cmd_ab(a) -> int:
     if not f.exists():
         raise FileNotFoundError(f"no open A/B sample {a.ab_id}")
     s = json.loads(f.read_text(encoding="utf-8"))
-    subs = {x for r in ledger.rows(p) if not r.get("type") for x in r.get("sessions", [])}
+    subs = ledger.run_sessions(ledger.rows(p))
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
     ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)
@@ -404,6 +405,24 @@ def cmd_run(a) -> int:
             else:
                 os.environ["CCX_NO_QUOTA_PROBE"] = old
     return _with_grant(a, _cmd_run)
+
+
+def _self_check(p, cfg: dict, a) -> None:
+    """routing.self_check: start one when a tool changed, and say so when the one named is known to be broken."""
+    from .. import agents
+    if not agents.self_check_on(cfg):
+        return
+    from .. import selfcheck
+    try:
+        if not dry_run_flag(a):
+            selfcheck.check_later(p, cfg)
+    except OSError as e:                         # a full disk: the run itself says it
+        print(f"ccx: note: the AI tools were not checked ({e})", file=sys.stderr, flush=True)
+    pv = provider_of(cfg, a.provider or a.to)
+    cli = pv.get("agent", "claude") if pv else a.to
+    if cli in agents.NAMES and (what := agents.broken(p, cfg, cli)):
+        then = "it gets no read-only work" if what == "readonly" else "it still gets the work, you named it"
+        print(f"ccx: warning: {agents.broken_line(cli, what)}; {then}", file=sys.stderr, flush=True)
 
 
 def max_usd(a, cfg: dict) -> float | None:
@@ -763,6 +782,7 @@ def _run_task(a, admission, held) -> int:
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
     max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
+    _self_check(p, cfg, a)
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run
@@ -776,8 +796,6 @@ def _run_task(a, admission, held) -> int:
         if admission:
             role_settings["effective_defaults"] = admission.op["payload"]["effective_defaults"]
         roles.apply_defaults(a, role_settings)
-        if role_settings.get("check_notice"):
-            print(f"ccx: {role_settings['check_notice']}", file=sys.stderr, flush=True)
         if getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
             return 0
     auto = None
@@ -786,6 +804,7 @@ def _run_task(a, admission, held) -> int:
         auto = autonomy.level_for(proj["name"] if proj else None, p, cfg, flag=a.autonomy)
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = plain_l0(p, cfg, a.cwd or os.getcwd())
+    typed = a.check
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
@@ -813,6 +832,10 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    # what the project's role files ask for and this run does not do: said here, before --bg detaches
+    runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
+    if not_taken := role and roles.notice(role_settings, runs_with):
+        print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
     own_id = None
     if not dry_run:
         going, own_id = _still_going(p, a, held)
@@ -911,8 +934,8 @@ def _run_task(a, admission, held) -> int:
         if role:
             from ..plan import resolve_role
             kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
-            if role_settings.get("check_notice"):
-                route["role_check_notice"] = role_settings["check_notice"]
+            if not_taken:
+                route["role_notice"] = not_taken
         else:
             kw, route = resolve(spec, caller, p, cfg)
     except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
@@ -1179,6 +1202,12 @@ def cmd_send(a) -> int:
     return 0 if r.returncode == 0 else 2
 
 
+def _fit_to_answer(p, cfg: dict) -> list[str] | None:
+    """Whom --to auto may ask, without the ones the self-check found broken; None: nobody is left, so ask as before."""
+    from .. import agents
+    return [ag for ag in auto_pool(cfg)[0] if not agents.broken(p, cfg, ag) and not agents.unsafe_to_read(p, cfg, ag)] or None
+
+
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
     p = paths()
@@ -1189,7 +1218,7 @@ def cmd_ask(a) -> int:
     # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
     # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
     to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
-    to = to or _target(a.to, caller)
+    to = to or _target(a.to, caller, _fit_to_answer(p, cfg) if a.to == "auto" else None)
     if pinned:
         model = pinned
         effort = a.effort or default_effort(cfg, to, "low")
@@ -1301,7 +1330,10 @@ def _same_job(p, last: dict) -> dict:
     except (OSError, ValueError):
         return {"mode": last.get("mode") or "write"}
     there = rec.get("cwd") and Path(rec["cwd"]).is_dir()
-    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {})}
+    # the same step goes on: the MCP tools it was given, or asked for, come with it (a hand-over leg does not inherit
+    # them by itself, ccx/delegate.py)
+    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {}),
+            **({"mcp": True} if rec.get("mcp_asked") else {})}
 
 
 def _run_step(req, p, before: dict) -> dict:
@@ -1828,7 +1860,7 @@ def cmd_batch(a) -> int:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
-            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
         if r.reviewer:
             from ..review import check_reviewer
@@ -1922,7 +1954,7 @@ def cmd_batch(a) -> int:
 
 def _absent(skipped: list[dict]) -> bool:
     """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") == "not_installed" for s in skipped)
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
 
 
 def _why(e: Exception) -> str:
@@ -2088,7 +2120,7 @@ def _route_pick(a) -> dict:
         spec = {"role": a.role, "to": a.to, "brief": " ".join(a.text or []), "files": a.files,
                 "b": a.b, "coupling": a.coupling, "clarity": a.clarity, "risk": a.risk,
                 "novelty": a.novelty, "minutes": a.minutes, "tradeoff": a.tradeoff, "force": True,
-                "mode": getattr(a, "mode", None) or row["defaults"].get("mode"),
+                "mode": getattr(a, "mode", None) or row["effective_defaults"].get("mode"),
                 "cwd": a.cwd, "kind": a.kind, "quota": parse_quota(a.quota),
                 "explicit": getattr(a, "_explicit", set()), "_self_first_advisory": True}
         mode = apply_mode(spec)
@@ -2496,7 +2528,7 @@ def register(sub) -> None:
     adv.add_argument("--force", action="store_true", help="delegate even when routing says do it yourself/split, or routing.mode is off")
     adv.add_argument("--no-ab", action="store_true", help="never pick this task as an A/B self-run sample")
     adv.add_argument("--proposal", help="the `ccx propose` id the person said yes to (H12)")
-    adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
+    adv.add_argument("--mcp", action="store_true", help="also load MCP tools (bigger start-up): a Claude sub-agent gets its MCP schemas, a Codex one keeps the MCP servers of ~/.codex/config.toml. Add it when the work needs a tool only an MCP server gives (looking up papers, reverse engineering a program, driving a browser or the desktop), not because the code mentions one")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
     adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going, or "

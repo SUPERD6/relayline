@@ -1373,7 +1373,8 @@ def test_codex_canary_runs_a_real_units_command_line_and_needs_the_output(machin
     assert argv[:2] == ["exec", "--json"] and argv[argv.index("-m") + 1] == t1["model"]
     assert f'model_reasoning_effort="{t1["effort"]}"' in argv
     for flag in ("--skip-git-repo-check", "--output-schema", "-o", "--ignore-user-config", "--ignore-rules",
-                 'windows.sandbox="unelevated"', "features.plugins=false", *tiers["permissions"]["codex"]["write"]):
+                 'windows.sandbox="unelevated"', "features.plugins=false", *PF.reach_args("project"),
+                 *tiers["permissions"]["codex"]["write"]):
         assert flag in argv, flag
     assert PF.CODEX_CANARY_CMD in call["prompt"] and PF.CODEX_CANARY_OUT not in call["prompt"]
 

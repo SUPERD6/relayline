@@ -44,8 +44,8 @@ def enough(cfg: dict, *folders: Path) -> None:
         free = free_mb(folder)
         if free is not None and free < need_mb:
             raise DiskFull(f"not started: {need_mb - free:.0f} MB more must be free on the disk of {folder} (it has {free:.0f} "
-                           f"of the {need_mb:g} MB in run.min_free_mb). No sub-agent ran. Free some space and run the same "
-                           "command again, or lower run.min_free_mb when that disk is small on purpose")
+                           f"of the {need_mb:g} MB in run.min_free_mb). This run sent nothing. Free some space, or lower "
+                           "run.min_free_mb when that disk is small on purpose")
 
 
 class Room:

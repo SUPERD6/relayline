@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from .agents import codex_log
-from .agents.rollout_codex import RolloutFolder, _ts, codex_parent, in_gap
+from .agents.rollout_codex import RolloutFolder, _ts, codex_headless, codex_parent, in_gap
 from .config import claude_home, codex_home, load_config, loads_deep_safe
 from .cliparts import usage_dict
 
@@ -492,7 +492,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
         except (OSError, ValueError):
             continue
-        if meta.get("originator") == "codex_exec":          # headless runs, e.g. ccx's own sub-agents
+        if codex_headless(meta):                            # headless runs, e.g. ccx's own sub-agents
             continue
         rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
                      "app": meta.get("originator"), "last_active": time.strftime(

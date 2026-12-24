@@ -675,7 +675,24 @@ def cmd_mem(a) -> int:
                     newmodels.told(p)     # only once it is in the saved output
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
+        try:                           # routing.self_check: a tool that ccx can no longer work with, said once
+            hints(parts, a.as_)
+            from .. import agents
+            from ..config import load_config
+            from ..lang import say
+            bad = []
+            if agents.self_check_on(cfg := cfg or load_config(p)):
+                from .. import selfcheck
+                bad = selfcheck.to_tell(p, cfg)
+            if bad:
+                parts.append(say("hint_cli_broken", p, tools="; ".join(bad)))
+                hints(parts, a.as_)
+                if not a.peek:
+                    selfcheck.told(p)
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "self-check of the AI tools")
         hints(parts, a.as_)
+        _done_for_the_person(p, a, parts, hints)
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say
             why = None
@@ -717,7 +734,7 @@ def cmd_mem(a) -> int:
         from .. import sessions
         if agent not in sessions.readable():
             raise ValueError(_whose_session(agent, usage=True))
-        exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+        exclude = ledger.run_sessions(ledger.rows(p))
         f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
         if not f:
             raise ValueError(f"no {agent} session file found here (give --session ID)")
@@ -781,6 +798,23 @@ def cmd_mem(a) -> int:
         res["synced"] = plan.actions
         _out(res)
     return 0
+
+
+def _done_for_the_person(p, a, parts: list, hints) -> None:
+    """One line when a leading AI typed what only the person decides (ccx/onlyperson.py) since the last start."""
+    from .. import onlyperson
+    from ..lang import say
+    try:
+        if rows := onlyperson.to_tell(p):
+            part = say("hint_only_person_part", p)
+            shown = [f"`{x['line']}` ({x['who']}{'' if x['ok'] else part})" for x in rows[-PRESETS_SHOWN:]]
+            more = say("hint_presets_more", p, n=len(rows) - PRESETS_SHOWN) if len(rows) > PRESETS_SHOWN else ""
+            parts.append(say("hint_only_person", p, what=", ".join(shown) + more))
+            hints(parts, a.as_)
+            if not a.peek:
+                onlyperson.told(p, rows)                    # only once it is in the saved output
+    except Exception as e:  # noqa: BLE001 — never break session start
+        hooktimeout.note(e, "what only the person decides")
 
 
 def _unfinished_tasks(git=None) -> str:
