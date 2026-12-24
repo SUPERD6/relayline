@@ -28,26 +28,12 @@ OTHERS = {
     "practice_ai.py::main": "the stand-in AI of `ccx practice`, in its throwaway folder",
     "readsearch.py::write_config": "a server list for one run",
     "relay_lock.py::acquire": "a lock: the file is made or it is not (O_EXCL)",
+    "runners.py::bind_receipt": "the form of the answer, for one run",
     "ui.py::_chat_words_argv": "the text of one question to an AI",
     "ui.py::export": "a web page with the data in it",
     "ui.py::seed_run_visibility": "the made-up runs of the page's demo",
     "walk.py::_drive": "the job for the browser this very call starts",
     "walk_drive.py::write": "runs on its own next to the browser, without ccx",
-}
-# Still to go through jsonfile. This list only gets shorter, and then goes.
-STILL = {
-    "agents/__init__.py::_save_readiness", "autonomy.py::keep_merge", "board.py::_save",
-    "commands/common.py::_ab_open", "commands/common.py::claim_session", "commands/install.py::_migrate_hub",
-    "commands/workqueue.py::_run", "discuss.py::save", "holds.py::_write", "intake.py::_save",
-    "landing.py::landing", "ledger.py::_write_side", "ledger.py::write_record", "ledger_repair.py::repair",
-    "mcp_jobs.py::_writing", "memsuggest.py::_save", "pipeline_lock.py::__enter__", "pipeline_resume.py::stop",
-    "projects.py::save", "quota.py::codex_readings", "quotaprobe.py::refresh", "report.py::write",
-    "resources.py::_write", "rolloutcache.py::_save", "runners.py::bind_receipt", "sessionguard.py::hold_session",
-    "start_notice.py::_write_seen", "start_summary.py::write", "stop.py::_request", "tailread.py::save_json",
-    "tailread.py::write_json", "takeover.py::commit", "trial.py::start", "trial.py::stop", "ui.py::execute_chat",
-    "ui.py::finish", "unfinished.py::begin", "unfinished.py::merged", "wake.py::_pending", "wake.py::notify",
-    "wake.py::queue_ended", "ways.py::_done", "workspace.py::_undo", "workspace.py::keep_snapshot",
-    "workspace.py::write_end_tree",
 }
 
 
@@ -81,10 +67,10 @@ def test_a_json_file_is_written_through_jsonfile_only():
     now = {f"{f.relative_to(ROOT / 'ccx').as_posix()}::{name}" for f in sorted((ROOT / "ccx").rglob("*.py"))
            if f.name != "jsonfile.py" for name in _whole_files(ast.parse(f.read_text(encoding="utf-8")))}
     assert len(now) > 5, "the check read almost nothing of ccx/"
-    assert not sorted(now - STILL - OTHERS.keys()), (
+    assert not sorted(now - OTHERS.keys()), (
         "these write a whole JSON file by themselves: use jsonfile.atomic_json (`cache=True` for what ccx can work out "
         "again). Only a file that ccx does not go by later belongs in OTHERS, with what it is")
-    assert not sorted((STILL | OTHERS.keys()) - now), "these do so no longer: take them off the list"
+    assert not sorted(OTHERS.keys() - now), "these do so no longer: take them off the list"
 
 
 @pytest.mark.parametrize("text, found", [
@@ -217,3 +203,30 @@ def test_one_that_is_open_in_a_reader_is_written_all_the_same(tmp_path):
         threading.Timer(0.3, reader.close).start()
         jsonfile.atomic_json(f, {"n": 2})
     assert jsonfile.read_json(f) == ({"n": 2}, "")
+
+
+def test_a_start_clears_what_a_killed_write_left(tmp_path):
+    from ccx.config import Paths
+    from ccx.statefiles import clear_left
+    p = Paths(tmp_path)
+    old, young, other = (p.state / x for x in ("a.json." + "0" * 32 + ".tmp", "ways/b.json." + "1" * 32 + ".tmp", "mine.tmp"))
+    for f in (old, young, other, p.state / "resources" / old.name):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{", encoding="utf-8")
+        if f is not young:
+            os.utime(f, (time.time() - 2 * jsonfile.LEFT_S,) * 2)
+    clear_left(p)
+    assert sorted(f.name for f in p.state.rglob("*.tmp")) == sorted([young.name, other.name])
+
+
+def test_doctor_names_the_files_that_cannot_be_read(tmp_path):
+    from ccx.config import Paths
+    from ccx import statefiles
+    p = Paths(tmp_path)
+    for f in (p.state / "trial.json", p.state / "resources" / "a.json", p.runs / "r1" / "run.json", p.runs / "r1" / "undo.json"):
+        jsonfile.atomic_json(f, {"n": 1})
+    assert statefiles.row(p) == ("ok", "4 looked at, each can be read")
+    for f in (p.state / "resources" / "a.json", p.runs / "r1" / "undo.json"):
+        f.write_text('{"half', encoding="utf-8")
+    state, said = statefiles.row(p)
+    assert state == "WARN" and said.startswith("2 cannot be read") and "a.json" in said and "undo.json" in said
