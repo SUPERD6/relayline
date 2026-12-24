@@ -256,6 +256,7 @@ def later(p, req, rec: dict, counted: dict) -> None:
     caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
     if str(rec.get("label") or "").startswith("q:"):
+        req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
         return
     try:
         take_over(p, req, rec)

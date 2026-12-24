@@ -30,6 +30,7 @@ from .check_baseline import remove_tree
 from .config import Paths
 from .jsonfile import utc_now
 from .paidreview import done_for_today, may_come_back
+from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
 from .writers import Writer, implementation_writers, review_overlap
@@ -39,6 +40,9 @@ AGAIN_S = 600                   # after a refusal; the quota on record says when
 MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
 
+HIDDEN_NOTE = ("\nNot in the diff above: {names}. Git ignores them or they lie outside the folder the agent worked in, and they are not "
+               "as they were before this work, or that cannot be told. Open those that belong to the task, and review them "
+               "with it.")
 PART_NOTE = ("\nTwo companies' agents wrote this change one after the other. The diff above is only the part {writer} "
              "wrote ({where}); another reviewer has the rest. The files you can open are as the whole change left them: "
              "a problem of this part that the other part has already put right is none.")
@@ -256,16 +260,17 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
                      by_hand=NEVER)
     with _copy(note, snap) as at:
         if parts is None:
-            at.show(note["tree"])
+            hidden = at.unseen(note["tree"], at.change(None, note["tree"])[0])
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
-            review, kind = _ask(p, cfg, rec, at, None, cost, half)
+            review, kind = _ask(p, cfg, rec, at, None, cost, half, hidden)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
         out_of_sight: set[str] = set()
         for part in parts:
             part["change"] = at.change(part["from"], part["to"])
-            if not part["change"][0] and part["from"] is None and (unseen := at.unseen(part["to"])):
-                raise NotNow(f"{unseen[0]} changed in the part {part['agent']} wrote and cannot be shown to a reviewer: "
-                             "it waits for a third company or for you", waiting, nobody)
+            part["hidden"] = at.unseen(part["to"], part["change"][0]) if part["from"] is None else []
+            if part["hidden"] and not part["change"][0]:
+                raise NotNow(f"{part['hidden'][0]} may have changed in the part {part['agent']} wrote and cannot be shown to a "
+                             "reviewer: it waits for a third company or for you", waiting, nobody)
             if part.get("ignored"):
                 out_of_sight.update(at.git("cat-file", "blob", part["ignored"]).casefold().split("\0"))
             for name in map(str.casefold, part["change"][0]):
@@ -312,10 +317,10 @@ def _used(*reviews: dict) -> dict:
 
 
 def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: list[dict],
-         before: list[dict] = ()) -> tuple[dict, str | None]:
+         before: list[dict] = (), hidden: list[str] = ()) -> tuple[dict, str | None]:
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
-    paid for already; with what the run says of its own they count against its cap."""
+    paid for already; with what the run says of its own they count against its cap. `hidden`: _Copy.unseen."""
     from .delegate import since_then, run
     from .relaypack import task_text
     from .request import Request
@@ -339,14 +344,20 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     def reviewer(asked: Request, hub: Paths) -> dict:
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
+        if asked.max_usd is not None:                     # what is left of the day, not half of it: nobody waits for this one,
+            asked = replace(asked, caps_given=("max_usd",))         # and tomorrow's half would be too little again
         out = run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
                      "used": _tokens(out) if capped else {}})
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
         return out
-    review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer, saved=Saved(
-        at.snap, part and part["change"], part and part["where"] and PART_NOTE.format(writer=part["agent"], where=part["where"]) or ""))
+    said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part and part["where"] else ""
+    if hidden:
+        more = f" and {len(hidden) - 20} more" if len(hidden) > 20 else ""
+        said += HIDDEN_NOTE.format(names=", ".join(f"`{file_name(n)}`" for n in hidden[:20]) + more)
+    review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer,
+               saved=Saved(at.snap, part and part["change"], said))
     review = shadow["review"] if "verdict" in shadow["review"] else {"verdict": "not-run", "error": "no review was made"}
     if review["verdict"] == "not-run" and not review.get("owed"):
         raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
@@ -369,7 +380,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict],
         if key in done:
             continue
         part["where"] = f"part {i + 1} of {len(parts)}" if len(parts) > 1 else ""
-        review, _ = _ask(p, cfg, rec, at, part, cost, list(done.values()))
+        review, _ = _ask(p, cfg, rec, at, part, cost, list(done.values()), part["hidden"])
         if review.get("owed") or review["verdict"] == "not-run":
             return review, None
         by = ledger.load_run(p, review["run_id"])
@@ -430,7 +441,10 @@ class _Copy:
             self.git("update-ref", "HEAD", snap["head"])
         inside = os.path.relpath(cwd, repo)
         self.cwd = self.top if inside.startswith("..") or os.path.isabs(inside) else self.top / inside
-        marks = snap.get("untracked_marks") or {}
+        marks, ended = snap.get("untracked_marks") or {}, snap.get("end_marks") or {}
+        # files of the start that git did not track: as they were, or told apart by `changes`, or by nobody (no mark)
+        self.old = {n.rstrip("/") for n in snap.get("untracked") or []
+                    if not isinstance(marks.get(n), list) or ended.get(n) == marks[n]}
         # a mark by write time says nothing about a copy
         self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
             n: marks.get(n) if isinstance(marks.get(n), str) else None for n in snap.get("untracked") or []}}
@@ -472,11 +486,11 @@ class _Copy:
         names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
         return names, self.git("-c", "core.quotepath=off", "diff", start, end)
 
-    def unseen(self, end: str) -> list[str]:
-        """What is not as it was at the start in `end` although `change` names nothing: it leaves out ignored files that
-        were added by force, new ones above the run's folder, and files of the start that carry no mark."""
+    def unseen(self, end: str, shown: list[str]) -> list[str]:
+        """What may not be as it was at the start in `end` although `change` does not name it (`shown`): it leaves out
+        ignored files that were added by force, new ones above the run's folder, and large untracked files that changed."""
         from .changed import diff_base
-        there = {n for n, mark in self.snap["untracked_marks"].items() if mark}
+        there = self.old.union(shown)
         return [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
                 if n and n not in there and not n.startswith(".ccx/")]
 

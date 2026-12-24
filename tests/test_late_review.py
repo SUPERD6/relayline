@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (archive, assessment, automerge, delegate, guardrails, latereview, ledger, owed, paidreview, quota, review, stop, ui,
+from ccx import (archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
                  workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -170,7 +170,26 @@ class TestOneCompanyWroteIt(Late):
         self.assertFalse(owed.is_owed(rec))
         self.assertEqual(owed.ids(self.p), [])
 
-    def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
+    def test_a_project_cannot_switch_it_on(self):
+        """It spends the person's quota: only the person's own settings count, not what is in a repository."""
+        (self.hub / "ccx" / "tiers.toml").write_text("", encoding="utf-8")
+        for name in ("tiers.toml", "ccx/tiers.toml", "config/tiers.toml", ".ccx/tiers.toml", ".ccx/settings.toml", ".ccx/config.toml",
+                     ".ccx/autonomy.toml"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("[review]\nlate = true\n", encoding="utf-8")
+        self.git("add", "-f", ".")
+        self.git("commit", "-q", "-m", "settings")
+        self.assertFalse(owed.is_owed(self.one_vendor()[1]))
+        self.assertEqual(owed.ids(self.p), [])
+
+    def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
+        for given, cap in ((["max_usd"], None), ([], 3.0)):
+            req = Request(to="claude", brief="x", cwd=self.repo)
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": given}, {})
+            jobcost.usual(req, {"run": {"max_usd": 3}})
+            self.assertEqual(req.max_usd, cap)
+
+    def test_a_paid_reviewer_gets_what_is_left_of_the_day_and_is_waited_for_when_it_is_used_up(self):
         rung = "deepseek:deepseek-flash:high"
         self.env["DEEPSEEK_API_KEY"] = "sk-test"
         del self.env["CCX_CODEX_BIN"]
@@ -193,6 +212,7 @@ class TestOneCompanyWroteIt(Late):
         led.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual(self.rec(rec["run_id"])["review"]["by"], rung)
+        self.assertEqual(self.rec(self.rec(rec["run_id"])["review"]["run_id"])["day_part"]["usd"], 1.0)     # not half
 
     def test_what_a_paid_agent_wrote_yesterday_is_not_taken_off_today(self):
         cfg = {**load_config(self.p), "agents": {}}
@@ -1008,6 +1028,62 @@ class TestTwoCompaniesWroteIt(Late):
                          [("codex", True, False)])
         self.assertEqual(self.rec(rec["run_id"])["review"]["note"], latereview.ALONE_NOTE)
 
+    def test_a_large_file_that_nobody_touched_is_no_change(self):
+        """It has no hash to tell by, only its size and time."""
+        (self.repo / "big.csv").write_bytes(b"1,2\n" * 300_000)
+        self.ignoring("*.log", {"run.log": "x"})
+        _, rec = self.one_vendor()
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
+        self.assertNotIn("Not in the diff", self.reviews()[0]["prompt"])
+
+    def test_a_large_file_that_changed_is_named_and_a_repository_inside_is_not(self):
+        (self.repo / "big.csv").write_bytes(b"1,2\n" * 300_000)
+        (self.repo / "other").mkdir()
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *args], cwd=self.repo / "other", check=True)
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"one.py": ONE, "big.csv": "gone"}})
+        _, rec = self.write("--no-worktree", to="claude")
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertIn("Not in the diff above: `big.csv`.", self.reviews()[0]["prompt"])
+
+    def forced(self, tree, name, *without):
+        """`tree` as if the agent had added this ignored file with `git add -f`."""
+        with tempfile.TemporaryDirectory() as d:
+            env = {**self.env, "GIT_INDEX_FILE": str(Path(d) / "index")}
+            for args in (["read-tree", tree], ["add", "-f", name], *(["rm", "-q", "--cached", x, "--ignore-unmatch"] for x in without)):
+                subprocess.run(["git", *args], cwd=self.repo, env=env, check=True)
+            return subprocess.run(["git", "write-tree"], cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_the_reviewer_is_told_what_the_diff_does_not_show(self):
+        self.ignoring("gen.py", {"gen.py": ONE})
+        for whole in (True, False):
+            with self.subTest(whole=whole):
+                self.quota("claude", 0.1)
+                self.quota("codex", 0.1)
+                for f in ("one.py", "two.py"):
+                    (self.repo / f).unlink(missing_ok=True)
+                if whole:                                                 # Codex had no hand in it
+                    self.quota("codex", 1.0)
+                    self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+                rec = (self.write("--no-worktree", to="claude") if whole else self.two_vendors())[1]
+                note = owed.read(self.p, rec["run_id"])
+                owed.write(self.p, rec["run_id"], {**note, "tree": self.forced(note["tree"], "gen.py")})
+                if not whole:
+                    first, second = rec["written"]
+                    tree = self.forced(first["to"], "gen.py")
+                    f = self.p.runs / rec["run_id"] / "run.json"
+                    f.write_text(json.dumps({**rec, "written": [
+                        {**first, "to": tree}, {**second, "from": tree, "ignored": None}]}), encoding="utf-8")
+                before = len(self.reviews())
+                self.bring_back("codex")
+                self.assertEqual(self.pay(rec["run_id"])[0]["review"], "pass" if whole else "reviewed by each other")
+                told = ["Not in the diff above: `gen.py`." in x["prompt"] for x in self.reviews()[before:]]
+                self.assertEqual(told, [True] if whole else [True, False])       # the second part is shown in full
+                self.assertIn("gen.py", self.reviews()[-1]["files"])
+
     def test_a_file_that_was_ignored_at_the_hand_over_is_nobodys_part(self):
         for rule, name in (("*.dat", "x.dat"), ("Data/", "Data/in/x.txt"), ("*.é b", "ü.é b")):
             with self.subTest(name):
@@ -1035,15 +1111,11 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("claude", {"files": {"two.py": TWO}})
         _, rec = self.write("--no-worktree")
         self.bring_back("codex")
-        with tempfile.TemporaryDirectory() as d:                          # as if Codex had added it with `git add -f`
-            env = {**self.env, "GIT_INDEX_FILE": str(Path(d) / "index")}
-            for args in (["read-tree", rec["written"][0]["to"]], ["add", "-f", "gen/api.py"], ["rm", "-q", "--cached", "two.py", "--ignore-unmatch"]):
-                subprocess.run(["git", *args], cwd=self.repo, env=env, check=True)
-            tree = subprocess.run(["git", "write-tree"], cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        tree = self.forced(rec["written"][0]["to"], "gen/api.py", "two.py")
         first, second = rec["written"]
         f = self.p.runs / rec["run_id"] / "run.json"
         f.write_text(json.dumps({**rec, "written": [{**first, "to": tree}, {**second, "from": tree, "ignored": None}]}), encoding="utf-8")
-        self.assertIn("gen/api.py changed in the part codex wrote and cannot be shown", self.pay(rec["run_id"])[0]["why"])
+        self.assertIn("gen/api.py may have changed in the part codex wrote and cannot be shown", self.pay(rec["run_id"])[0]["why"])
         self.assertEqual(self.reviews(), [])
 
     def ignoring(self, rule, files):
