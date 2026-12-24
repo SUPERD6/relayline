@@ -268,6 +268,22 @@ def mcp_off_note(names: list[str]) -> str:
             "with the servers on (the lead can also run it again with --mcp).\n\n")
 
 
+def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: dict) -> dict:
+    """codex_invocation's keywords for this attempt: memories off ([subagent] codex_memories = false, every Codex
+    rung), and the person's MCP servers off ([codex_subagent] mcp = false and no --mcp, the run has not gone on with
+    them: record's mcp_retry). The servers are named from the CODEX_HOME ccx sees, so only when the child reads that
+    same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
+    server the child's config lacks and Codex does not start."""
+    import os
+    kw = {} if switches["codex_memories"] else {"memories": False}
+    same_home = not extra.get("CODEX_HOME") and (
+        bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
+    if same_home and "mcp_retry" not in record and not (
+            mcp if mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
+        kw["mcp"] = False
+    return kw
+
+
 def mcp_asked_for(off, result) -> list[str]:
     """The servers of `off` (an attempt's mcp_off) that the sub-agent names in its open_questions, as a whole word
     (a name is letters, digits, _ and -: user_mcp_servers), in the order of `off`."""

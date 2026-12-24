@@ -32,7 +32,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, plan_check, queuecopy, quota, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -47,7 +47,7 @@ from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
-from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, mcp_asked_for  # noqa: F401
+from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
@@ -1228,10 +1228,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
-    if prev and req.mcp is None and prev.get("mcp_asked") and not (req.handover and not req.continued):
-        req.mcp = True                       # a session that had its MCP tools keeps them when it goes on (a resume, and
-        #                                      a new task on that session too: its history calls them); the next leg of
-        #                                      a job (--after, ccx/handover.py) has no history: its own --mcp holds
+    req.mcp = readmcp.kept(req, prev)        # a session that had its MCP tools keeps them when it goes on
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
     from . import takeover_run as takeover
     if prev and req.review_round and not cont:
@@ -1704,7 +1701,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
     prompt, i, fell_back, swaps, policy_retried = first_prompt, 0, False, 0, False
-    mcp_back = False                  # the sub-agent named an MCP server it went without: on with them, once a run
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -1952,16 +1948,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         ttl = str((cfg.get("review") or {}).get("cache_ttl") or "").strip()
         kw = {"cache_ttl": ttl} if (cli == "claude" and not foreign and reviewer and ttl in ("5m", "1h")) else {}
         if cli == "codex":
-            if not switches["codex_memories"]:
-                kw["memories"] = False         # [subagent] codex_memories = false: every Codex rung
-            # the servers are named from the CODEX_HOME ccx sees: only when the child reads that same one (no provider
-            # env table of its own, no home of its own without CODEX_HOME), else an override names a server the child's
-            # config lacks and Codex does not start
-            same_home = not extra.get("CODEX_HOME") and (
-                bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
-            if same_home and not mcp_back and not (req.mcp if req.mcp is not None
-                                  else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
-                kw["mcp"] = False              # [codex_subagent] mcp = false and no --mcp: the user's MCP servers off
+            kw.update(launch_kw(req.mcp, cfg, extra, switches, record))   # memories, the person's MCP servers off
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
         if cli == "codex" and req.mode == "read":
@@ -1992,10 +1979,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
-            # #778 (experimental): the user's own list of MCP deny rules; no list, no change to the start
-            from . import readmcp
-            if readmcp.rules(cfg):
-                add_disallowed(perm, tuple(readmcp.rules(cfg)))
+            readmcp.deny(perm, cfg)            # #778 (experimental): the user's own MCP deny rules; none, no change
             kw.update(ask_read_guard(cfg, perm, record, run_dir, req.check, shell_off))         # #706
             # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
             # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
@@ -2040,17 +2024,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
-        # ccx itself says which of the person's MCP servers this attempt went without (the sub-agent may not)
-        if inv.mcp_off:
-            record["mcp_off"] = inv.mcp_off
-        else:
-            record.pop("mcp_off", None)
-        if cli == "claude" and req.mode == "read":
-            from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
-            record["read_mcp_tools"], mcp_warn = readmcp.state(inv.argv, cfg)
-            if mcp_warn and not mcp_warned:
-                mcp_warned = True
-                print(f"ccx: warning: {mcp_warn}", file=sys.stderr, flush=True)
+        mcp_warned = readmcp.launched(record, inv, cli, req.mode, cfg, mcp_warned)   # mcp_off, #778 read_mcp_tools
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
             from .readguard import git_guard_env, parse_config_parameters
@@ -2430,21 +2404,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        # one that ended early (quota, capacity, login, model, timeout, a spend cap, a stop) takes its own way; with
-        # mcp_back the attempts after it have no mcp_off to name
-        wanted = ([] if status == "done" or ended_early
-                  else mcp_asked_for(record.get("mcp_off"), oc.result))
-        if wanted and not stop_file.exists():
-            # it said in open_questions that it needs a server this attempt went without (mcp_off_note asks it to):
-            # once a run, the same rung goes on with the person's MCP servers, in its session when it has one
-            mcp_back = True
-            record["mcp_asked"] = True        # as --mcp from here on: a resume of this run keeps them and asks no more
-            record["attempts"][-1]["kind"] = "mcp"            # a missing tool, not the model's ability (learn, ways)
-            record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": spec["rung"],
-                                 "attempt": len(record["attempts"])}
+        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
+        if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else first_prompt
-            continue                          # same rung
+            continue                          # same rung, in its session when it has one
         if oc.kind == "capacity":
             remaining, envs, unfit = [], None, {}
             if not prev or cont or next_leg:
