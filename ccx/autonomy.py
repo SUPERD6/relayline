@@ -376,6 +376,26 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
             + _by_hand(repo, branch, wt)]
 
 
+def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> str | None:
+    """Why the person looks before `own` is merged into `tip`: its commits add files that look like keys, which ccx does
+    not commit itself, so a sub-agent or somebody by hand did. None when there is none."""
+    keys = staging.committed(repo, tip, own)
+    if keys == []:
+        return None
+    if keys is None:
+        return (f"git cannot list what the commits of {branch} add (列不出分支的提交加了哪些文件), so the person merges it. "
+                + _by_hand(repo, branch, wt))
+    names = ", ".join(map(shown, keys[:staging.SHOWN])) + (
+        f" and {len(keys) - staging.SHOWN} more" if len(keys) > staging.SHOWN else "")
+    rc, meet = _git(repo, "merge-base", tip, own)
+    again = (f"If not, `git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits back into uncommitted work; then "
+             "the same command again, and ccx commits that work without them. " if rc == 0 and meet else "")
+    return (f"the commits of {branch} add {names}, which by the name may hold a key; a merge brings the whole history, "
+            "so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，后来删掉"
+            f"的也算). The person looks first whether they belong in the project (先请人看过再合). {again}"
+            f"If they do: {_by_hand(repo, branch, wt)}")
+
+
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
     """The record of run `parent`, which the record of run `child` says it resumed -> (record, None), or (None, why
     there is none to go on from)."""

@@ -326,6 +326,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
     if other:
         return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
                 f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}")
+    if keys := autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt):
+        return f"{keys}. After that, `ccx q done {it['id']} --ok 1`"
     meet = _meet(root, tip, own)
     if meet == set() or (start and meet and meet == _meet(root, tip, start)):
         return None                             # nothing in common: `git merge` refuses that by itself

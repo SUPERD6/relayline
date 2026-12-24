@@ -2115,12 +2115,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When ccx commits a piece's worktree (`ccx q run`, batch lanes, `ccx autonomy merge --apply`, `ccx q accept`), it
   leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
-  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, commit it there
+  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
   yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
   also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
   counts as new (the commit then has the old place deleted and not the new one).
-  Only names are looked at: a key written into an ordinary file is not noticed, and neither is what a sub-agent
-  committed itself. When a piece cannot be committed, `not_committed` says why.
+  When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
+  `ccx autonomy merge` do not merge the branch: they name the file, for you to look at first. One that a later commit took
+  out again counts too, since a merge brings the history along. The answer has both ways on: put the work back to
+  uncommitted and accept again, which leaves the file out, or merge by hand when it does belong in the project.
+  Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
+  `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
