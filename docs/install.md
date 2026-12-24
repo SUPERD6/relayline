@@ -23,9 +23,8 @@ You should see 3.11 or higher. If `python` is not found, try `python3 --version`
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
 **1. Install the program.**
-Is it already here under its old name, `relayline`? `pipx list` or `uv tool list` names it. Installed with pip, neither does: then
-`ccx --version` already answers before this step, or there is a folder such as `~/.relayline`. If so, do
-[Installed it as relayline?](#from-relayline) instead of steps 1 to 5: installed next to it, the old one would go on running.
+Look first whether it is already here under its old name, `relayline`: installed next to it, the old one would go on running.
+[How to tell, and what to do then](#from-relayline). Never had it? Go on here.
 
 ```bash
 pipx install relayo
@@ -251,9 +250,13 @@ tag of the version you want. Drop it to follow the default branch (unreleased co
 <a id="from-relayline"></a>
 **Installed it as relayline?** The project was called `relayline` before the rename
 ([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
-stay as they are, and nothing has to be done at once. A ccx later than 0.8.2 also says so in `ccx doctor`; 0.8.2 itself does not. When
-you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know the plugin under its new name and adds its own
-hooks next to the plugin's.
+stay as they are, and nothing has to be done at once. When you do move, move ccx first, then the plugin: a ccx up to 0.8.2
+does not know the plugin under its new name and adds its own hooks next to the plugin's.
+
+**How to tell:** `pipx list` or `uv tool list` names `relayline`. Installed with pip, `python -m pip show relayline` does, run with the
+Python it was installed with (often the one in `~/.relayline`). A ccx later than 0.8.2 also tells you in `ccx doctor`. That
+`ccx --version` answers does not show it: the plugin and an installed `relayo` answer too. If you find it, do the point below that
+fits instead of steps 1 to 5, then go on with step 6. If you don't, go back to step 1.
 
 - **ccx installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install --force relayo`,
   `ccx sync` (lists what it would change, see step 4; an AI shows the person the list and waits for a yes), `ccx sync --apply`,

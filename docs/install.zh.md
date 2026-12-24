@@ -21,9 +21,8 @@ python --version
 版本太旧或没有装：从 [python.org](https://www.python.org/downloads/) 或系统的软件包管理器装一个新的。
 
 **1. 装程序。**
-电脑上已经有用旧名字 `relayline` 装的吗？`pipx list` 或 `uv tool list` 里能看到；用 pip 装的这两处都看不到，但这一步还没做，
-`ccx --version` 就已经有回应，或者有 `~/.relayline` 这样的文件夹。有的话就改做
-[以前装的是 relayline？](#from-relayline)，代替第 1 到第 5 步：直接再装一份，跑的还会是旧的那份。
+先看电脑上是不是已经有用旧名字 `relayline` 装的：直接再装一份，跑的还会是旧的那份。
+[怎么看、有的话怎么办](#from-relayline)。从来没装过，就接着往下做。
 
 ```bash
 pipx install relayo
@@ -226,8 +225,12 @@ codex plugin add relayo@relayo
 
 <a id="from-relayline"></a>
 **以前装的是 relayline？** 项目改名前叫 `relayline`（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）。`ccx`
-命令、你的 hub、设置和所有记录都不变，也不用马上处理。比 0.8.2 新的 ccx，`ccx doctor` 也会提醒；0.8.2 自己不会提。
+命令、你的 hub、设置和所有记录都不变，也不用马上处理。
 要换的时候先换 ccx 本体，再换插件：0.8.2 及更早的 ccx 不认得新名字的插件，会在插件自带的 hook 之外再加一份自己的。
+
+**怎么看有没有：** `pipx list` 或 `uv tool list` 里有 `relayline`。用 pip 装的，要用当时装它的那个 Python（常在 `~/.relayline` 里）跑
+`python -m pip show relayline`。比 0.8.2 新的 ccx，`ccx doctor` 也会提醒。`ccx --version` 有回应不能说明有：Claude Code 里的插件、
+已经装好的 `relayo` 也会让它有回应。找到了，就照下面对得上的那一条做，代替第 1 到第 5 步，再接第 6 步；没找到，回到第 1 步。
 
 - **用 pipx 装的 ccx，按这个先后：** `pipx uninstall relayline`、`pipx install --force relayo`、`ccx sync`（先列出要改什么，见第 4 步；
   AI 来做的，把清单给本人看，等点头）、`ccx sync --apply`，再到 Codex
