@@ -21,6 +21,22 @@ def _p(root: Path):
     return SimpleNamespace(state=root / "ccx", runs=root / "ccx" / "runs")
 
 
+class _Writes:
+    """An open file whose `write` is another one."""
+
+    def __init__(self, f, write):
+        self._f, self.write = f, write
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self._f.close()
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
 class TestAtomicNotice(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -34,18 +50,24 @@ class TestAtomicNotice(unittest.TestCase):
         wake._pending(self.p, RID, "claude", "s1", "/w", line)
 
     def test_no_incomplete_json_while_writing(self):
-        """The write is stopped halfway (two-part write); at that moment no `*.json` may hold a partial notice."""
+        """Looked at when half of it is written: at that moment no `*.json` may hold a partial notice."""
         seen = []
-        real_write = Path.write_text
+        real_open = Path.open
 
-        def half_write(path, data, *a, **kw):
-            real_write(path, data[: len(data) // 2], *a, **kw)      # first half is on disk ...
-            seen.append(sorted(f.name for f in path.parent.iterdir() if f.suffix == ".json"))
-            # ... and `take()` running right now must find nothing to delete or show
-            seen.append(wake.take(self.p, "claude", "s1"))
-            return real_write(path, data, *a, **kw)
+        def halfway(path, *a, **kw):
+            f = real_open(path, *a, **kw)
+            real_write = f.write if path.suffix == ".tmp" else None
 
-        with mock.patch.object(Path, "write_text", half_write):
+            def write(data):
+                real_write(data[: len(data) // 2])
+                f.flush()                                           # first half is on disk ...
+                seen.append(sorted(x.name for x in path.parent.iterdir() if x.suffix == ".json"))
+                # ... and `take()` running right now must find nothing to delete or show
+                seen.append(wake.take(self.p, "claude", "s1"))
+                return real_write(data[len(data) // 2:])
+            return _Writes(f, write) if real_write else f
+
+        with mock.patch.object(Path, "open", halfway):
             self.pend("one line")
         self.assertEqual(seen[0], [])
         self.assertEqual(seen[1], [])

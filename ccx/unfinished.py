@@ -123,7 +123,7 @@ def look(p, root: Path, top: Path, items, ref: str, clear: bool,
                 _unlink(f)
                 cleared.append(why)
         elif found["ref"] == ref:
-            cut = found
+            cut = cut if cut and not cut["id"] else found          # one that cannot be read first: this one waits behind it
         else:
             elsewhere.append(found["elsewhere"])
     return cut, "; ".join(cleared) or None, "; ".join(elsewhere) or None
@@ -151,6 +151,11 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
     return found is not None
 
 
+def _branches(root: Path, *which: str) -> list[str]:
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)", *which, "refs/heads/")
+    return out.splitlines() if rc == 0 else []
+
+
 def _record(f: Path) -> tuple[dict | None, str]:
     """jsonfile.read_json of a record; one without what every record has cannot be read either."""
     rec, wrong = read_json(f)
@@ -158,18 +163,20 @@ def _record(f: Path) -> tuple[dict | None, str]:
     return (None, f"it lacks {', '.join(lacks)}") if lacks else (rec, wrong)
 
 
-def _blind(p, top: Path, f: Path, now: str, wrong: str) -> dict:
-    """What a record that cannot be read says: that an accept was cut off, and nothing more. Its name tells whether it
-    was one into the branch `now`."""
-    here = bool(now) and f == record_file(p, top, now)
-    name = autonomy.shown(now.removeprefix("refs/heads/")) if here else "a branch"
+def _blind(p, root: Path, top: Path, f: Path, now: str, wrong: str) -> dict:
+    """What a record that cannot be read says: that an accept was cut off, and nothing more. Its name tells which branch
+    that was into; when no branch has that name any more (renamed), it may be `now`, so it stops that one too."""
+    there = next((x for x in _branches(root) if f == record_file(p, top, x)), None)
+    here = bool(now) and there in (now, None)
+    branch = now if here else there
+    name = autonomy.shown(branch.removeprefix("refs/heads/")) if branch else "a branch"
     why = (f"an accept into {name} was cut off and its record {f} cannot be read ({wrong}): whether it left a merge there "
            "that nobody checked is not known, so nothing is merged on top (上一次验收中断了，它的记录又读不出：不知道有没有"
            "留下没检查过的合并，所以不往上叠)")
     return {"id": None, "ref": now if here else None, "into": name, "record": str(f), "why": why,
             "next": f"look at the last merges of {name} (`git log --merges -5`): when the newest is checked and right, or taken "
                     f"back, delete {f} and accept again (看一眼最近的合并，没问题或撤回之后，删掉这个文件再验收)",
-            "elsewhere": f"the record {f} of an accept into another branch that was cut off cannot be read ({wrong}): "
+            "elsewhere": f"the record {f} of an accept into {name} that was cut off cannot be read ({wrong}): "
                          "an accept into that branch stops and says what to do (另一个分支上中断过的验收，记录读不出)"}
 
 
@@ -185,7 +192,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
                       "(之前有一次验收中途断了，但它的记录已经对不上，已删掉)")
     rec, wrong = _record(f)
     if not rec:
-        return (_blind(p, top, f, now, wrong) if wrong else None), ""
+        return (_blind(p, root, top, f, now, wrong) if wrong else None), ""
     i, ref, prev, sha = (str(rec[k]) for k in ("id", "ref", "prev", "sha"))
     who = i
     it = (items(rec) if callable(items) else items).get(i)
@@ -196,9 +203,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     branch = ref.removeprefix("refs/heads/")
     rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
     if rc != 0 or not tip:                     # renamed (`git branch -m`)? whichever branch has the merge now
-        rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)", "--contains",
-                                str(rec.get("head") or sha), "refs/heads/")
-        holders = out.splitlines() if rc == 0 else []
+        holders = _branches(root, "--contains", str(rec.get("head") or sha))
         if not holders:
             return gone(f"the branch {autonomy.shown(branch)} is not there any more, and no branch has its merge")
         ref = now if now in holders else holders[0]

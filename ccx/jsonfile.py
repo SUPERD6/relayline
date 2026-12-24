@@ -23,7 +23,8 @@ def atomic_json(path: Path, value, until: float | None = None, *, cache: bool = 
     """Write `value` to `path` in one step: a reader, a killed process or a power cut finds the file before or the file
     after, never half of one. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that Windows
     refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies. `cache`: what
-    ccx can work out again, written small and not waited for until it is on the disk."""
+    ccx can work out again, or does as well without: written small and not waited for until it is on the disk, so a power
+    cut (not a killed process) can leave an empty one."""
     atomic_text(path, _text(value, cache), until, cache=cache)
 
 

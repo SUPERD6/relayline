@@ -21,16 +21,25 @@ ROOT = Path(__file__).resolve().parents[1]
 # Writes a whole JSON file by itself, and may: it is not a file ccx goes by later. `file::function`: what it is.
 OTHERS = {
     "agents/claude.py::put_settings": "a settings file for one Claude Code run",
+    "agents/codex.py::no_subagent_catalog": "a model list for Codex, under a name made from what is in it",
     "archive.py::_dsh_write": "DeepSeek's own file, written the way it writes it",
     "check_artifacts.py::save": "what a check printed, for the reader of a review",
     "commands/workqueue.py::_claim": "a lock: the file is made or it is not (O_EXCL)",
     "deny_marks.py::remember": "made or not (mode x), taken away again when it cannot be written whole",
+    "demo.py::_run": "the made-up runs of the page's demo, in its throwaway folder",
+    "demo.py::build": "the same demo's catalog",
+    "hooktimeout.py::note": "a line of a log, which starts anew when it is full",
+    "ledger.py::_claim": "a lock: the file is made or it is not (O_EXCL)",
+    "modeltable.py::_change": "the person's picks, written as the settings are (settings._write_settings): in one step, a link stays a link",
     "practice_ai.py::main": "the stand-in AI of `ccx practice`, in its throwaway folder",
     "readsearch.py::write_config": "a server list for one run",
+    "relay.py::_launch": "a lock: the file is made or it is not (O_EXCL)",
     "relay_lock.py::acquire": "a lock: the file is made or it is not (O_EXCL)",
     "runners.py::bind_receipt": "the form of the answer, for one run",
+    **{f"sync.py::{x}": "another tool's own settings, put in place in one step with a copy kept, its line ends and rights as "
+                        "they were (sync._write)" for x in ("drop_antigravity_hook", "import_codex_mcp",
+                                                            "sync_antigravity_hook", "sync_hooks", "uninstall")},
     "ui.py::_chat_words_argv": "the text of one question to an AI",
-    "ui.py::export": "a web page with the data in it",
     "ui.py::seed_run_visibility": "the made-up runs of the page's demo",
     "walk.py::_drive": "the job for the browser this very call starts",
     "walk_drive.py::write": "runs on its own next to the browser, without ccx",
@@ -43,22 +52,42 @@ def _json_text(node, named=()) -> bool:
                or isinstance(n, ast.Name) and n.id in named for n in ast.walk(node))
 
 
+def _is_json(node, named) -> bool:
+    """Is this the text of a JSON document itself, and not something made with the help of one?"""
+    if isinstance(node, ast.BinOp):
+        return _is_json(node.left, named) or _is_json(node.right, named)
+    if isinstance(node, ast.Call) and _called(node) not in ("dumps", "_dumps"):
+        return isinstance(node.func, ast.Attribute) and _is_json(node.func.value, named)
+    return _json_text(node, named)
+
+
+def _called(c: ast.Call) -> str:
+    return getattr(c.func, "attr", getattr(c.func, "id", ""))
+
+
 def _whole_files(tree) -> set[str]:
-    """The functions that write a whole JSON file: `write_text` / `write_bytes` of one, or `json.dump` into one. A line
-    added to a log (`write`) is something else."""
+    """The functions that write a whole JSON file: one given to `write_text`, `write_bytes`, `write` or a function named
+    `write...` / `_write...`, or `json.dump` into one. A line added to a log is something else: text put after it (a line's
+    end), or a function that opens to add."""
     found = set()
     for f in ast.walk(tree):
         if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         inner = {id(x) for g in ast.walk(f) if g is not f and isinstance(g, (ast.FunctionDef, ast.AsyncFunctionDef))
                  for x in ast.walk(g)}
-        named = {t.id for a in ast.walk(f) if isinstance(a, ast.Assign) and _json_text(a.value) for t in a.targets
+        named = {t.id for a in ast.walk(f) if isinstance(a, ast.Assign) and _is_json(a.value, ()) for t in a.targets
                  if isinstance(t, ast.Name)}
+        adds = any(isinstance(c, ast.Call) and (
+            _called(c) == "open_append" or _called(c) in ("open", "fdopen") and any(
+                isinstance(a, ast.Constant) and str(a.value).startswith("a") for a in c.args)) for c in ast.walk(f))
         for c in ast.walk(f):
-            if id(c) in inner or not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)):
+            if id(c) in inner or not isinstance(c, ast.Call):
                 continue
-            if (c.func.attr in ("write_text", "write_bytes") and c.args and _json_text(c.args[0], named)
-                    or c.func.attr == "dump" and getattr(c.func.value, "id", "") == "json"):
+            name = _called(c)
+            whole = [a for a in c.args if _json_text(a, named)]
+            line = adds or any(isinstance(a, ast.BinOp) and _json_text(a.left, named) for a in whole)
+            if (whole and (name in ("write_text", "write_bytes") or name.lstrip("_").startswith("write") and not line)
+                    or name == "dump" and getattr(getattr(c.func, "value", None), "id", "") == "json"):
                 found.add(f.name)
     return found
 
@@ -75,6 +104,8 @@ def test_a_json_file_is_written_through_jsonfile_only():
 
 @pytest.mark.parametrize("text, found", [
     ("f.write_text(json.dumps(x))", True), ("t = json.dumps(x)\n    f.write_text(t + 'x')", True),
+    ("fh.write(json.dumps(x))", True), ("_write(f, json.dumps(x, indent=1) + '')", False), ("t = json.dumps(x)\n    _write(f, t)", True),
+    ("with f.open('a') as out:\n        out.write(json.dumps(x))", False), ("n = name(json.dumps(x))\n    _write(n, x)", False),
     ("json.dump(x, f)", True), ("f.write_bytes(_dumps(x).encode())", True),
     ("f.write_text('hello')", False), ("log.write(json.dumps(x) + '\\n')", False), ("atomic_json(f, x)", False)])
 def test_what_the_check_sees(text, found):
@@ -162,6 +193,15 @@ class _Full:
 
     def __exit__(self, *a):
         self.f.close()
+
+
+def test_only_what_can_be_done_without_is_not_waited_for(tmp_path, monkeypatch):
+    waited, real = [], os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (waited.append(fd), real(fd)))
+    jsonfile.atomic_json(tmp_path / "a.json", {}, cache=True)
+    assert not waited
+    jsonfile.atomic_json(tmp_path / "a.json", {})
+    assert len(waited) == 1
 
 
 def test_what_is_written_is_read_back(tmp_path):

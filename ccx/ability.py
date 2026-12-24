@@ -4,9 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
-import tempfile
+import time
 import tomllib
 from collections import Counter, defaultdict
 from contextlib import nullcontext
@@ -17,6 +16,7 @@ from statistics import median
 from . import ledger
 from .agents import vendor as agent_vendor
 from .config import Paths, load_config, toml_string
+from .jsonfile import atomic_json, atomic_text
 from .rungs import split_rung
 from .oslock import wait_lock as _lock  # used here; also kept as ability._lock for older callers (#1527)
 from .stopreasons import NOT_WRONG  # Shared with ui (including max_usd), rather than a drifting copy.
@@ -223,17 +223,6 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     return result
 
 
-def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
 def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True, unread: list[str] | None = None) -> dict:
     """Scan the ledger; re-read changed runs only and recompute affected cells. Rebuild also repairs old caches.
 
@@ -291,7 +280,7 @@ def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True, unread: li
         cells.extend(aggregate(samples))
         state = {"version": VERSION, "entries": entries, "cells": sorted(cells, key=_key)}
         if persist and state != old:
-            _write(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+            atomic_json(path, state, time.monotonic(), cache=True)
         return state
 
 
@@ -372,7 +361,7 @@ def set_override(p: Paths, vendor_model: str, task: str, value: str) -> None:
             result.append(f"{task} = {toml_string(value)}\n")
         updated = "".join(result)
         tomllib.loads(updated)  # Refuse unsupported TOML layouts rather than damage a valid hand-edited file.
-        _write(path, updated)
+        atomic_text(path, updated)
 
 
 def table(p: Paths, *, vendor: str | None = None, task: str | None = None,

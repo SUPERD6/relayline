@@ -483,7 +483,9 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
     .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
     of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
-    from .. import autonomy, project
+    from .. import autonomy, project, projects
+    if lost := projects.problem(p):
+        return autonomy.no_catalog(lost)
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
     dirs = project.git_dirs(start)
     found, tops = project.find_root(start, git=dirs), _git_tops(start)
