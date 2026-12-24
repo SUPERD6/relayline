@@ -427,6 +427,9 @@ def test_a_folder_set_without_a_level_or_by_a_move_leaves_the_strictest(pet):
     older(one={"level": "L0", "folder": at})
     autonomy.set_level(p, None, at, auto_merge=True)
     assert seen(pet)["level"] == "L0" and autonomy.level_for(at, p, {})["auto_merge"] is False
+    older(**{at: {"level": "L2", "folder": at}, "one": {"level": "L0", "folder": at}})
+    autonomy.set_level(p, None, at, auto_merge=True)            # gives no level, so it is not the last one that was set
+    assert seen(pet)["level"] == "L0"
     older(one={"level": "L0", "folder": at}, two={"level": "L2", "folder": at})
     projects.save(p, catalog_of(site, "two"))
     autonomy.set_level(p, "L1", "two")                          # the name goes to another folder

@@ -9,7 +9,7 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
 for that project. A level belongs to a folder: `ccx autonomy set` writes it down. One without a folder (set by an older
 ccx) goes by the name in the catalog, and without the catalog it counts for every folder. An entry on another name than
-the project's may only make the level stricter, and setting one never changes what was set for another folder that is there.
+the project's may only make the level stricter, and setting one never makes that of another folder that is there looser.
 A folder that a readable catalog does not have goes by the default while autonomy.json itself cannot be read.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
@@ -313,7 +313,8 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
             row = None
         if row is not None and not isinstance(row, dict) and not level:         # dropping it would loosen the level
             raise ValueError(f"nothing was set. {_row(p, e['name'], row)[2]}")
-        rows.pop(e["name"], None)              # to the end: `hub_level` goes by what was set last
+        if level:
+            rows.pop(e["name"], None)          # to the end: `hub_level` goes by the level that was set last
         row = rows[e["name"]] = row if isinstance(row, dict) else {}
         if level:
             row["level"] = _norm(level)
