@@ -218,8 +218,8 @@ def take_over(p, req, prev: dict | None) -> None:
 
 
 def more(spent: float, cap: float) -> float:
-    """What to name so that a job at its cap can go on: as much again on top."""
-    return math.ceil(round((spent + cap) * 100, 6)) / 100
+    """What to name so that a job at its cap can go on: as much again on top, and no step too small to get anywhere."""
+    return math.ceil(round((spent + max(cap, 0.5)) * 100, 6)) / 100
 
 
 def raised(rec: dict) -> list[str]:

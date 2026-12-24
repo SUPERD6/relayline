@@ -187,7 +187,7 @@ class TestTogether(Day):
         rec["day_part"]["held"] = True                 # as it was when the attempt ended
         daymoney.give(rec)
         row = ledger._slim(rec)
-        self.assertEqual(row["day_lost"], {"with": THREE, "usd": 0.5})
+        self.assertEqual(row["day_lost"], [{"with": THREE, "usd": 0.5}])
         self.p.ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
         self.assertAlmostEqual(self.left()[0], 0.5)
         self.assertEqual(self.rec(self.run_by("dsh")["run_id"])["day_part"]["usd"], 0.25)
@@ -203,11 +203,11 @@ class TestTogether(Day):
         self.assertEqual(took()[0]["cap"], 0.5)
         rec["attempts"].append({"agent": "dsh", "ae_usd": None, "usage_partial": True})
         daymoney.give(rec)
-        self.assertEqual((rec["day_part"]["lost"], took()[0]["cap"]), (0.5, 0.25))
+        self.assertEqual((rec["day_part"]["lost"][0]["usd"], took()[0]["cap"]), (0.5, 0.25))
         rec["attempts"].append({"agent": "dsh", "ae_usd": 0.05})
         daymoney.give(rec)
         got, _ = took()                                    # the same part again, less what that one cost
-        self.assertEqual((got["cap"], got["spent"], rec["day_part"]["lost"]), (0.25, 0.05, 0.5))
+        self.assertEqual((got["cap"], got["spent"], rec["day_part"]["lost"][0]["usd"]), (0.25, 0.05, 0.5))
         rec["attempts"].append({"agent": "dsh", "ae_usd": 0.2})
         daymoney.give(rec)
         got, no = took()
@@ -249,7 +249,7 @@ class TestTogether(Day):
         beat.record = {**rec, "attempts": [], "state": "running", "current": {
             "n": 0, "agent": "dsh", "model": "deepseek-flash", "t0": time.time()}}
         got = delegate._full_disk_end(self.p, beat, OSError(28, "full"))
-        self.assertEqual((got["day_part"]["held"], got["day_part"]["lost"]), (False, 0.5))
+        self.assertEqual((got["day_part"]["held"], got["day_part"]["lost"][0]["usd"]), (False, 0.5))
         self.assertAlmostEqual(self.left()[0], 0.5)
 
     def test_across_midnight_it_counts_for_the_day_it_was_spent_on(self):
@@ -393,7 +393,7 @@ class TestHeld(Day):
             self.fresh()
             rec["day_part"] = {"with": odd, "usd": 0.5, "held": True}
             self.put(rec)
-            self.p.ledger.write_text(json.dumps({"run_id": "r", "ts": time.time(), "day_lost": {"with": odd, "usd": 1}}) + "\n",
+            self.p.ledger.write_text(json.dumps({"run_id": "r", "ts": time.time(), "day_lost": [{"with": odd, "usd": 1}]}) + "\n",
                                      encoding="utf-8")
             self.assertGreater(self.left()[0], 0.9)
 

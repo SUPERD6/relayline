@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, jobcost, ledger, mcp_jobs, metering, needsyou, queue as wq, receipt  # noqa: E402
+from ccx import daymoney, jobcost, ledger, mcp_jobs, needsyou, queue as wq, receipt  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_one_account_day import HANG, Day  # noqa: E402
@@ -61,7 +61,7 @@ class TestQueue(QEnv):
         n = len(self.calls())
         self.q("run", "--from", "claude")                                # not by itself
         said = json.dumps(self.q("run", "--from", "claude", "--retry", i))      # nor by its name alone: nothing is left
-        self.assertIn(f"`ccx q run --retry {i} --max-usd 0.01` goes on with it", said)
+        self.assertIn(f"`ccx q run --retry {i} --max-usd 0.51` goes on with it", said)
         self.assertEqual((len(self.calls()), self.item(i)["status"]), (n, "blocked"))
         self.q("run", "--from", "claude", "--retry", i, "--max-usd", "5")
         self.assertGreater(len(self.calls()), n)
@@ -80,6 +80,8 @@ class TestQueue(QEnv):
             self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
         rec.update(ok=True, kind="ok", result={"status": "done"})      # only its review did not run: the queue is done with it
         self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])
+        rec["result"] = {"status": "failed"}                            # said by its agent: the queue has stopped the piece
+        self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
 
     def test_the_page_says_what_was_spent_and_what_goes_on(self):
         rec = {"run_id": "r", "kind": "max_usd", "to": "codex", "state": "finished", "mode": "read", "ok": False, "max_usd_cap": 10,
@@ -102,6 +104,8 @@ class TestQueue(QEnv):
             self.q("run", "--from", "codex")
             self.assertEqual([self.item(k)["status"] for k in kids], ["blocked" if named == TINY else "done"] * 2, named)
             self.assertEqual(len(list(self.p.runs.iterdir())) - n, 0 if named == TINY else 2)
+        self.assertEqual(self.item(kids[0])["cap_hit"], {"said": f"the piece it was split from ({i}) has used up its spending cap",
+                                                         "day": False, "usd": 0.5})
 
     def test_a_cap_named_in_the_queue_holds_over_mcp(self):
         self.set("10")
@@ -142,7 +146,7 @@ class TestFinishedWorkIsKept(QEnv):
         out = self.run_on("way", "--risk", "visible", "--from", "claude", "--with", "codex,claude", "--cwd", str(self.work),
                           "change a.py", FAKE_REVIEW="issues")
         self.assertEqual(([s["step"] for s in out["steps"]], out["acceptance"]["verdict"]), (["plan", "build", "accept"], "issues"))
-        self.assertEqual((out["state"], out["next"]), ("failed", f"ccx resume {out['run_id']} --max-usd 0.01 --brief-file FILE"))
+        self.assertEqual((out["state"], out["next"]), ("failed", f"ccx resume {out['run_id']} --max-usd 0.51 --brief-file FILE"))
         self.assertEqual(ledger.load_run(self.p, out["run_id"])["max_usd"]["stopped_before"], "fix round")
 
     def test_batch_merge(self):
@@ -154,7 +158,7 @@ class TestFinishedWorkIsKept(QEnv):
         self.assertEqual((merged["stopped"], merged["fix_run"]), ("max_usd", None))
         for x in rows:
             self.assertEqual((x["merged_run"], x["kind"]), (merged["run_id"], "max_usd"))
-            self.assertIn(f"ccx resume {merged['run_id']} --max-usd 0.01", x["hint"])
+            self.assertIn(f"ccx resume {merged['run_id']} --max-usd 0.51", x["hint"])
 
 
 class TestQueueDay(Day):
@@ -188,6 +192,10 @@ class TestQueueDay(Day):
             row = self.q("run", "--from", "claude")["results"][0]
             self.assertIn("run.paid_daily_usd = 0.0001", row["skipped"])
         self.assertEqual((self.item(two)["status"], self.item(two).get("failures") or 0), ("todo", 0))
+        wq.update(self.work, two, status="failed", failures=3)
+        row = self.q("run", "--from", "claude", "--retry", two, "--force", "--reason", "again")["results"][0]
+        self.assertEqual((row["status"], row["skipped"].endswith("Retry it again then")), ("failed", True), row)
+        wq.update(self.work, two, status="todo", failures=0)
         self.total("50")
         self.q("run", "--from", "claude")
         self.assertEqual(self.item(two)["status"], "done")
@@ -251,10 +259,14 @@ class TestAccounts(Day):
         self.take("c", rec)
         self.ended(rec, "c", None)
         self.take("a", rec)
-        self.assertEqual(metering.lost_with(rec["day_part"]), ["a", "c"])
+        self.ended(rec, "a", 0.01)
+        self.assertEqual(self.rest("a"), 0.99)
         cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1.0}}}
-        with mock.patch("ccx.daymoney._died", return_value=False):
-            self.assertLessEqual(daymoney.left(self.p, cfg, "c")[0], 0)
+        for closed in (False, True):                                     # read from its record, then from its ledger row
+            if closed:
+                ledger.append(self.p, {**rec, "state": "finished"})
+            with mock.patch("ccx.daymoney._died", return_value=False):
+                self.assertEqual([round(daymoney.left(self.p, cfg, x)[0], 4) for x in "ac"], [0.99, 0])
 
 
 class TestTotal(Day):

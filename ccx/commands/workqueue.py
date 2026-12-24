@@ -613,8 +613,8 @@ def _not_here(it: dict, why: str) -> dict:
 
 def _no_day_money(it: dict, why: str) -> dict:
     """The answer for a piece whose account has no money left today: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": f"{why}. A later `ccx q run` tries it again"
-            if not wq.is_stopped(it) else why, "refused": "day_money"}
+    then = {"todo": ". A later `ccx q run` tries it again", "failed": ". Retry it again then"}.get(it["status"], "")
+    return {"id": it["id"], "status": it["status"], "skipped": why + then, "refused": "day_money"}
 
 
 def _none_here(a, p, root: Path) -> str | None:
@@ -664,6 +664,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
+            if named == wq.LEAST_CAP:
+                stop["cap_hit"]["said"] = f"the piece it was split from ({it.get('parent')}) has used up its spending cap"
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = _mode(it)                                      # before SPLIT_HINT is added (see _mode)
@@ -852,12 +854,6 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if isinstance(e, jobcost.JobSpent) and not isinstance(rec, dict):
-            _dropped_empty_run(p, live)
-            stop = {**earlier, "status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit(e.hit), "resume": bool(it.get("resume"))}
-            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, live=None, **stop)):
-                return stale()
-            return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         if (isinstance(e, (holds.Held, NotInstalled, DayUsedUp, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
