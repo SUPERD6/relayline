@@ -1946,7 +1946,8 @@ def handoff_argv(p: Paths, argv: list[str], by: str) -> tuple[list[str], str | N
 
 def handoff_result(argv: list[str], out: str) -> dict | None:
     """What the page shows after the handoff ran: the file and the one line to give the incoming lead (`paste`, from
-    `ccx handoff`'s JSON; else the project's newest handoff file and the same line)."""
+    `ccx handoff`'s JSON or, when that says nothing has to be pasted, made here for who wants it; else the project's newest
+    handoff file and the same line)."""
     to = argv[argv.index("--to") + 1] if "--to" in argv else ""
     root = Path(argv[argv.index("--cwd") + 1]) if "--cwd" in argv else None
     try:
@@ -1955,8 +1956,11 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = None
     from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
+        file = Path(str(got["handoff"]))
+        inside = root is not None and file.is_relative_to(root)
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
-        return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
+        return {"file": str(got["handoff"]), "to": to,
+                "paste": str(got.get("paste") or paste_line(to, (file.relative_to(root) if inside else file).as_posix())),
                 "root": str(root or ""), "from_transcript": got.get("from_transcript"),
                 "blank": bool(got.get("note")), "shown_at_start": to in SHOWN_AT_START}
     if root is None:

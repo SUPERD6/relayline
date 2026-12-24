@@ -57,7 +57,7 @@ def _arg(s: str) -> str | None:
     """`s` as one word that bash and PowerShell read alike and the receipt's JSON shows as it is; None when there is no such
     way, or when it holds a secret."""
     from .transcript import COMMAND_SECRETS, redact
-    if not s or s != one_line(s, len(s)) or redact(s, *COMMAND_SECRETS) != s:
+    if not s or s != one_line(s, len(s)) or redact(s, *COMMAND_SECRETS) != s or any(c in s for c in "&|<>^%"):   # as `carry_on._quoted`
         return None
     if (bare := word(s) or '"')[0] != '"':
         return bare if "\\" not in bare else None
