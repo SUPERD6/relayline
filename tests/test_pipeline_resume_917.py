@@ -197,6 +197,14 @@ class TestWhatChangedMeanwhile(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
 
+    def test_the_reviewer_gets_their_names_on_one_line(self):
+        wid = self.stop_at("review", "r")
+        (self.work / "c`.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.cli("resume", wid, "--yes")
+        self.assertEqual(out["resumes"][0]["accepted_changes"], ["c`.py"])
+        said = (self.hub / "ccx" / "ways" / wid / "review.continued.brief.md").read_text(encoding="utf-8")
+        self.assertIn("(review the builder's change, not these): c'.py", said)
+
     def test_with_a_check_a_failing_tree_stops_before_anything_runs(self):
         check = f'"{sys.executable}" -c "import os,sys; sys.exit(os.path.exists(\'BAD\'))"'
         self.conf(preset(review="HANGONCE[r]"))

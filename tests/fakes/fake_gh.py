@@ -57,7 +57,7 @@ elif argv[:2] == ["issue", "create"]:
     save()
     print(f"https://github.com/o/r/issues/{n}")
 elif argv[:2] == ["issue", "comment"]:
-    st["issues"][argv[2]]["comments"].append(opt("--body"))
+    st["issues"][argv[2]]["comments"].append(sys.stdin.buffer.read().decode("utf-8"))
     save()
 elif argv[:2] == ["issue", "close"]:
     st["issues"][argv[2]]["state"] = "closed"
