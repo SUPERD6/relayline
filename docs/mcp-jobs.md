@@ -8,7 +8,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 | Tool | What it does |
 |---|---|
-| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets a summary), `plan_only` starts nothing |
+| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
 | `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
@@ -31,7 +31,7 @@ AI that connects, by its name in ccx, or [a program of your own](#connect-a-prog
 | `--jobs read` | also start jobs that change no files |
 | `--jobs write` | also start jobs that change files |
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
-| `--max-usd 2` | spending cap of one job |
+| `--max-usd 2` | spending cap of one job, with all that goes on from it by `after`, whichever AI does it |
 | `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is looked at for up to 50 seconds, in case you just did it). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
 | `--rules-ok` | only you can add it. See below |
 
@@ -96,6 +96,10 @@ spending cap. What a step costs is known only when it ends, so `usd_so_far` is m
 reached, when it cannot stop an AI while that works, or when it leaves out what has no known price.
 When another AI took over, `moved` says from whom to whom; `not_moved` says why nobody did. `not_confirmed` says that a protection
 ccx asked for left no sign of having worked in this job ([threat-model.md](threat-model.md)); the job is not failed by it.
+For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
+is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client).
+`before_it` names files the earlier parts left changed that this part's review did not see, because something was
+committed or edited in the folder in between.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
 `since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those
