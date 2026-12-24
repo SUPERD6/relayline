@@ -4,12 +4,12 @@ from __future__ import annotations
 import fnmatch
 import math
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
-from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, project, runners, workspace
+from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, runners, tidy, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -30,6 +30,9 @@ _REGENERABLE = {"node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", "
                 ".DS_Store", "Thumbs.db", "desktop.ini"}
 _CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
 _NAMED_MAX = 20
+_HANDOFFS, _REPORTS = ".ccx/handoffs/", ".ccx/reports/"
+DEFAULT_KEEP_OUTPUT_DAYS = 30.0
+DEFAULT_MAX_OUTPUT_MB = 500.0
 _VENV_PARTS = {"bin", "etc", "include", "lib", "lib64", "man", "scripts", "share", "pyvenv.cfg", ".gitignore", ".lock",
                "cachedir.tag"}
 # of a worktree's own .ccx/: cursors, locks, saved command output
@@ -39,35 +42,20 @@ _NOT_ASKED = "git did not say which of these it tracks; archived ones may show a
 
 def _dir_size(path: Path) -> int:
     total = 0
-    if not path.exists() or gitpaths._is_link_or_reparse(path):
+    if not path.exists() or gitpaths.is_link_or_reparse(path):
         return 0
     for root_str, dirs, files in os.walk(path, followlinks=False):
         rpath = Path(root_str)
-        dirs[:] = [d for d in dirs if not gitpaths._is_link_or_reparse(rpath / d)]
+        dirs[:] = [d for d in dirs if not gitpaths.is_link_or_reparse(rpath / d)]
         for name in files:
             item = rpath / name
-            if gitpaths._is_link_or_reparse(item):
+            if gitpaths.is_link_or_reparse(item):
                 continue
             try:
                 total += item.stat().st_size
             except OSError:
                 continue
     return total
-
-
-def _safe_move(src: Path, dest: Path) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    target = dest
-    n = 2
-    while target.exists() or gitpaths._is_link_or_reparse(target):
-        if dest.name.endswith(".items.json"):
-            base = dest.name[:-len(".items.json")]
-            target = dest.with_name(f"{base}-{n}.items.json")
-        else:
-            target = dest.with_name(f"{dest.stem}-{n}{dest.suffix}")
-        n += 1
-    shutil.move(str(src), str(target))
-    return target
 
 
 def _seen_by_target(seen: dict, sender: str, target: str, name: str, stamp: str) -> bool:
@@ -126,17 +114,18 @@ def _tracked(folder: Path) -> set[str] | None:
     return None if any((d / ".git").exists() for d in folder.parents) else set()
 
 
-def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
+def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
     hdir = root / ".ccx" / "handoffs"
-    archive_dir = root / ".ccx" / "archives" / "handoffs"
-    if not gitpaths._path_stays_inside(hdir, root):
+    archive_dir = tidy.folder(root)
+    restored = tidy.restored(root)
+    if not gitpaths.path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
-    if not gitpaths._path_stays_inside(archive_dir, root):
+    if not gitpaths.path_stays_inside(archive_dir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
-                "errors": [{"name": ".ccx/archives/handoffs", "error": "unsafe_symlink_or_reparse"}]}
+                "errors": [{"name": ".ccx/archives", "error": "unsafe_symlink_or_reparse"}]}
     if not hdir.exists():
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [], "errors": []}
@@ -145,7 +134,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
 
-    files = sorted((f for f in hdir.glob("*.md") if not gitpaths._is_link_or_reparse(f) and f.is_file()), key=project._order)
+    files = sorted((f for f in hdir.glob("*.md") if not gitpaths.is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
     tracked = _tracked(hdir)
     keep_count = max(1, keep_handoffs) if keep_handoffs > 0 else 0
@@ -159,6 +148,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     kept: list[dict] = []
     archived: list[dict] = []
     errors: list[dict] = []
+    shown: dict[str, list[str]] = {}
     try:
         receipts = handoff_receipt_store.by_filename(root)
     except (OSError, ValueError, RecursionError) as exc:
@@ -192,23 +182,15 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         if waits:
             kept.append({"name": f.name, **waits})
             continue
+        if _HANDOFFS + f.name in restored:
+            kept.append({"name": f.name, "reason": "brought_back"})
+            continue
         candidates.append(f.name)
-        if apply:
-            try:
-                moved = _safe_move(f, archive_dir / f.name)
-                sidecar = f.with_name(f.stem + ".items.json")
-                moved_side = None
-                if sidecar.exists() and not gitpaths._is_link_or_reparse(sidecar) and sidecar.is_file():
-                    moved_side = _safe_move(sidecar, archive_dir / f"{moved.stem}.items.json")
-                archived.append({
-                    "name": f.name,
-                    "to": str(workspace.canonical(moved)),
-                    **({"sidecar": str(workspace.canonical(moved_side))} if moved_side else {}),
-                })
-            except OSError as exc:
-                errors.append({"name": f.name, "error": str(exc)})
+        for who in project.shown_to(seen, f.name, stamp):
+            shown.setdefault(who, []).append(f.name)
 
     return {
+        "shown": shown,                 # for the pack (prune_project takes it out)
         "total": len(files),
         "total_bytes": total_bytes,
         "keep_handoffs": keep_handoffs,
@@ -229,17 +211,18 @@ def _in_git(names: list[str]) -> dict:
             "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
-def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) -> dict:
+def _prune_reports(root: Path, *, keep_days: float, now_ts: float) -> dict:
     rdir = root / ".ccx" / "reports"
-    archive_dir = root / ".ccx" / "archives" / "reports"
-    if not gitpaths._path_stays_inside(rdir, root):
+    archive_dir = tidy.folder(root)
+    restored = tidy.restored(root)
+    if not gitpaths.path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
-    if not gitpaths._path_stays_inside(archive_dir, root):
+    if not gitpaths.path_stays_inside(archive_dir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
-                "errors": [{"rel": ".ccx/archives/reports", "error": "unsafe_symlink_or_reparse"}]}
+                "errors": [{"rel": ".ccx/archives", "error": "unsafe_symlink_or_reparse"}]}
     if not rdir.exists():
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [], "errors": []}
@@ -264,14 +247,14 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
         safe_dirs = []
         for d in sorted(dirs):
             dp = cur / d
-            if gitpaths._is_link_or_reparse(dp):
+            if gitpaths.is_link_or_reparse(dp):
                 errors.append({"rel": dp.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
             else:
                 safe_dirs.append(d)
         dirs[:] = safe_dirs
         for name in sorted(files):
             item = cur / name
-            if gitpaths._is_link_or_reparse(item):
+            if gitpaths.is_link_or_reparse(item):
                 errors.append({"rel": item.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
                 continue
             try:
@@ -281,18 +264,8 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
             total_files += 1
             total_bytes += st.st_size
             rel = item.relative_to(rdir).as_posix()
-            if st.st_mtime < cutoff:
-                dest = archive_dir / rel
-                if not gitpaths._path_stays_inside(dest.parent, root):
-                    errors.append({"rel": rel, "error": "unsafe_archive_destination"})
-                    continue
+            if st.st_mtime < cutoff and _REPORTS + rel not in restored:
                 candidates.append({"rel": rel, "bytes": st.st_size})
-                if apply:
-                    try:
-                        moved = _safe_move(item, dest)
-                        archived.append({"rel": rel, "to": str(workspace.canonical(moved)), "bytes": st.st_size})
-                    except OSError as exc:
-                        errors.append({"rel": rel, "error": str(exc)})
             else:
                 kept_count += 1
 
@@ -308,6 +281,72 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
     }
 
 
+def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tuple[dict, dict]]) -> dict:
+    """The candidates of both into one pack; what went and what did not is written into both. The pack, for the report.
+    `look` finds the candidates again: only what still is one when the pack is ready is removed."""
+    hdir = root / ".ccx" / "handoffs"
+    sides = {n: n[:-len(".md")] + ".items.json" for n in handoffs["candidates"]}
+    sides = {n: s for n, s in sides.items() if (hdir / s).is_file() and not gitpaths.is_link_or_reparse(hdir / s)}
+    # a handoff's items first: they are made again from its text, which goes only when they have gone (tidy._drop)
+    names = [_HANDOFFS + x for n in handoffs["candidates"] for x in (sides.get(n), n) if x]
+    names += [_REPORTS + r["rel"] for r in reports["candidates"]]
+    if not names:
+        return {}
+
+    def still() -> set[str]:
+        h, r = look()
+        return {_HANDOFFS + x for n in h["candidates"] for x in (sides.get(n), n) if x} \
+            | {_REPORTS + x["rel"] for x in r["candidates"]}
+    try:
+        got = tidy.put_away(root, names, {
+            "kind": "prune", "handoffs": len(handoffs["candidates"]), "reports": len(reports["candidates"]),
+            "shown": {who: [n for n in had if packs.packable(n)] for who, had in (handoffs.get("shown") or {}).items()}},
+            still)
+    except (OSError, ValueError, oslock.Busy) as exc:       # nothing was removed
+        for part, key in ((handoffs, "name"), (reports, "rel")):
+            if part["candidates"]:
+                part["errors"].append({key: ".ccx/archives", "error": str(exc) or type(exc).__name__})
+        return {}
+    gone = set(got["removed"])
+    for n in handoffs["candidates"]:
+        if _HANDOFFS + n in gone:
+            handoffs["archived"].append({"name": n, "to": got["pack"], **({"sidecar": got["pack"]} if n in sides else {})})
+    for r in reports["candidates"]:
+        if _REPORTS + r["rel"] in gone:
+            reports["archived"].append({"rel": r["rel"], "to": got["pack"], "bytes": r["bytes"]})
+    for k in got["kept"]:
+        if k["name"].startswith(_REPORTS):
+            reports["errors"].append({"rel": k["name"][len(_REPORTS):], "error": k["why"]})
+        else:
+            handoffs["errors"].append({"name": k["name"][len(_HANDOFFS):], "error": k["why"]})
+    for part, key in ((handoffs, "name"), (reports, "rel")):
+        if len(part["errors"]) > _NAMED_MAX:
+            part["errors"][_NAMED_MAX:] = [{key: f"... and {len(part['errors']) - _NAMED_MAX} more", "error": "not_listed"}]
+    if not got["pack"]:
+        return {}
+    name = Path(got["pack"]).name
+    return {"pack": {"name": name, "path": got["pack"], "bytes": got["bytes"], "files": len(gone),
+                     "bring_back": f"ccx project prune --restore {name}"}}
+
+
+def _run_output(p: Paths, rows: list[dict], *, apply: bool, keep_days: float, max_mb: float, now_ts: float) -> dict:
+    """What the tools of this project's finished runs printed (events.*.log, stderr.*.log), into a pack in each run's own
+    folder. The record, the brief, reviews and what an undo needs stay as they are."""
+    old = tidy.old_output(rows, keep_days=keep_days, max_bytes=int(max_mb * (1 << 20)), now_ts=now_ts)
+    out: dict = {"total_bytes": sum(r["bytes"] for r in rows), "keep_output_days": keep_days, "max_output_mb": max_mb,
+                 "candidates": [{k: r[k] for k in ("run_id", "bytes", "why")} for r in old], "packed": [], "errors": []}
+    for r in old if apply else ():
+        try:
+            got = tidy.put_run_away(p.runs, r)
+        except (OSError, ValueError, oslock.Busy) as exc:
+            out["errors"].append({"run_id": r["run_id"], "error": str(exc) or type(exc).__name__})
+            continue
+        if got["removed"]:
+            out["packed"].append({"run_id": r["run_id"], "bytes": r["bytes"], "pack_bytes": got["bytes"]})
+        out["errors"] += [{"run_id": r["run_id"], "error": f"{k['name']}: {k['why']}"} for k in got["kept"]]
+    return out
+
+
 def _same_or_inside(child: Path, parent: Path) -> bool:
     c = workspace.canonical(child)
     p = workspace.canonical(parent)
@@ -321,7 +360,9 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 
 
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
-    """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs."""
+    """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
+    `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`."""
+    output: list[dict] = []
     cutoff = now_ts - keep_days * 86400.0
     active_cwds: list[Path] = []
     protected_run_ids: set[str] = set()
@@ -338,6 +379,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             "old_finished_count": 0,
             "running_count": 0,
             "keep_runs_days": keep_days,
+            "output": output,
         }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
@@ -345,7 +387,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
 
     for d in p.runs.iterdir():
-        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths.is_link_or_reparse(d):
             continue
         seen_run_dirs.add(d.name)
         rf = d / "run.json"
@@ -382,6 +424,8 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             ts = rec.get("ts")
             if ledger._is_finite_num(ts) and ts < cutoff:
                 old_finished += 1
+            if raw := tidy.raw_state(d, rec):
+                output.append(raw)
 
     return {
         "action": "report_only",
@@ -390,6 +434,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "old_finished_count": old_finished,
         "running_count": running,
         "keep_runs_days": keep_days,
+        "output": output,
     }, active_cwds, protected_run_ids, seen_run_dirs
 
 
@@ -399,7 +444,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
         git_exe = runners.git_exe(cwd) or "git"
         env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
-            [git_exe, "-C", str(cwd), *args],
+            [git_exe, "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=env,
@@ -469,7 +514,7 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
     at = wt_path
     for x in parts:
         at = at / x
-        if gitpaths._is_link_or_reparse(at) or not at.is_dir():
+        if gitpaths.is_link_or_reparse(at) or not at.is_dir():
             return False
         try:
             if (at / "pyvenv.cfg").is_file():       # (some tag it too: that does not cover someone's own file in it)
@@ -541,7 +586,7 @@ def _has_concurrent_run_for_worktree(
     except OSError:
         return True
     for d in entries:
-        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths.is_link_or_reparse(d):
             continue
         is_new = d.name not in known_run_dirs
         rf = d / "run.json"
@@ -733,19 +778,31 @@ def prune_project(
     keep_runs_days: float = DEFAULT_KEEP_RUNS_DAYS,
     prune_worktrees: bool = True,
     current_cwd: Path | None = None,
+    run_output: bool = False,
+    keep_output_days: float = DEFAULT_KEEP_OUTPUT_DAYS,
+    max_output_mb: float = DEFAULT_MAX_OUTPUT_MB,
 ) -> dict:
-    """Inspect (or with apply=True, safely archive/prune) stale project handoffs, reports and clean merged ccx worktrees."""
+    """What of a project is old: with `apply`, stale handoffs and reports go into one pack and clean merged ccx worktrees
+    are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder."""
     if isinstance(keep_handoffs, bool) or keep_handoffs < 0:
         raise ValueError("keep_handoffs must be >= 0")
     if isinstance(keep_reports_days, bool) or not math.isfinite(keep_reports_days) or keep_reports_days < 0:
         raise ValueError("keep_reports_days must be a finite number >= 0")
     if isinstance(keep_runs_days, bool) or not math.isfinite(keep_runs_days) or keep_runs_days < 0:
         raise ValueError("keep_runs_days must be a finite number >= 0")
+    for name, x in (("keep_output_days", keep_output_days), ("max_output_mb", max_output_mb)):
+        if isinstance(x, bool) or not math.isfinite(x) or x < 0:
+            raise ValueError(f"{name} must be a finite number >= 0")
 
     root_can = workspace.canonical(root)
     now_ts = time.time()
-    handoffs = _prune_handoffs(root_can, apply=apply, keep_handoffs=keep_handoffs)
-    reports = _prune_reports(root_can, apply=apply, keep_days=keep_reports_days, now_ts=now_ts)
+
+    def look() -> tuple[dict, dict]:
+        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs),
+                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts))
+    handoffs, reports = look()
+    pack = _put_away(root_can, handoffs, reports, look) if apply else {}
+    handoffs.pop("shown", None)
     if prune_worktrees:
         runs, worktrees = _prune_worktrees(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
@@ -753,11 +810,16 @@ def prune_project(
     else:
         runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
         worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
+    output = _run_output(p, runs.pop("output"), apply=apply and run_output, keep_days=keep_output_days,
+                         max_mb=max_output_mb, now_ts=now_ts)
     return {
         "mode": "apply" if apply else "dry-run",
         "project": str(root_can),
         "handoffs": handoffs,
         "reports": reports,
+        **pack,
+        **tidy.packs_of(root_can, _NAMED_MAX),
         "runs": runs,
+        "run_output": output,
         "worktrees": worktrees,
     }

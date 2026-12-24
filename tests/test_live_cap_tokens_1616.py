@@ -31,7 +31,7 @@ class TestTokens(CapEnv):
                 cap = out["max_usd"]
                 self.assertEqual((cap["cap"], cap["unit"], cap["stopped_before"]), (100, "tokens", "rest of the attempt"))
                 self.assertEqual(cap["spent"], out["cap_used"]["tokens"])
-                self.assertIn("--max-tokens <tokens for the follow-up>", out["hint"])
+                self.assertIn("--max-tokens <a higher cap in tokens: it counts the whole job, what is spent included>", out["hint"])
                 self.assertIn("100 tokens", out["hint"])
                 rec = self.record(out)
                 self.assertTrue(rec["session_id"])
@@ -134,8 +134,8 @@ class TestTokens(CapEnv):
         self.assertEqual(len(self.record(out)["attempts"]), 1)
 
     def test_a_refusal_in_a_resumed_session_keeps_its_total(self):
-        """A run, a resume refused at once (its quota, its login or its model: #1755), a resume of that one: the last pays for its
-        own part only."""
+        """A run, a resume refused at once (its quota, its login or its model: #1755), a resume of that one: the last has its
+        own part only, and the cap counts it and the first."""
         for refusal in ("quota", "auth", "model"):
             with self.subTest(refusal):
                 first = self.go("codex", None, env={"FAKE_STATUS": "done"})
@@ -151,7 +151,7 @@ class TestTokens(CapEnv):
                     if status == refusal:
                         self.assertEqual((last["kind"], last["codex_total"]), (refusal, own["codex_total"]))
                 self.assertEqual(last["usage"], own["usage"])
-                self.assertEqual(out["cap_used"]["tokens"], livecap.tokens([own["usage"]])["tokens"])
+                self.assertEqual(out["cap_used"]["tokens"], livecap.tokens([own["usage"]] * 2)["tokens"])
 
     def test_a_quota_refusal_at_once_used_nothing(self):
         out = self.go("codex", None, "--max-tokens", "1", "--no-fallback", env={"FAKE_STATUS_CODEX": "quota"})
@@ -204,7 +204,8 @@ class TestTokens(CapEnv):
     def test_the_page_offers_as_many_again(self):
         out = self.go("codex", None, "--max-tokens", "100")
         act = ui._act(self.record(out), None, time.time(), None)
-        self.assertIn(["ccx", "resume", out["run_id"], "--max-tokens", "100"], [b.get("argv") for b in act["buttons"]], act)
+        more = str(out["max_usd"]["spent"] + 100)                    # the cap counts what is spent already
+        self.assertIn(["ccx", "resume", out["run_id"], "--max-tokens", more], [b.get("argv") for b in act["buttons"]], act)
 
 
 class TestCount(unittest.TestCase):

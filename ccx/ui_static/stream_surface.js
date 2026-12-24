@@ -126,6 +126,7 @@
     let query = "";
     let statusText = t("正在连接输出流…", "Connecting to stream…");
     let sourceText = "";
+    let putAway = "";                    // the command that brings back raw output kept in a pack
     let state = "loading"; // loading | empty | streaming | stopped | error
     let lastError = "";
     let destroyed = false;
@@ -250,6 +251,12 @@
           t("无法读取输出流：", "Cannot read stream: ") + lastError + t("。点击上方「重试」。", ". Press Retry above.")));
         return;
       }
+      const note = putAway ? [el("div", "stream-placeholder small",
+        t("原始输出放久了，已收进压缩包，没有删。要看就在终端运行：", "The raw output is old and was put into a pack, not deleted. To see it, run in a terminal: ") + putAway)] : [];
+      if (!shown.length && note.length && !query) {
+        viewport.replaceChildren(...note);
+        return;
+      }
       if (!shown.length) {
         viewport.replaceChildren(el("div", "stream-placeholder small",
           query ? t("当前筛选无匹配行。", "No lines match the current filter.")
@@ -261,7 +268,7 @@
         row.append(el("span", "stream-seq", String(item.seq)), el("span", "stream-text", item.text));
         return row;
       });
-      viewport.replaceChildren(...rows);
+      viewport.replaceChildren(...note, ...rows);
       if (following) viewport.scrollTop = viewport.scrollHeight;
     }
 
@@ -286,6 +293,7 @@
       onMeta(meta) {
         if (destroyed || !meta) return;
         sourceText = (meta.source && meta.source !== "none") ? meta.source : "";
+        putAway = meta.put_away?.bring_back || "";
         if (meta.eof) {
           state = lines.length ? "stopped" : "empty";
         } else {

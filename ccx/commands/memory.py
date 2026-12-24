@@ -113,7 +113,7 @@ def cmd_handoff(a) -> int:
         from .. import gitpaths, start_notice, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if gitpaths._path_stays_inside(hpath, root_can):
+        if gitpaths.path_stays_inside(hpath, root_can):
             out.update(arrival(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix(), start_notice.has_run(p, a.to)))
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
@@ -827,7 +827,8 @@ def cmd_project(a) -> int:
     if a.cwd is not None and (not a.cwd or not start.is_dir()):
         raise ValueError(f"not a directory: {a.cwd}")
     root = project.find_root(start)
-    if not root:
+    back = getattr(a, "restore", None)
+    if not root and back is None:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
         pp = project.ProjectPaths(root)
@@ -842,7 +843,12 @@ def cmd_project(a) -> int:
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
     elif a.project_cmd == "prune":
-        from .. import guardrails
+        from .. import guardrails, tidy
+        if back is not None:
+            if a.apply or a.run_output:
+                raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
+            _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
+            return 0
         _out(guardrails.prune_project(
             root,
             paths(),
@@ -851,6 +857,9 @@ def cmd_project(a) -> int:
             keep_reports_days=a.keep_reports_days,
             keep_runs_days=a.keep_runs_days,
             prune_worktrees=not bool(a.no_worktrees),
+            run_output=bool(a.run_output),
+            keep_output_days=a.keep_output_days,
+            max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
         ))
     return 0
@@ -1016,7 +1025,11 @@ def register(sub) -> None:
     pjs.add_parser("status")
     pjs.add_parser("compact")
     pp = pjs.add_parser("prune", help="preview (or --apply) archiving old seen handoffs/reports and removing clean merged ccx worktrees")
-    pp.add_argument("--apply", action="store_true", help="move eligible handoffs/reports to .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--apply", action="store_true", help="put eligible handoffs/reports into a pack in .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--restore", metavar="PACK", help="bring the files of a pack back (its name, or a run id for that run's output); never over a file that is there")
+    pp.add_argument("--run-output", action="store_true", help="with --apply: also pack what the tools of old finished runs printed, in each run's folder")
+    pp.add_argument("--keep-output-days", type=float, default=30.0, help="that output younger than D days stays (default 30)")
+    pp.add_argument("--max-output-mb", type=float, default=500.0, help="above M MB for the project, the oldest goes first, from 2 days on (default 500)")
     pp.add_argument("--keep-handoffs", type=int, default=50, help="keep at least the newest N handoffs (default 50)")
     pp.add_argument("--keep-reports-days", type=float, default=30.0, help="archive .ccx/reports files older than D days (default 30)")
     pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")

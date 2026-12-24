@@ -108,7 +108,7 @@ def _unquote(name: str) -> str:
     return name
 
 
-def _is_link_or_reparse(path: Path) -> bool:
+def is_link_or_reparse(path: Path) -> bool:
     """True for POSIX symlinks and Windows symlinks / NTFS junctions."""
     try:
         st = os.lstat(path)
@@ -121,7 +121,7 @@ def _is_link_or_reparse(path: Path) -> bool:
     return bool(attrs & reparse)
 
 
-def _path_stays_inside(path: Path, parent: Path) -> bool:
+def path_stays_inside(path: Path, parent: Path) -> bool:
     """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
 
     The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
@@ -140,7 +140,7 @@ def _path_stays_inside(path: Path, parent: Path) -> bool:
     if rel != ".":
         for part in Path(rel).parts:
             cur = cur / part
-            if _is_link_or_reparse(cur):
+            if is_link_or_reparse(cur):
                 return False
     try:
         parent_can = canonical(parent_norm)

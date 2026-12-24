@@ -2,7 +2,7 @@
 
 [English](quota-event-log.md) · 相关：[额度接力](relay.zh.md)
 
-证据等级：**engineering template**（只是工程模板）。目前没有记录过任何真实额度事件，所以真实限额会不会触发接力的
+证据等级：**engineering template**（只是工程模板）。主导自己的对话还没有记录过真实额度事件，所以真实限额会不会触发接力的
 `StopFailure` 钩子仍是 **Unknown**（只有 2026-11-10 的模拟事件，见 [relay.zh.md](relay.zh.md)）。
 本页只是给真实事件发生时一个统一存证据的地方，不加代码，不改默认。
 

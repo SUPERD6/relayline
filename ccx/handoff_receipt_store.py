@@ -26,11 +26,11 @@ def _lock_path(root: Path) -> Path:
 def _ensure_safe_paths(root: Path, *, include_handoffs_dir: bool = False) -> tuple[Path, Path]:
     store = _store_path(root)
     lock = _lock_path(root)
-    if not gitpaths._path_stays_inside(store, root) or not gitpaths._path_stays_inside(lock, root):
+    if not gitpaths.path_stays_inside(store, root) or not gitpaths.path_stays_inside(lock, root):
         raise ValueError("unsafe symlink or reparse point under .ccx/ for handoff receipt store")
     if include_handoffs_dir:
         hdir = root / ".ccx" / "handoffs"
-        if not gitpaths._path_stays_inside(hdir, root):
+        if not gitpaths.path_stays_inside(hdir, root):
             raise ValueError("unsafe symlink or reparse point at .ccx/handoffs")
     return store, lock
 

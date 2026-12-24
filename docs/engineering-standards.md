@@ -120,7 +120,11 @@ These supplement [CONTRIBUTING](../CONTRIBUTING.md), rather than replacing its w
   features (extras), which no earlier layer imports. The table is `scripts/layers.toml` (one line per module, a new module
   adds its own); `tests/test_layers.py` fails on a new wrong-way import, and on modules
   that import each other in a circle, also inside a function. The ones listed there under `known` are old; that list
-  only gets shorter: remove the import and its line together.
+  only gets shorter: remove the import and its line together. The same test holds five amounts that may only go down
+  (`AT_MOST`): the lines of `delegate.run`, inner names (`_x`) taken from another module, JSON files a shell names itself,
+  places outside `ccx/queue.py` that write the queue file or take its path by its inner name,
+  and settings.
+  `python scripts/layers.py --amounts` prints them.
 - Update `ccx/settings.py`, `config/tiers.toml` and the documentation together when changing configuration keys.
 - Classify environment errors separately from task failures. Environment errors do not trigger a tier upgrade
   and do not count as the task being wrong. Keep them in the all-row record and cost accounting.
@@ -158,6 +162,8 @@ does not enter context unless it is read.
 
 - Handoffs contain only current state, next steps and unverified items. Archive old history; do not append forever.
 - Do not track regenerable artifacts or local machine data. Explain any single binary image over 300 KB.
+- A PR leaves nothing unused behind: no test output, one-off script, unlinked page or image, dead code, or second copy
+  of something the repository already has. A page kept for history is linked from an index.
 - Treat local data by type: regenerable data may be cleaned; archive evaluation results and reports first.
   Never package or send directories containing credentials.
 - Inspect contents before cleanup. Move items to an archive first, recording source and reason. The maintainer
