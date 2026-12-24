@@ -1,5 +1,6 @@
 """#1588: the same task started twice runs once while the first is still going. Fake CLIs only; the tests wait for a
 state, with a deadline."""
+import io
 import json
 import os
 import subprocess
@@ -26,7 +27,9 @@ runpy.run_path({fake!r}, run_name="__main__")
 '''
 
 
-class TestSameTask(Env):
+class Busy(Env):
+    """A Codex that works until `go_file` is there."""
+
     def setUp(self):
         super().setUp()
         self.top = Path(self.tmp.name)
@@ -67,6 +70,8 @@ class TestSameTask(Env):
     def runs(self):
         return sorted(d.name for d in (self.hub / "ccx" / "runs").iterdir())
 
+
+class TestSameTask(Busy):
     def test_the_second_one_is_told_which_run_does_it(self):
         first = self.start("look at a.py")
         self.working()
@@ -81,6 +86,45 @@ class TestSameTask(Env):
         self.go_file.touch()
         self.assertEqual(json.loads(first.communicate(timeout=120)[0])["run_id"], self.runs()[0])
         self.assertTrue(self.said("look at a.py")["run_id"])     # it has ended: given again as before
+
+    def test_one_given_again_soon_after_runs_and_is_told_which_run_did_it(self):
+        self.go_file.touch()
+        first = self.said("look at a.py")["run_id"]
+        for how in ((), ("--bg",)):
+            r = self.ccx(*RUN, *how, "look at a.py")
+            self.assertNotEqual(json.loads(r.stdout)["run_id"], first, r.stderr)               # it runs
+            self.assertIn(f"already ran and ended 0 min ago as run {first} (", r.stderr)
+            first = json.loads(r.stdout)["run_id"]
+        self.assertEqual(self.ccx("show", first, "--wait").returncode, 0)
+        rec = json.loads((self.hub / "ccx" / "runs" / first / "run.json").read_text(encoding="utf-8"))
+        self.until(lambda: not pid_alive(rec["ccx_pid"]))
+        for other in (("--again", "look at a.py"), ("look at b.py",)):
+            self.assertNotIn("already ran", self.ccx(*RUN, *other).stderr)
+        for name in (self.hub / "ccx").rglob("task-locks/*.last"):                              # an hour later: not a slip
+            os.utime(name, (time.time() - 3700,) * 2)
+        self.assertNotIn("already ran", self.ccx(*RUN, "look at a.py").stderr)
+
+    def test_one_that_is_then_refused_is_not_said_to_have_started(self):
+        self.go_file.touch()
+        self.said("look at a.py")
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models", "codex:gpt-none").returncode, 0)
+        r = self.ccx(*RUN, "look at a.py")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("already ran", r.stderr)
+        self.assertNotIn("started", r.stderr)
+
+    def test_the_end_of_a_fix_round_is_its_end(self):
+        """What is there now is the last round's, and that is the run to look at."""
+        self.go_file.touch()
+        first = self.said("look at a.py")["run_id"]
+        rec = self.hub / "ccx" / "runs" / first / "run.json"
+        old = json.loads(rec.read_text(encoding="utf-8"))
+        last = rec.parent.with_name(first + "-2") / "run.json"
+        last.parent.mkdir()
+        last.write_text(json.dumps({**old, "run_id": last.parent.name, "review_of": first, "review_round": 1}), encoding="utf-8")
+        rec.write_text(json.dumps({**old, "kind": "review_issues", "session_id": "s"}), encoding="utf-8")
+        self.assertIn(f"as run {last.parent.name} (", self.ccx(*RUN, "look at a.py").stderr)
 
     def test_again_and_another_task_run(self):
         self.start("look at a.py")
@@ -111,10 +155,85 @@ class TestSameTask(Env):
     def test_a_run_that_was_killed_does_not_keep_the_next_one_out(self):
         first = self.start("look at a.py")
         self.working()
+        rid = self.runs()[0]
+        record = self.hub / "ccx" / "runs" / rid / "run.json"
+        self.until(lambda: json.loads(record.read_text(encoding="utf-8")).get("pid"))
         first.kill()
         first.wait(timeout=60)
+        said = self.ccx(*RUN, "--bg", "look at a.py").stderr                    # its AI goes on: no word of going on with it
+        self.assertIn(f"as run {rid}, whose ccx is gone while its AI ", said)
+        self.assertNotIn("resume", said)
         self.go_file.touch()
-        self.assertTrue(self.said("look at a.py").get("run_id"))
+        self.until(lambda: not pid_alive(json.loads(record.read_text(encoding="utf-8"))["pid"]))
+        self.until(lambda: len(self.runs()) == 2 and self.ccx("show", self.runs()[1], "--wait").returncode == 0)
+        r = self.ccx(*RUN, "--again", "look at a.py")
+        self.assertTrue(json.loads(r.stdout).get("run_id"), r.stderr)
+
+    def test_one_that_was_cut_off_is_named_with_the_way_to_go_on(self):
+        self.go_file.touch()
+        first = self.said("look at a.py")["run_id"]
+        record = self.hub / "ccx" / "runs" / first / "run.json"
+        done = json.loads(record.read_text(encoding="utf-8"))
+        name = next((self.hub / "ccx").rglob("task-locks/*.last"))
+        os.replace(name, name.with_suffix(".run"))                             # as a killed one leaves it, or Windows
+        said = self.ccx(*RUN, "look at a.py").stderr                            # ...when the file was open just then
+        self.assertIn(f"already ran and ended 0 min ago as run {first} (", said)
+        self.assertNotIn("cut off", said)
+        name = next((self.hub / "ccx").rglob("task-locks/*.last"))
+        name.write_text(first, encoding="utf-8")
+        os.replace(name, name.with_suffix(".run"))
+        record.write_text(json.dumps({**done, "state": "running", "ccx_pid": 2 ** 30, "pid": None}), encoding="utf-8")
+        for seen in (False, True):
+            if seen:                                                           # as a look at it closes its record
+                record.write_text(json.dumps({**done, "state": "interrupted", "kind": "interrupted", "ok": False}), encoding="utf-8")
+                for f in (self.hub / "ccx").rglob("task-locks/*.last"):
+                    f.write_text(first, encoding="utf-8")
+            self.assertIn(f"was cut off, as run {first} (`ccx resume {first}`", self.ccx(*RUN, "look at a.py").stderr)
+
+    def test_a_damaged_record_of_the_last_one_costs_no_run(self):
+        self.go_file.touch()
+        first = self.said("look at a.py")["run_id"]
+        record = self.hub / "ccx" / "runs" / first / "run.json"
+        record.write_text(json.dumps({**json.loads(record.read_text(encoding="utf-8")), "check": 3, "result": "x"}), encoding="utf-8")
+        second = self.said("look at a.py")["run_id"]
+        record = record.parent.with_name(second) / "run.json"
+        for pid in ("x", 2 ** 70):
+            done = json.loads(record.read_text(encoding="utf-8"))
+            record.write_text(json.dumps({**done, "state": "running", "ccx_pid": pid}), encoding="utf-8")
+            for f in (self.hub / "ccx").rglob("task-locks/*.last"):
+                f.write_text(second, encoding="utf-8")
+            self.assertTrue(self.said("look at a.py")["run_id"])
+
+    def test_one_that_ends_while_the_next_waits_for_it_was_not_cut_off(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from unittest import mock
+        from ccx import same_task
+        from ccx.commands import delegation
+        from ccx.config import Paths
+        p, a = Paths(self.hub), SimpleNamespace(again=False, bg=False)
+        d = p.runs / "r1"
+        d.mkdir(parents=True)
+        write = lambda **k: (d / "run.json").write_text(json.dumps({"run_id": "r1", **k}), encoding="utf-8")  # noqa: E731
+        write(state="running", ccx_pid=os.getpid())
+        busy, go = threading.Event(), threading.Event()
+
+        def first():
+            with same_task.hold(p, "k") as note:
+                note("r1")
+                busy.set()
+                go.wait(30)
+                write(state="finished", ok=True, kind="ok")
+        t = threading.Thread(target=first)
+        t.start()
+        busy.wait(30)
+        real = same_task.last
+        with mock.patch.object(same_task, "key", lambda *_: "k"), mock.patch.object(delegation, "_brief", lambda _: "x"), \
+                mock.patch.object(same_task, "last", lambda *x: (real(*x), go.set())[0]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, ExitStack() as held:
+            self.assertFalse(delegation._still_going(p, a, held)[0])
+        t.join()
+        self.assertIn("already ran and ended 0 min ago as run r1 (", err.getvalue())
 
     def test_one_started_with_again_keeps_the_next_one_out(self):
         self.start("--again", "look at a.py")
@@ -248,7 +367,8 @@ class TestHold(unittest.TestCase):
             raise KeyError
         with same_task.hold(self.p, "k") as note:
             note("r1")
-        self.assertEqual([f.name for f in (self.p.state / "task-locks").iterdir()], ["k.lock"])
+        self.assertEqual(sorted(f.name for f in (self.p.state / "task-locks").iterdir()), ["k.last", "k.lock"])
+        self.assertEqual(same_task.last(self.p, "k")[0], "r1")
 
 
 if __name__ == "__main__":

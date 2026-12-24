@@ -242,7 +242,7 @@ class TestWorktreeCommit(Env):
     def test_a_sub_agent_that_commits_anyway_is_flagged(self):
         out, rec, _ = self.go(FAKE_COMMIT="sub-agent commit")
         c = out["commit_state"]
-        self.assertEqual((c["state"], c["files"]), ("committed", []), out)
+        self.assertEqual((c["state"], c.get("files", [])), ("committed", []), out)
         self.assertIn("although told not to", c["note"])
         self.assertTrue(rec["commit_state"]["committed"])
 

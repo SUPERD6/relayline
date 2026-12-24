@@ -7,7 +7,10 @@ edited tests, namecheck hits, policy blocks, open questions, next step, review n
 a fix round;
 no weak, unchanged-tree, unknown-coverage or changed-yardstick check, no program from the task directory), the lead gets one JSON line:
 what was done (summary, files, diffstat, a --worktree run's commit state cut short), the check as it was (cmd, passed, exit, what it covers), and the recap (status, check, review, cost, `ccx show <id>` for the rest).
-Everything else is as before, whole. `ccx show <id>` always gives the whole result.
+Everything else gives the whole result. So does `ccx show <id>`, always.
+
+Whole is not everything: what is empty, and what only repeats another field or says how the model was picked, is left
+out (`pruned`). Nothing that asks for a look is: `ccx show <id> --full` has the record with all of it.
 
 Back to the whole result every time: `ccx config set output.lead full` (or CCX_LEAD_VIEW=full for one command).
 """
@@ -17,18 +20,57 @@ import json
 import os
 
 from .assessment import assess, review_shown, task_program
-from .testrules import edited_before
+from .testrules import edited_before, files_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
+             "files_before",             # left changed by the run whose conversation this one carries on
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
+
+
+def _filled(value):
+    """`value` without the empty lists, objects and texts in it. False, 0 and null say something: they stay."""
+    if isinstance(value, dict):
+        return {k: v for k, v in ((k, _filled(v)) for k, v in value.items()) if v not in ("", [], {})}
+    return [_filled(v) for v in value] if isinstance(value, list) else value
+
+
+def pruned(res: dict) -> dict:
+    """The whole result as it is printed for a lead. A field that is not there is empty, or as asked for."""
+    out = {k: x for k, v in res.items()           # no file changed is an answer: that list stays
+           if (x := _filled(v)) not in ("", [], {}) or k == "files_changed"}
+    why = out.pop("rung_why", None)               # why this model and effort: `--full`
+    if isinstance(why, dict) and why.get("changes"):
+        out["rung_why"] = {"changes": why["changes"]}       # the plan was not kept to, and why
+    if out.get("tier") == "rung":
+        del out["tier"]
+    if out.get("requested_agent") == out.get("agent"):
+        out.pop("requested_agent", None)
+    if out.get("requested_model") == str(out.get("model")).rsplit("/", 1)[0]:
+        out.pop("requested_model", None)
+    if out.get("actual_first_rung") and out.get("actual_first_rung") == out.get("planned_first_rung"):
+        del out["actual_first_rung"], out["planned_first_rung"]
+    pending = out.get("git_pending")
+    if isinstance(pending, dict):
+        stage = pending.get("auto_stage")
+        rest = {k: v for k, v in pending.items() if k != "auto_stage" or stage != {"enabled": False}}
+        if rest == {"status": "known"}:           # looked at, and nothing is pending
+            del out["git_pending"]
+        else:
+            out["git_pending"] = rest
+    check = out.get("check")
+    if isinstance(check, dict):
+        quiet = [k for k in ("stdout", "stderr") if check.get(f"{k}_truncated") is False]
+        out["check"] = {k: v for k, v in check.items() if k not in [f"{x}_truncated" for x in quiet] and not (
+            check.get("passed") is True and k in [f"{x}_path" for x in quiet])}         # one that failed: where to read why
+    return out
 
 
 def mode(cfg: dict) -> str:
@@ -202,7 +244,8 @@ def receipt_headline(res: dict) -> str:
         return "UNVERIFIED"
     checked = (check.get("passed") is True and not any(check.get(k) for k in
                ("weak", "status", "note", "basis_changed", "covers_unknown")) and not task_program(check))
-    reviewed = review_shown(review) == "pass" and not review.get("edited_tests")      # #1315: not the same vendor's
+    reviewed = (review_shown(review) == "pass" and not review.get("edited_tests")       # #1315: not the same vendor's
+                and not res.get("files_before"))         # half of the work was not in what the reviewer got
     if a is not None:
         checked, reviewed = checked and a.get("check") == "passed", reviewed and a.get("review") == "passed"
     if status != "done" or not (checked or reviewed):
@@ -226,6 +269,7 @@ def record_headline(record: dict) -> str:
     if check.get("unchanged_tree") and check.get("passed"):
         check["passed"] = None
     return receipt_headline({**record, "check": check, "edited_tests_before": edited_before(record),
+                             "files_before": files_before(record),
                              "ok": receipt_ok({"ok": False, **record}),
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
@@ -261,7 +305,7 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
+    for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
         if res.get(k):
@@ -328,7 +372,7 @@ def compact_commit_state(cs) -> tuple[dict, int]:
 
 
 def render(res: dict, cfg: dict) -> tuple[dict, bool]:
-    """(what to print, whether it is the one line)."""
+    """(what to print, whether it is the one line). `output.lead full`: the whole result with every field."""
     if res.get("base_behind", 0) > 0:
         note = f"base: {res['base_behind']} behind upstream"
         recap = res.get("recap", "")
@@ -336,7 +380,11 @@ def render(res: dict, cfg: dict) -> tuple[dict, bool]:
             res = {**res, "recap": (recap + "; " if recap else "") + note}
     if mode(cfg) == "line" and clean(res):
         return line(res), True
-    return res, False
+    return whole(res, cfg), False
+
+
+def whole(res: dict, cfg: dict) -> dict:
+    return pruned(res) if mode(cfg) == "line" else res
 
 
 def dumps(obj: dict, one_line: bool) -> str:

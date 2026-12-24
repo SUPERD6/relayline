@@ -20,7 +20,7 @@ def test_guard_attention_keeps_full_receipt(monkeypatch, guard_fields):
     receipt = {**PASSED, **guard_fields}
     rendered, one_line = leadview.render(receipt, {})
     assert one_line is False
-    assert rendered == receipt
+    assert rendered == {k: v for k, v in receipt.items() if v not in ("", [])}
     # Direct line consumers also retain all guard evidence and warnings.
     for key, value in guard_fields.items():
         assert leadview.line(receipt)[key] == value

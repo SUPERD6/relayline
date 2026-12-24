@@ -4,6 +4,7 @@ every character, so a name is written as it is when it is ordinary, in double qu
 three, and otherwise not into the command at all. Only about what is printed: nothing here changes what ccx runs."""
 from __future__ import annotations
 
+import re
 import unicodedata
 
 MASK = "?"
@@ -68,6 +69,14 @@ def inside_quotes(s: str) -> str:
     if s.count("%") > 1:
         s = s.replace("%", chr(0xFF05))
     return spaced(s)
+
+
+def one_line(text, size: int) -> str:
+    """Someone else's text as one line to print anywhere: no line breaks, terminal codes or marks that turn the reading
+    direction, half characters as "?", cut to `size`."""
+    s = spaced(str(text or "").encode("utf-8", "replace").decode("utf-8"))
+    s = " ".join(re.sub("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", " ", s).split())
+    return s if len(s) <= size else s[:size - 1] + "…"
 
 
 def spaced(s: str) -> str:

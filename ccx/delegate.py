@@ -17,6 +17,7 @@ Token rules baked in here:
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import os
 import re
@@ -1516,6 +1517,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
+    ended = (None, None)                 # the last agent's process: (pid, its start)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
@@ -1695,10 +1697,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                      "--disable", "plugins"]
         elif cli == "codex":
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
-            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24).
+            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
+            # names the model whenever security.allowed_models limits Codex.
             # Their tokens are added to this attempt and watched against the cap either way.
             from .tiermodels import ladder
-            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
+            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
+                                allowlist.predicate(cfg) if to in allowlist.limits(cfg) else None)
             if req.pinned:
                 # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
                 # model itself, and ccx would not know which (#917, #1205 review item 1)
@@ -2453,6 +2457,20 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         break
 
+    if (takeover.stopped_midway(oc) and not moving and not req.ephemeral and not stop_file.exists() and not record.get("git_held")
+            and not (run_dir / "final.lock").exists()):
+        def could() -> str | None:
+            # nothing is started: what the search notes down is not news for the record
+            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
+            asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
+            for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+                if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
+                    return fb["agent"]
+            return None
+        try:
+            record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
+        except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
+            print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     if moving:                           # decided, but a stop, the spending cap or the model list came first
         record["takeover"] = {**moving, "to": None,
@@ -2614,6 +2632,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             ds = None
         if ds:
             record["diffstat"] = ds
+            from .timeouts import FILES, not_said
+            if ds != "no changes" and (more := not_said(record, snap, prev)):
+                record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
         try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
             cs = commit_state(cwd, snap)
         except Exception:  # noqa: BLE001 — a missing git never fails the run

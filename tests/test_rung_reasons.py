@@ -30,8 +30,10 @@ class TestDryRun(AdapterEnv):
         self.assertEqual(rec["actual_first_rung"], dry["first_rung"])
         self.assertEqual(rec["attempts"][0]["rung"], dry["first_rung"])
         self.assertEqual(rec["rung_why"]["agent"], why["agent"])
-        self.assertEqual(out["planned_first_rung"], out["actual_first_rung"])
-        self.assertEqual(out["rung_why"]["model"], why["model"])
+        self.assertEqual(rec["rung_why"]["model"], why["model"])
+        for field in ("rung_why", "planned_first_rung", "actual_first_rung"):       # as planned: `--full` has them
+            self.assertNotIn(field, out)
+            self.assertIn(field, self.ccx("show", out["run_id"], "--full").stdout)
 
     def test_dry_run_refuses_bg(self):
         r = self.ccx("run", *READ, "--dry-run", "--bg", "Read the parser")

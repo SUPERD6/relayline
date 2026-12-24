@@ -186,7 +186,9 @@ Run `ccx now` inside a project for a short, read-only card. It puts questions fo
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
-one per tool whose session list could not be read in full. A checkpoint task whose last progress entry
+one per tool whose session list could not be read in full. A running job's line ends with the command its AI
+still runs, else the last thing it was seen to do (`running pytest -q`, `read a.py`; secrets masked), as `ccx show <id>` says in `doing`: read from what its program
+prints, and left out where that does not show it and while ccx checks or reviews the work (#1835). A checkpoint task whose last progress entry
 (`progress.jsonl`, else the plan's save time) is more than ten minutes older than runs or PRs updated since says
 "N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
@@ -471,8 +473,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    `rung_why`, and `actual_first_rung`: the first rung that really took the task. Attempts stopped by capacity,
    quota or a missing model, which ccx replaced with another rung, do not count, so the two differ after such a
    switch or a moved start (`null` when no rung took it); a climb after a failed attempt keeps them equal and shows
-   in `escalated`. The whole
-   result and `ccx show` carry all three; the one-line result adds only the two rungs, and only when they differ.
+   in `escalated`. The run's record and `ccx show --full` carry all three; the answer names the two rungs only when
+   they differ, and of `rung_why` only `changes`.
    A person's terminal also gets a `Rung: …` line. Nothing here changes a default or the pick itself.
 3. **Run headless.** ccx runs `codex exec -m gpt-6.1-sol -c model_reasoning_effort="medium" …`. The session id is
    saved the moment it appears. Codex reads the files, edits and runs the tests on Codex's own quota.
@@ -483,6 +485,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    the commit command in `next`, the first 5 uncommitted files and a count, with "N files uncommitted, see
    commit_state.next" at the end of the recap) instead of the whole result, which it re-reads on every later
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
+   The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
+   failed or missing check, a missing review, something pending in git and every hint stay. `ccx show <run_id> --full`
+   prints the record with all of it, and `output.lead full` leaves nothing out either.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
    `{"headline":"DONE",...}`. `CHECK_FAILED` / `CHECK_BROKEN` take precedence over completion; other cues
    include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED`, `UNVERIFIED` and `WAITING_FOR_YOU` (not started until you have looked, `ccx held`). They summarize existing
@@ -835,7 +840,8 @@ text, names of the files with the person's words, agent, provider, model, effort
 with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
 `"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
 same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
-again without it. The first is known by a file lock that ends with
+again without it; within an hour of that end a line on stderr says that this task already ran, as which run and how it
+ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that); it is not held back for that. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
@@ -1037,7 +1043,11 @@ It is a run like any other (check, review, `--bg`, undo). What the check is mark
 review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
 files and test settings that one had changed or written are named in the result (`edited_tests_before`, so no `DONE`),
 count as edited tests when ccx decides on a review, and are named to a reviewer who reads the change (not with `[review]
-mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When that conversation could only read (a read run of ccx's,
+mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When runs of
+ccx's worked in it here, whatever changed since the first of them began and was not committed is named in
+`files_before` (that run, and the files; your own edits in between are among them; all that is not committed when git
+cannot tell since when): look at those yourself. A reviewer who reads the change is told their names, and with them there a passed review alone does not make it `DONE`, only a passed check does
+(#1860). When that conversation could only read (a read run of ccx's,
 Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
 change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
@@ -1822,7 +1832,13 @@ other agent with its own reason. The rules:
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
   `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
-  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so.
+  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
+  midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
+  `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
+  says in `hint` what to make sure of first. What it left changed is in `files_changed`, as git sees it (#1860). The check, caps and reviewer asked for are in it, except one that no shell
+  reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
+  can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
+  agent (#1853; tried with fake CLIs only).
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.

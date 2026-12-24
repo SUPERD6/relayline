@@ -5,8 +5,9 @@ edges. F10: concurrency is left to the tool unless quota is tight (then 2, or 1)
 spend cap is the piece's budget (`--budget`, a queue item's share) or `[subagents] max_usd`; a run over it stops as
 over_budget and can be continued with more budget. F12: a Claude sub-run gets the Agent tool too, since its
 sub-agents' spend shows up while it runs (stream events and <session>/subagents/*.jsonl, checked 2026-10-24 with
-Claude Code 2.1.309). F13: their model is the tool's default, one rung down only when quota is tight. F14: a piece
-run with `--parallel` says so in the words Codex's own instructions wait for ("explicitly asked ... sub-agents").
+Claude Code 2.1.309). F13: their model is the tool's default, one rung down only when quota is tight (where
+security.allowed_models limits the tool, the run's own model in place of that default). F14: a piece run
+with `--parallel` says so in the words Codex's own instructions wait for ("explicitly asked ... sub-agents").
 Since 2026-10-26 a brief that merely lists 3+ items no longer gets them: in round 5, 40/100 first runs got
 the words, cost $0.007-0.024 more a run with no wall-clock gain, and 3/100 stopped as blocked in 7-8 s.
 
@@ -49,10 +50,12 @@ def parse_spec(value: str | None) -> str:
     raise ValueError("--subagents takes auto, off or a number")
 
 
-def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict) -> dict:
+def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict, allow=None) -> dict:
     """What ccx sets for this attempt's own sub-agents: threads (None = the tool's default), model (None = the
-    tool's default), and why."""
-    out = {"threads": None, "model": None, "why": "left to the tool"}
+    tool's default), and why. `allow` (agent, model) -> bool: security.allowed_models, given when it limits this agent.
+    Their model is then never left to the tool: it is `model`, or with quota tight the next one down that it lists."""
+    out = {"threads": None, "model": model if allow else None,
+           "why": "a listed model; how many is left to the tool" if allow else "left to the tool"}
     if spec.isdigit():
         out.update(threads=int(spec), why=f"--subagents {spec}")
     share = quota.get(agent)
@@ -64,8 +67,8 @@ def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict) -> dict:
     if share >= TIGHT:
         if not spec.isdigit():
             out["threads"] = 1
-        if cur and cur in rungs and cur != rungs[-1]:
-            out["model"] = rungs[rungs.index(cur) + 1]
+        below = rungs[rungs.index(cur) + 1:] if cur in rungs else []
+        out["model"] = next((m for m in below if not allow or allow(agent, m)), out["model"])
         out["why"] = f"{agent} quota tight ({share:.0%} of a window projected at its reset)"
     elif share >= SNUG and not spec.isdigit():
         out.update(threads=2, why=f"{agent} quota snug ({share:.0%} projected)")
