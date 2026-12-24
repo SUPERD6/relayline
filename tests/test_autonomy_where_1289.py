@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 from test_autonomy import L2, git, worktree_run
+from test_level_kept import link
 from test_projects import run_ccx, run_env
 
 from ccx import accept, automerge, autonomy, cli, landing, projects, workspace
@@ -284,26 +285,42 @@ def test_a_package_in_a_repository(tmp_path, capsys, no, later):
     assert out["merged"] == (no is None), out
 
 
-@pytest.mark.parametrize("named", [[], ["--project", "pkg"]])
-@pytest.mark.parametrize("since", ["moved", "a repository"])
-@pytest.mark.parametrize("no", list(SAYS_NO))
-def test_the_repository_is_asked_whatever_became_of_the_package(tmp_path, capsys, no, since, named):
+@pytest.mark.parametrize("since", ["moved", "a repository", "a link"])
+@pytest.mark.parametrize("no", [None, "leave", "rules"])
+def test_all_are_asked_whatever_became_of_the_package(tmp_path, capsys, no, since):
     mono = _init(tmp_path / "mono", "work")
-    (mono / "pkg").mkdir()
-    (mono / "pkg" / "b.py").write_text("x = 1\n", encoding="utf-8")
+    libs, pkg = mono / "libs", mono / "libs" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "b.py").write_text("x = 1\n", encoding="utf-8")
     git(mono, "add", ".")
     git(mono, "commit", "-qm", "pkg")
+    main, mono = mono, tmp_path / "linked"
+    git(main, "worktree", "add", "-q", "-b", "feature", str(mono))
     _run(mono)
-    _given_in(mono / "pkg")
-    _listed(mono / "pkg", mono)
-    if since == "moved":
-        git(mono, "mv", "pkg", "other")
-        git(mono, "commit", "-qm", "moved")
+    _given_in(mono / "libs" / "pkg")
+    _listed(pkg, libs, main)
+    if since == "a repository":
+        git(mono / "libs" / "pkg", "init", "-q")
     else:
-        git(mono / "pkg", "init", "-q")
-    SAYS_NO[no](mono)
-    out = _asked(capsys, *named)
-    assert not out["merged"] and any(x.startswith("mono: ") for x in out["why_not"]), out
+        git(mono, "mv", "libs/pkg", "other")
+        if since == "a link":
+            (tmp_path / "elsewhere").mkdir()
+            (mono / "libs" / "pkg").mkdir(parents=True)
+            link(mono / "libs" / "pkg", tmp_path / "elsewhere")
+        git(mono, "add", ".")
+        git(mono, "commit", "-qm", "moved")
+    if not no:
+        assert _asked(capsys)["merged"]
+        return
+    for at in (main, libs, pkg):
+        held = autonomy.store(paths()).read_text(encoding="utf-8")
+        SAYS_NO[no](at)
+        for named in ([], ["--project", "pkg"]):
+            out = _asked(capsys, *named)
+            assert not out["merged"] and any(x.startswith(f"{at.name}: ") for x in out["why_not"]), out
+        autonomy.store(paths()).write_text(held, encoding="utf-8")
+        shutil.rmtree(at / ".ccx", ignore_errors=True)
+        (at / "AGENTS.md").unlink(missing_ok=True)
 
 
 @pytest.mark.parametrize("no", [None, "leave", "rules"])

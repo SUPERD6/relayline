@@ -526,19 +526,21 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     return out
 
 
-def _asked(places: list[Path], listed: dict) -> tuple[list[Path], dict]:
-    """The folders that have a say over a merge in `places`, and those of them that `listed` (`projects.by_folder`) has: from
-    each place up to the top of its working tree and, for a linked worktree, the same in its main checkout. Where neither the
-    folder nor the main checkout has a listed one, on to the next repository or project around, which is asked likewise."""
-    folders, known, todo, seen = [], {}, places[::-1], set()
+def _asked(repo: Path, part: Path, listed: dict) -> tuple[list[Path], dict]:
+    """The folders that have a say over a merge into `repo` of a run given in its folder `part` (relative; it may be gone by
+    now), and those of them that `listed` (`projects.by_folder`) has: from there up to the top of the working tree and, for
+    a linked worktree, the same in its main checkout. Where neither the working tree nor the main checkout has a listed
+    one, on to the next repository or project around, which is asked likewise."""
+    folders, known, todo, seen = [], {}, [(repo, part)], set()
     while todo:
-        at = todo.pop()
+        at, part = todo.pop()
         if at in seen:
             continue
         seen.add(at)
         tops = [x.resolve() for x in _git_tops(at)] or [at]
-        rel = at.relative_to(tops[0]) if tops[0] in (at, *at.parents) else Path()
-        chains = [[f for f in (top / rel, *(top / rel).parents) if f == top or top in f.parents] for top in tops]
+        if tops[0] in at.parents:              # a folder around, inside a repository of its own
+            part = at.relative_to(tops[0])
+        chains = [[top / x for x in (part, *part.parents)] for top in tops]
         found = [{f: e for f in chain if (e := listed.get(os.path.normcase(f)))} for chain in chains]
         for chain, has in zip(chains, found):
             folders += chain
@@ -546,7 +548,7 @@ def _asked(places: list[Path], listed: dict) -> tuple[list[Path], dict]:
             for f in chain[-1].parents if not has and not found[-1] else ():
                 folders.append(f)
                 if os.path.normcase(f) in listed or (f / ".git").exists():
-                    todo.append(f)
+                    todo.append((f, Path()))
                     break
     return list(dict.fromkeys(folders)), known
 
@@ -562,11 +564,12 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     at = Path(rec.get("cwd") or ".")
     repo = autonomy._repo_of(at) if at.is_dir() else None
     if not repo:                                 # gone: the merge says so
-        info = autonomy.level_for(named, p, cfg, flag=flag)
-        return info, automerge.merge(p, run_id, info, cfg, apply=bool(apply))
+        info = {**autonomy.level_for(named, p, cfg, flag=flag), "auto_merge": False}
+        return info, automerge.merge(p, run_id, info, cfg)
     repo = Path(repo).resolve()
-    given = Path(rec.get("given_in") or repo).resolve()
-    folders, known = _asked([given, repo] if repo in given.parents else [repo], projects.by_folder(projects.load(p)))
+    given = Path(rec.get("given_in") or repo)    # not resolved: what is there now may be a link to somewhere else
+    part = given.relative_to(repo) if repo in given.parents else Path()
+    folders, known = _asked(repo, part, projects.by_folder(projects.load(p)))
     around = next(iter(known.values()), None)
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in _git_tops(repo))}), None)
 
