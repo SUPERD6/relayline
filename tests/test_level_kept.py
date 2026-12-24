@@ -402,8 +402,35 @@ def test_a_folder_inside_a_project_that_is_called_like_another_name(tmp_path):
         got = plain_l0(p, {}, f)
         assert got["project"] == str(pkg) == set_around(p, f, main)[0]["project"], got
     assert autonomy.level_for(str(pkg), p, {})["level"] == "L0"
-    assert autonomy.set_level(p, "L1", str(pkg)) == {"project": "mytool", "level": "L1"}
+    assert autonomy.set_level(p, "L1", str(pkg)) == {"project": str(pkg), "level": "L1"}
     assert plain_l0(p, {}, pkg) is None and autonomy.level_for("my-tool", p, {})["level"] == "L2"
+
+
+def test_what_was_set_last_for_a_folder_counts_without_the_list(pet):
+    p, at = paths(), os.path.realpath(pet)
+    for last, kept in (("L0", "L0"), ("L2", None)):
+        older(**{at: {"level": "L2" if last == "L0" else "L0", "folder": at}})
+        autonomy.set_level(p, last, "desk-pet")                 # by its name, after one by its folder
+        cat = projects.load(p)
+        assert (seen(pet) or {}).get("level") == kept
+        leave(None)
+        got = seen(pet)                                         # what is set for a name may be about another folder too
+        assert got["level"] == "L0"
+        autonomy.set_level(p, "L1", got["project"])
+        assert seen(pet) is None
+        projects.save(p, cat)
+
+
+def test_a_folder_set_without_a_level_or_by_a_move_leaves_the_strictest(pet):
+    p, at, site = paths(), os.path.realpath(pet), pet.parent / "notes-site"
+    projects.save(p, catalog_of(site, "notes-site"))
+    older(one={"level": "L0", "folder": at})
+    autonomy.set_level(p, None, at, auto_merge=True)
+    assert seen(pet)["level"] == "L0" and autonomy.level_for(at, p, {})["auto_merge"] is False
+    older(one={"level": "L0", "folder": at}, two={"level": "L2", "folder": at})
+    projects.save(p, catalog_of(site, "two"))
+    autonomy.set_level(p, "L1", "two")                          # the name goes to another folder
+    assert autonomy.hub_levels(p)[0]["projects"][at]["level"] == "L2" and seen(pet)["level"] == "L0"
 
 
 def test_two_older_levels_and_the_name_in_the_list_counts(tmp_path):
@@ -415,6 +442,8 @@ def test_two_older_levels_and_the_name_in_the_list_counts(tmp_path):
     assert plain_l0(p, {}, at) is None
     older(x={"level": "L0"})
     assert plain_l0(p, {}, at)["project"] == "w/x"
+    (at / "x").mkdir()
+    assert plain_l0(p, {}, at / "x")["project"] == "w/x"        # by the project around it, not by its own name
 
 
 def test_the_nearest_folder_counts(tmp_path):
@@ -445,13 +474,17 @@ def test_a_project_that_was_moved(pet, tmp_path):
     pet.mkdir()                                                 # something is where it was: the level stays
     got = seen(there)
     assert (got["level"], got["project"]) == ("L0", "desk-pet")
-    assert seen(pet)["project"] == str(pet)
-    with pytest.raises(ValueError, match='--project "desk-pet"'):               # that would be the other one's too
+    good = projects.load(p)
+    for lost in (None, good, {"projects": [], "roots": good.get("roots")}):     # the old place gets a level of its own
+        (projects.save(p, lost) if lost else leave(None))
         autonomy.set_level(p, "L1", str(pet))
-    assert seen(there)["level"] == "L0"
+        assert seen(pet) is None, lost
+        projects.save(p, good)
+        assert seen(there)["level"] == "L0" and seen(pet) is None, lost
     autonomy.set_level(p, "L2", "desk-pet")
-    assert seen(there) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2" and seen(pet)["level"] == "L0"
-    autonomy.set_level(p, "L1", str(pet))                       # then this one again, as it was told to
+    assert seen(there) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2"
+    assert seen(pet)["level"] == "L0"                           # nobody can tell which of the two was meant: the strictest
+    autonomy.set_level(p, "L1", str(pet))
     assert seen(pet) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2"
     autonomy.store(p).unlink()
     autonomy.set_level(p, "L0", "desk-pet")

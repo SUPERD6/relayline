@@ -154,7 +154,8 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     now; the catalog cannot say), so it may only make the level stricter (`lowers`), and only while no entry was set for
     this name in this folder: one set for this folder; else, by an older ccx, one that says no folder and whose name the
     catalog does not have, for a folder called like it that is in no other project, and for every folder when the
-    catalog is of no use."""
+    catalog is of no use. Of several set for one folder the strictest counts, or the one set for the folder itself
+    (its name is the folder) when that was set last."""
     data, wrong = hub_levels(p)
     rows, places = data.get("projects") or {}, [_place(x) for k in ("path", "worktree_of") if (x := (e or {}).get(k))]
     if wrong:
@@ -171,7 +172,12 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     own = _strictest(p, rows, [name] if name in here or name in rows and not at[name] else [])
     if name in here and own["level"]:
         return {**own, "lowers": True} if guessed else own
-    less = _strictest(p, rows, [n for n in rows if n in here and n != name or n == name and n not in here and at[n]])
+    others = [name] if name in rows and name not in here and at[name] else []
+    for place in dict.fromkeys(places):
+        of = [n for n in here if n != name and _place(at[n]) == place]
+        last = of and os.path.normcase(of[-1]) == place and _row(p, of[-1], rows[of[-1]])[0].get("level")
+        others += of[-1:] if last else of      # the folder itself was set last
+    less = _strictest(p, rows, others)
     if not own.get("level") and not less.get("level"):
         listed = {x["name"] for x in cat.get("projects") or []}
         loose = [n for n in rows if not at[n] and n not in listed and n != name]
@@ -179,7 +185,7 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
             if (less := _strictest(p, rows, loose)).get("level"):
                 less = {"level": less["level"], "source": LOST, "project": None, "problem": lost(p, loose, odd)}
         elif any(x in known for x in places) or not any(str(x) in known for x in Path(places[0]).parents):
-            called = {os.path.basename(x).casefold() for x in places}
+            called = {os.path.basename(x).casefold() for x in [x for x in places if x in known] or places}
             less = _strictest(p, rows, [n for n in loose if n.rpartition("/")[2].casefold() in called])
     stricter = bool(less.get("level")) and less["level"] < (own.get("level") or "L9")
     out = less if stricter else own
@@ -283,16 +289,11 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
     e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
-    listed = {x["name"] for x in projects.load(p).get("projects") or []}
-    if not e and project in held and project not in listed:
+    if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
-    if not e and os.path.isabs(project) and (
-            here := [n for n, own in held.items() if (f := _folder(own)) and _place(f) == _place(project)]):
-        if own := next((n for n in here if n in listed), None):              # it counts for that project too, by its name
-            raise ValueError(f"nothing was set. The level that counts here also counts for {own}, which is another folder by "
-                             f'now: give that one its level first, `ccx autonomy set LEVEL --project "{own}"`, then do this '
-                             f"again (这个级别现在也管着 {own}：先给它设一次，再重来)")
-        e = {"name": _strictest(p, held, here)["project"]}
+    if not e and os.path.isabs(project) and any(
+            (at := _folder(own)) and _place(at) == _place(project) for own in held.values()):
+        e = {"name": os.path.realpath(project), "path": project}   # an entry of its own: that one may be about another too
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, "
                          "`ccx projects scan` looks for them again. Where several have one name, give the folder")
@@ -306,11 +307,13 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
             if not level:                      # leaving that level behind would loosen this one
                 raise ValueError(f"nothing was set. The level that counts here was set for {at}: give the level as well, "
                                  f'`ccx autonomy set LEVEL --project "{project}" --auto-merge on|off` (请把级别一起写上)')
-            rows[at] = min([row, *([rows[at]] if at in rows else [])],     # another folder that is there had the name: it
-                           key=lambda x: _strictest(p, {at: x}, [at])["level"] or "L9")            # keeps its level
+            kept = min([row, *([rows.pop(at)] if at in rows else [])],     # another folder that is there had the name: it
+                       key=lambda x: _strictest(p, {at: x}, [at])["level"] or "L9")                 # keeps its level
+            rows = data["projects"] = {at: kept, **rows}                   # first: nobody set that folder itself now
             row = None
         if row is not None and not isinstance(row, dict) and not level:         # dropping it would loosen the level
             raise ValueError(f"nothing was set. {_row(p, e['name'], row)[2]}")
+        rows.pop(e["name"], None)              # to the end: `hub_level` goes by what was set last
         row = rows[e["name"]] = row if isinstance(row, dict) else {}
         if level:
             row["level"] = _norm(level)
