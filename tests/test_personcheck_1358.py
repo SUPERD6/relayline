@@ -144,6 +144,15 @@ def test_nobody_answers_in_time(project, ps, monkeypatch, capsys):
     assert load_config(paths())["run"]["max_usd"] == before
 
 
+def test_another_such_window_is_open(project, ps, monkeypatch, capsys):
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", "AnotherIsOpen")
+    before = load_config(paths())["run"]["max_usd"]
+    code, out = typed(capsys, "config", "set", "run.max_usd", "5")
+    assert code == 2 and out["answer"] == "unavailable" and "Press Cancel in it" in out["why"] and "取消" in out["why"]
+    assert load_config(paths())["run"]["max_usd"] == before
+
+
 def test_the_window_never_shows_a_part_of_the_command(ps):
     switch()
     for argv in (["q", "budget", "0" * 500 + "9"], ["q", "accept", "q1", "--check", "x " * 260, "--into-protected"]):

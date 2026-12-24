@@ -33,6 +33,7 @@ PIN、指纹、人脸都算。打开以后，ccx 会弹出 Windows 的窗口，�
 下次开工会告诉你。
 
 同意只在一分钟内有效。时间到了 ccx 就不再等，但 Windows 的窗口可能还开着，从外面关不掉。这时再输 PIN 什么也不会办，点它的「取消」就行。
+只要还有这样的窗口开着（ccx 的或别的程序的），ccx 就不弹新的，因为新的会被它挡住：什么都不办，并告诉你先把那个取消。
 
 1. `ccx doctor --person-check check` 说开关开没开、这台电脑能不能问，不弹窗。
 2. `ccx doctor --person-check try` 问一次，不会批准任何事。
@@ -43,8 +44,8 @@ PIN、指纹、人脸都算。打开以后，ccx 会弹出 Windows 的窗口，�
 hello_verifier = true
 ```
 
-试过的那台电脑上，两种窗口都会自己到最前面（那时 ccx 自己的小窗口还看得见，改成看不见以后没再试）。控制面板在后台运行，[Windows 前台锁](https://learn.microsoft.com/zh-cn/windows/win32/api/winuser/nf-winuser-setforegroundwindow)
-可能不让它的窗口到前面，这时请到任务栏里找「ccx - Windows Hello」。
+试过的那台电脑上，两种窗口都会自己到最前面。控制面板在后台运行，[Windows 前台锁](https://learn.microsoft.com/zh-cn/windows/win32/api/winuser/nf-winuser-setforegroundwindow)
+可能不让它的窗口到前面，这时请点任务栏里新出现的图标（可能显示成 PowerShell）。
 
 它能说明你在场，不能说明你真的想办：桌面上的 AI 也能把窗口叫出来，人脸识别看一眼就过。同意之前先看清窗口里的字。
 它挡不住直接改 ccx 的文件或环境变量的程序。

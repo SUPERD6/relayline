@@ -1,14 +1,15 @@
 """#1358 PR 4: the Windows Hello person check (route B of the grant design), ccx/hello.py.
 
 Every case runs a fake powershell (tests/fakes/fake_powershell.py). Nothing here shows a real Windows Hello prompt,
-registers a credential or installs anything. Two cases start the real Windows PowerShell, on Windows only, and do not
-prompt: one compiles the fixed C#, gets the WinRT activation factory and checks the IID, one puts a made-up answer in the
+registers a credential or installs anything. Three cases start the real Windows PowerShell, on Windows only, and do
+not prompt: one compiles the fixed C#, gets the WinRT activation factory and checks the IID, two put a made-up answer in the
 place of RequestVerificationForWindowAsync. When it is asked, and what its answer means: tests/test_personcheck_1358.py."""
 from __future__ import annotations
 
 import base64
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,7 +21,8 @@ from ccx.grants import DIALOG_BYTES, VERIFIED, Guard, Kind, Refused
 
 REPO = Path(__file__).resolve().parents[1]
 FAKE = REPO / "tests" / "fakes" / "fake_powershell.py"
-REAL_POWERSHELL_OK = {"test_fixed_script_compiles_on_windows", "test_the_real_script_takes_no_late_answer"}
+REAL_POWERSHELL_OK = {"test_fixed_script_compiles_on_windows", "test_the_real_script_takes_no_late_answer",
+                      "test_the_real_script_does_not_ask_behind_another_window"}
 
 
 @pytest.fixture(autouse=True)
@@ -266,11 +268,7 @@ def test_fixed_script_compiles_on_windows():
     assert out == "Compiled", out
 
 
-@pytest.mark.skipif(sys.platform != "win32" or not os.environ.get("CI"), reason="it opens a window, if an unseen one")
-@pytest.mark.parametrize("counts_s, after_s, word", [(30, 0.5, VERIFIED), (1, 6, "error:timeout"), (0, 0, "error:timeout")])
-def test_the_real_script_takes_no_late_answer(monkeypatch, counts_s, after_s, word):
-    """The fixed script with a made-up answer in the place of the person's: `Verified`, after so many seconds. The last
-    case: the answer is there when the script looks, but the time was up before (the computer slept)."""
+def answers_by_itself(monkeypatch, counts_s, after_s, broker="no-such-program"):
     fake = """
 class Later : IAsyncOperation<UserConsentVerificationResult> {
     readonly Stopwatch since = Stopwatch.StartNew();
@@ -289,8 +287,33 @@ class Later : IAsyncOperation<UserConsentVerificationResult> {
     for old, new in (("factory.RequestVerificationForWindowAsync(owner.Handle, message, ref iid, out operation);",
                       "operation = new Later();"),
                      (f"{hello.ANSWER_S} * Stopwatch.Frequency", f"{counts_s} * Stopwatch.Frequency"),
+                     ("CredentialUIBroker", broker),
                      ("public static class Hello {", fake + "public static class Hello {")):
         assert script.count(old) == 1
         script = script.replace(old, new)
     monkeypatch.setattr(hello, "SCRIPT", script)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not os.environ.get("CI"), reason="it opens a window, if an unseen one")
+@pytest.mark.parametrize("counts_s, after_s, word", [(30, 0.5, VERIFIED), (1, 6, "error:timeout"), (0, 0, "error:timeout")])
+def test_the_real_script_takes_no_late_answer(monkeypatch, counts_s, after_s, word):
+    """The fixed script with a made-up answer in the place of the person's: `Verified`, after so many seconds. The last
+    case: the answer is there when the script looks, but the time was up before (the computer slept)."""
+    answers_by_itself(monkeypatch, counts_s, after_s)
     assert hello.HelloVerifier(timeout=120)("x") == word
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not os.environ.get("CI"), reason="it opens a window")
+@pytest.mark.parametrize("shown, word", [(True, "hello:AnotherIsOpen"), (False, VERIFIED)])
+def test_the_real_script_does_not_ask_behind_another_window(monkeypatch, shown, word):
+    """A Python program stands in for the one that shows Windows' own window: only a window that can be seen counts."""
+    body = f"import tkinter; r = tkinter.Tk(); {'' if shown else 'r.withdraw(); '}r.update(); print('up', flush=True); " \
+           "r.after(120000, r.destroy); r.mainloop()"
+    p = subprocess.Popen([sys.executable, "-c", body], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline().strip() == "up"
+        answers_by_itself(monkeypatch, 30, 0.5, Path(sys.executable).stem)
+        assert hello.HelloVerifier(timeout=120)("x") == word
+    finally:
+        p.kill()
+        p.wait()

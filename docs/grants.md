@@ -39,7 +39,8 @@ ccx goes by the default hub. Everyday settings and landing work in an ordinary b
 afterwards, and the next start says so.
 
 A yes counts for one minute. After that ccx no longer waits, but the Windows window may stay open, and nothing outside can
-close it. A PIN typed into it then does nothing: press Cancel in it.
+close it. A PIN typed into it then does nothing: press Cancel in it. While such a window is open, of ccx or of another
+program, ccx does not ask, as the new one would come up behind it: nothing is done, and it tells you to cancel that one first.
 
 1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
 2. `ccx doctor --person-check try` asks once and allows nothing.
@@ -50,10 +51,9 @@ close it. A PIN typed into it then does nothing: press Cancel in it.
 hello_verifier = true
 ```
 
-On the machine it was tried on, both windows came to the front by themselves (before ccx's own small window was made unseen;
-not tried again since). The dashboard runs in the background, so the
+On the machine it was tried on, both windows came to the front by themselves. The dashboard runs in the background, so the
 [Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) may
-keep its window behind: look for "ccx - Windows Hello" in the taskbar.
+keep its window behind: click the new icon in the taskbar (it may look like PowerShell).
 
 It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.

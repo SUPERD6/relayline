@@ -39,6 +39,7 @@ try {
     ))
     Add-Type -CompilerParameters $compiler -TypeDefinition '
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -60,6 +61,31 @@ public static class Hello {
 
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+
+    // Is a window like the one we are about to ask for open already: left from an earlier question, or of another program?
+    // A new one would come up behind it, and the person would answer the old one.
+    static bool AnotherIsOpen() {
+        List<uint> brokers = new List<uint>();
+        foreach (Process p in Process.GetProcessesByName("CredentialUIBroker")) brokers.Add((uint)p.Id);
+        IntPtr hwnd = IntPtr.Zero;
+        for (int i = 0; brokers.Count > 0 && i < 20000; i++) {    // an end, as windows may change places meanwhile
+            hwnd = FindWindowEx(IntPtr.Zero, hwnd, null, null);
+            if (hwnd == IntPtr.Zero) break;
+            uint process;
+            GetWindowThreadProcessId(hwnd, out process);
+            if (brokers.Contains(process) && IsWindowVisible(hwnd)) return true;
+        }
+        return false;
+    }
 
     // Charge PowerShell startup and compilation to the same budget, then use a monotonic clock.
     static long Deadline(double waitSeconds) {
@@ -109,9 +135,10 @@ public static class Hello {
         long deadline = Deadline(waitSeconds);
         IUserConsentVerifierInterop factory = Factory();
         Guid iid = ResultIID;
+        if (AnotherIsOpen()) return "AnotherIsOpen";
         using (Form owner = new Form()) {
-            // Windows needs a window to put its own in front of. This one is seen only in the taskbar, where the
-            // person finds it when Windows does not let it come to the front.
+            // Windows needs a window to put its own in front of. This one is seen only as an icon in the taskbar, for
+            // when Windows does not let it come to the front.
             owner.Text = "ccx - Windows Hello";
             owner.StartPosition = FormStartPosition.CenterScreen;
             owner.FormBorderStyle = FormBorderStyle.None;
