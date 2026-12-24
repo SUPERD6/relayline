@@ -184,9 +184,10 @@ provides the same data for UI work; this change adds no page or frontend control
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
-asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
-looked (`ccx held`); and questions put on a GitHub issue (`ccx intake`; shown in every project). The last three are one
-list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); commands only you may give that a sub-agent typed
+([docs](threat-model.md)); a repository or an AI tool's settings ccx stopped at until you have
+looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
+work queue (`ccx q confirm`). The last five are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -317,7 +318,7 @@ judged. Every page below stays where it was: the overview with every to-do and b
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
 `ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
-jobs, stops and issues that belong to no run, each with what to do or type, since the page cannot answer those),
+jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
@@ -553,7 +554,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    rung redo it first, `off` only labels it. A read run that answers nothing (an empty summary) is
    not ok: kind `no_answer`, with a hint to ask again on a stronger tier.
    Receipts use `agent` / `model` / `effort` for the final executor (`model` remains `model/effort` in compact output),
-   retain the initial pick as `requested_agent` / `requested_model`, and add `reassigned claude→codex (quota)` to the
+   retain the initial pick as `requested_agent` / `requested_model`. When the job went to another agent or model than the one
+   it was given to, `who_changed` right after `headline` (and the `Result:` line in a terminal) says so and why, as in
+   `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`. They also add `reassigned claude→codex (quota)` to the
    one-line result and recap after a quota reassignment; old records without the new fields remain readable.
    Budget stops say `stopped: budget $X reached, review not run` (or name the fix round when review already ran),
    review errors say `review not run (<reason>)`, and these summaries use `stopped` / `partial` and `ok?` instead
@@ -778,7 +781,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      ledger says it succeeded. Only the sweep takes over another machine's run. Plain `ccx stop` never closes a run of
      another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
-     limit) stops the whole delegation once its attempts, review and fix round together have spent that much
+     limit, which holds every job, whichever command starts it) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
@@ -796,13 +799,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
      how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
-     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
+     (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
+     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
-     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens` (else `[run] max_tokens`); `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, holds what each of these starts: every piece, step, version or turn is a job. `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
-     (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+     (`way` without `--preset` refuses `--max-usd`). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
      each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
      the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
@@ -936,7 +941,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
-| work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
+| work queue | `<project>/.ccx/queue/`; what counts is ccx's own copy in `<hub>/ccx/queues/` ([threat model](threat-model.md)) | `ccx q tree`; open work is shown at session start |
 
 **Which memory for what.** A standing rule the user states ("always commit each change") belongs in the user's
 shared instructions file, added only once the user agrees. A fact about a project goes into `ccx mem add --project`
@@ -1473,7 +1478,7 @@ same-vendor, different-model fallback. Its `why` says `reviewer vendor claude: n
 (with the corresponding vendor). A role's model from the old vendor (e.g. `other:haiku:auto` falling back to Codex)
 is replaced by a model from the fallback vendor's tier table, with the actual model and tier explained in `why`.
 Explicit CLI/model choices remain explicit.
-Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`) and `why`, without
+Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`, `broken`) and `why`, without
 cache timestamps, file paths or probe metadata. Existing quota fields and decisions retain main's live
 projections and expiry checks; unchanged evidence does not imply identical quota values at different times.
 Readiness checks only file existence: `CODEX_HOME/auth.json`, `CLAUDE_CONFIG_DIR/.credentials.json`,
@@ -1550,7 +1555,17 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
-(default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
+(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+`daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
+address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
+`daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
+`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
+use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+`[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
+Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
+A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
 a quota fallback or as a reviewer on their own; automatic routing leaves them out
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
@@ -1836,10 +1851,21 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
-A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
+A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
+
+- **Each vendor has one turn.** When the next one is out of quota too, stops midway or finds its model at capacity, the one after
+  it goes on, until one does the job or all have had their turn; nobody gets it twice, the review's fix round included. It stays
+  one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
+  `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
+  tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+- **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
+  the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
+  out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -1852,8 +1878,8 @@ other agent with its own reason. The rules:
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
-  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
+  switch when a model is at capacity follows the same rules, but neither a resume (a fix round is one) nor a model named without a difficulty
+  moves away from the first agent for that, as before (`why` in `capacity_recovery` says so); once the job has moved, it moves on for that too.
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
@@ -1863,9 +1889,10 @@ other agent with its own reason. The rules:
 - `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
   and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
   as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
-  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
-  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
-  stop asks.
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves after a
+  sudden stop only when the agent that writes it is named, after a quota stop to any of those a quota stop asks (with `false`
+  it does not move). Who reviewed the job comes last: a job that goes on matters more than a review in place. When it does go on,
+  its review counts no more (`review_void`), and the fix is reviewed by one that wrote nothing of it, or counts as not reviewed.
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
@@ -1892,6 +1919,41 @@ not delegations: they create no run directory or ledger row, and do not enter le
 `freshness` and `projected_at_reset`, keeping usage/reset fields; showing the UI never probes. The page
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
+
+### Self-check after an update (experimental)
+
+An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
+read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
+allowed to write, once read-only), started by `ccx run` with your permission settings, but with a folder and a home of
+their own, a made-up key and a pretend service on this computer. No login is read and no quota is used; the service is
+also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool on
+Linux, 7 to 15 on Windows. Looked at with the real Claude Code 2.1.358, Codex 0.164.0 and 0.180.0, none of them logged
+in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; not on a person's own Windows machine.
+
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background (a day later, the same version that passed is only asked for its version;
+  the whole check runs again when its version could not be read, now or last time, or its read-only limit could have been looked
+  at and was not). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+- A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
+  the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
+  runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
+  that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+  step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
+  a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
+- It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
+  found, and only a check that saw the read-only limit hold clears that it did not.
+- An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
+- It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
+  changed only elsewhere (the lean start of Codex's lowest tier, say) it does not see.
+- Not checked: Gemini CLI, Antigravity and dsh (no pretend service), Claude Code on macOS (it may look into the keychain),
+  and on Windows Codex's read-only limit (setting up its sandbox may ask for an administrator). It cannot see whether the
+  real service, your login or your quota works.
+- What it found is kept in `<hub>/ccx/cli-check.json`.
 
 ### Which AI can take work now (`ccx agents --now`)
 
@@ -1937,7 +1999,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
   job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
   enough, but such a tool comes after those with a model in every tier).
-- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
+- What it was sent is kept as `prompt-takeover.md` (`prompt-takeover-2.md` after a second move) beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than
@@ -2002,7 +2064,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 ## Safety
 
 - Sub-agents **may edit files** by default:
-  - Codex: `workspace-write` sandbox.
+  - Codex: `workspace-write` sandbox, for the task's folder (and the temporary folder) without network, whatever your
+    own `~/.codex/config.toml` opens. For a task that installs or downloads something:
+    `ccx config set codex_subagent.write_reach network` ([more](threat-model.md)).
   - Claude: `acceptEdits` plus a tool allow-list; only git/python/pytest/npm/node commands are allowed.
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
@@ -2312,12 +2376,18 @@ check = "python -m pytest -q tests/test_parser.py"
 ```
 
 Put global assignments in `<hub>/ccx/tiers.toml`; `.ccx/roles.toml` uses the same `[roles]` format and overrides
-individual assignments and defaults per key for this checkout. Names use letters, digits, `_` or `-`, starting
+individual assignments for this checkout; its defaults count only where they are stricter (below). Names use letters, digits, `_` or `-`, starting
 with a letter. `defaults` is reserved. Supported defaults: `mode`, `worktree`, `review`, `check`; none are enabled
 implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `--mode read`, and `--check`.
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+
+**A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
+adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`
+instead of `auto` or `off`, `worktree = true`. Anything looser is not taken: `ccx roles` lists it under `looser`, and a run
+that would have been different says so on stderr and in its receipt. If you do want it, give the option on the command
+line or put the default into the hub's file. Which agent and model a role uses may still come from the project.
 
 **Check authority:** a check executes in ccx's host shell, outside the worker's sandbox. Project `check` values
 remain visible with their source in `defaults`, but are not adopted automatically. `effective_defaults` keeps
@@ -2355,7 +2425,9 @@ When the merged role table is empty, JSON stays on stdout; stderr adds three cop
 examples and a reminder that `--project` saves project-level assignments. Nonempty tables keep their output.
 
 An optional `.ccx/briefs/templates/build.md` can contain `Implement: {task}` and an explicit “Only change” scope.
-Only literal `{task}` is substituted, so JSON/code braces survive. The expanded brief includes the project's
+Only literal `{task}` is substituted, so JSON/code braces survive; a template without it gets the task at its end. A
+template that leads out of the project (a link) is not read, and ccx says so. The expanded brief says which file the words
+around the task come from and that they cannot ask for more than the task. It includes the project's
 `AGENTS.md` path, a scope reminder and the effective check. Explicit `--brief-file` supplies a complete brief and
 skips templating. With no template the task is passed unchanged. Templates are sized after the original task is
 routed, so their boilerplate does not inflate difficulty.

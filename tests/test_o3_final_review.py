@@ -130,7 +130,7 @@ def test_unknown_snapshot_gives_reason_and_recapture_hint(relay_env):
 
 
 def test_hook_keeps_short_deadline_even_when_long_timeout_requested(tmp_path, capsys):
-    args = SimpleNamespace(action="capture", hook=True, cwd=str(tmp_path), source="claude", session_id=None,
+    args = SimpleNamespace(relay_cmd="capture", hook=True, cwd=str(tmp_path), source="claude", session_id=None,
                            goal=None, progress=None, next_step=None, git_timeout_seconds=90)
     packet = {"id": "a" * 32, "state": "quota_stopped", "quota_signal": {"kind": "quota"},
               "continue_command": "ccx relay continue"}

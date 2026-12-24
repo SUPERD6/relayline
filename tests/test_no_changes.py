@@ -221,7 +221,7 @@ class TestWorktreeCommit(Env):
         self.assertIn("leave your changes uncommitted", first["prompt"])
         argv = " ".join(first["argv"])
         self.assertNotIn("--add-dir", argv)                    # option B: the sandbox is not widened to .git
-        self.assertNotIn("writable_roots", argv)
+        self.assertEqual([x for x in first["argv"] if "writable_roots" in x], ["sandbox_workspace_write.writable_roots=[]"])
         self.assertNotIn("danger-full-access", argv)
 
     def test_receipt_lists_uncommitted_files(self):

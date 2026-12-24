@@ -129,13 +129,18 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
         runs.add(r["run_id"])
     try:
         pieces, places, theirs = _pieces(root, p)
+        # (a queue file that was deleted takes nothing with it: ccx has the queue, and the pieces of it are here)
+        waits = [w for w in queue.to_confirm(root) if w["what"] != "deleted"]
     except (OSError, ValueError) as e:
         out.append({"kind": "queue", "id": "", "text": f"the queue cannot be read: {e}", "next": look})
-        pieces, places, theirs = [], guardrails.checkouts(root), set()      # any of them may be needed
+        pieces, places, theirs, waits = [], guardrails.checkouts(root), set(), []       # any of them may be needed
     for i, kind, text in pieces:
         out.append({"kind": kind, "id": i, "text": text,
                     "next": look if kind == "decision" else f"{look}; or, when it does not matter any more: "
                                                             + command(root, cwd, f"q done {i} --ok 0")})
+    out += [{"kind": "decision", "id": w["id"], "text": "the queue may be the one of a folder that was moved here" if w["what"] == "moved"
+             else "is in the queue file and ccx did not write it, so it does nothing until you say yes",
+             "next": command(root, cwd, "q confirm")} for w in waits]
     return out, frozenset((*needs, *places)), runs | theirs
 
 
@@ -143,8 +148,6 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
     """What is not finished in the queue of the project at `root`: ([(id, kind, text)], worktrees it needs, its runs).
     OSError or ValueError when it cannot be read."""
     out, needs, runs = [], [], set()
-    if not queue.qdir(root).is_dir():
-        return out, needs, runs
     try:
         q = queue.judged(p, queue.load(root))
         unmerged = {u["id"] for u in queue.unmerged(q)}

@@ -18,6 +18,7 @@ import pytest
 
 from ccx import doctor, relaypack, takeover_run
 from ccx.config import Paths, load_config
+from ccx.assessment import review_status
 from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
@@ -172,12 +173,11 @@ class TestRun(AdapterEnv):
             said = json.loads(self.write("--review", "off", "--to", "claude", env=env).stdout)
             self.assertEqual(said["quota_fallback"]["to"], to, said)
 
-    def test_a_quota_stop_in_the_fix_round_moves_only_when_its_writer_is_named(self):
-        self.switch("claude;antigravity")
-        rec = self.quota_in_the_fix_round()                    # Codex writes and is not named
-        self.assertNotIn("quota_fallback", rec)
-        self.assertIn("defaults.crash_fallback on for codex", rec["quota_no_switch"]["why"])
-        self.assertEqual(self.calls_of("antigravity"), 0)
+    def test_a_quota_stop_in_the_fix_round_moves_whoever_wrote_it(self):
+        self.switch("claude;antigravity")                      # those that may go on after a program was cut off
+        rec = self.quota_in_the_fix_round()                    # Codex writes and is not named: its quota has nothing to do with it
+        self.assertEqual((rec["quota_fallback"]["from"], rec["quota_fallback"]["to"]), ("codex", "antigravity"))
+        self.assertNotIn("review_void", rec)
 
     def test_a_value_written_by_hand_that_ccx_does_not_know(self):
         def cfg(value):
@@ -356,7 +356,7 @@ class TestRun(AdapterEnv):
         self.assertNotEqual(rec["model"], first["model"], rec["attempts"])
         self.assertIn("[ccx relay:", self.calls()[-1]["prompt"])
 
-    def test_it_switches_once_only(self):
+    def test_each_of_them_has_one_turn(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
         r = self.write("--review", "off")
@@ -366,8 +366,9 @@ class TestRun(AdapterEnv):
         self.assertEqual(rec["agent"], "claude")
         self.assertFalse(rec["ok"])
 
-    def test_one_switch_a_job_its_fix_round_included(self):
-        """codex is cut off, claude goes on, a review finds a problem, claude is cut off fixing it: it stops there."""
+    def test_who_had_the_job_does_not_get_its_fix_round_again(self):
+        """codex is cut off, claude goes on, antigravity's review finds a problem, claude is cut off fixing it: not codex
+        again; antigravity, which only reviewed, does it, and its review counts no more."""
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
         self.crashing("antigravity", "fake_antigravity.py", ())
@@ -384,10 +385,12 @@ class TestRun(AdapterEnv):
         with mock.patch.dict(os.environ, self.env, clear=True):
             out = run(Request(to="claude", brief="fix it", resume_run=first, review_round=1, review="off",
                                    cwd=self.repo), Paths(self.hub))
-        self.assertFalse(out["ok"])
-        self.assertNotIn("prompt", out["takeover"])            # the kept text is in the earlier run's folder
-        self.assertEqual({a["agent"] for a in out["attempts"]}, {"claude"})
-        self.assertEqual(self.calls_of("antigravity"), 0)
+        self.assertEqual([a["agent"] for a in out["attempts"]][-1], "antigravity", out["attempts"])
+        self.assertNotIn("codex", [a["agent"] for a in out["attempts"]])
+        self.assertEqual((out["takeover"]["from"], out["takeover"]["to"]), ("claude", "antigravity"))
+        self.assertEqual(takeover_run.went_through(self.rec(out["run_id"])),
+                         ["codex (stopped midway)", "claude (stopped midway)", "antigravity"])
+        self.assertIn("antigravity went on with the job it had reviewed", out["review_void"])
 
     def antigravity_model(self):
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
@@ -423,7 +426,13 @@ class TestRun(AdapterEnv):
                 rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
                 self.assertEqual((rec.get("takeover") or {}).get("to"), to, rec["attempts"])
 
-    def quota_in_the_fix_round(self, third=True):
+    def test_a_writer_logged_out_in_the_fix_round_is_passed_over_too(self):
+        rec = self.quota_in_the_fix_round(stop="auth")
+        self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "auth"), ("antigravity", "ok")])
+        self.assertTrue(rec["review_round"])
+        self.assertEqual(rec["takeover"]["to"], "antigravity")
+
+    def quota_in_the_fix_round(self, third=True, stop="quota_real"):
         if third:
             self.crashing("antigravity", "fake_antigravity.py", ())
             self.antigravity_model()
@@ -432,7 +441,7 @@ class TestRun(AdapterEnv):
         wrapper = self.tmp2 / "codex_crash.py"
         wrapper.write_text(wrapper.read_text(encoding="utf-8").replace(
             "if work:\n", "if work:\n    if (Path(os.environ['CRASH_LOG']) / name).exists():\n"
-                          "        os.environ['FAKE_STATUS_CODEX'] = 'quota_real'\n", 1), encoding="utf-8")
+                          f"        os.environ['FAKE_STATUS_CODEX'] = '{stop}'\n", 1), encoding="utf-8")
         return self.rec(json.loads(self.write("--review", "on", env={**self.env, "FAKE_REVIEW": "issues,pass"}).stdout)["run_id"])
 
     def test_a_quota_stop_in_the_fix_round_switches_only_with_the_setting_on(self):
@@ -449,9 +458,8 @@ class TestRun(AdapterEnv):
         self.assertIn("defaults.crash_fallback", rec["quota_no_switch"]["why"])
         self.assertEqual(self.calls_of("antigravity"), 0)
 
-    def test_a_quota_stop_in_the_fix_round_nobody_can_take_says_why(self):
-        rec = self.quota_in_the_fix_round(third=False)
-        self.assertIn("besides claude which reviewed this job", rec["quota_no_switch"]["why"])
+    def test_a_quota_stop_in_the_fix_round_goes_to_the_reviewer_when_nobody_else_can(self):
+        self.the_reviewer_wrote(self.quota_in_the_fix_round(third=False), "quota_fallback")
 
     def test_the_fix_round_of_a_continued_run_passes_on_that_runs_task(self):
         """A new task in an old session: what the old session was first asked is another job, long finished."""
@@ -485,21 +493,22 @@ class TestRun(AdapterEnv):
             self.assertTrue(rec["review"]["by"].startswith("claude:"), rec["review"])
             self.assertIs(rec["review"].get("independent"), independent)
 
-    def test_the_reviewer_never_takes_over_the_fix_round(self):
-        r = self.fix_round()
-        self.assertNotEqual(r.returncode, 0)
-        rec = self.rec(json.loads(r.stdout)["run_id"])
-        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
-        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
+    def the_reviewer_wrote(self, rec, how, void="claude went on with the job it had reviewed"):
+        """A job that goes on matters more than a review in place: the reviewer wrote the fix, so nobody reviewed the job."""
+        self.assertEqual((rec[how]["from"], rec[how]["to"], rec["agent"]), ("codex", "claude", "claude"), rec["attempts"])
+        self.assertIn(void, rec["review_void"])
+        self.assertIn(rec["review_void"], json.loads(self.ccx("show", rec["run_id"]).stdout)["recap"])
+        self.assertIn(review_status(rec), ("not-independent", "not-run", "unknown", "missing"), rec["review"])
 
-    def test_nor_does_it_when_its_answer_named_a_reset_time(self):
-        """#1677: with the time on it the receipt named nobody, and Claude went on to write the fix it asked for."""
+    def test_the_reviewer_takes_over_the_fix_round_only_when_nobody_else_can(self):
+        self.the_reviewer_wrote(self.rec(json.loads(self.fix_round().stdout)["run_id"]), "takeover")
+
+    def test_the_reviewer_is_known_when_its_answer_named_a_reset_time(self):
+        """#1677: with the time on it the receipt named nobody, and nothing said that Claude wrote the fix it asked for."""
         self.env["FAKE_RAW_LINES_CLAUDE"] = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
             "status": "allowed", "resetsAt": 1797962400, "rateLimitType": "five_hour"}})
         rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
-        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
-        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
-        self.assertEqual(self.calls_of("claude"), 1)
+        self.the_reviewer_wrote(rec, "takeover")
         first = self.rec(rec["resumed_from"])["review"]
         self.assertTrue(first["by"].startswith("claude:"), first)
 
@@ -511,22 +520,19 @@ class TestRun(AdapterEnv):
             "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
         self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
 
-    def test_nobody_takes_over_when_the_reviewer_is_not_known(self):
+    def test_whoever_goes_on_may_have_been_a_reviewer_that_is_not_known(self):
         self.unknown_reviewer()
         self.crashing("antigravity", "fake_antigravity.py", ())
         self.antigravity_model()
         rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
         self.assertEqual(self.rec(rec["resumed_from"])["review"]["by"], "unknown:unknown:unknown")
-        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
-        self.assertIn("not known who reviewed this job", rec["takeover"]["not_switched"])
-        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+        self.assertIn(rec["takeover"]["to"], ("claude", "antigravity"), rec.get("takeover"))
+        self.assertIn(f"it may have been {rec['takeover']['to']}, which went on with it", rec["review_void"])
 
-    def test_nor_after_a_quota_stop(self):
+    def test_after_a_quota_stop_too(self):
         self.unknown_reviewer()
         rec = self.quota_in_the_fix_round()
-        self.assertNotIn("quota_fallback", rec)
-        self.assertIn("not known who reviewed this job", rec["quota_no_switch"]["why"])
-        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+        self.assertIn(f"it may have been {rec['quota_fallback']['to']}, which went on with it", rec["review_void"])
 
     def test_a_third_tool_takes_the_fix_round_with_the_task_and_the_findings(self):
         self.crashing("antigravity", "fake_antigravity.py", ())
@@ -581,27 +587,103 @@ def test_reviewers():
     {"review": {"by": "unknown:unknown:unknown", "requested_by": "claude:sonnet:high"}}, {"review": {"by": None}},
     {"review": {"by": ":m:high"}}, {"review": {"by": 3}}, {"review": {}}, {"review": None}, {}, None,
     {"review": {"by": "claude:sonnet:high", "first_by": "unknown:unknown:unknown"}}])
-def test_a_review_that_does_not_say_who_did_it_leaves_nobody_to_take_over(prev, tmp_path):
+def test_a_review_that_does_not_say_who_did_it_may_be_by_any_of_them(prev, tmp_path):
     from ccx import plan
     who = takeover_run.reviewers(prev)
     assert "unknown" in who
     with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
         assert plan._switch_candidates(Paths(tmp_path), {"defaults": {"crash_fallback": True}}, "codex", who, True)[1] == []
-        why = takeover_run.why_not(Paths(tmp_path), {}, "codex", reviewed=who)
-    assert why.startswith("it is not known who reviewed this job")
 
 
-@pytest.mark.parametrize("prev,expected", [
-    ({}, False), ({"takeover": {"from": "codex", "to": None}}, False), ({"takeover": {"to": "claude"}}, True),
-    ({"quota_fallback": {"to": "claude"}}, True), ({"capacity_recovery": [{"to": "codex:b:high", "same_vendor": True}]}, False),
-    ({"capacity_recovery": [{"to": "claude:b:high", "same_vendor": False}]}, True), ({"capacity_recovery": 3}, False)])
-def test_what_counts_as_the_jobs_one_switch(prev, expected):
-    assert takeover_run.switched_before(prev) is expected
+@pytest.mark.parametrize("rec,tried,through", [
+    ({}, (), []), ({"attempts": None, "hands_before": 3}, (), []),
+    ({"attempts": [{"agent": "codex", "kind": "check"}, {"agent": "codex", "kind": "quota"}, {"agent": "claude", "kind": "ok"}]},
+     ("codex", "claude"), []),                                   # two: the receipt's own keys say it
+    ({"hands_before": [{"agent": "codex", "end": "quota"}, {"agent": "claude", "end": "ok"}],
+      "attempts": [{"agent": "claude", "kind": "capacity"}, {"agent": "antigravity", "kind": "ok"}]},
+     ("codex", "claude", "antigravity"), ["codex (out of quota)", "claude (its model at capacity)", "antigravity"]),
+    ({"state": "running", "current": {"agent": "antigravity"},
+      "attempts": [{"agent": "codex", "kind": "quota"}, {"agent": "claude", "kind": "error"}]},
+     ("codex", "claude"), ["codex (out of quota)", "claude (stopped midway)", "antigravity"])])
+def test_who_had_the_job(rec, tried, through):
+    assert takeover_run.tried(rec) == tried
+    assert takeover_run.went_through(rec) == through
+
+
+def test_the_fix_round_after_a_model_at_capacity_still_says_who_had_it():
+    before = [{"agent": "claude", "end": "capacity"}, {"agent": "codex", "end": "ok"}]
+    rec = {"hands_before": before, "attempts": [{"agent": "codex", "kind": "ok"}]}
+    assert takeover_run.went_through(rec) == ["claude (its model at capacity)", "codex"]
+    assert takeover_run.went_through({**rec, "quota_fallback": {"from": "claude", "to": "codex"}}) == []      # said there
+    assert takeover_run.went_through({**rec, "hands_before": [{"agent": "claude", "end": "blocked"}, before[1]]}) == []      # its ladder
+
+
+def test_the_earliest_reset_is_one_still_to_come():
+    now = time.time()
+    rec = {"attempts": [{"agent": "claude", "kind": "quota", "retry_after": now - 7200}, {"agent": "codex", "kind": "quota", "retry_after": now + 7200},
+                        {"agent": "antigravity", "kind": "quota", "retry_after": now + 3600}]}
+    with mock.patch("ccx.quota.pressure", return_value={"pace": {}}):
+        left = takeover_run.nobody_left(None, rec, "nobody else")
+    assert left["resets_at"] == now + 3600
+    assert "claude: out of quota, there again since" in left["why"] and "codex: out of quota until" in left["why"]
+
+
+def test_a_crowd_that_was_not_left_is_not_a_move():
+    from ccx import leadview, mcp_jobs
+    rec = {"agent": "claude", "attempts": [{"agent": "claude", "kind": "capacity", "rung": "claude:a:high"}],
+           "capacity_recovery": [{"from": "claude:a:high", "to": "codex:b:high", "action": "switch", "same_vendor": False}]}
+    assert "reassigned" not in " ".join(leadview.receipt_notes(rec)) and mcp_jobs._moved(rec) == {}     # ended before it could be put right
+    takeover_run.crowd_not_left(rec, "a disk is full")
+    assert (rec["capacity_recovery"][0]["to"], rec["capacity_recovery"][0]["action"]) == (None, "stop")
+
+
+def test_one_that_did_start_and_was_at_capacity_itself_stays_a_move():
+    """The run ended (a disk is full, git's settings held) before the second stop had an entry of its own."""
+    from ccx import leadview
+    move = {"from": "claude:a:high", "to": "codex:b:high", "action": "switch", "same_vendor": False}
+    rec = {"agent": "codex", "capacity_recovery": [dict(move)], "attempts": [
+        {"agent": a, "kind": "capacity", "rung": r} for a, r in (("claude", "claude:a:high"), ("codex", "codex:b:high"))]}
+    takeover_run.crowd_not_left(rec, "a disk is full")
+    assert rec["capacity_recovery"] == [move]
+    assert "reassigned claude→codex" in " ".join(leadview.receipt_notes(rec))
+
+
+@pytest.mark.parametrize("kinds,now,move", [
+    (["error", "quota"], "antigravity", ("codex", "antigravity")), (["quota", "capacity"], "antigravity", ("codex", "antigravity")),
+    (["quota", "error"], None, ("claude", "codex")), (["quota"], None, None), (["blocked", "ok"], None, None)])
+def test_the_last_move_is_the_last_in_time(kinds, now, move):
+    """Not the last of one sort: MCP says from it who is at work."""
+    from ccx import mcp_jobs
+    rec = {"state": "running", "attempts": [{"agent": a, "kind": k} for a, k in zip(("claude", "codex"), kinds)],
+           **({"current": {"agent": now}} if now else {})}
+    assert mcp_jobs._moved(rec) == (dict(zip(("from", "to"), move)) if move else {})
+
+
+@pytest.mark.parametrize("wrote,reviewed,says", [
+    (["codex", "claude"], ("claude",), "claude went on"), (["codex", "antigravity"], ("claude",), None),
+    (["codex"], ("codex",), None), (["codex"], ("unknown",), None), (["codex", "claude"], ("unknown",), "not known"),
+    (["codex", "claude"], ("unknown", "claude"), "claude went on")])
+def test_when_the_earlier_review_counts_no_more(wrote, reviewed, says):
+    from ccx.request import Request
+    req = Request(to="codex", brief="fix it", fix_writer="codex", reviewed_by=reviewed)
+    said = takeover_run.review_void({"attempts": [{"agent": a} for a in wrote]}, req, {})
+    assert says in said if says else said is None
+    refused = [{"agent": a, **({"contributed": False} if a != "codex" else {})} for a in wrote]
+    assert takeover_run.review_void({"attempts": refused}, req, {}) is None        # it wrote nothing
+    argued = [{**a, "ok": True} for a in refused]          # it changed no file and answered the review: that is its answer
+    assert bool(takeover_run.review_void({"attempts": argued}, req, {})) == bool(says)
+
+
+def test_what_the_one_before_said_is_kept_when_the_next_is_refused_at_once():
+    before = []
+    assert takeover_run.last_words(outcome(raw_text="half of it is written"), before) == "half of it is written"
+    assert takeover_run.last_words(outcome(raw_text="usage limit", error="usage limit reached"), before) == "half of it is written"
+    assert takeover_run.last_words(outcome(result={"summary": "nearly there"}), before) == "nearly there"
 
 
 def test_the_model_list_is_named_when_it_is_the_reason():
     with mock.patch("ccx.plan.no_switch_reason", return_value="gemini: little quota left"):
-        why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
+        why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",),
                                    listed={"agent": "claude", "wanted": "opus"})
     assert why == "claude: opus is not in security.allowed_models; gemini: little quota left"
 

@@ -296,6 +296,9 @@ ccx q ls [--long]                   # 一块一行：id、状态、智能体、�
                                     # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在
                                     # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
                                     # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON
+ccx q confirm [q2 ... | --all]      # 项目的队列文件里不是 ccx 写的内容（`q ls` 会提示）先不起作用，等你认：
+                                    # 先列出来并给出要敲的命令；--ok 0 是不要，挪到一边。
+                                    # 删了队列文件、想要一个空队列：ccx q confirm deleted
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
                                     # 跑一次联合验收，失败就撤回这次合并；期间有人切走项目或提交了东西也撤回，
                                     # 检查通过也不算验收（见 features.zh.md「安全边界」）；没做完、no_changes 的块拒绝；没验证的块要

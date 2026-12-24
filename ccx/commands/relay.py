@@ -13,14 +13,14 @@ from .common import _out
 
 
 def command(a) -> int:
-    if a.action == "capture" and a.hook and (os.environ.get("CCX_ROLE") == "subagent"
+    if a.relay_cmd == "capture" and a.hook and (os.environ.get("CCX_ROLE") == "subagent"
             or os.environ.get("CCX_DEPTH", "0") not in ("", "0")):
         return 0
     cfg = load_config()
-    if a.action == "capture" and a.hook and not relay_enabled(cfg):
+    if a.relay_cmd == "capture" and a.hook and not relay_enabled(cfg):
         return 0  # stale installed hooks are silent when disabled
     relay.require_enabled(cfg)
-    if a.action == "capture":
+    if a.relay_cmd == "capture":
         raw = getattr(sys.stdin, "buffer", None)
         event = (json.loads(raw.read().decode("utf-8-sig") if raw is not None else sys.stdin.read())
                  if a.hook else {})
@@ -109,7 +109,7 @@ def command(a) -> int:
 
 def register(sub) -> None:
     ap = sub.add_parser("relay", help="experimental opt-in quota handoff (no transparent takeover)")
-    actions = ap.add_subparsers(dest="action", required=True)
+    actions = ap.add_subparsers(dest="relay_cmd", required=True)
     capture = actions.add_parser("capture", help="capture workspace metadata; no private transcript is read")
     capture.add_argument("--hook", action="store_true", help="read Claude StopFailure JSON on stdin")
     capture.add_argument("--cwd", default=".")

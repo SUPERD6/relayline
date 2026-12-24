@@ -331,6 +331,30 @@ def test_a_repair_that_went_on_from_a_look_took_over_what_was_looked_at(proj, la
     assert wt.exists() is bool(waits)
 
 
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_queue_deleted_from_the_project_still_says_what_is_not_finished(proj, way):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", status="blocked", why="asks something")
+    shutil.rmtree(queue.qdir(root))                                 # ccx has a copy of its own (ccx/queuecopy.py)
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["q1"]
+    put_away(root, p, way)
+    assert wt.exists()
+
+
+def test_what_only_the_file_in_the_project_says_is_a_question_and_accepts_nothing(proj):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", status="blocked", why="asks something")
+    with open(queue.qdir(root) / "queue.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ev": "update", "id": "q1", "status": "done", "verdict": True, "verdict_run": "r-b", "ts": time.time()}) + "\n")
+    assert queue.runs_named(root) == {("q1", "r-a")}
+    left = closing.preview(root, p)["unfinished"]
+    assert [(u["kind"], u["id"]) for u in left] == [("queue", "q1"), ("decision", "q1")] and left[1]["next"] == "ccx q confirm"
+    put_away(root, p, "prune")
+    assert wt.exists()
+
+
 @pytest.mark.parametrize("give_up", [False, True])
 def test_what_ccx_says_to_do_about_a_later_run_ends_the_wait(proj, give_up):  # noqa: F811
     root, p = proj

@@ -98,6 +98,7 @@ from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
+from .takeover_run import hands
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
@@ -875,11 +876,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
-            go = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"]
+            go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
+            go += ["--max-usd", "{usd}"] if hit and not hit.get("day") else []
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
-                                                                                             {"s": it.get("summary") or ""}],
+                                                                                             {"s": hit.get("said") or it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
                                                                                   *go], "primary")]})
+            if hit.get("usd"):
+                pc["act"]["buttons"][1]["usd"] = str(hit["usd"])            # what the form starts with
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which
@@ -1169,7 +1173,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root).exists():
+        if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1184,7 +1188,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
+        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1346,7 +1350,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
     from . import holds, memsuggest, waiting as asked
-    asks, unread = asked.asks(p, proj, scratch)               # jobs, stops and questions that are no run or piece
+    asks, unread = asked.asks(p, proj, scratch, rd.shut & rd.skipped.keys())               # jobs, stops and questions that are no run or piece
     at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
               if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
     asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}
@@ -1518,7 +1522,9 @@ def _run_notices(rec: dict) -> dict:
                 moves.append(move)
     reason = rec.get("substitution_reason") or rec.get("dispatch_reason")
     source, target = fallback.get("from") or requested, fallback.get("to") or actual
-    if source and target and source != target:
+    if len(had := hands(rec)) > 2:         # it moved more than once: every move, in order
+        moves += [{"from": a["agent"], "to": b["agent"], "reason": a["end"] or "unknown"} for a, b in zip(had, had[1:])]
+    elif source and target and source != target:
         reason = "quota" if fallback or any(a.get("kind") == "quota" for a in attempts) else reason or "unknown"
         for move in moves:
             if str(move["from"]).split(":")[0] == source and str(move["to"]).split(":")[0] == target:
@@ -2068,7 +2074,7 @@ def role_chat_argv(want: dict, root: Path, rd: Reader) -> list[str]:
 
 def _role_mode(role: dict, task: str) -> dict:
     from .modes import resolve_mode
-    configured = (role.get("effective_defaults") or role.get("defaults") or {}).get("mode")
+    configured = role.get("effective_defaults", role.get("defaults") or {}).get("mode")
     if configured:
         return {"mode": configured, "source": "role", "why": "role default", "evidence": ""}
     inferred = resolve_mode(None, task)
@@ -3144,6 +3150,8 @@ class UI:
         selected = argv[argv.index("--mode") + 1]
         if selected != hint["mode"]:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
+        given = {k: argv[argv.index("--" + k) + 1] for k in ("mode", "review") if "--" + k in argv[:argv.index("--")]}
+        role["notice"] = roles.notice(role, {**role["effective_defaults"], **given})
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
     def _bind_folders(self, argv):
