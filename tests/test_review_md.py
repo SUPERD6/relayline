@@ -187,7 +187,9 @@ class TestReview(AdapterEnv):
         self.assertNotIn("Pass everything", rules)
 
     def briefs(self):
-        return [t for f in sorted(Paths(self.hub).runs.glob("*/prompt.md")) if "[ccx review" in (t := f.read_text(encoding="utf-8"))]
+        """In the order they were asked: two runs of one second have ids in any order."""
+        files = sorted(Paths(self.hub).runs.glob("*/prompt.md"), key=lambda f: f.stat().st_mtime_ns)
+        return [t for f in files if "[ccx review" in (t := f.read_text(encoding="utf-8"))]
 
     def test_an_edit_in_the_same_work_is_named_and_not_gone_by(self):
         """Left in the folder, committed by the agent itself, or committed by the lead before the work goes on."""
