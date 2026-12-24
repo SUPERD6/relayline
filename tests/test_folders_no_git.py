@@ -288,6 +288,7 @@ def test_files_that_are_only_named(home):
     now = everything(home.work)
     assert now["exact.bin"] == before["exact.bin"] and now["a.py"] == before["a.py"], said
     assert now["big.bin"] == b"2" and now[".env"] == FAKE
+    assert "big.bin" in json.loads(said)["cannot_undo"], said
 
 
 def test_a_key_file_is_nowhere_in_the_copies(home):
@@ -427,6 +428,8 @@ def test_three_runs_at_once_in_one_folder(home):
             f"open('new{i}.txt','w').write('{i}')", "run", "--to", "codex", "--mode", "write", "--no-escalate", f"piece {i}"),
             range(3)))
     assert all(rec and rec.get("ok") for rec, _ in got), [r.stdout + r.stderr for _, r in got]
+    for rec, _ in got:                              # each has a copy that can be read whole
+        assert set(home.git("ls-tree", "-r", "--name-only", f"refs/ccx/{rec['run_id']}").decode().split()) >= {"a.py", "pic.bin"}
 
 
 def test_an_ignored_key_is_named_in_a_follow_up_too(home):
@@ -458,8 +461,68 @@ def test_a_copy_that_cannot_be_read_undoes_nothing(home, lost):
     assert "nothing was changed" in said and "Traceback" not in said and everything(home.work) == now, said
 
 
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_an_undo_says_what_it_does_not_put_back_whichever_run_of_the_chain_did_it(home, which):
+    home.put({".env": FAKE})
+    p, runs = Paths(home.hub), []
+    for i, do in enumerate(("open('a.py','w').write('1')", "open('a.py','w').write('2'); open('.env','a').write('MORE=1')",
+                            "open('a.py','w').write('3')")):
+        rec, r = home.run_it(do, "resume", runs[-1], "and this") if runs else home.run_it(do)
+        assert rec and rec["ok"], r.stdout + r.stderr
+        runs.append(rec["run_id"])
+    look = ws.undo(p, runs[which])
+    assert look["restore"] == ["a.py"] and ".env" in look["cannot_undo"], look
+    said = json.loads(home.undo(runs[which]))
+    assert said["applied"] and ".env" in said["cannot_undo"], said
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"]
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_an_undo_names_a_key_file_that_came_between_two_runs(home, ignored):
+    if ignored:
+        home.put({".gitignore": b".env\n"})
+    first, _ = home.run_it("open('a.py','w').write('1')")
+    home.put({".env": FAKE})
+    second, _ = home.run_it("open('a.py','w').write('2'); open('.env','a').write('MORE=1')", "resume", first["run_id"], "more")
+    for rec in (second, first):
+        said = ws.undo(Paths(home.hub), rec["run_id"])
+        assert said["restore"] == ["a.py"] and ".env (" in said["cannot_undo"], said
+
+
+def test_only_a_file_without_a_copy_was_changed(home):
+    home.put({".env": FAKE, "same.env": FAKE})
+    rec, r = home.run_it("open('.env','a').write('MORE=1')")
+    with pytest.raises(LookupError, match="no copy was kept"):
+        ui.undo_preview(Paths(home.hub), rec["run_id"])
+    said = json.loads(home.undo(rec["run_id"]))
+    assert ".env" in said["nothing_to_undo"] and "same.env" not in said["nothing_to_undo"], said
+
+
+def test_the_page_names_what_stays(home):
+    home.put({".env": FAKE})
+    rec, r = home.run_it("open('.env','a').write('MORE=1'); open('a.py','w').write('2')")
+    page = ui.undo_preview(Paths(home.hub), rec["run_id"])
+    assert page["restore"] == ["a.py"] and ".env" in page["cannot_undo"], page
+
+
+@pytest.mark.parametrize("rows", [3, [1], [{"path": 1}], [{"why": "secret_name"}],
+                                  [{"path": "a", "why": [], "size": 1, "mtime_ns": 1}]])
+def test_an_undo_with_an_odd_note_of_what_was_left_out(home, rows):
+    rec, _ = home.run_it(EDITS)
+    f = home.runs / rec["run_id"] / "events.jsonl"
+    lines = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+    for x in lines:
+        if x["kind"] == "snapshot":
+            x["data"]["not_saved"] = rows
+    f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    said = json.loads(home.undo(rec["run_id"]))
+    assert said["applied"] and "cannot be read" in said["not_checked"], said
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"]
+
+
 def test_the_folder_is_gone(home, tmp_path):
     rec, _ = home.run_it(EDITS)
+    ws.undo(Paths(home.hub), rec["run_id"])         # a look first leaves the index there
     home.work.rename(tmp_path / "elsewhere")
     with pytest.raises(ValueError, match="not there any more"):
         ws.undo(Paths(home.hub), rec["run_id"], apply=True)

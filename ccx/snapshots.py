@@ -34,6 +34,7 @@ from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
 from .keptgit import BIG_BYTES
 from .keyfiles import is_key
+from .notkept import INNER_MAX, copies, inner_state, named, touched
 from .runners import git_exe, group_flags, kill_tree, real_objects
 from .untracked import undo_path
 from .workspace import record_name
@@ -46,10 +47,7 @@ PACKS_MAX = 50
 INDEX = "copy.index"                 # git's index of the copy a run started from, in the run's folder until the run ends
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
-INNER_MAX = 20_000                   # files looked at in the repositories inside this one, to tell whether they changed
 _CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
-_WHY = {"secret_name": "may hold a key", "too_big": "over 20 MB", "not_local": "not on this disk",
-        "locked": "could not be read", "behind_link": "a link to another folder", "own_repo": "a repository of its own"}
 
 
 class Failed(Exception):
@@ -142,38 +140,13 @@ def _stamp(f: Path, st: os.stat_result, budget: list[int] | None = None) -> dict
     return out
 
 
-def _inner(folder: Path, left: list[int]) -> str | None:
-    """What tells whether a repository inside this one is still the same: the names, sizes and times of its files and its
-    log of HEAD. No git is started in there. None when it cannot be read, or has more files than are `left` to look at."""
-    h = hashlib.sha256()
-
-    def bad(e: OSError):
-        raise e
-    try:
-        for top, dirs, files in os.walk(undo_path(folder), onerror=bad):
-            if ".git" in dirs:
-                dirs.remove(".git")
-                files += [os.path.join(".git", x) for x in ("HEAD", os.path.join("logs", "HEAD"))
-                          if os.path.lexists(os.path.join(top, ".git", x))]
-            dirs.sort()
-            left[0] -= len(files)
-            if left[0] < 0:
-                return None
-            for x in sorted(files):
-                st = os.lstat(os.path.join(top, x))
-                h.update(os.fsencode(os.path.join(top, x)) + f"\0{st.st_size} {st.st_mtime_ns}\n".encode())
-    except (OSError, ValueError):
-        return None
-    return h.hexdigest()
-
-
 def sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[bytes, dict]], int]:
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
     take, skip, total, budget, inner = [], [], 0, [HASH_BYTES], [INNER_MAX]
     for raw in loose:
         name, row = os.fsdecode(raw), {"path": record_name(raw)}
         if name.endswith("/"):
-            skip.append((raw, {**row, "why": "own_repo", "state": _inner(top / name, inner)}))
+            skip.append((raw, {**row, "why": "own_repo", "state": inner_state(top / name, inner)}))
             continue
         try:
             st = os.lstat(undo_path(top / name))
@@ -418,15 +391,6 @@ def _quoted(folder: Path) -> str:
 
 # ---- the two copies of a run ----
 
-def copies(run_dir: Path) -> tuple[dict | None, dict | None]:
-    """What events.jsonl says of the copy from before the run and of the one from after it, each None when there is none."""
-    if events.refused(run_dir):                     # of a newer ccx: not guessed at
-        return None, None
-    got = {r["data"].get("when"): r["data"] for r in events.read(run_dir)[0]
-           if r["kind"] == "snapshot" and isinstance(r.get("data"), dict)}
-    return got.get("start"), got.get("end") or got.get("late")
-
-
 def write_down(run_dir: Path, when: str, rec: dict) -> dict:
     """-> the whole of it (a line has room for 200 names of a list), and `unwritten`, why, when it was not written."""
     try:
@@ -450,10 +414,6 @@ def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
     ids = [after.get("tree"), snap.get("end_index")] if end else [snap.get(k) for k in ("base", "start_tree", "start_index")]
     return [x for x in ids if isinstance(x, str) and len(x) >= 40 and set(x) <= set("0123456789abcdef")]
-
-
-def _named(rows: list[dict]) -> str:
-    return holds.listed([f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows])
 
 
 def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
@@ -480,7 +440,7 @@ def tell_left_out(rec: dict) -> None:
     """Before the run starts, once: the files that a change to cannot be undone."""
     new = [r for r in rec.get("not_saved", []) if not r.get("ignored")]
     if new:
-        print(f"ccx: no copy is kept of {_named(new)}: a change to them cannot be undone "
+        print(f"ccx: no copy is kept of {named(new)}: a change to them cannot be undone "
               "(这几样没有副本，动了退不回去)", file=sys.stderr)
 
 
@@ -569,32 +529,6 @@ def _commits(g: Git, was: str | None, now: str | None, had: int | None) -> dict:
             **({"merged_in": came, "merged_files": sorted({record_name(n) for n in names})} if came else {})}
 
 
-def touched(first: dict) -> tuple[list[dict], list[str]]:
-    """Of the files the first copy left out: those that are not as they were, which cannot be put back, and those of which
-    that cannot be told."""
-    out, unknown, inner = [], [], [INNER_MAX]
-    for row in first.get("not_saved", []):
-        f = Path(first["folder"]) / row["path"]
-        if row["why"] == "own_repo" and not row["path"].startswith('"'):
-            now = _inner(f, inner) if row.get("state") else None
-            if now is None and (not row.get("state") or os.path.lexists(undo_path(f))):
-                unknown.append(row["path"])
-            elif now != row["state"]:
-                out.append(row)
-            continue
-        if row["path"].startswith('"') or row.get("size") is None:
-            unknown.append(row["path"])
-            continue
-        try:
-            st = os.lstat(undo_path(f))
-            if (st.st_size, st.st_mtime_ns) == (row["size"], row["mtime_ns"]):
-                continue
-        except (OSError, ValueError):
-            pass
-        out.append(row)
-    return out, unknown
-
-
 def _loose_changed(run_dir: Path, first: dict) -> list[str]:
     """The files that git did not track, that this run changed or removed and that the undo leaves alone. Told by the copy
     this very run started from, whatever ran before it. Raises Failed."""
@@ -654,7 +588,7 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = 
 def _tell_changed(first: dict, out: dict) -> None:
     rows, unknown = touched(first)
     if rows:
-        out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
+        out["cannot_undo"] = f"changed, and no copy was kept: {named(rows)} (动了，退不回去)"
     if unknown or first.get("not_saved_more"):
         more = [f"{first['not_saved_more']} more whose names were not written down"] if first.get("not_saved_more") else []
         out["not_checked"] = (f"no copy was kept, and ccx cannot tell whether this run changed them: "

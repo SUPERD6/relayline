@@ -182,6 +182,7 @@ work = [
     "namecheck",
     "nested",
     "newmodels",
+    "notkept",
     "paidreview",
     "pieces",
     "pipeline",

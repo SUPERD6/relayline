@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -500,6 +501,73 @@ def test_a_key_that_was_staged_is_not_kept_for_good(p, repo, when):
     forty_days_later(repo)
     assert FAKE not in all_text(repo)
     assert git(repo, "show", f"{run.first['tree']}:a.py") + "\n" == DIRTY["a.py"].decode()
+
+
+def test_an_undo_names_only_what_it_does_not_put_back(p, repo):
+    put(repo, ".env", FAKE), put(repo, ".env.local", FAKE)
+    git(repo, "add", "-f", ".env")
+    run = Run(p, repo)
+    put(repo, ".env", "changed\n"), put(repo, ".env.local", "changed\n")
+    assert "cannot_undo" in run.end()
+    said = ws.undo(p, run.id, apply=True)
+    assert (repo / ".env").read_bytes() == FAKE and (repo / ".env.local").read_text() == "changed\n"
+    assert ".env.local (" in said["cannot_undo"] and ".env (" not in said["cannot_undo"]
+
+
+    again = ws.undo(p, run.id)                           # .env was put back: another time on it, the same content
+    assert ".env.local (" in again["nothing_to_undo"] and ".env (" not in again["nothing_to_undo"], again
+
+
+@pytest.mark.parametrize("ignored", [False, True])       # not ignored: the second run is taken along (#890)
+def test_an_undo_names_a_key_file_that_came_between_two_runs(p, repo, ignored):
+    put(repo, ".gitignore", ".env\n" if ignored else "x\n"), git(repo, "add", ".gitignore"), git(repo, "commit", "-qm", "i")
+    first = Run(p, repo)
+    put(repo, "a.py", "the first run\n"), first.end()
+    put(repo, ".env", FAKE)                              # by the person
+    second = Run(p, repo, after=first)
+    put(repo, ".env", "changed\n"), put(repo, "a.py", "the second run\n"), second.end()
+    said = ws.undo(p, first.id)
+    assert said["restore"] == ["a.py"] and ".env (" in said["cannot_undo"], said
+
+
+@pytest.mark.parametrize("then", ["edits it", "deletes it"])
+def test_an_undo_does_not_name_a_key_file_that_the_first_run_made(p, repo, then):
+    first = Run(p, repo)
+    f = put(repo, ".env.test", FAKE)
+    first.end()
+    second = Run(p, repo, after=first)
+    f.unlink() if then == "deletes it" else put(repo, ".env.test", "changed\n")
+    second.end()
+    said = ws.undo(p, first.id, apply=True)
+    assert not {"cannot_undo", "not_checked"} & said.keys() and not f.exists(), said
+    assert "there is nothing to undo" in ws.undo(p, second.id)["nothing_to_undo"]
+
+
+def test_an_ignored_key_file_that_came_and_went(p, repo):
+    put(repo, ".gitignore", ".env\n"), git(repo, "add", ".gitignore"), git(repo, "commit", "-qm", "i")
+    first = Run(p, repo)
+    f = put(repo, ".env", FAKE)
+    first.end()
+    second = Run(p, repo, after=first)
+    f.unlink(), second.end()
+    said = ws.undo(p, first.id)                          # by the run or by the person: nobody can tell
+    assert "cannot_undo" not in said and ".env" in said["not_checked"], said
+
+
+def test_an_undo_names_it_where_the_rest_was_changed_later(p, repo):
+    put(repo, ".env", FAKE)
+    run = Run(p, repo)
+    put(repo, ".env", "changed\n"), put(repo, "a.py", "by the run\n"), run.end()
+    put(repo, "a.py", "by the person\n")
+    said = ws.undo(p, run.id)
+    assert not said["restore"] and ".env (" in said["nothing_to_undo"] and "a.py" in said["nothing_to_undo"], said
+
+
+def test_an_undo_says_that_the_first_copy_was_not_made(p, repo):
+    with mock.patch.object(sn, "_copy", side_effect=sn.Failed("no room")):
+        run = Run(p, repo)
+    put(repo, "a.py", "by the run\n"), run.end()
+    assert "no room" in ws.undo(p, run.id)["not_checked"]
 
 
 def test_a_file_that_was_not_in_git_can_be_fetched_from_the_copy(p, repo):

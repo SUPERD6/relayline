@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, keptgit, ledger, own_files, printed, staging
+from . import childenv, diskroom, holds, keptgit, ledger, notkept, own_files, printed, staging
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
@@ -1859,7 +1859,7 @@ def _names(names: list[str]) -> str:
 
 
 def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
-              joined: dict | None = None, of: list[str] | None = None) -> list[dict] | None:
+              joined: dict | None = None, of: list[str] | None = None, group: set[str] | None = None) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
     those of the chain it belongs to (a resume, a review fix round: their work is undone with it, so it is not "after
     the run"). Of a chain only the last link counts (the latest run id: it starts with the run's start time, and the
@@ -1868,8 +1868,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
     nothing can be said about what came later. `broken` is filled with the snapshots of runs that went on from some
     run but did not join its chain (for _later_runs: the same walk over the run folders). `joined` (#890) is filled
     with the runs that undo takes along (see _gap_runs): they count here like links of the chain, and leave `broken`.
-    `of` gets the run ids the returned trees belong to, in the same order. An end record of a wrong shape (only a
-    damaged one: _end_shape_ok) raises UndoRecordError instead of passing for "no end record" (#978)."""
+    `of` gets the run ids the returned trees belong to, in the same order; `group` every run that is undone with this
+    one, also when nothing is returned. An end record of a wrong shape (only a damaged one: _end_shape_ok) raises UndoRecordError instead of passing for "no end record" (#978)."""
     root = snap.get("chain_from") or run_id
     snaps, links = {run_id: snap}, {run_id: snap} if snap.get("chain_from") else {}
     seen: dict[str, dict] = {}
@@ -1897,6 +1897,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             after = s["after"]
             field, value = ("after.untracked", after.get("untracked")) if isinstance(after, dict) else ("after", after)
             raise _bad_record(run_id, name, field, value, git_base(snap))
+    if group is not None:
+        group.update(snaps)
     if not all(_has_end(s) for s in (links or snaps).values()):
         return None
     if joined is not None:
@@ -1904,6 +1906,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
         joined.update(found)
         snaps.update(found)
         links.update(found)
+        if group is not None:
+            group.update(found)
         for name in found:
             if broken is not None:
                 broken.pop(name, None)
@@ -2993,14 +2997,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
     # with it (not with --piece); the files added in between are treated as there before the run: left as they are
-    broken, joined, ends, ended_by = {}, {}, None, []
+    broken, joined, ends, ended_by, group = {}, {}, None, [], {snap.get("chain_from") or run_id, run_id}
     if not git_failed:
-        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by)
+        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by, group=group)
     # a record written by an older ccx holds non-ASCII names C-quoted, one written since #980 holds the real names;
     # _unquote turns the first into real names and leaves the second alone
     between = sorted({_unquote(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
-        broken, joined, between = {}, {}, []
+        broken, joined, between, group = {}, {}, [], group - set(joined)
         ends = _run_ends(p, run_id, snap, broken, of=ended_by)
     # exactly the end lists _undo_late reads below; a record it does not read is not looked at
     for name, end in zip(ended_by, ends or []):
@@ -3200,6 +3204,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
                     working_at_plan[rel] = _working_version(reading, repo, rel)
+    no_copy = notkept.not_back([p.runs / x for x in sorted(group)], between, {*all_new, *left} - {*ignored_then},
+                               lambda: _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)[1])
+    if piece is not None:
+        no_copy = {k: f"{x} (said of the whole run, not of this piece alone)" for k, x in no_copy.items()}
+    out |= no_copy
     if check_plan is not None:
         # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
         check_plan(out)
@@ -3217,7 +3226,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         msg = ("nothing to put back or move: what differs from before the run appeared or changed after it ended and "
                f"is left as it is: {_names(left)}. " + (_not_undone(carried) + ". " if carried else "")
                + (later + ". " if later else "") + (one_file + ". " if one_file else "")
-               + (_ignored_left(ignored_then) + ". " if ignored_then else ""))
+               + "".join(x + ". " for x in (_ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
         if not (apply and wrong):
             msg += f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
         elif _hard_verdict(ledger.load_run(p, run_id)):
@@ -3233,8 +3242,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     elif not restore and not new_files and not unstage:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
-        out["nothing_to_undo"] = ("this run left no changed or new files: there is nothing to undo"
-                                  if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
+        said = [*no_copy.values(), *([_ignored_left(ignored_then)] if ignored_then else [])]
+        out["nothing_to_undo"] = (". ".join(["nothing to put back or move", *said]) if said else
+                                  "this run left no changed or new files: there is nothing to undo")
     why = []
     if blind:
         why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "

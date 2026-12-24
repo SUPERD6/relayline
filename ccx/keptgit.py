@@ -64,10 +64,10 @@ def kept(snap: object, index: bool = True):
 
 def _with_index(store: Path, its: dict[str, str]) -> None:
     """The index is removed when the run ends, and made again here. Without one git takes every file for deleted."""
-    if (store / "index").is_file():
-        return
     if not os.path.isdir(its["GIT_WORK_TREE"]):
         raise NoCopyLeft(f"nothing was changed: the folder {its['GIT_WORK_TREE']} is not there any more (文件夹不在了，没有撤)")
+    if (store / "index").is_file():
+        return
     part = store / f"index-{os.getpid()}-{os.urandom(4).hex()}"
     try:
         with reading(its):

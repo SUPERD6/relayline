@@ -422,7 +422,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
-            "chain_from": dry.get("chain_from")}
+            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in ("cannot_undo", "not_checked") if k in dry}}
 
 
 def merge_preview(p: Paths, argv: list[str]) -> None:
@@ -3036,7 +3036,8 @@ class UI:
         details = self._save_preview("act", job, enabled == "verify")
         if "undo_hash" in job:
             plan = details["target"]["preview"]
-            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from")}
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from", "cannot_undo",
+                                                          "not_checked")}
         return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:
