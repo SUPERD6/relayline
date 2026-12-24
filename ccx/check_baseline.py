@@ -74,7 +74,7 @@ def _git(root: Path, *args: str) -> str:
     result = subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
                             timeout=60, env=real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0"}))
     if result.returncode:
-        raise OSError(f"git {args[0]} failed (exit {result.returncode})")
+        raise OSError(f"git {next(a for a in args if a != '-c' and '=' not in a)} failed (exit {result.returncode})")
     out = result.stdout.decode("utf-8", "replace")
     if "-z" in args:
         return out
@@ -123,6 +123,8 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
 def pinned(cwd: Path, tree: str) -> dict:
     """What `capture` gives, for a Git tree object: a commit of it that no branch holds, on top of HEAD."""
     root = Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve()
+    if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-tree", "-r", tree).splitlines()):
+        return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
     head = _git(root, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit-tree", tree, "-p", "HEAD",
                 "-m", "ccx: a copy to run a check in")
     return {"status": "ready", "repo": str(root), "head": head, "git_options": _options(root),
@@ -135,14 +137,21 @@ def differing(start: dict, base: str) -> dict[str, bool]:
     return {name: how != "A" for how, name in zip(out[::2], out[1::2])}
 
 
-def show_file(cwd: Path, commit: str, name: str) -> str:
-    """The text of a file of the repository as `commit` has it. OSError when it has none."""
-    return _git(cwd, "show", f"{commit}:{name}")
+def show_file(cwd: Path, commit: str, name: str) -> str | None:
+    """The text of a file of the repository as `commit` has it. None when it has none, OSError when Git cannot tell."""
+    listed = _git(cwd, "ls-tree", "--full-tree", commit, "--", name)
+    if listed and not listed.startswith("100"):
+        raise OSError("it is a link or a folder")
+    return None if not listed else _git(cwd, "show", f"{commit}:{name}")
 
 
 def _put_back(tree: Path, base: str, files: dict[str, bool]) -> None:
     for name in (n for n, had in files.items() if not had):
         (tree / name).unlink(missing_ok=True)
+        folder = (tree / name).parent
+        while folder != tree and not any(folder.iterdir()):          # Git has no empty folders
+            folder.rmdir()
+            folder = folder.parent
     old = [n for n, had in files.items() if had]
     for i in range(0, len(old), 100):                     # so many names fit into one command everywhere
         _git(tree, "--literal-pathspecs", "checkout", base, "--", *old[i:i + 100])
@@ -310,7 +319,7 @@ class Checks:
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
-        self.reach = reach if self.sensitivity == "reach" else None      # reach(check): check_reach.py
+        self.reach = reach if self.sensitivity == "reach" else None      # check_reach.before
         if self.sensitivity == "reach":      # it asks another question than the comparison with the dispatch tree below
             self.sensitivity = "off"
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
@@ -339,6 +348,7 @@ class Checks:
 
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
+        look = self.reach() if self.reach else None        # before the check writes anything
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
@@ -359,8 +369,8 @@ class Checks:
         if self.sensitivity != "off":
             check.update(sensitivity="unknown", sensitivity_seconds=0)
             self.record["check_sensitivity"] = "unknown"
-        if self.reach and check.get("passed") is True:
-            self.reach(check)
+        if look and check.get("passed") is True:
+            look(check)
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check

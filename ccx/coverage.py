@@ -321,9 +321,13 @@ _RECIPES = {"make": "makefile", **dict.fromkeys(("npm", "npx", "pnpm", "yarn"), 
 
 def named_in(cmd: str, diff: str) -> list[str]:
     """The files of `diff` that `cmd` names (`bash tools/check.sh`), or that say what it does (`make`, `npm`)."""
+    return names_of(cmd, [ln[6:].strip() for ln in diff.splitlines() if ln.startswith(("--- a/", "+++ b/"))])
+
+
+def names_of(cmd: str, files: list[str]) -> list[str]:
+    """`named_in`, for a list of files."""
     words = {_key(t) for part in _parts(cmd) for t in part}
     words |= {_RECIPES[w] for w in words if w in _RECIPES}
-    files = [ln[6:].strip() for ln in diff.splitlines() if ln.startswith(("--- a/", "+++ b/"))]
     return [f for f in dict.fromkeys(files) if _key(f) in words or _key(f).rpartition("/")[2] in words]
 
 

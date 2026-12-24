@@ -1051,8 +1051,8 @@ _REPRO = re.compile(r"(?<!no )(?<!no\s\*\*)[*_`]*\brepro(?:duction|duce)?[*_`]*\
                     r"(?!(?:n/?a|none|cannot|can't|not\b|unknown|no\b|static|tbd)\b)(?P<body>\S[^\n]{5,})", re.I)
 _REPRO_SHAPE = re.compile(r"[(`]|->|→|\b(returns?|raises?|prints?|exit|gives?|fails?|crash\w*|error)\b", re.I)
 # kinds of [must] that have no wrong output to show: an edited test assertion (it passes by construction) and a safety
-# problem (rubric (b) / (d)); the rule leaves them as they are
-_EXEMPT = re.compile(r"\(d\)|\bsecret|injection|code execution|data loss|assertion (was )?changed|"
+# problem (rubric (b) / (d)), and a broken rule of REVIEW.md; the rule leaves them as they are
+_EXEMPT = re.compile(r"\(d\)|\bREVIEW\.md\b|\bsecret|injection|code execution|data loss|assertion (was )?changed|"
                      r"changed (the |an )?(existing )?(test|assertion)", re.I)
 CONFIRM = """
 ## A first reviewer's [must] items (none shows a reproducible failure)

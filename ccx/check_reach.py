@@ -14,13 +14,16 @@ not touched. In the run's record, `check`:
 thing. A command that fails now and then can give a wrong answer."""
 from __future__ import annotations
 
+import re
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import own_files
 from .changed import changes, diff_base, is_test_file
 from .check_baseline import Checks, differing, pinned
+from .coverage import names_of
 from .testrules import is_test_settings
 from .untracked import untracked_changed
 from .workspace import full_tree
@@ -28,6 +31,13 @@ from .workspace import full_tree
 NOT_LOOKED = 'nobody looked ([check] sensitivity = "reach" does)'
 WEAK, NOTE = "it passes without this change too", "it says nothing about this change: add a test that fails without it"
 DOCUMENTS = (".md", ".rst", ".adoc")             # not .txt: requirements.txt
+# beside is_test_file: what tests compare with, and .NET's names for test projects
+_TESTS = re.compile(r"(^|/)(testdata|__snapshots__)/|\.tests?/|tests\.\w+$", re.I)
+# tests in the file they test: taking the file out takes them out too
+_INSIDE = re.compile(r"""#\[(\w+::)*test|cfg\(test\)|^\s*>>> |\bdef test_|\bunittest\b|@Test\b|import\.meta\.vitest|^test "|"""
+                     r"\[(Fact|Theory|Test|TestMethod)\]", re.M)
+# a path in the command that may lead back to the folder itself: /d/work/x, C:\x, ~/x, $HOME/x
+_ELSEWHERE = re.compile(r"""(^|[\s"'=(])(~|\$|%\w|/(?!dev/)[^/\s]+/|[A-Za-z]:[\\/])""")
 
 
 def of(check: dict | None) -> tuple[str, str] | None:
@@ -38,36 +48,59 @@ def of(check: dict | None) -> tuple[str, str] | None:
 
 
 def _a_test(name: str) -> bool:
-    return is_test_file(name) or is_test_settings(name)
+    return is_test_file(name) or is_test_settings(name) or bool(_TESTS.search(name))
 
 
-def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None) -> tuple[str, str]:
+def _tests_inside(file: Path) -> bool:
+    try:
+        return bool(_INSIDE.search(file.read_text(encoding="utf-8", errors="replace")))
+    except OSError:                                      # deleted
+        return False
+
+
+def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str | None, left: list[str]) -> tuple[str, str]:
     if not snap:
         return "unknown", "no snapshot from before the run"
     if not all(_a_test(n) for n in untracked_changed(snap)):
         return "unknown", "files Git did not track were changed, and their old text is not known"
-    tree = checks.tree or full_tree(cwd)
-    names, _ = changes(cwd, snap, failed := [], names_only=True)
+    names, _ = changes(Path(snap["repo"]), snap, failed := [], names_only=True)
     if not tree or failed:
         return "unknown", "Git could not say what changed"
     base, start = diff_base(cwd, snap), pinned(cwd, tree)
-    code = {n: had for n, had in differing(start, base).items()
-            if n in names and not _a_test(n)}
+    if start["status"] != "ready":
+        return "unknown", start["reason"]
+    # a new file is the run's when it was not there before; one that was there is, whatever Git calls the change (a rename)
+    changed = {n: had for n, had in differing(start, base).items()
+               if (had or n in names) and not n.startswith(".ccx/")}
+    if any(not had and not (Path(start["repo"]) / n).is_relative_to(cwd.resolve()) for n, had in changed.items()):
+        return "unknown", "there are new files outside the folder of the run, maybe not its own"
+    named = names_of(check["cmd"], list(changed))
+    for module in re.findall(r"\s-m\s+([\w.]+)", check["cmd"]):              # python -m tools.verify
+        named += [f"{module.replace('.', '/')}{end}" for end in (".py", "/__main__.py")]
+    code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
     if not code:
-        return "unknown", "nothing but tests was changed" if names else "nothing was changed"
+        return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed"
 
     def passes(name: str, **kwargs) -> tuple[bool | None, str, list[str]]:
         """(does it, or None; why it cannot be told; the files its Python programs came from)."""
-        out = checks.run_there(check["cmd"], start, name, **kwargs)
+        out = checks.run_there(check["cmd"], start, f"check.{len(checks.record['checks'])}.{name}", **kwargs)
         ran = out.get("check") or {}
+        if out.get("cleanup_path"):
+            left.append(out["cleanup_path"])
         if ran.get("own_files_changed"):
             own_files.spoil(check, ran["own_files_changed"])
+        if ran.get("stopped") or not ran and out.get("reason"):
+            return None, out["reason"], []
         if type(ran.get("passed")) is not bool or ran.get("exit") == -1 or checks.record.get("git_held"):
-            return None, out.get("reason") if ran.get("exit") != -1 and out.get("reason") else "the command did not run to its end", []
+            return None, "the command did not run to its end", []
+        if ran.get("broken"):
+            return None, "there the command could not test anything", []
         return ran["passed"], "", out.get("import_origins") or []
 
-    put_back = f"with {len(code)} changed file{'s' if len(code) > 1 else ''} as before the run"
-    without, why, origins = passes("check.without", put_back=(base, code))
+    new = sum(not had for had in code.values())
+    put_back = (f"with {len(code)} changed file{'s' if len(code) > 1 else ''} as before the run"
+                + (f" ({new} of them new, so not there)" if new else ""))
+    without, why, origins = passes("without", put_back=(base, code))
     if without is None:
         return "unknown", f"not run without the change: {why}"
     if without:
@@ -75,10 +108,14 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None) -> tuple[st
             return "unknown", "in the copy it still ran code of the folder itself"
         if all(n.lower().endswith(DOCUMENTS) for n in code):
             return "unknown", "nothing but documents and tests was changed"
+        if not origins and _ELSEWHERE.search(check["cmd"]):
+            return "unknown", "the command names a path outside the copy, so it may have tested the folder itself"
+        if any(_tests_inside(Path(start["repo"]) / n) for n in code):
+            return "unknown", "tests and code are in the same changed file, so both were taken out"
         return "no", f"it passes {put_back} too"
     if check.get("passed") is not True:
         return "unknown", "the check does not count"
-    with_it, why, _ = passes("check.with")
+    with_it, why, _ = passes("with")
     if with_it is None:
         return "unknown", f"not run in a copy: {why}"
     if not with_it:
@@ -86,13 +123,24 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None) -> tuple[st
     return "yes", f"it does not pass {put_back}"
 
 
-def look(check: dict, checks: Checks, cwd: Path, snap: dict | None) -> None:
-    """Write `reached` and why into `check`. Never fails a run."""
-    began = time.monotonic()
+def before(checks: Checks, cwd: Path, snap: dict | None) -> Callable[[dict], None]:
+    """To be called before the check runs: the folder is taken as it is now. The answer looks at the check once it passed."""
     try:
-        reached, why = _look(check, checks, cwd, snap)
+        tree = full_tree(cwd) if snap else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        tree = None
+    return lambda check: look(check, checks, cwd, snap, tree)
+
+
+def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str | None) -> None:
+    """Write `reached` and why into `check`. `tree`: the folder as the check found it, without what the check itself
+    wrote. Never fails a run."""
+    began, left = time.monotonic(), []
+    try:
+        reached, why = _look(check, checks, cwd, snap, tree, left)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         reached, why = "unknown", f"could not be looked at: {' '.join(str(e).split())[:160]}"
+    why += "".join(f"; a copy could not be removed: {path}" for path in left)
     check.update(reached=reached, reached_why=why, reached_seconds=round(time.monotonic() - began, 1))
     if reached == "no" and not check.get("weak"):
         check.update(weak=WEAK, note=NOTE)

@@ -3,4 +3,4 @@
   `check.reached_why` how that is known; a check that passes without the change too counts as weak evidence. No model is
   asked; the check runs once or twice more. `ccx_show` says `check_reached`, and its `part: check` now begins with the
   command and its exit code. `off`, `warn` and `escalate` do what they did.
-- A project's `REVIEW.md` goes to every ccx reviewer, as it was before the change. It can ask for more, not for less.
+- A project's `REVIEW.md` goes to every ccx reviewer that reads the change, as the last commit before it has it. It can ask for more, not for less.

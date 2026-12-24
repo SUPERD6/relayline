@@ -146,8 +146,9 @@ cost and time effects remain **not run / Unknown**.
 
 `ccx config set check.sensitivity reach` asks another question than `warn`: not whether the check would have failed before
 the run, but whether it still passes with the change taken out. After a check that passed, ccx makes a copy of the folder
-where every file the run changed is as it was before, except tests and test settings, and runs the same command there. The
-tests the run wrote are therefore kept: they are what must fail. If the command fails, it runs once more in a copy with
+where every file the run changed is as it was before, except tests, test settings and the files the command names
+(`python verify.py`), and runs the same command there. The tests the run wrote are therefore kept: they are what must fail.
+What the check itself writes does not count as a change. If the command fails, it runs once more in a copy with
 the change, to be sure that such a copy can pass at all. The folder itself is not touched and no model is asked; it costs
 the time of one or two more runs of the check.
 
@@ -157,15 +158,24 @@ the time of one or two more runs of the check.
 | `no` | it passes without the change too, so passing says nothing about it. The check is marked `weak`: the receipt reads `UNVERIFIED` unless a review passed, and an automatic merge is refused |
 | `unknown` | ccx could not tell, or nobody looked |
 
-`check.reached_why` says in a sentence how that is known. It stays `unknown` when nothing but tests or documents (`.md`,
-`.rst`, `.adoc`) was changed, a file Git did not track was changed, the folder is no Git repository, the command names the
-folder by its full path or still runs code from it, or it does not pass in a copy because something ignored by Git
-(installed packages, a virtual environment) is missing there.
+`check.reached_why` says in a sentence how that is known. It is `unknown`, for example, when:
 
-The receipt of `ccx run` has the command, its exit code and both fields under `check`; `ccx_show` (docs/mcp-jobs.md) says
+- nothing but tests or documents (`.md`, `.rst`, `.adoc`) was changed, or a file Git did not track was changed;
+- the folder is no Git repository, or has symbolic links or submodules;
+- the command names the folder by its full path, or still runs code from it; or it passes without the change, is not
+  Python, and names some path outside the copy;
+- it passes without the change, and a changed file holds tests as well as code (Rust's `#[cfg(test)]`, doctests): both
+  were taken out together;
+- it does not pass in a copy at all, because something ignored by Git (installed packages, a virtual environment) is
+  missing there.
+
+With the setting on, the receipt of `ccx run` has both fields under `check`, beside the command and its exit code; `ccx_show` (docs/mcp-jobs.md) says
 `check_reached`, and with `part: check` the command, the exit code and the reason. What another company's review said stays
 a field of its own: one is about who looked, the other about what ran.
 
-What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A command that
+What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is
+not there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
+files were new. Where ccx does not recognise a test as one (an unusual name or place), it is taken out with the change,
+and the answer can be wrong either way. A command that
 fails now and then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
 Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.

@@ -1623,11 +1623,12 @@ have written them. To keep the two apart, start the run with `--worktree`.
 
 ### A project's own review rules (`REVIEW.md`)
 
-When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer, up to 4000 characters. It can ask
-for more: breaking one of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to
-pass, skip or play down something does not count. That is an instruction to a model, not a lock. The text is the one from
-before the change, so an agent cannot relax the rules its own work is reviewed by, and a file that Git does not track yet
-is not used. Checked with fake agent CLIs only.
+When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
+of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before the
+change, so an agent cannot relax the rules its own work is reviewed by; an edit of `REVIEW.md` counts from its commit on.
+Where the file cannot be read, the reviewer is told to say so. Checked with fake agent CLIs only.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 

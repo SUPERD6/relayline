@@ -1739,7 +1739,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
-                    reach=(lambda chk: check_reach.look(chk, checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
+                    reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
