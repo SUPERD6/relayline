@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import board, cli, ledger, needsyou, notify, queue, queuerules, ui, viewreader, workbench
+from ccx import board, cli, ledger, needsyou, notify, queue, queuerules, ui, viewreader, waitcount, workbench
 from ccx.config import Paths
 from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
@@ -214,8 +214,22 @@ def test_the_session_start_count_parses_only_the_verdicts(p, work, monkeypatch):
     assert ledger.read_verdicts(p) == ledger.last_verdicts(ledger.rows(p)) != {}
     real, seen = ledger.read_row, []
     monkeypatch.setattr(ledger, "read_row", lambda line: seen.append(line) or real(line))
-    assert needsyou.waiting(p) == 0
+    assert waitcount.recount(p)[0] == 0
     assert seen and all('"verify"' in line for line in seen)
+
+
+def test_a_ledger_that_cannot_be_opened_gives_the_session_start_no_count(p, work, monkeypatch):
+    put_run(p.hub, "r1", work, kind="env", ok=False)
+    p.ledger.write_bytes(j(type="verify", run_id="r1", ok=True, ts=1.0) + b"\n")
+
+    def shut(f, *a, **k):
+        if f == p.ledger:
+            raise PermissionError(13, "held by another program")
+        return open(f, *a, **k)
+    monkeypatch.setattr(ledger, "open", shut, raising=False)
+    with pytest.raises(OSError):
+        waitcount.recount(p)
+    assert not (p.state / waitcount.FILE).exists()
 
 
 # ---- the page shows a damaged queue; nothing is written that the queue then refuses

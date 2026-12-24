@@ -182,8 +182,11 @@ provides the same data for UI work; this change adds no page or frontend control
 
 ## Open work in this project: `ccx now` (experimental)
 
-Run `ccx now` inside a project for a short, read-only card. It puts questions for you first, then stuck,
-running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
+Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
+running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
+looked (`ccx held`); and questions put on a GitHub issue (`ccx intake`; shown in every project). The last three are one
+list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -239,7 +242,7 @@ when no snapshot can be shown. A cached snapshot must be a JSON object with a `p
 `--refresh` bypasses both the five-minute cache and the retry delay.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
-with their group and evidence (board messages have no run evidence). No model or read receipts.
+with their group and evidence (board messages have no run evidence). A run that ccx stopped at git settings has `"told": true` there: the item with what to type says the same thing. No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
 `ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
@@ -313,7 +316,8 @@ judged. Every page below stays where it was: the overview with every to-do and b
 
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
-`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you),
+`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
+jobs, stops and issues that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
@@ -580,6 +584,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      nothing: the run fails (exit code 2, kind `model`) and says which model, what the CLI answered and which models
      of that agent it rates (#841). Where the price table rates no model under the agent's name at all (`dsh`), nothing
      is swapped either, and the run ends with the CLI's own error. Tested with stand-ins only.
+   - Another agent (or the same one in another mode) should go on with a job ccx ran: `ccx run --after <run_id> --to codex "what to do
+     now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
+     and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
+     and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
+     replaced. For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
@@ -775,13 +784,19 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
      merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
-     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
      their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
      price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. The cost of an attempt that ended by itself is counted the same way (#1650).
+     The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
+     AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
+     comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
+     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     named for the step it goes on with. Another task given to a session that had finished
+     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -2112,6 +2127,19 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a part of the piece was merged before and reverted since, it is not merged either: the files are named, and the
   way on is to revert that revert and accept again. A part that somebody took out
   again on purpose, with a later piece say, reads the same: then merge the rest by hand.
+  When ccx commits a piece's worktree (`ccx q run`, batch lanes, `ccx autonomy merge --apply`, `ccx q accept`), it
+  leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
+  `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
+  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
+  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
+  counts as new (the commit then has the old place deleted and not the new one).
+  When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
+  `ccx autonomy merge` do not merge the branch: they name the file, for you to look at first. One that a later commit took
+  out again counts too, since a merge brings the history along. The answer has both ways on: put the work back to
+  uncommitted and accept again, which leaves the file out, or merge by hand when it does belong in the project.
+  Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
+  `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This

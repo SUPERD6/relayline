@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, own_files
+from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -427,7 +427,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base"] = record["base_note"]
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
-    for key in ("fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
@@ -440,7 +440,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
                        f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
+                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
@@ -527,12 +527,15 @@ def commit_note(wt: str, cs: dict) -> dict:
     """The receipt's `commit_state` for a --worktree run (#334), as the run left the worktree: sub-agents are told
     not to commit and a single `ccx run` commits nothing, so the lead sees what is left and how to commit it.
     (`ccx q` and batch lanes then commit each piece themselves: lanes.commit_block.)"""
-    files = cs.get("uncommitted") or []
+    keys = cs.get("left_out") or []
+    files = [f for f in cs.get("uncommitted") or [] if f not in keys]
     out = {"state": "uncommitted" if files else "committed", "as_of": "run end", "files": files[:20]}
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
         out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+    if keys:
+        out["left_out"] = staging.said(keys)
     if cs.get("committed"):
         out["note"] = ("a sub-agent of this run (or of the run it continued) committed in the worktree although told "
                        "not to: check `git log` there")
