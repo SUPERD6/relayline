@@ -1243,6 +1243,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not why:
         return
     if rv.skip_when_clean(rc):        # #427, default off: a clean run's automatic review is not started
+        from . import walk
         from .workspace import commit_state
         try:
             cs = commit_state(cwd, snap)
@@ -1258,6 +1259,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
+        if not walk.clean(record.get("walk")):
+            miss.append("going through the page left something to look into")
         record["review_skip"] = {"unmet": miss}
         if not miss:
             record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}
@@ -1333,7 +1336,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"]["edited_tests"] = edited
     if not cands:
         return not_run(nobody)
-    from . import namecheck as nck
+    from . import namecheck as nck, walk
     nc = record.get("namecheck")
     if nc is None and nck.mode(req, cfg) != "off":      # a review started before the run's own namecheck
         try:
@@ -1358,7 +1361,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
-                    nck.brief_note(nc) + _before_note(before) + _left_note(files_before(record)),
+                    nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
+                    + _left_note(files_before(record)),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),

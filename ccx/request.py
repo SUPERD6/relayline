@@ -29,7 +29,7 @@ class Request:
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # load MCP tools (Claude: their schemas; Codex: ~/.codex servers); default from config
+    mcp: bool | str | None = None   # load MCP tools (Claude: their schemas; Codex: ~/.codex servers), or who asked; default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
     handover: bool = False          # resume_run is the leg before this one: the same job, a conversation of its own (handover.py)
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
@@ -71,6 +71,7 @@ class Request:
     caps_named: tuple[str, ...] = ()    # those of them this very command named; the others are kept from the run before
     chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
+    walk_setup: dict | None = field(default=None, repr=False)     # #1903: how the first run found `ccx walk` set ({}: not; "cannot": why)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics

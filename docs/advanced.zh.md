@@ -98,6 +98,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`、`--model`、`--effort`、`--no-fallback`：硬钉住，不换型号、不转别家，不行就直接报错） | 普通功能 |
 | `now` | 只读显示本项目未完成的事 | 实验性 |
 | `held` | 列出 ccx 停下来等本人看一眼的事，以及该看哪个文件；`--ok`：看过了，可以继续（留给本人在终端里输入，[能认到什么程度](threat-model.zh.md#仓库自带的设置)）。`--kind`、文件夹：只管那一类、那一处；`--lang zh\|en`：用哪种语言问 | 普通功能 |
+| `walk` | 审查之前把改过的网页照步骤点一遍，每步留一张截图：`set --start 命令 --url 地址`（留给本人在终端里设）、`off`、`show 运行编号`；什么都不写：看这个项目设了没有。要在 ccx 旁边装 Playwright（[walk.zh.md](walk.zh.md)） | 实验性，不设置就不开 |
 
 `ccx q hold q1 --question "保留旧解析器吗？" --options yes,no` 让这一块等到有人回答再派发。
 不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如

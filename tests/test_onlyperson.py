@@ -31,6 +31,7 @@ MAY = {
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
         "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
+    "asks for a person at a terminal itself": "walk",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }
@@ -428,6 +429,10 @@ def test_a_higher_cap_of_a_piece_that_is_taken_over_is_told(repo, monkeypatch, c
         return len(onlyperson.to_tell(paths()))
     assert take(id="q1", max_usd=1.5) == 0 and take(id="q2", max_usd=9) == 0              # lower, and a first one
     assert take(id="q1", max_usd=1000) == 1 and take(id="q1", max_usd=0) == 2             # 0: no limit
+    assert take(id="q2", cost_usd=3) == 2 and take(id="q2", cost_usd=0.5) == 3            # it may spend that part again
+    queue.update(repo, "q2", status="failed")
+    assert take(id="q2", max_usd=20, status="todo") == 4 and take(id="q2", status="failed") == 4
+    assert take(id="q2", max_usd=30) == 5                                                 # and can be put back later
     assert cli.main(["config", "set", "run.max_usd", "1"]) == 0
     had = len(onlyperson.to_tell(paths()))
     assert take(ev="add", id="q3", title="t", brief="b", depth=0, deps=[], max_usd=1) == had

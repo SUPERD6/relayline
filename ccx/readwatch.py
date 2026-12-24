@@ -19,7 +19,7 @@ from pathlib import Path
 from . import holds
 from .git_pending import guard_env
 from .runners import git_exe
-from .workspace import _record_name, _run_tree
+from .workspace import _record_name, run_tree
 
 TIMEOUT = 20.0          # for one look; past it nothing is claimed
 FILES_MAX = 8
@@ -37,7 +37,7 @@ def look(cwd: Path, scratch: Path) -> dict | None:
         env = guard_env(scratch)
 
         def git(where: Path, *args: str) -> bytes | None:
-            r = _run_tree([git_exe(where), *args], cwd=where, capture_output=True, stdin=subprocess.DEVNULL, env=env,
+            r = run_tree([git_exe(where), *args], cwd=where, capture_output=True, stdin=subprocess.DEVNULL, env=env,
                           timeout=max(0.1, until - time.monotonic()))
             return r.stdout if r.returncode == 0 else None
 

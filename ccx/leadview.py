@@ -24,6 +24,7 @@ from .testrules import edited_before, files_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
+WHO_CHARS = 300      # the line on who did it instead of whom
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
@@ -121,6 +122,59 @@ def review_not_run(res: dict) -> bool:
     return bool(review.get("error") or review.get("verdict") == "not-run")
 
 
+def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
+    """One line when the job went to another agent or model than the one it was given to first: which, and why. `rec`: the
+    whole run record; agent, model: the last one it went to."""
+    from .ledger import attempts_of
+    first, wanted, tried = rec.get("requested_agent"), rec.get("requested_model"), attempts_of(rec)
+    if not first or not tried or not agent or agent == "unknown" or (agent == first and (not model or model == (wanted or model))):
+        return None
+
+    def entry(value) -> dict:                              # a damaged record is shown as far as it can be read
+        return value if isinstance(value, dict) else {}
+    why, ran = [], [(a.get("agent"), a.get("model")) for a in tried]
+    if ran[0] != (first, wanted):
+        changes = entry(rec.get("rung_why")).get("changes")
+        why += [c for c in (changes if isinstance(changes, list) else []) if isinstance(c, str) and (
+            c.startswith(("cheap-first dispatch: starts on", "daily budget:")) or f"{first}:{wanted}:" in c and "left out" in c)]
+    swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
+    full = rec.get("capacity_recovery")
+    moves = [f"{m.get('from')} was at capacity" for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
+    from .takeover_run import hands, how_left
+    left = [how_left(x) for x in hands(rec)[:-1] if x["end"] in ("quota", "error", "login")]        # in the order they had it
+    here = sum(x["end"] in ("quota", "error", "login") for x in hands({**rec, "hands_before": None})[:-1])
+    for name, end in (("quota_fallback", "quota"), ("takeover", "error")):                          # a record of before that list
+        if (move := entry(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
+            left.append(how_left({"agent": move.get("from"), "end": end}))
+            here += 1
+    why += swaps + moves + left
+    told = len(moves) + here + sum(bool(a.get("substituted_for")) and ran[i] != ran[i + 1] for i, a in enumerate(tried[1:]))
+    if sum(a != b for a, b in zip(ran, ran[1:])) > told:
+        why.append("an earlier try did not pass")
+    if not why:
+        why = ["it changed in an earlier round" if rec.get("resumed_from") else "the reason is not on record"]
+    text = f"given to {first}{f' {wanted}' if wanted else ''}, went to {agent}{f' {model}' if model else ''}: {'; '.join(dict.fromkeys(why))}"
+    return text if len(text) <= WHO_CHARS else text[:WHO_CHARS - 3] + "..."
+
+
+def move_note(res: dict) -> str | None:
+    """The short form of the same for the recap."""
+    if res.get("went_through"):
+        return "reassigned " + "→".join(res["went_through"])
+    fallback = res.get("quota_fallback") or {}
+    if quota_reassigned(res):
+        return f"reassigned {fallback['from']}→{fallback['to']} (quota)"
+    if (res.get("takeover") or {}).get("to"):
+        return f"{res['takeover']['from']} {'was logged out' if res['takeover'].get('logged_out') else 'stopped midway'}, {res['takeover']['to']} went on"
+    if crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
+                        and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
+        return f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)"
+    if before := res.get("substituted_for"):
+        after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
+        return f"reassigned {before}→{after} (model)" if before != after else None
+    return None
+
+
 def receipt_notes(res: dict) -> list[str]:
     """Facts that must survive a compact receipt; no claim that an unstarted fallback ran."""
     notes = []
@@ -141,21 +195,8 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("Git pending: " + "; ".join(pending["steps"]))
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
-    fallback = res.get("quota_fallback") or {}
-    if res.get("went_through"):
-        notes.append("reassigned " + "→".join(res["went_through"]))
-    elif quota_reassigned(res):
-        notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
-    elif (res.get("takeover") or {}).get("to"):
-        notes.append(f"{res['takeover']['from']} {'was logged out' if res['takeover'].get('logged_out') else 'stopped midway'}, {res['takeover']['to']} went on")
-    elif crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
-                         and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
-        notes.append(f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)")
-    elif res.get("substituted_for"):
-        before = res["substituted_for"]
-        after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
-        if before != after:
-            notes.append(f"reassigned {before}→{after} (model)")
+    if moved := move_note(res):
+        notes.append(moved)
     took = res.get("takeover") or {}
     for x in (took, took.get("then") or {}):
         if x.get("not_switched"):
@@ -183,6 +224,8 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
+    if res.get("walk"):                             # #1903: how far the changed page was clicked through, or why not
+        notes.append("page: " + res["walk"])
     if res.get("subagent_tools") == "told only":    # #1880
         notes.append("own sub-agents: only told not to start any (their tools could not be removed on this run)")
     if res.get("mcp_off"):                          # not left to the sub-agent to say
@@ -190,7 +233,9 @@ def receipt_notes(res: dict) -> list[str]:
     if (res.get("mcp_retry") or {}).get("servers"):     # it asked for one of them: ccx went on once with them on
         r = res["mcp_retry"]
         notes.append("started without MCP servers: " + ", ".join(r.get("off") or r["servers"])
-                     + "; went on with them on after the sub-agent asked for: " + ", ".join(r["servers"]))
+                     + ("; the sub-agent asked for: " if r.get("started") is False else
+                        "; went on with them on after the sub-agent asked for: ") + ", ".join(r["servers"])
+                     + (", and the run ended before it went on with them" if r.get("started") is False else ""))
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)
@@ -317,9 +362,17 @@ def with_headline(res: dict) -> dict:
         headline, res = record_headline(res), with_assessment(res, assess(res))
         if res.get("ok") is True:
             res["ok"] = receipt_ok(res)
+        if moved := who_changed(res, res.get("agent"), res.get("model")):
+            res["who_changed"] = moved
     else:
         headline = receipt_headline(res)
-    return {"headline": headline, **{k: v for k, v in res.items() if k != "headline"}}
+    return headed(res, headline)
+
+
+def headed(res: dict, headline: str) -> dict:
+    """The label first, then who did it when that is not the one it was given to."""
+    first = {"headline": headline, **({"who_changed": res["who_changed"]} if res.get("who_changed") else {})}
+    return {**first, **{k: v for k, v in res.items() if k not in first}}
 
 
 def line(res: dict) -> dict:
@@ -328,7 +381,7 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
+    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
@@ -416,6 +469,6 @@ def whole(res: dict, cfg: dict) -> dict:
 
 def dumps(obj: dict, one_line: bool) -> str:
     if one_line:
-        obj = {"headline": receipt_headline(obj), **{k: v for k, v in obj.items() if k != "headline"}}
+        obj = headed(obj, receipt_headline(obj))
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     return json.dumps(obj, ensure_ascii=False, indent=2)

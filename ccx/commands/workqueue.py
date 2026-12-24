@@ -208,13 +208,13 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
 
 
 def _money(root: Path) -> tuple[float, float, dict, float] | None:
-    """(what the queue may spend, what it has spent, what each piece may, what a piece without its own cap may); None: that
-    cannot be read."""
+    """(what the queue may spend, what it has spent, {piece: (what it may, what it has spent)}, what a piece without its own
+    cap may); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
         q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf
-                 for i, it in q["items"].items() if it["status"] not in wq.TERMINAL}, usual)
+                {i: (usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf, float(it.get("cost_usd") or 0))
+                 for i, it in q["items"].items()}, usual)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
@@ -222,7 +222,8 @@ def _money(root: Path) -> tuple[float, float, dict, float] | None:
 def _more(was, now) -> bool:
     """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
     return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
-            or any(cap > was[2].get(i, was[3]) for i, cap in now[2].items()))
+            or any(cap > (had := was[2].get(i, (was[3], 0)))[0] or cap < math.inf and cost < had[1]
+                   for i, (cap, cost) in now[2].items()))
 
 
 def _asks_whose(root: Path) -> bool:

@@ -190,7 +190,23 @@ class TestDelegatedCodexRun(AdapterEnv):
                      env={"FAKE_STATUS_CODEX": "blocked_then_done", "FAKE_QUESTION": "need node_repl"})
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual([a.get("kind") for a in rec["attempts"]][0], "mcp")
-        self.assertTrue(rec["mcp_asked"])
+        self.assertEqual(rec["mcp_asked"], "codex")                       # and a Claude that goes on is not given its own
+        self.assertNotIn("started", rec["mcp_retry"])
+        n = len(self.calls())
+        again = self.j("resume", out["run_id"], "and y")
+        self.assertEqual(self.rec(again["run_id"])["mcp_asked"], "codex")
+        self.assertNotIn("mcp_off", self.rec(again["run_id"]))
+
+    def test_the_run_ends_before_it_goes_on_with_them(self):
+        from ccx import leadview, readmcp
+        rec = {"attempts": [{"agent": "codex"}], "mcp_off": ["papers"]}
+        self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
+        went = {**rec, "mcp_retry": dict(rec["mcp_retry"]), "attempts": rec["attempts"] * 2}
+        self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
+        for r in (rec, went):
+            readmcp.not_gone_on(r)
+        self.assertIn("asked for: papers, and the run ended before it went on with them", "; ".join(leadview.receipt_notes(rec)))
+        self.assertIn("; went on with them on after the sub-agent asked for: papers", "; ".join(leadview.receipt_notes(went)))
 
     def test_only_once_and_only_for_a_server_it_went_without(self):
         n = len(self.calls())

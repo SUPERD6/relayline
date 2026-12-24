@@ -168,6 +168,12 @@ def without_prompt(move: dict) -> dict:
 LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "login": "logged out"}
 
 
+def how_left(x: dict) -> str:
+    """One of `hands` that did not end the job, in words."""
+    says = {"quota": "was out of quota", "error": "stopped midway", "login": "was logged out"}
+    return f"{x['agent']} {says[x['end']]}"
+
+
 def hands(record: dict) -> list[dict]:
     """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
     refused for sure}. A review's fix round has those of the run it fixes in `hands_before`."""

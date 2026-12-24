@@ -456,7 +456,7 @@ def test_strict_comparison_reads_content_without_changing_the_index(checkout):
 
 @pytest.mark.parametrize("error", [OSError("cannot read"), subprocess.TimeoutExpired("git", 10)])
 def test_unverified_handoff_content_cannot_clear_a_writer(checkout, monkeypatch, error):
-    run = workspace._run_tree
+    run = workspace.run_tree
     limits = []
 
     def unreadable(args, *, env, timeout, **kwargs):
@@ -465,7 +465,7 @@ def test_unverified_handoff_content_cannot_clear_a_writer(checkout, monkeypatch,
             raise error
         return run(args, env=env, timeout=timeout, **kwargs)
 
-    monkeypatch.setattr(workspace, "_run_tree", unreadable)
+    monkeypatch.setattr(workspace, "run_tree", unreadable)
     monkeypatch.setenv("FAKE_STATUS_CODEX", "quota")
     monkeypatch.setenv("FAKE_WRITE", "a.py=x = 2\n")
     rec = delegate.run(Request(to="codex", brief="change x", cwd=checkout, caller="user",
@@ -1334,14 +1334,14 @@ def test_unverifiable_submodule_does_not_start_git_through_a_link(checkout, tmp_
         sub.mkdir()
         if layout == "external gitfile":
             (sub / ".git").write_text(f"gitdir: {(outside / '.git').as_posix()}\n", encoding="utf-8")
-    run = workspace._run_tree
+    run = workspace.run_tree
 
     def parent_only(args, *, cwd, **kwargs):
         assert cwd == checkout
         assert "status" not in args or "--ignore-submodules=all" in args
         return run(args, cwd=cwd, **kwargs)
 
-    monkeypatch.setattr(workspace, "_run_tree", parent_only)
+    monkeypatch.setattr(workspace, "run_tree", parent_only)
     assert not workspace.handoff_visible(checkout, 10)
 
 
