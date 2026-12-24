@@ -501,7 +501,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             e.row["marks"] = desk_seen.marks(e.row, e.record, e.end)       # #1257: what "seen since" compares
         entries.update((e.row["key"], e) for e in rows)
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
-    asks, unread = waiting.asks(rd.p, scope, scratch)
+    asks, unread = waiting.asks(rd.p, scope, scratch, rd.shut & rd.skipped.keys())
     incomplete += unread
     stopped = {e.row["run_id"] for e in entries.values() if e.record and e.row["status"] in ATTENTION and needsyou.git_stop(e.record)}
     asks = [x for x in asks if scope or demo or not x["test"]]
