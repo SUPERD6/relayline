@@ -10,7 +10,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import GIT_ENV, git, work_repo  # noqa: E402
 
-from ccx import gitpaths, guardrails, handoff_receipt, ledger, project, workspace  # noqa: E402
+from ccx import (  # noqa: E402
+    gitpaths, guardrails, handoff_receipt, handoff_receipt_store, ledger, project, workspace,
+)
 from ccx.config import Paths  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -559,9 +561,11 @@ def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, 
     (secret / "node_modules" / "x" / "i.js").write_text("1\n", encoding="utf-8")
     (own_build / "build").mkdir()                       # a name tools use, but nothing says a tool made this one
     (own_build / "build" / "thesis.pdf").write_text("mine\n", encoding="utf-8")
-    (odd_name / "local").mkdir()
+    (odd_name / "local" / "bin").mkdir(parents=True)            # someone's own file beside a virtual environment
+    (odd_name / "local" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
     (odd_name / "local" / "笔记 one.txt").write_text("mine\n", encoding="utf-8")
-    for rel, text in (("node_modules/x/i.js", "1\n"), ("__pycache__/a.pyc", "x"), ("myenv/pyvenv.cfg", "home = x\n"),
+    for rel, text in ((".ccx/sum/1.log", "out\n"), (".ccx/sum/.gitignore", "*\n"),
+                      (".ccx/a.lock", ""), ("node_modules/x/i.js", "1\n"), ("__pycache__/a.pyc", "x"), ("myenv/pyvenv.cfg", "home = x\n"),
                       ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"), ("target/o.bin", "x")):
         f = tools_only / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -695,3 +699,137 @@ def test_prune_names_what_is_in_git(tmp_path, monkeypatch):
     assert out["reports"]["tracked_by_git"] == ["sub/旧.md"]
     assert "tracked_by_git" not in guardrails.prune_project(
         repo, Paths(tmp_path / "hub"), keep_handoffs=1, prune_worktrees=False)["handoffs"]
+
+
+def test_prune_keeps_worktree_with_files_git_was_told_not_to_look_at(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo = work_repo(tmp_path)
+    for name in ("conf.ini", "left-out.txt"):
+        (repo / name).write_text("shared\n", encoding="utf-8")
+    git(repo, "add", "conf.ini", "left-out.txt")
+    git(repo, "commit", "-qm", "files")
+    (repo / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-qm", "whole .ccx ignored")
+    project.init(repo)
+    edited, sparse, undo = (_merged_worktree(repo, n) for n in ("edited", "sparse", "undo"))
+    git(edited, "update-index", "--assume-unchanged", "conf.ini")
+    (edited / "conf.ini").write_text("mine\n", encoding="utf-8")
+    git(sparse, "update-index", "--skip-worktree", "left-out.txt")
+    (sparse / "left-out.txt").unlink()                          # as a sparse checkout does
+    (undo / ".ccx" / "undo").mkdir(parents=True)
+    (undo / ".ccx" / "undo" / "a").write_text("x", encoding="utf-8")
+    (undo / ".ccx" / "b.lock").write_text("", encoding="utf-8")
+
+    wt = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True)["worktrees"]
+    kept = {Path(k["path"]).name: k for k in wt["kept"]}
+    assert (kept["edited"]["reason"], kept["edited"]["hidden"]) == ("hidden_from_status", ["conf.ini"])
+    assert kept["undo"]["ignored"] == [".ccx/undo"]
+    assert (edited / "conf.ini").read_text(encoding="utf-8") == "mine\n"
+    assert [Path(r["path"]).name for r in wt["removed"]] == ["sparse"]
+
+
+def _send(root: Path, i: int, *, by: str = "codex", to: str = "claude", **kw) -> str:
+    with mock.patch.object(project.time, "strftime", return_value=f"2026-12-20T10:00:{i:02d}"):
+        return Path(handoff_receipt.deliver(root, Paths(root.parent / "hub"), {}, by=by, to=to,
+                                            text=f"## Next\n- item {i}\n", wake_fn=lambda *a: None, **kw)["handoff"]).name
+
+
+def _kept(root: Path) -> tuple[list[str], dict]:
+    out = guardrails.prune_project(root, Paths(root.parent / "hub"), keep_handoffs=1, prune_worktrees=False)["handoffs"]
+    return out["candidates"], {k["name"]: k for k in out["kept"]}
+
+
+def _ack(root: Path, hid: str, by: str, state: str, **kw) -> dict:
+    return handoff_receipt.acknowledge(root, Paths(root.parent / "hub"), {}, handoff_id=hid, by=by, state=state, **kw)
+
+
+def test_prune_names_the_id_to_answer_and_the_file_name_answers_it_too(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    own = _send(root, 1, handoff_id="task-7", wake_opt=True)
+    _send(root, 59)
+    project.pending_handoff(root, "claude")
+    row = _kept(root)[1][own]
+    assert (row["reason"], row["handoff_id"], row["waits_for"]) == ("not_acknowledged", "task-7", ["claude"])
+
+    assert _ack(root, Path(own).stem, "claude", "read")["handoff_id"] == "task-7"       # by the file's name: same entry
+    assert _kept(root)[0] == [own]
+    _ack(root, "task-7", "claude", "blocked", reason="no key")
+    store = root / ".ccx" / "handoff.receipts.json"
+    data = json.loads(store.read_text(encoding="utf-8"))
+    assert len(data["items"]) == 2
+    # The second entry an older ccx made of it does not hide the answer.
+    data["items"][Path(own).stem] = {**data["items"]["task-7"], "state": "read", "acked_by": "claude"}
+    store.write_text(json.dumps(data), encoding="utf-8")
+    row = _kept(root)[1][own]
+    assert (row["reason"], row["handoff_id"]) == ("blocked", "task-7")
+    _ack(root, "task-7", "claude", "accepted")
+    assert _kept(root)[0] == [own]
+
+
+def test_only_counted_through_ccx_handoff_answers_and_broadcasts(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    names = [_send(root, i) for i in range(1, 9)]
+    project.pending_handoff(root, "claude")
+    cands, kept = _kept(root)
+    assert cands == names[2:-1]
+    assert kept[names[0]] == {"name": names[0], "reason": "only_counted", "handoff_id": Path(names[0]).stem,
+                              "waits_for": ["claude"]}
+    _ack(root, Path(names[0]).stem, "claude", "read")
+    assert names[0] in _kept(root)[0]
+
+    # Taken by one reader of a broadcast, only counted for the other: it waits for that one.
+    everyone = [_send(root, 10 + i, to="any") for i in range(8)]
+    project.pending_handoff(root, "claude", max_older=20)
+    project.pending_handoff(root, "gemini")
+    _ack(root, Path(everyone[0]).stem, "claude", "accepted")
+    row = _kept(root)[1][everyone[0]]
+    assert (row["reason"], row["waits_for"]) == ("only_counted", ["gemini"])
+    _ack(root, Path(everyone[0]).stem, "gemini", "accepted")
+    assert everyone[0] in _kept(root)[0]
+
+    # An answer cannot be answered, so it does not wait for one.
+    for n in names:
+        _ack(root, Path(n).stem, "claude", "accepted", write_receipt=True)
+    project.pending_handoff(root, "codex")
+    receipts = [n for n in _kept(root)[0] if "claude-to-codex" in n]
+    assert len(receipts) == 7                                   # the newest of the eight always stays
+
+
+def test_full_receipts_file_keeps_what_waits_for_its_reader(tmp_path, monkeypatch):
+    monkeypatch.setattr(handoff_receipt_store, "KEEP_ITEMS", 4)
+    root = tmp_path / "proj"
+    root.mkdir()
+    blocked, asked = _send(root, 1), _send(root, 2, target_session="s1")
+    _ack(root, Path(blocked).stem, "claude", "blocked", reason="no key")
+    for i in range(3, 12):
+        _send(root, i)
+    project.pending_handoff(root, "claude", max_older=20)
+    _send(root, 59)
+    kept = _kept(root)[1]
+    assert (kept[blocked]["reason"], kept[asked]["reason"]) == ("blocked", "not_acknowledged")
+    for n in (blocked, asked):                                  # archived or gone: no reason to hold a place
+        (root / ".ccx" / "handoffs" / n).unlink()
+    _send(root, 58)
+    items = json.loads((root / ".ccx" / "handoff.receipts.json").read_text(encoding="utf-8"))["items"]
+    assert len(items) == 4 and Path(blocked).stem not in items
+
+
+def test_prune_survives_odd_receipts_and_says_when_git_does_not_answer(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    names = [_send(repo, i) for i in (1, 2)]
+    project.pending_handoff(repo, "claude")
+    store = repo / ".ccx" / "handoff.receipts.json"
+    data = json.loads(store.read_text(encoding="utf-8"))
+    data["items"][Path(names[0]).stem]["history"] = [{"state": "read", "by": ["x"]}, 3]
+    store.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(guardrails, "_git", lambda cwd, *a: subprocess.CompletedProcess(a, 128, "", "no"))
+    out = guardrails.prune_project(repo, Paths(tmp_path / "hub"), keep_handoffs=1, prune_worktrees=False)["handoffs"]
+    assert out["candidates"] == [names[0]]
+    assert "git did not say" in out["errors"][0]["error"]

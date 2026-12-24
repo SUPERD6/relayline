@@ -78,17 +78,43 @@ def _load_store(root: Path, *, strict: bool) -> dict:
     return {"v": 1, "items": clean}
 
 
-def by_filename(root: Path) -> dict[str, dict]:
-    """{handoff file name: its entry}. ValueError when the file is there and cannot be read whole."""
-    items = _load_store(root, strict=True)["items"].values()
-    return {e["filename"]: e for e in items if isinstance(e.get("filename"), str)}
+def by_filename(root: Path) -> dict[str, list[dict]]:
+    """{handoff file name: its entries}: one, or two where an older ccx was given the file's name for a handoff that has
+    an id of its own (`--handoff-id`). ValueError when the file is there and cannot be read whole."""
+    out: dict[str, list[dict]] = {}
+    for hid, e in _load_store(root, strict=True)["items"].items():
+        if isinstance(e.get("filename"), str):
+            out.setdefault(e["filename"], []).append({**e, "handoff_id": hid})
+    return out
+
+
+def owed(entry: dict) -> str | None:
+    """Why a handoff still waits for its reader's word, whatever was shown: `blocked`, or an answer was asked for (a
+    session named, or a wake notice, which asks for one) and none came. None: it does not."""
+    if entry.get("kind") != "handoff" or entry.get("state") == "accepted":
+        return None
+    if entry.get("state") == "blocked":
+        return "blocked"
+    wake = entry.get("wake") if isinstance(entry.get("wake"), dict) else {}
+    asked = entry.get("target_session") or wake.get("via") in ("hook", "failed")
+    return "not_acknowledged" if asked and not entry.get("acked_by") else None
+
+
+def _still_owed(root: Path, entry) -> bool:
+    if not isinstance(entry, dict) or not owed(entry):
+        return False
+    name = entry.get("filename")
+    return isinstance(name, str) and (root / ".ccx" / "handoffs" / name).is_file()
 
 
 def _save_store(root: Path, data: dict) -> None:
     store, _ = _ensure_safe_paths(root)
     items = data.get("items") or {}
     if len(items) > KEEP_ITEMS:
-        # Keep unacknowledged handoffs (delivered/read) ahead of old receipts or completed handoffs.
+        # One that waits for its reader's word is never dropped while its file is there: nothing else says so, and
+        # `project prune` would archive it. Then unacknowledged handoffs (delivered/read) go ahead of old receipts or
+        # completed handoffs.
+        waiting = {k: v for k, v in items.items() if _still_owed(root, v)}
         active = {
             k: v for k, v in items.items()
             if isinstance(v, dict) and v.get("kind") == "handoff" and v.get("state") in ("delivered", "read")
@@ -104,6 +130,7 @@ def _save_store(root: Path, data: dict) -> None:
             items = dict(ordered_active[-KEEP_ITEMS:])
         else:
             items = {**dict(rest[-room:]), **active}
+        items = {**items, **waiting}
     jsonfile.atomic_json(store, {"v": 1, "items": items})
 
 
