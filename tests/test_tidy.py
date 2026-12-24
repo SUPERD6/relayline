@@ -323,21 +323,73 @@ def test_the_pack_stays_when_the_originals_went_meanwhile(proj, monkeypatch):
     assert text(a) == "only here now\n"
 
 
-def test_a_handoff_stays_with_items_that_cannot_go(proj, monkeypatch):
+def test_a_gitignore_that_lets_packs_in_is_mended(proj):
+    root, p = proj
+    d = tidy.folder(root)
+    d.mkdir(parents=True)
+    (d / ".gitignore").write_text("*\n!tidy-*", encoding="utf-8")
+    report(root, "a.log")
+    assert prune(root, p)["pack"]
+    assert text(d / ".gitignore") == "*\n!tidy-*\n*\n"
+    if os.name != "nt":
+        (d / ".gitignore").unlink()
+        (d / ".gitignore").symlink_to(root.parent / "elsewhere")
+        a = report(root, "b.log")
+        assert prune(root, p)["reports"]["errors"] and a.exists() and not (root.parent / "elsewhere").exists()
+
+
+def test_many_files_that_stay_are_not_all_listed(proj, monkeypatch):
+    root, p = proj
+    for i in range(30):
+        report(root, f"clone/.git/{i}")
+    out = prune(root, p)["reports"]["errors"]
+    assert len(out) == 21 and out[-1]["rel"] == "... and 10 more"
+
+
+def test_a_pack_in_a_runs_folder_that_ccx_did_not_write_removes_nothing(proj):
+    root, p = proj
+    d = printed(p, root, "r-1")
+    rec = (d / "run.json").read_bytes()
+    forged(d / "raw-output.zip", {"run.json": rec, "events.0.log": (d / "events.0.log").read_bytes()})
+    prune(root, p, run_output=True)
+    assert (d / "run.json").read_bytes() == rec and (d / "raw-output-2.zip").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX script")
+def test_prune_starts_no_program_a_git_setting_names(tmp_path):
+    root, mark, hook = tmp_path / "proj", tmp_path / "ran", tmp_path / "hook"
+    (root / ".ccx" / "reports").mkdir(parents=True)
+    report(root, "a.log")
+    hook.write_text(f"#!/bin/sh\ntouch '{mark}'\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    for args in (("init", "-q"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"),
+                 ("config", "core.fsmonitor", str(hook)), ("update-index", "--fsmonitor"), ("status",)):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    if not mark.exists():
+        pytest.skip("this git does not start it")
+    mark.unlink()
+    assert guardrails._git(root, "status", "--porcelain").returncode == 0
+    guardrails.prune_project(root, Paths(tmp_path / "hub"), apply=True)
+    assert not mark.exists()
+
+
+@pytest.mark.parametrize("what", ["unlink", "open"])
+def test_a_handoff_stays_with_items_that_cannot_go(proj, monkeypatch, what):
     root, p = proj
     hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(3)]
     project.pending_handoff(root, "claude")
     items = hs[0].with_name(hs[0].stem + ".items.json")
-    real = Path.unlink
+    real = getattr(Path, what)
 
     def held(self, *args, **kw):
         if self.name == items.name:
             raise PermissionError(13, "in use")
         return real(self, *args, **kw)
-    monkeypatch.setattr(Path, "unlink", held)
+    monkeypatch.setattr(Path, what, held)
     out = prune(root, p, keep_handoffs=1)
     assert hs[0].exists() and items.exists() and not hs[1].exists()
     assert [r["name"] for r in out["handoffs"]["archived"]] == [hs[1].name]
+    assert {"name": hs[0].name, "error": "items_in_use"} in out["handoffs"]["errors"]
 
 
 def test_a_damaged_or_forged_pack_marks_nothing_as_read(proj):

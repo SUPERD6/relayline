@@ -319,6 +319,9 @@ def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tupl
             reports["errors"].append({"rel": k["name"][len(_REPORTS):], "error": k["why"]})
         else:
             handoffs["errors"].append({"name": k["name"][len(_HANDOFFS):], "error": k["why"]})
+    for part, key in ((handoffs, "name"), (reports, "rel")):
+        if len(part["errors"]) > _NAMED_MAX:
+            part["errors"][_NAMED_MAX:] = [{key: f"... and {len(part['errors']) - _NAMED_MAX} more", "error": "not_listed"}]
     if not got["pack"]:
         return {}
     name = Path(got["pack"]).name

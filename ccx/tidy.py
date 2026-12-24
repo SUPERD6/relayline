@@ -35,8 +35,11 @@ def _ready(root: Path) -> Path:
         raise OSError("unsafe_symlink_or_reparse")
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     ignore = d / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8", newline="")
+    if gitpaths._is_link_or_reparse(ignore):
+        raise OSError("unsafe_symlink_or_reparse")
+    said = ignore.read_text(encoding="utf-8", errors="replace") if ignore.exists() else ""
+    if said.splitlines()[-1:] != ["*"]:         # last, so that no line after it takes a pack back in
+        ignore.write_text(said + ("\n" if said and not said.endswith("\n") else "") + "*\n", encoding="utf-8", newline="")
     return d
 
 
@@ -61,9 +64,13 @@ def put_away(root: Path, names: list[str], about: dict, still: Callable[[], set[
         return out
     d = _ready(root)
     with _lock(d):
-        ready = []
+        ready: list[str] = []
+        stay: set[str] = set()                  # handoffs whose items cannot go now: those stay together
         for n in good.values():
-            if why := _unready(root, n):
+            why = "items_in_use" if n in stay else _unready(root, n)
+            if why:
+                if n.endswith(".items.json"):
+                    stay.add(n.removesuffix(".items.json") + ".md")
                 out["kept"].append({"name": n, "why": why})
             else:
                 ready.append(n)
@@ -110,6 +117,10 @@ def _drop(root: Path, made: dict, still: Callable[[], set[str]] | None = None) -
         items = name.removesuffix(".md") + ".items.json"
         return name in may and not (name.endswith(".md") and items in names and os.path.lexists(root / items))
     gone = packs.drop_packed(root, pack, only)
+    for k in gone["kept"]:
+        if k["why"] == "changed" and may and k["name"] in may and k["name"].endswith(".md") \
+                and os.path.lexists(root / (k["name"].removesuffix(".md") + ".items.json")):
+            k["why"] = "items_in_use"
     out = {"pack": made["pack"], "bytes": made["bytes"], "removed": gone["removed"], "kept": gone["kept"]}
     if not gone["removed"] and not any(k["why"] == "gone" for k in gone["kept"]):
         try:
@@ -173,6 +184,7 @@ def put_run_away(runs: Path, row: dict) -> dict:
         packs.sweep(d)
         if (old := d / RAW_PACK).is_file():         # brought back before: what is still the same is in there already
             try:
+                _checked(packs.listing(old), _RAW)
                 out["removed"] += packs.drop_packed(d, old)["removed"]
                 out.update(pack=str(old), bytes=old.stat().st_size)
             except packs.BadPack:

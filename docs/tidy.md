@@ -30,7 +30,7 @@ brings it back.
 
 - A pack is written under another name, read back and compared with the originals, then named. Only then are the
   originals removed, each one only if it still equals its copy. Cut off at any point, the files are there or in the pack.
-- A file that is in use, changed meanwhile, or has a name no pack can hold stays, and is listed under `errors`; the
+- A file that is in use, changed meanwhile, or has a name no pack can hold (one with `:`, `?` or a backslash, or in a `.git` folder: Windows could not write it, or git would run what it says) stays, and is listed under `errors`; the
   others go. So does a handoff that was answered `blocked` while the pack was being written.
 - `--restore` never writes over a file, and the pack stays. What comes back is a plain file: a script loses its execute bit. A handoff or report brought back is left alone for 30 days,
   and a handoff that had been shown is not shown again as a new one. A run id works in any folder.
