@@ -34,7 +34,7 @@ python scripts/split_plan.py check plan.json --lanes 3 --table zh   # 给用户�
 
 ## 和其他技能的关系
 
-当前 agent 可以自己完成各块。长任务需要恢复记录时使用 task-checkpoint；确有选模型或已获授权的委派需求时，才使用 task-routing / agent-delegate。拆分、估算并行波次都不自动授权启动额外 agent；但用户说「分工做」「几个一起做」（拆开并且做完）就是授权：装了 project-manager 就照它第 7 节做，没装就按你已有的派活办法。
+当前 agent 可以自己完成各块。长任务需要恢复记录时使用 task-checkpoint；确有选模型或已获授权的委派需求时，才使用 task-routing / agent-delegate。拆分、估算并行波次都不自动授权启动额外 agent；但用户说「分工做」「几个一起做」（拆开并且做完）就是授权：装了 project-manager 就照它第 7 节做；没装就在这里拆，再按 agent-delegate 的三选一（自己做、内置子 agent、ccx，见 `../agent-delegate/references/three-way.md`）给每一块选怎么跑。
 
 ## 自动校准
 
