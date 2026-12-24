@@ -375,6 +375,9 @@ ccx q ls [--long]                     # one line a piece: id, state, agent, seco
                                       # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
                                       # that left changes on a worktree branch shows that branch and how to go on,
                                       # and `q run` lists it under `unfinished`, not `unmerged`); --long = the full JSON
+ccx q confirm [q2 ... | --all]        # what is in the project's queue file and was not written by ccx (`q ls` says so) does
+                                      # nothing until you take it over: shows it and gives the command; --ok 0 sets it aside.
+                                      # You deleted the queue file and want an empty queue: ccx q confirm deleted
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pieces: merge in dependency order,
                                       # joint check after each merge, take that merge back if it fails or if somebody
                                       # switched the project or committed meanwhile (then not accepted, also when the

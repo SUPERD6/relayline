@@ -70,6 +70,11 @@ class TestDsh(DeepSeekEnv):
         self.assertNotEqual(out["agent"], "dsh")
         self.assertEqual([a["kind"] for a in self.rec(out["run_id"])["attempts"]][0], "quota")
 
+    def test_a_refused_key_is_passed_over_as_well(self):
+        out = self.j("run", "--from", "user", "--to", "dsh", "--tier", "T2", "x", env={"FAKE_STATUS_DSH": "auth"})
+        self.assertNotEqual(out["agent"], "dsh")
+        self.assertEqual(out["needs_login"], ["dsh looks logged out: its key was refused, check DEEPSEEK_API_KEY"])
+
     def test_daily_cap(self):
         self.spent("dsh", 5.0)
         r = self.ccx("run", "--from", "codex", "--to", "dsh", "--tier", "T2", "x")

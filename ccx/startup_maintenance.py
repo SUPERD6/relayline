@@ -128,6 +128,15 @@ def _refreshes(p, due: bool) -> None:
         newmodels.check_later(p, cfg or load_config(p))
     except Exception as e:  # noqa: BLE001
         hooktimeout.note(e, "new models")
+    try:
+        check()
+        from . import agents
+        from .config import load_config
+        if agents.self_check_on(cfg := cfg or load_config(p)):
+            from . import selfcheck
+            selfcheck.check_later(p, cfg)
+    except Exception as e:  # noqa: BLE001
+        hooktimeout.note(e, "self-check of the AI tools")
     if os.environ.get("CCX_NO_BENCH_REFRESH") != "1":
         check()
         try:

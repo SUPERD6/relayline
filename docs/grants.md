@@ -19,7 +19,9 @@ Unknown kinds are refused. A recorded grant cannot be upgraded.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
 
-Keep using `--approved` or, on `run`, a `--proposal` the person accepted. At an autonomy gate, each such
+Keep using `--approved` or, on `run`, a `--proposal` the person accepted. Such a yes is a note of what was said and no
+proof that it is you: the command line cannot prove that. ccx turns down an AI it recognizes as one it gave a
+job to. At an autonomy gate, each such
 dispatch records the source and immediately consumes a new 15-minute grant. Without a gate these options
 create no grant. A tier's automatic decision does not count as a person's yes.
 

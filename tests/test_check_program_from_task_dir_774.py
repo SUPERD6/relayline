@@ -377,7 +377,7 @@ def fake_cmd(monkeypatch, on_path):
     monkeypatch.setattr(workspace, "os", SimpleNamespace(name="nt", environ=dict(os.environ)))
     monkeypatch.setattr(workspace, "_check_doubt", lambda *a: {})
     ran = Mock(return_value=subprocess.CompletedProcess([], 0, "ok", ""))
-    monkeypatch.setattr(workspace, "_run_tree", ran)
+    monkeypatch.setattr(workspace, "run_tree", ran)
 
     def check(cmd, repo, env=None, **kw):
         out = workspace.run_check(cmd, repo, env={**on_path, **(env or {})}, **kw)

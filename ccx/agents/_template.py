@@ -25,7 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
 from . import bin_argv
 from .base import Adapter
 
@@ -72,6 +72,8 @@ def parse(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outco
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)     # quota / auth / ... drive fallback
         out.auth_problem = out.kind == "auth"
+        if errors and login_refused(errors[-1]) and (rc != 0 or not out.raw_text):      # its own error only, never stderr's log lines
+            out.logged_out()
     return out
 
 
@@ -107,6 +109,7 @@ ADAPTER = Adapter(
                                           # programs (hooks, MCP servers); find out before the first real use, see
                                           # CONTRIBUTING.md
     repo_files_off=False,                 # True: `invocation` leaves them out of read runs; False: ccx asks a person
+    services=(),                          # where its model is reached, e.g. ("https://api.example.com",)
     label="",                             # the name people read ("" = NAME), e.g. "Example CLI"
     login_files=(),                       # files under home() that exist once logged in (never read); () = the
                                           # login state shows as Unknown (unless login_env or doctor says more)

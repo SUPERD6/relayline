@@ -187,6 +187,8 @@ class TestStream(Direct):
     def test_a_login_it_only_mentions_on_stderr(self):
         oc = self.go("no_login_stderr")
         self.assertEqual((oc.ok, oc.kind, oc.auth_problem), (False, "auth", True))
+        self.assertTrue(oc.login_refused)
+        self.assertTrue(self.go("no_login").login_refused)         # the protocol's own code
 
     def test_a_resumed_session_does_not_bring_back_its_old_answer(self):
         oc = self.go("bad_schema", resume="agy-1")

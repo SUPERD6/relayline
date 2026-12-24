@@ -10,7 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import merge  # noqa: E402
+from ccx import diskroom, merge  # noqa: E402
+from ccx.plan import DayUsedUp  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
@@ -371,6 +372,35 @@ def test_a_piece_reported_failed_stays_failed_when_the_follow_up_does_not_mentio
     assert out["results"][1].get("spun_off") is True                # still failed: a run of its own
     assert [r.resume_run for _, r in fake.started] == ["M", None]      # the follow-up, then b on its own
     assert fake.started[1][1].label == "b"
+
+
+def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
+    fake = _Fake(monkeypatch, [False] * 6, [(None, ""), ("env", "")])
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: {**usual(r, p), **({} if r.resume_run else {"offline": "no network"})})
+    reqs = [req("a", check="c"), req("b", check="c")]
+    out = merge.finish(rec("M", None, ""), reqs, [{}, {}], Path("."), CFG)
+    assert [rid for rid, _ in fake.started] == ["R1", "R2"] and out["offline"] == "R2"
+
+
+@pytest.mark.parametrize("why", [diskroom.DiskFull("not started: 60 MB more must be free"), DayUsedUp("not started: 60 MB more ... today")])
+@pytest.mark.parametrize("nth", [1, 2])                             # the follow-up; a piece on its own
+def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, why):
+    fake = _Fake(monkeypatch, [False] * 9, [(None, "")] * 3)
+    usual, asked = fake._run, []
+
+    def run(r, p):
+        asked.append(r)
+        if len(asked) >= nth:
+            raise why
+        return usual(r, p)
+    monkeypatch.setattr("ccx.delegate.run", run)
+    reqs = [req("a"), req("b", check="c"), req("c", check="c"), req("d")]     # d: not a word of it
+    out = merge.finish(rec("M", None, "[a] done: x"), reqs, [{}] * len(reqs), Path("."), CFG)
+    done, *rest = out["results"]
+    assert (len(asked), done["ok"], out["merged"]["run_id"]) == (nth, True, "M")
+    assert all(not x["ok"] and x["merged_run"] == "M" for x in rest)
+    assert ["60 MB more" in x["hint"] for x in rest] == [True, True, nth == 1]        # d was asked for once, and never redone
 
 
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
