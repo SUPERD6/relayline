@@ -553,7 +553,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    rung redo it first, `off` only labels it. A read run that answers nothing (an empty summary) is
    not ok: kind `no_answer`, with a hint to ask again on a stronger tier.
    Receipts use `agent` / `model` / `effort` for the final executor (`model` remains `model/effort` in compact output),
-   retain the initial pick as `requested_agent` / `requested_model`, and add `reassigned claude→codex (quota)` to the
+   retain the initial pick as `requested_agent` / `requested_model`. When the job went to another agent or model than the one
+   it was given to, `who_changed` right after `headline` (and the `Result:` line in a terminal) says so and why, as in
+   `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`. They also add `reassigned claude→codex (quota)` to the
    one-line result and recap after a quota reassignment; old records without the new fields remain readable.
    Budget stops say `stopped: budget $X reached, review not run` (or name the fix round when review already ran),
    review errors say `review not run (<reason>)`, and these summaries use `stopped` / `partial` and `ok?` instead
