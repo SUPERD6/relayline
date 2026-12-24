@@ -71,6 +71,12 @@ def test_where_the_work_began(tmp_path):
     assert began({"run_id": "a", "resumed_from": "second"}) == "c0"
     ran("took", None, route={"carried_on": {"began": "c1"}})
     assert began({"run_id": "a", "resumed_from": "took"}) == "c1"
+    assert review_task.first_commit(p, {"run_id": "a", "route": {"carried_on": {"began": "c1", "began_unsure": "x"}}}) == ("c1", "x")
+    assert review_task.first_commit(p, {"run_id": "a", "route": {"carried_on": {"began_unsure": "x"}}}, {"head": "now"}) == ("now", "x")
+    ran("its-review", None, label="review:first", ephemeral=True)
+    assert began({"run_id": "a", "resumed_from": "its-review"}) == "c0"
+    for label, own in (("review:first", False), ("ask", True)):                      # a label of the person's; no review
+        assert review_task.first_commit(p, {"run_id": "a", "label": label, "ephemeral": own}, {"head": "now"}) == ("now", "")
     ran("one", "c3", resumed_from="two")
     ran("two", "c4", resumed_from="one")
     assert began({"run_id": "a", "resumed_from": "one"}) == "c4"                      # a ring in damaged records ends

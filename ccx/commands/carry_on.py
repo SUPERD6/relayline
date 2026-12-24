@@ -72,7 +72,8 @@ def check(a) -> None:
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
     Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
-    changed here, "tests": the test files changed there, "began": the last commit before that work}; None without --carry-on."""
+    changed here, "tests": the test files changed there, "began": the last commit before that work, "began_unsure":
+    the run whose record would tell more and cannot be read}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -104,11 +105,11 @@ def begin(p, a, held) -> dict | None:
     return {"from": tool, "session": session, "words": words,
             "before": _before(p, session, cwd) if a.mode == "write" else None,
             "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else [],
-            "began": _began(p, session, cwd)}
+            **_began(p, session, cwd)}
 
 
-def _began(p, session: str, cwd: Path) -> str | None:
-    """The last commit before the work began that is taken over, which is what ccx's newest run in this conversation was
+def _began(p, session: str, cwd: Path) -> dict:
+    """{"began", "began_unsure"} of `_carried`: the last commit before the work began that is taken over, which is what ccx's newest run in this conversation was
     part of; also for one that only reads: one that may write can go on from it. A run that changed nothing here does not
     say where that was: then the one before it, as what is there may be that one's."""
     from .. import ledger
@@ -120,11 +121,15 @@ def _began(p, session: str, cwd: Path) -> str | None:
         except (OSError, ValueError, RecursionError):
             return r
     own = sorted(_runs_with(p, session), key=lambda r: str(r["run_id"]), reverse=True)
+    unsure = ""
     for r in own or _chain(p, session):                   # none: the conversation was the person's, and a run of ccx's went on with it
         r = whole(r)
-        if isinstance(r, dict) and _same_tree(r.get("cwd"), _snapshot(p, r), top) and (commit := first_commit(p, r)[0]):
-            return commit
-    return None
+        if isinstance(r, dict) and _same_tree(r.get("cwd"), _snapshot(p, r), top):
+            commit, unread = first_commit(p, r)
+            if commit:
+                return {"began": commit, "began_unsure": unread}
+            unsure = unsure or unread
+    return {"began": None, "began_unsure": unsure}
 
 
 def _before(p, session: str, cwd: Path) -> dict | None:

@@ -157,10 +157,13 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
         if own.get("rules_commit"):
             return commit, str(own.get("rules_unsure") or "")
         route, line = (x if isinstance(x, dict) else {} for x in (record.get("route"), record.get("pipeline")))
-        on = route.get("carried_on")
-        if began := line.get("began") or isinstance(on, dict) and on.get("began"):
-            return str(began), ""
-        before = route.get("again_of") or (None if record.get("continued") else record.get("resumed_from") or record.get("merge_of"))
+        on = route["carried_on"] if isinstance(route.get("carried_on"), dict) else {}
+        if line.get("began"):
+            return str(line["began"]), ""
+        if on.get("began") or on.get("began_unsure"):
+            return str(on.get("began") or commit), str(on.get("began_unsure") or "")
+        before = route.get("again_of") or (None if record.get("continued") else record.get("resumed_from") or record.get("merge_of")
+                                           or _reviewed(record))
         if not before:
             break
         rid = str(before)
@@ -171,6 +174,12 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
         if not isinstance(record, dict):
             return commit, rid
     return commit, ""
+
+
+def _reviewed(record: dict) -> str:
+    """The run that this one was a review of, by ccx itself; "": it was none."""
+    label = str(record.get("label"))
+    return label.removeprefix("review:") if record.get("ephemeral") and label.startswith("review:") else ""
 
 
 def rules_from(p: Paths, snap: dict, record: dict) -> dict:

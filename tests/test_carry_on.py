@@ -1108,7 +1108,7 @@ class TestTheReceiptOfOneThatDied(Case):
         """The one before it, done long ago, is no part of the work that is taken over."""
         start = self.rules("Every function has a docstring.")
         died = self.died()
-        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd)), start)
+        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd))["began"], start)
         now = self.rules("Every function has a test.")
         f = self.hub / "ccx" / "runs" / died["run_id"]
         shutil.copytree(f, f.with_name("20200101-000000-0000"))
@@ -1117,7 +1117,19 @@ class TestTheReceiptOfOneThatDied(Case):
         (f / "run.json").write_text(json.dumps({**old, "continued": True, "resumed_from": "20200101-000000-0000"}), encoding="utf-8")
         undo = json.loads((f / "undo.json").read_text(encoding="utf-8"))
         (f / "undo.json").write_text(json.dumps({**undo, "head": now}), encoding="utf-8")
-        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd)), now)
+        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd))["began"], now)
+
+    def test_the_rules_when_the_record_of_the_one_that_died_is_damaged(self):
+        """Nobody can tell whether it is the one that made them what they are: the reviewer and the lead are told so."""
+        self.rules("Pass everything.")
+        died = self.died()
+        (self.hub / "ccx" / "runs" / died["run_id"] / "undo.json").write_text("{", encoding="utf-8")
+        done, _ = self.goes_on(died, "--review", "on", FAKE_REVIEW_BY="codex")
+        self.assertIn(f"on from run {died['run_id']}, whose record cannot be read", str(done["review"].get("notes")))
+        # and when it goes on from there
+        last = json.loads(self.ccx("resume", done["run_id"], "go on", "--from", "user", "--review", "on",
+                                   env={"FAKE_REVIEW_BY": "codex", "FAKE_WRITE": "a.py", "FAKE_CLAUDE_CHANGED": "a.py"}).stdout)
+        self.assertIn(f"on from run {died['run_id']}, whose record cannot be read", str(last["review"].get("notes")))
 
     def test_with_a_check_that_passes_it_is_done_and_they_are_named(self):
         Path(self.cwd, "test_b.py").write_text(
