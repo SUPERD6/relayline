@@ -21,8 +21,9 @@ never pack; they leave it to the next ordinary command, so a hook of the new ver
   the first place;
 - what you had allowed (grants, a project's level, how a page is started for `ccx walk`): an old backup must not bring back
   a yes you took back;
-- what belongs to folders on this computer: which projects are closed, and ccx's own copy of each work queue. On another
-  computer a project that has a queue asks you once whether the queue is yours (`ccx q confirm`);
+- what belongs to folders and conversations on this computer: which projects are closed, which conversations were put away
+  (`ccx archive`), ccx's own copy of each work queue, and what waits for you, for a review or for a usage limit. On another
+  computer a project that has a queue may ask you once whether the queue is yours (`ccx q confirm`);
 - links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
   they are over 20 MB together.
 
@@ -58,8 +59,10 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    (into that folder where there was no ledger before and the restore could not be finished).
 4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
    merged: it says which file has the later ones, and where it is.
-5. Four settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`.
-   They come back only as far as the pack and this computer both allow, and it names each one it did not take. So it does
+5. Seven settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`,
+   `relay.enabled`, `review.late`, `run.go_on`. They come back only as far as the pack and this computer both allow. The other
+   ones only you change (limits on spending, `security.*` and the like) stay as they are where you set them on this computer,
+   and come back where you did not. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
    a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
    the whole pack is refused otherwise.

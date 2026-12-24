@@ -1,0 +1,69 @@
+# Work that goes on by itself
+
+English · [中文](go-on.zh.md)
+
+Experimental, off as shipped. Two switches:
+
+```
+ccx config set run.go_on true        # Windows: go on after a usage limit, a restart, a power cut
+ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is at work
+```
+
+## What goes on, and when
+
+| What stopped it | When it goes on |
+|---|---|
+| A usage limit whose end the tool named, or that ccx reads from its quota (the fullest window) | two minutes after that; a sleeping computer is woken for it |
+| A restart, a shutdown or a power cut while it was at work | when you sign in to Windows |
+
+It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
+those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
+When several vendors had the job and all are out of quota, it goes on when the first of them is back: ccx asks the one that had it
+last, and if that one is still out, the job moves on as usual. After such a wait each vendor may have one more turn; after a restart or a power cut
+those that had theirs do not get another. Nobody goes on that is weaker than the model the job began with (or climbed to), however often it waits. It stays one
+job, and what every vendor used counts towards its one cap; without a cap (`--max-usd`, `[run] max_usd`) every wait may cost one more turn of each.
+What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--no-escalate`, `--no-fallback`, `--review`, `--context off`).
+
+**Only while plugged in.** On battery nothing is woken, started or kept awake; ccx looks again every half hour while the
+computer is on. Whether an alarm may wake the computer is decided when it is set. Plugged in then and unplugged while asleep: Windows' own
+setting for wake timers on battery decides whether it wakes; no work starts then. On battery then and plugged in later: it is not
+woken, and the work goes on once the computer is on. From the alarm until that work ends the computer is kept from going back to
+sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
+
+**Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
+is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a piece of a queue (`ccx q run` goes on with
+those, and what waits there for an answer or a yes keeps waiting); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
+(`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is); a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
+All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
+is not waited for.
+
+You see it in three places: the receipt of the stopped run says when it goes on, or why it will not (`go_on`); the receipt of the
+run that went on says when that was, why, and how many times this job has done so (`went_on`), and so does the page's list of what waits for you.
+
+## What it leaves on your computer
+
+One entry in the Windows Task Scheduler, `\ccx-go-on-...`, and while a run waits for its limit a second one, `\ccx-go-on-...-wake`
+(the only one that may wake the computer). For your account only: no administrator, no password, no
+program that keeps running, no window. They are registered when a run starts or begins to wait, and deleted when none is at work or waiting. If ccx
+itself is gone, Windows deletes them after 8 days. If Windows refuses one, the receipt says so and the work itself goes on as usual.
+
+- Not this one: `ccx stop <run_id>`.
+- All of it: `ccx config set run.go_on false`. The entries are deleted at once.
+- What there is now: `ccx doctor`, line "goes on by itself".
+
+`run.keep_awake` asks the system not to sleep by itself while a run is at work and the computer is plugged in. The screen still goes dark, you
+can still send it to sleep, and nothing is changed in the system's settings.
+
+## What it does not do
+
+- Linux: nothing. macOS: only `run.keep_awake`.
+- The entries start ccx with the variables of your Windows account. One set only in the terminal you gave the work from (a proxy, say) is missing.
+- A computer that is switched off is not switched on, and after a restart nothing goes on before you sign in.
+- A window closed on a run, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
+  looks like a run the computer's going down ended, and goes on.
+- A run that a power cut ended could not write down how it left its files; there ccx goes by the times of the files.
+
+Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code
+(2026-12-24, two runs): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left; registering takes
+about 0.08 s, `run.go_on false` 0.15 s. **Unknown:** waking a sleeping computer, going on after a real restart or power cut
+(a restart by Windows Update may end the AI tool first, and the run may then look like an ordinary error), a real tool's limit.

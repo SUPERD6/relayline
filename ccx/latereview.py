@@ -24,7 +24,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, ledger, oslock, owed
+from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
 from .assessment import check_status, given_up, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths
@@ -110,7 +110,7 @@ def kick(p: Paths) -> bool:
             env.pop(key, None)
         with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
             subprocess.Popen([*ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1"}, **BACKGROUND)
+                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1", "CCX_UNHEARD": "1"}, **BACKGROUND)
         return True
     except Exception:  # noqa: BLE001 — a review that waits must not break the command that looked for it
         return False
@@ -304,6 +304,8 @@ def _said_there(p: Paths, later: dict) -> dict | None:
     rid, status, said = later["run_id"], review_status(later), later.get("review") or {}
     if owed.undone(p, rid):                               # `ccx undo` takes back the whole chain and marks the one run
         return {"verdict": "not-run", "error": f"the change was taken back with run {rid} before anybody reviewed it"}
+    if later.get("state") != "running" and not given_up(later) and rid in waitlist.listed(p):
+        raise NotNow(f"run {rid} took this work on and goes on by itself later: the review of that is of all of it")
     if later.get("state") != "running" and (given_up(later) or status not in ("passed", "mutual", "issues", "owed")):
         return None
     if later.get("state") == "running" or status == "owed" or status == "issues" and not (

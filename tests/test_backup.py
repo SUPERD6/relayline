@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, packs, settings
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings
 from ccx.commands import install
 from ccx.config import load_config, paths
 from ccx.transcript import redact
@@ -162,7 +162,7 @@ A = "abcd1234efgh"
     ({"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/me/gcp.json", "SSH_KEY": "~/.ssh/id_rsa", "KEY_FILE": "C:\\keys\\a.pem"}}, False),
     ({"headers": {"Authorization": "Bearer ${MY_TOKEN}"}, "args": ["--api-key", "$MY_KEY", "--max-tokens", "4096"]}, False),
     ({"url": "https://host/task-tracker-frontend-app/mcp", "command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}, False),
-    ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/Some1/projects/Abc"}}, False)])
+    ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/me/Projects1/Abc"}}, False)])
 def test_what_a_registry_says_as_a_key(hub, entry, one):
     hub.mcp_registry.write_text(json.dumps({"servers": {"a": entry}}), encoding="utf-8")
     assert [x["name"] for x in backup._names(hub)[1]] == ["mcp/servers.json"] * one
@@ -629,6 +629,47 @@ def test_a_yes_from_before_does_not_come_back(hub, then, now, want, by_hand, cap
     assert ("autonomy.level was" in out) == (then["autonomy.level"] == "L2" and want[0] != "L2")
 
 
+def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
+    here = {f"{s}.{k}": v for s, x in load_config(hub).items() if isinstance(x, dict) for k, v in x.items()}
+    # these make ccx do less, or only stop the computer from sleeping: what is set here stands
+    less = {"check.no_cwd_exe", "security.credential_guard", "run.preflight_files", "run.keep_awake"}
+    assert {k for k, v in here.items() if v is False and onlyperson.a_yes(k)} - less <= {*backup.YES}
+
+
+def test_what_the_person_set_here_since_stays(hub, capsys):
+    settings.set_setting(hub, "run.max_usd", "9")
+    settings.set_setting(hub, "review.late", "true")
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.unlink()
+    settings.set_setting(hub, "run.max_usd", "2")
+    settings.set_setting(hub, "security.credential_guard", "true")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    cfg, out = load_config(hub), capsys.readouterr().out
+    assert (cfg["run"]["max_usd"], cfg["review"]["late"], cfg["security"]["credential_guard"], cfg["defaults"]["tradeoff"]) == (
+        2, False, True, "save")
+    assert all(f"{k} was " in out for k in ("run.max_usd", "review.late", "security.credential_guard")) and "tradeoff was" not in out
+    hub.settings.unlink()                                       # a new computer: nothing was set there
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert (load_config(hub)["run"]["max_usd"], load_config(hub)["review"]["late"]) == (9, False)
+
+
+def test_what_ccx_starts_in_the_background_leaves_the_backup_to_a_command_somebody_sees():
+    for f in (ROOT / "ccx").rglob("*.py"):
+        for call in re.findall(r"subprocess\.Popen\(\[\*ccx_argv\(\).*?\*\*(?:BACKGROUND|kw)\)", f.read_text(encoding="utf-8"), re.S):
+            assert "CCX_UNHEARD" in call or f.name in ("common.py", "ui.py"), f"{f.name}: {call}"      # these: what the person asked for
+    assert '"CCX_UNHEARD": "1"' in (ROOT / "ccx" / "commands" / "go_on.py").read_text(encoding="utf-8")
+
+
+def test_a_restore_does_not_begin_by_starting_the_reviews_that_wait(hub, monkeypatch):
+    kicked = []
+    monkeypatch.setattr("ccx.latereview.kick", lambda p: kicked.append(1))
+    monkeypatch.setattr("ccx.owed.ids", lambda p: ["r1"])
+    pack = backup.make(hub, "test")["pack"]
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0 and kicked == []
+    assert cli._with_late_reviews(cli.parse(["now"]), lambda: 0) == 0 and kicked
+
+
 def test_work_at_hand_keeps_a_restore_from_starting(hub):
     pack = Path(backup.make(hub, "test")["pack"])
     d = hub.runs / "20260101-000000-abcd"
@@ -695,7 +736,7 @@ def test_a_sub_agent_does_not_replace_the_data(hub, monkeypatch, capsys):
 
 
 # what is below <hub>/ccx and not in a pack: at work, a reading or cache, made again by itself, or what a person allowed
-LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock autonomy.lock takeover.lock autonomy.json grants.jsonl
+LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jsonl runs backups backup.json backup.lock ledger.lock settings.lock autonomy.lock takeover.lock autonomy.json grants.jsonl
     held held.more codex-zst-usage takeover-seen.json quota-refresh.json quota-refresh.jsonl quota.jsonl quota-stops.jsonl
     codex-quota-cache.json queue-runs projects.json projects.scanning now-readers now-reader-locks desk-readers models-told.stamp
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake

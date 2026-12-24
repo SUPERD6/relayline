@@ -40,6 +40,10 @@ def _setting(a) -> str:
     return "cap" if a.key.startswith(CAPS) else "write" if a.key.startswith(RIGHTS) else "settings"
 
 
+def a_yes(key: str) -> bool:
+    return key.startswith((*CAPS, *RIGHTS))
+
+
 def _hub(a) -> bool:
     """Would `ccx init` make this machine use other settings than now: another hub, with other limits?"""
     return bool(a.hub or a.snapshot or a.external_sync or a.force)
@@ -68,7 +72,7 @@ TABLE = {
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", lambda a: a.hub),
+    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
@@ -199,13 +203,15 @@ def _request(a, argv: list[str], what: str) -> dict:
             if x == "--cwd":
                 next(rest, None)
             continue
-        words.append(x)
+        if not (x == "--yes" and getattr(a, "restore", None)):      # what the pack brings is shown to them first
+            words.append(x)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
-    elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
+    elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
+            _from_here(getattr(a, k, None) or "/", True) for k in ("hub", "restore")):
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are

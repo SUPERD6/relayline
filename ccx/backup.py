@@ -25,14 +25,15 @@ KIND = "ccx-data"
 # here (tests/test_backup.py has the other list: a new name must be put in one of the two). Nor is what a person said yes
 # to: an old pack must not bring back a yes that was taken back, and another computer is another yes
 FILES = ("ledger.jsonl", "settings.toml", "tiers.toml", "layout.toml", "version.json", "ability.json",
-         "ability-overrides.toml", "models.json", "intake.json", "improvements.jsonl", "archived.jsonl",
+         "ability-overrides.toml", "models.json", "intake.json", "improvements.jsonl",
          "trials.jsonl", "mem-suggestions.json", "cursors.json", "routing-state.json", "split-state.json")
 FOLDERS = ("ways", "ab", "proposals", "daily", "ledger-side")
 BIG = 20 << 20                  # one file, and all skills together: the command that packs is waited for
 LEDGER = "ccx/ledger.jsonl"
 GROWS = ("ledger.jsonl", "journal.jsonl")       # as long as they are, they go in
 # a yes that is an ordinary setting: after a restore it holds only where the pack and this computer both say it
-YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid")
+YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid", "relay.enabled",
+       "review.late", "run.go_on")
 AGAIN_S = 3600.0                # a pack that failed is tried again then, not at every command
 UNHEARD = "CCX_UNHEARD"         # set for what ccx starts by itself with no output: what the pack lacks would be said to nobody
 MARK = "under-way.json"         # in `folder`: a restore has begun to replace files
@@ -44,7 +45,7 @@ _NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|
 _ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
 _PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?<!by)(?<!com)(?:{_PASS})\d*$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
-# "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "C:\\keys\\x.json": where the key is, not the key
+# "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "%APPDATA%\\x.json": where the key is, not the key
 _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
                      r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
@@ -436,10 +437,10 @@ def _alone(p: Paths, wait: float):
         yield
 
 
-def restore(p: Paths, path: Path) -> dict:
+def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
     """Put each file of a pack in the place of the one that is there; a file the pack does not have stays. All that is
     there goes into a pack of its own first, and a copy of what is replaced aside; the ledger keeps its own rows and gets
-    the pack's. When it cannot, it raises, and everything is as it was. Cut off (a power cut), the next command of ccx
+    the pack's. `a_yes`: is this setting one only the person changes (onlyperson.a_yes)? When it cannot, it raises, and everything is as it was. Cut off (a power cut), the next command of ccx
     goes through with it."""
     p.state.mkdir(parents=True, exist_ok=True)
     with _alone(p, 10.0):
@@ -457,7 +458,7 @@ def restore(p: Paths, path: Path) -> dict:
             comes.mkdir()
             made = unpacked(p, path, comes)
             rows = _join(p.ledger, comes / LEDGER)
-            held = _no_yes_from_before(p, comes)
+            held = _no_yes_from_before(p, comes, a_yes)
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
             old = []
             for n in names:
@@ -688,8 +689,9 @@ def _reads(line: bytes):
         return None
 
 
-def _no_yes_from_before(p: Paths, comes: Path) -> list[tuple[str, object]]:
-    """Set each of YES in the settings that come to what both sides allow. -> [(setting, what the pack said)]."""
+def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]]:
+    """Set each of YES in the settings that come to what both sides allow, and leave each other one that is `a_yes` as this
+    computer has it, if it was set here. -> [(setting, what the pack said)]."""
     from . import settings
     its = Paths(comes)
     there = [f for f in ("settings.toml", "tiers.toml") if (its.state / f).exists()]
@@ -708,6 +710,14 @@ def _no_yes_from_before(p: Paths, comes: Path) -> list[tuple[str, object]]:
             if both != b:
                 settings.write_value(its.settings, key, both)
                 out.append((key, b))
+        here = {}
+        for f in (p.user_tiers, p.settings):
+            with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
+                here |= _flat(tomllib.loads(f.read_text(encoding="utf-8")))
+        for key, v in here.items():
+            if key not in YES and key.count(".") == 1 and a_yes(key) and v != then.get(key):
+                settings.write_value(its.settings, key, v)
+                out.append((key, then.get(key)))
         return out
     finally:
         for f in {"settings.toml", "tiers.toml"} - {*there}:
