@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
@@ -327,10 +328,24 @@ class TestWhatTheYesCovers(NodEnv):
         self.q("nod")
         self.assertEqual(self.due()["next"], "now")
         batch = "q-" + "a" * 32
-        with stop.queue_runner(paths(), batch, self.work):          # this process: it does not end
-            got = json.loads(self.ccx("stop", batch, "--wait", "0").stdout)
+        with stop.queue_runner(paths(), batch, self.work), ThreadPoolExecutor(1) as pool:       # this process: it does not end
+            going = pool.submit(self.ccx, "stop", batch, "--wait", "15")
+            self.assertTrue(wait_for(lambda: "was stopped" in self.due().get("say", ""), 60))
+            self.assertFalse(going.done(), "at once, not when the wait is over")
+            got = json.loads(going.result().stdout)
         self.assertEqual((got["stopped"], got["status"]), (False, "stop_unknown"))
-        self.assertIn("was stopped", self.due()["say"])
+        self.assertNotIn("yes", got["why"])
+
+    def test_a_stop_that_cannot_take_the_yes_back_says_so(self):
+        self.add("two")
+        self.q("nod")
+        batch = "q-" + "a" * 32
+        with stop.queue_runner(paths(), batch, self.work), mock.patch.object(nod, "stopped", side_effect=wq.LockBusy("busy")), \
+                mock.patch.object(stop.threading, "Thread", side_effect=RuntimeError("can't start new thread")):
+            got, = stop._stop_members(paths(), batch, 0)
+        self.assertEqual((got["status"], f"PID {os.getpid()} on" in got["hint"]), ("stop_unknown", True))
+        self.assertIn("unconfirmed", got["why"])
+        self.assertIn("`ccx q nod --off` in its folder (busy)", got["why"])
 
     def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
         self.answers(dear=[DONE], two=[DONE])
