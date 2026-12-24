@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1009,7 +1010,7 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(self.rec(rec["run_id"])["review"]["note"], latereview.ALONE_NOTE)
 
     def test_a_file_that_was_ignored_at_the_hand_over_is_nobodys_part(self):
-        for rule, name in (("*.dat", "x.dat"), ("Data/", "Data/in/x.txt")):
+        for rule, name in (("*.dat", "x.dat"), ("Data/", "Data/in/x.txt"), ("*.é b", "ü.é b")):
             with self.subTest(name):
                 for f in ("one.py", "two.py"):
                     (self.repo / f).unlink(missing_ok=True)
@@ -1024,7 +1025,27 @@ class TestTwoCompaniesWroteIt(Late):
                 self.bring_back("codex")
                 got = self.pay(rec["run_id"])
                 self.assertIn("was ignored by git when one company took over", got[0]["why"])
-                self.assertEqual((self.reviews(), owed.is_owed(self.rec(rec["run_id"]))), ([], True))
+                now = self.rec(rec["run_id"])
+                self.assertEqual((self.reviews(), owed.is_owed(now), owed.left_to_you(now)), ([], True, latereview.NOBODY))
+                self.assertGreater(owed.read(self.p, rec["run_id"])["next_try"], time.time())       # not every two minutes
+
+    def test_a_part_that_cannot_be_shown_is_not_taken_for_none(self):
+        self.ignoring("gen/", {})
+        (self.repo / "gen").mkdir()
+        self.steps("codex", {"files": {"gen/api.py": ONE}, "quota": True})
+        self.steps("claude", {"files": {"two.py": TWO}})
+        _, rec = self.write("--no-worktree")
+        self.bring_back("codex")
+        with tempfile.TemporaryDirectory() as d:                          # as if Codex had added it with `git add -f`
+            env = {**self.env, "GIT_INDEX_FILE": str(Path(d) / "index")}
+            for args in (["read-tree", rec["written"][0]["to"]], ["add", "-f", "gen/api.py"], ["rm", "-q", "--cached", "two.py", "--ignore-unmatch"]):
+                subprocess.run(["git", *args], cwd=self.repo, env=env, check=True)
+            tree = subprocess.run(["git", "write-tree"], cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        first, second = rec["written"]
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "written": [{**first, "to": tree}, {**second, "from": tree, "ignored": None}]}), encoding="utf-8")
+        self.assertIn("gen/api.py changed in the part codex wrote and cannot be shown", self.pay(rec["run_id"])[0]["why"])
+        self.assertEqual(self.reviews(), [])
 
     def ignoring(self, rule, files):
         (self.repo / ".gitignore").write_text(rule + "\n", encoding="utf-8")

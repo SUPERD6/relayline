@@ -163,6 +163,8 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     try:
         review, kind = _review(p, cfg, rec, note, cost)
     except NotNow as e:
+        if e.by_hand:                                     # nothing here changes that soon: not looked at every two minutes
+            owed.write(p, rid, {**(owed.read(p, rid) or note), "next_try": time.time() + AGAIN_S})
         _still_owed(p, rid, str(e), e.waiting, by_hand=e.by_hand)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Stopped as e:
@@ -261,11 +263,14 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         out_of_sight: set[str] = set()
         for part in parts:
             part["change"] = at.change(part["from"], part["to"])
+            if not part["change"][0] and part["from"] is None and (unseen := at.unseen(part["to"])):
+                raise NotNow(f"{unseen[0]} changed in the part {part['agent']} wrote and cannot be shown to a reviewer: "
+                             "it waits for a third company or for you", waiting, nobody)
             if part.get("ignored"):
                 out_of_sight.update(at.git("cat-file", "blob", part["ignored"]).casefold().split("\0"))
             for name in map(str.casefold, part["change"][0]):
                 above = [name[:i + 1] for i, c in enumerate(name) if c == "/"]
-                if out_of_sight.intersection([name, *above]):
+                if out_of_sight.intersection([name, name + "/", *above]):       # "name/": a repository of its own
                     raise NotNow(f"{name} was ignored by git when one company took over from the other, and is in the "
                                  f"change now; {WHO}", waiting, nobody)
         at.show(note["tree"])
@@ -467,6 +472,14 @@ class _Copy:
         names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
         return names, self.git("-c", "core.quotepath=off", "diff", start, end)
 
+    def unseen(self, end: str) -> list[str]:
+        """What is not as it was at the start in `end` although `change` names nothing: it leaves out ignored files that
+        were added by force, new ones above the run's folder, and files of the start that carry no mark."""
+        from .changed import diff_base
+        there = {n for n, mark in self.snap["untracked_marks"].items() if mark}
+        return [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
+                if n and n not in there and not n.startswith(".ccx/")]
+
 
 @contextmanager
 def _copy(note: dict, snap: dict):
@@ -549,7 +562,7 @@ def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
     if (review.get("verdict") != "pass" or review.get("mutual") or not (rec.get("first_review") or {}).get("mutual")
             or (run_snapshot(p, rec) or {}).get("chain_from")):
         return review
-    return {**review, "mutual": True, "independent": False, "note": MUTUAL_NOTE}
+    return {**review, "mutual": True, "independent": False, "note": rec["first_review"].get("note") or MUTUAL_NOTE}
 
 
 def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
