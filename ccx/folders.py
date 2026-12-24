@@ -13,11 +13,13 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
+import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import diskroom, holds, oslock, snapshots, workspace
+from . import diskroom, holds, oslock, snapshots, untracked, workspace
 from .config import Paths
 from .gitpaths import canonical
 from .keptgit import env_for, kept, reading
@@ -25,13 +27,18 @@ from .osproc import exe_path
 from .snapshots import Failed, Store
 
 WHOLE_S, PACK_S = 900.0, 120.0       # seconds for all git calls of one copy, of putting the store's files together
+ROOM = 64 << 20                      # bytes that a copy leaves free on its disk
 LOOSE_MAX = 2000                     # over this many small files the store is packed
 # made again by the tools that made them, and often larger than all the rest
 LEFT_OUT = (".ccx/", "node_modules/", "__pycache__/", ".venv/", "venv/", ".tox/", ".mypy_cache/", ".pytest_cache/",
             ".ruff_cache/")
+# written by hand and not by `git init`, which would look at the disk of the hub, not at that of the folder
 CONFIG = """[core]
 \trepositoryformatversion = 0
 \tbare = false
+\tfilemode = {filemode}
+\tignorecase = {ignorecase}
+\tprecomposeunicode = {precompose}
 \tautocrlf = false
 \tsafecrlf = false
 \tlongpaths = true
@@ -61,13 +68,24 @@ def in_git(cwd: Path) -> bool:
     return any(os.path.lexists(d / ".git") for d in (cwd, *cwd.parents))
 
 
-def _hub_in(p: Paths, top: Path) -> list[str]:
-    """ccx's own files, when the folder holds them (a home folder): the copies would hold themselves."""
+def _own_files(p: Paths, top: Path) -> list[str]:
+    """ccx's records and these copies, when they are in the folder (a home folder, the hub): never copied, never moved."""
     try:
-        rel = canonical(p.hub).relative_to(top).as_posix()
+        rel = canonical(p.state).relative_to(top).as_posix()
     except ValueError:
         return []
-    return ["/" + re.sub(r"([\\*?\[\] !#])", r"\\\1", rel) + "/"] if rel != "." else []
+    return ["/" + re.sub(r"([\\*?\[\] !#])", r"\\\1", rel) + "/"]
+
+
+def _case_is_one(top: Path) -> bool:
+    """Are `A` and `a` the same file on the disk of this folder?"""
+    for d in (top, *top.parents):
+        if (other := d.name.swapcase()) != d.name:
+            try:
+                return os.path.samefile(d, d.with_name(other))
+            except OSError:
+                return False
+    return os.name == "nt"
 
 
 def _store(p: Paths, top: Path) -> Path:
@@ -81,9 +99,12 @@ def _store(p: Paths, top: Path) -> Path:
         for d in ("objects/info", "objects/pack", "refs/ccx", "refs/heads", "info", "runs"):
             (tmp / d).mkdir(parents=True)
         for name, text in {
-                "config": CONFIG, "HEAD": "ref: refs/heads/none\n",
+                "config": CONFIG.format_map({k: str(v).lower() for k, v in {
+                    "filemode": os.name != "nt", "ignorecase": _case_is_one(top),
+                    "precompose": sys.platform == "darwin"}.items()}),
+                "HEAD": "ref: refs/heads/none\n",
                 "info/attributes": "* -text -filter -ident !eol -working-tree-encoding\n",      # byte for byte
-                "info/exclude": "".join(f"{x}\n" for x in (*LEFT_OUT, *_hub_in(p, top))),
+                "info/exclude": "".join(f"{x}\n" for x in (*LEFT_OUT, *_own_files(p, top))),
                 "README.txt": f"Copies that ccx made of {top} before its runs there changed files. `ccx undo` goes by them; "
                               "ccx never deletes them. Delete this folder to have the space back: these runs can then no "
                               "longer be undone.\n"}.items():
@@ -100,7 +121,7 @@ def _store(p: Paths, top: Path) -> Path:
 
 def _readable(f: Path) -> bool:
     try:
-        if not f.is_symlink():
+        if f.is_file() and not f.is_symlink():
             with workspace._undo_path(f).open("rb"):
                 pass
         return True
@@ -108,12 +129,33 @@ def _readable(f: Path) -> bool:
         return False
 
 
-def _whole(g: snapshots.Git, top: Path, exclude: Path) -> tuple[str, list[dict]]:
+def _new_files(g: snapshots.Git, store: Path, top: Path) -> tuple[list[bytes], list[dict]]:
+    """(the files the index does not have, whatever a .gitignore says, the folders nobody can look into)."""
+    rc, out, err = g.run("ls-files", "-z", "--others", f"--exclude-from={store / 'info' / 'exclude'}")
+    if rc:
+        raise Failed(f"git ls-files failed: {err or f'exit {rc}'}")
+    names, shut = [x for x in out.split(b"\0") if x], []
+    if err:                                         # git only warns of a folder it cannot open
+        for here, dirs, _ in os.walk(top, onerror=lambda e: shut.append(Path(e.filename))):
+            dirs[:] = [d for d in dirs if f"{d}/" not in LEFT_OUT and Path(here, d) != canonical(store.parent.parent)]
+    rows = [{"path": d.relative_to(top).as_posix() + "/", "why": "locked"} for d in shut if d != top]
+    if top in shut:
+        raise Failed("it cannot be read")
+    # below a junction (Windows): the files of another folder
+    behind = untracked._behind_link(top, [os.fsdecode(n) for n in names if not n.endswith(b"/")])
+    rows += [{"path": f"{d}/", "why": "behind_link"} for d in untracked._blocked_parents(top, sorted(behind))]
+    return [n for n in names if os.fsdecode(n) not in behind], rows
+
+
+def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
     """Bring the index up to the folder as it is -> (its tree, the files left out). Raises Failed."""
-    new = g.names("ls-files", "-z", "--others", f"--exclude-from={exclude}")
+    new, rows = _new_files(g, store, top)
     gone = set(g.names("ls-files", "-z", "--deleted"))
-    other = [n for n in g.names("ls-files", "-z", "--modified") if n not in gone]
-    take, skip, total = snapshots.sort_out(top, [*new, *dict.fromkeys(other)])
+    other = [n for n in dict.fromkeys(g.names("ls-files", "-z", "--modified")) if n not in gone]
+    for n in [n for n in other if (top / os.fsdecode(n)).is_dir()]:       # a file once
+        other.remove(n)
+        gone.add(n)
+    take, skip, total = snapshots.sort_out(top, [*new, *other])
     for raw in [n for n in take if not _readable(top / os.fsdecode(n))]:
         take.remove(raw)
         skip.append((raw, {"path": workspace._record_name(raw), "why": "locked"}))
@@ -122,64 +164,89 @@ def _whole(g: snapshots.Git, top: Path, exclude: Path) -> tuple[str, list[dict]]
         raise Failed(f"it has {held} files, over {snapshots.FILES_MAX}")
     if total > snapshots.BYTES_MAX:
         raise Failed(f"there are {total >> 20} MB to copy, over {snapshots.BYTES_MAX >> 20}")
+    if total + ROOM > (free := shutil.disk_usage(store).free):
+        raise Failed(f"not enough space: {total >> 20} MB to copy, {free >> 20} MB free")
     if out := [*gone, *(raw for raw, _ in skip if raw in set(other))]:
         g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(out) + b"\0")
     if take:
         g.get("update-index", "--add", "--remove", "--replace", "-z", "--stdin", data=b"\0".join(take) + b"\0")
-    return g.line("write-tree"), [row for _, row in skip]
+    return g.line("write-tree"), rows + [row for _, row in skip]
 
 
 def _copy(p: Paths, run_dir: Path, cwd: Path) -> tuple[dict, dict]:
     """Copy the whole folder -> (the snapshot for undo.json, the record for events.jsonl)."""
     exe_path("git")                                 # an OSError that names it
     top = canonical(cwd)
+    if top.is_relative_to(canonical(p.state)):
+        raise Failed("it is where ccx keeps its own records")
     store = _store(p, top)
     own = store / "runs" / run_dir.name
-    own.mkdir(parents=True, exist_ok=True)
-    (own / "commondir").write_text("../..\n", encoding="utf-8", newline="")
-    (own / "HEAD").write_text(f"ref: refs/ccx/{run_dir.name}\n", encoding="utf-8", newline="")
+    try:
+        return _copy_into(p, own, store, top, run_dir.name)
+    except BaseException:                           # nothing of half a copy stays, least of all on a full disk
+        snapshots.wipe(own)
+        raise
+
+
+def _copy_into(p: Paths, own: Path, store: Path, top: Path, run: str) -> tuple[dict, dict]:
+    objects = own / "objects"                       # moved to the others when all are written
+    (objects / "info").mkdir(parents=True)
+    for name, text in {"commondir": "../..\n", "HEAD": f"ref: refs/ccx/{run}\n",
+                       "objects/info/alternates": f"{(store / 'objects').as_posix()}\n"}.items():
+        (own / name).write_text(text, encoding="utf-8", newline="")
     last = store / "index"                          # with the times of the files, by which git knows what to read again
     if last.is_file():
         shutil.copy2(last, own / "index")
     env = env_for(own, top)
-    g = snapshots.Git(Store(top), WHOLE_S, env)
-    if g.run("update-index", "-q", "--refresh")[0] not in (0, 1):       # damaged: 1 only says that files changed
-        (own / "index").unlink(missing_ok=True)
-    tree, left_out = _whole(g, top, store / "info" / "exclude")
-    commit = g.line("commit-tree", tree, "-m", f"before ccx run {run_dir.name}")
-    g.get("update-ref", f"refs/ccx/{run_dir.name}", commit)
-    part = store / f"index-{run_dir.name}"
-    with suppress(OSError):                         # the next copy only takes longer without it
-        shutil.copy2(own / "index", part)
-        os.replace(part, last)
+    with reading({**env, "GIT_OBJECT_DIRECTORY": str(objects)}):
+        g = snapshots.Git(Store(top), WHOLE_S)
+        if g.run("update-index", "-q", "--refresh")[0] not in (0, 1):       # damaged: 1 only says that files changed
+            (own / "index").unlink(missing_ok=True)
+        tree, left_out = _whole(g, store, top)
+        commit = g.line("commit-tree", tree, "-m", f"before ccx run {run}")
+    for f in objects.glob("[0-9a-f][0-9a-f]/*"):
+        to = store / "objects" / f.parent.name / f.name
+        to.parent.mkdir(exist_ok=True)
+        if not to.exists():
+            os.replace(f, to)
+    snapshots.wipe(objects)
     with reading(env):
+        snapshots.Git(Store(top), WHOLE_S).get("update-ref", f"refs/ccx/{run}", commit)
         snap = workspace.undo_snapshot(top)
     if not snap:
         raise Failed("git could not say how the files are")
+    part = store / f"index-{run}"
+    with suppress(OSError):                         # the next copy only takes longer without it
+        shutil.copy2(own / "index", part)
+        os.replace(part, last)
     snap["store"] = str(own)
-    return snap, {"commit": commit, "store": "ccx", "folder": str(top), "tree": tree,
-                  "not_saved": sorted(left_out, key=lambda r: r["why"] != "secret_name"), "in_copy": False}
+    snap["untracked"] += [r["path"] for r in left_out if r["path"].endswith("/") and r["path"] not in snap["untracked"]]
+    return snap, _record(snap, tree, left_out)
 
 
-def _goes_on(p: Paths, run_dir: Path, cwd: Path, prev: str) -> tuple[dict, dict] | None:
-    """The same for a run that goes on where run `prev` left the folder: the copy that one started from. None when it has
-    none, or when somebody was at the files since."""
+def _record(snap: dict, tree: str, left_out: list[dict]) -> dict:
+    return {"commit": snap["base"], "store": "ccx", "folder": snap["repo"], "tree": tree, "in_copy": False,
+            "not_saved": sorted(left_out, key=lambda r: r["why"] != "secret_name")}
+
+
+def _goes_on(p: Paths, run_dir: Path, cwd: Path, prev: str) -> tuple[dict, dict | None]:
+    """The same for a run that goes on where run `prev` left the folder: the copy that one started from. When somebody was
+    at the files since: what the undo of `prev` has to know of that, and None. {} and None when there is no such copy."""
     try:
         before = json.loads((p.runs / prev / "undo.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not before.get("store") or not Path(before["store"], "HEAD").is_file():
-        return None
-    with kept(before):
-        snap = workspace.chain_snapshot(p, {"run_id": run_dir.name, "resumed_from": prev}, cwd, prev)
-        if not snap or not snap.get("chain_from"):
-            return None
-        g = snapshots.Git(Store(Path(snap["repo"])), WHOLE_S)
-        tree = g.line("rev-parse", f"{snap['base']}^{{tree}}")
-    names = [os.fsencode(n) for n in workspace._known(snap.get("untracked"))]
-    _, left_out, _ = snapshots.sort_out(Path(snap["repo"]), names)
-    return snap, {"commit": snap["base"], "store": "ccx", "folder": snap["repo"], "tree": tree,
-                  "not_saved": [row for _, row in left_out], "in_copy": False}
+        with kept(before):
+            snap = workspace.chain_snapshot(p, {"run_id": run_dir.name, "resumed_from": prev}, cwd, prev)
+            if not before.get("store") or not snap:
+                return {}, None
+            if not snap.get("chain_from"):
+                return {k: v for k, v in snap.items() if k.startswith("chain_")}, None
+            own, top = Path(before["store"]), Path(snap["repo"])
+            g = snapshots.Git(Store(top), WHOLE_S)
+            new, rows = _new_files(g, own.parent.parent, top)
+            _, skip, _ = snapshots.sort_out(top, new)
+            return snap, _record(snap, g.line("rev-parse", f"{snap['base']}^{{tree}}"), rows + [row for _, row in skip])
+    except (OSError, ValueError, Failed):
+        return {}, None
 
 
 def _why_not(e: Exception) -> str:
@@ -204,7 +271,11 @@ def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) 
     if req.no_copy or _started_without(p, prev):
         return snapshots.write_down(run_dir, "start", {"store": "ccx", "no_copy": True})
     try:
-        snap, rec = prev and _goes_on(p, run_dir, cwd, prev) or _copy(p, run_dir, cwd)
+        snap, rec = _goes_on(p, run_dir, cwd, prev) if prev else ({}, None)
+        if not rec:
+            broken = snap
+            snap, rec = _copy(p, run_dir, cwd)
+            snap.update(broken)
         workspace.keep_snapshot(run_dir, snap)
     except holds.Held:
         raise
@@ -241,8 +312,12 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None) -
 
 
 def _tidy(p: Paths, store: Path, top: Path) -> int:
-    """Put many small files together -> the bytes the copies take."""
-    g = snapshots.Git(Store(top), PACK_S, env_for(store, top))
+    """Put many small files together, clear away what copies that were cut off left -> the bytes the copies take."""
+    for half in (*store.parent.glob("new-*"), *store.glob("runs/*/objects")):
+        if time.time() - half.stat().st_mtime > 86400:
+            snapshots.wipe(half)
+    with reading(env_for(store, top)):
+        g = snapshots.Git(Store(top), PACK_S)
 
     def count() -> dict:
         return {k: int(v) for k, _, v in (x.partition(": ") for x in g.line("count-objects", "-v").splitlines())

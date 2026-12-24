@@ -30,7 +30,7 @@ from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
 from .logfile import replace
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
-                        _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
+                        _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed, changed_commit)   # (moved there, #1589)
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -1250,8 +1250,14 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     if rc != 0:
         return None
-    rc, stash = _git(cwd, "stash", "create")         # a commit object of the dirty tree; "" if clean
     born, head = _git(cwd, "rev-parse", "HEAD")
+    big = {}
+    if keptgit.active():
+        rc, stash, big = changed_commit(Path(top), head)
+    else:
+        rc, stash = _git(cwd, "stash", "create")     # a commit object of the dirty tree; "" if clean
+    if rc != 0 and keptgit.active():
+        return None
     if rc != 0 and born == 0:
         # it refuses in the middle of a merge, say. That is no clean tree: going back to HEAD would drop what is there
         stash = _dirty_commit(cwd, head)
@@ -1261,7 +1267,7 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     if not base:
         return None
     _, untracked = _untracked_record(Path(top))
-    snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
+    snap = {"repo": top, "base": base, "head": head, "untracked": untracked, **({"big": big} if big else {})}
     if marks:
         from .check_programs import programs_in         # #774
         snap["programs"] = programs_in(cwd)
@@ -1335,7 +1341,8 @@ def tree_state(cwd: Path) -> dict | None:
     if not snap:
         return None
     rc, tree = _git(cwd, "rev-parse", git_base(snap) + "^{tree}")           # #1237: with no commit, the tracked files
-    return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"])}
+    return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"]),
+            **({"big": snap["big"]} if "big" in snap else {})}
 
 
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
@@ -1569,7 +1576,7 @@ def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
         try:
             if f.exists():
                 snap = json.loads(f.read_text(encoding="utf-8"))
-                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.env() else None
+                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.active() else None
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
@@ -2046,7 +2053,7 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
                 continue
             rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(s), str(s["after"]["tree"]))
             unknown = unknown or rc != 0
-            touched |= set(names) if rc == 0 else set()
+            touched |= {*names, *(s["after"].get("big") or ())} if rc == 0 else set()
             then, was = _names_of(s["after"]["untracked"]), _names_of(s.get("untracked") or [])
             if then is None or was is None:      # its record only feeds this sentence, never which files are touched:
                 unknown = True                   # the undo goes on (#964)
@@ -2412,6 +2419,14 @@ def _copyable(repo: Path, rels: list[str], kind: dict[str, str]) -> list[str]:
     return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
 
 
+def _stamp_of(f: Path) -> list[int] | None:
+    try:
+        st = os.lstat(_undo_path(f))
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
                new_files: list[str], kind: dict[str, str], off_index: set[str]) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
@@ -2430,7 +2445,8 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
         rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", str(e["tree"]))
         if rc != 0:                          # that tree is gone (gc): tracked files cannot be told apart
             return [], new, "new", []
-        names = set(names)
+        big = e.get("big") or {}                 # that tree has not their text (untracked.changed_commit)
+        names = {n for n in names if n not in big or _stamp_of(repo / n) != big[n]}
         names -= {n for n in names & off_index if kind.get(n) == "file" and _same_blob(repo, str(e["tree"]), n)}
         changed = names if changed is None else changed & names
     # a path in both lists (removed from the index, then made again) is late if either says so: never checked out
@@ -2438,7 +2454,7 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     ran: set[str] = set()
     for e in ends:
         rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", base, str(e["tree"]))
-        ran |= set(names) if rc == 0 else set(tracked)            # cannot tell: say it may be so
+        ran |= {*names, *(e.get("big") or ())} if rc == 0 else set(tracked)       # cannot tell: say it may be so
     return tracked, new, "all", [n for n in tracked if n in ran]
 
 
@@ -2926,7 +2942,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
 
 
 def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
-    """See _undo_in, which looks at the folder through ccx's own copy when that is not in git."""
+    """See _undo_in, which looks at a folder that is not in git through ccx's own copy."""
     with keptgit.kept(_json_or_none(p.runs / run_id / "undo.json")):
         return _undo_in(p, run_id, *args, **kwargs)
 
@@ -2992,7 +3008,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
     before_untracked = at_start | set(between)
     # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
-    new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(".ccx/"))
+    # nor what is in a folder that was there and could not be looked into, or was a repository of its own
+    closed = (".ccx/", *(n for n in before_untracked if n.endswith("/")))
+    new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(closed))
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     restore = [x for x in changed if x]
     if declared is not None:

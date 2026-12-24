@@ -1791,7 +1791,7 @@ def judge(p: Paths, run_id: str) -> dict:
         out["note"] = "j_bad_record"
         return out
     before_untracked, now_untracked = lists
-    with keptgit.kept(snap):
+    with keptgit.kept(snap, index=False):
         raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
     if not ok:
         out["note"] = "j_repo_gone"
@@ -1818,7 +1818,7 @@ def judge(p: Paths, run_id: str) -> dict:
             spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
         else:
             out["note"] = "j_untracked_many"
-    with keptgit.kept(snap):
+    with keptgit.kept(snap, index=False):
         diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
                                          end_tree, *spec], JUDGE_DIFF_MAX)
     if ok:

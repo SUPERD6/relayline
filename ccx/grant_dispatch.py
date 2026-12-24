@@ -28,6 +28,8 @@ def operation(p, a, files=None) -> dict:
     for key in ("reviewer", "max_tokens"):
         if payload.get(key) is None:
             payload.pop(key, None)           # not given: the same operation as before the option existed
+    if not payload.get("no_copy"):
+        payload.pop("no_copy", None)
     if getattr(a, "role", None):
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"

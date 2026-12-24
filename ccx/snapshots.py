@@ -32,13 +32,13 @@ from . import events, holds, ledger, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
+from .keptgit import BIG_BYTES
 from .keyfiles import is_key
 from .runners import git_exe, group_flags, kill_tree, real_objects
 from .untracked import _undo_path
 from .workspace import _record_name
 
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
-BIG_BYTES = 20 << 20                 # a new file over this is only named
 HASH_BYTES = 200 << 20               # read for the fingerprints of the big ones, all together; then size and time only
 FILES_MAX, BYTES_MAX = 50_000, 2 << 30          # over this many files, or bytes git does not have: no copy of the folder
 COPY_S, MERGE_S = 120.0, 60.0        # seconds for all git calls of one copy, of one merge of packs
@@ -49,7 +49,7 @@ COMMITS_MAX = 500
 INNER_MAX = 20_000                   # files looked at in the repositories inside this one, to tell whether they changed
 _CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 _WHY = {"secret_name": "may hold a key", "too_big": "over 20 MB", "not_local": "not on this disk",
-        "locked": "could not be read", "own_repo": "a repository of its own"}
+        "locked": "could not be read", "behind_link": "a link to another folder", "own_repo": "a repository of its own"}
 
 
 class Failed(Exception):

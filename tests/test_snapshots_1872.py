@@ -757,7 +757,7 @@ class TestThroughCcx(Env):
 def test_a_git_that_is_given_up_is_ended_with_all_it_started(repo, tmp_path, monkeypatch, how):
     pid = tmp_path / "pid"
     slow = f"alias.slow=!echo $$ > '{pid.as_posix()}' && sleep 60"
-    g = sn._Git(sn.Store(repo), 5 if how == "too long" else 60)
+    g = sn.Git(sn.Store(repo), 5 if how == "too long" else 60)
     if how == "ctrl-c":
         real = subprocess.Popen.communicate
 

@@ -6,8 +6,10 @@ import hashlib
 import os
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
+from . import keptgit
 from .gitpaths import _readable, _unquote, z_names
 from .runners import git_exe, real_objects
 
@@ -153,6 +155,42 @@ def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | Non
             continue
         left -= size if isinstance(out[n], str) else 0
     return out
+
+
+def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]]]:
+    """For a folder without git (ccx/folders.py), in place of `git stash create`: (git's exit code, a commit on `head` of
+    the copied files as they are now, "" when nothing changed, {file: [size, write time]} of those that have grown over
+    the size a copy may have). The commit has such a file as it was in `head`: its text is not taken in."""
+    def git(*args: str, data: bytes | None = None, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([git_exe(repo), *args], cwd=repo, capture_output=True, input=data if data is not None else b"",
+                              env=real_objects({**os.environ, **env}))
+    said = git("ls-files", "-z", "--modified")
+    names = [x for x in said.stdout.split(b"\0") if x]
+    if said.returncode or not names:
+        return said.returncode, "", {}
+    big: dict[str, list[int]] = {}
+    for raw in dict.fromkeys(names):
+        try:
+            st = os.lstat(_undo_path(repo / os.fsdecode(raw)))
+        except (OSError, ValueError):               # deleted
+            continue
+        if st.st_size > keptgit.BIG_BYTES and stat.S_ISREG(st.st_mode):
+            big[os.fsdecode(raw)] = [st.st_size, st.st_mtime_ns]
+    small = [x for x in dict.fromkeys(names) if os.fsdecode(x) not in big]
+    with tempfile.TemporaryDirectory(prefix="ccx-tree-") as tmp:
+        idx = str(Path(tmp) / "index")
+        made = git("read-tree", head, GIT_INDEX_FILE=idx)
+        for step in (lambda: git("update-index", "--add", "--remove", "-z", "--stdin", data=b"".join(x + b"\0" for x in small),
+                                 GIT_INDEX_FILE=idx),
+                     lambda: git("write-tree", GIT_INDEX_FILE=idx)):
+            if made.returncode:
+                return made.returncode, "", big
+            made = step()
+    tree = made.stdout.decode().strip()
+    if made.returncode or tree == git("rev-parse", f"{head}^{{tree}}").stdout.decode().strip():
+        return made.returncode, "", big
+    made = git("commit-tree", tree, "-p", head, "-m", "ccx: the files as they were")
+    return made.returncode, made.stdout.decode().strip(), big
 
 
 def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:

@@ -43,7 +43,7 @@ def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None)
     commit whose .gitattributes a diff goes by, not the working tree's (git 2.41+; an older git ignores it). Every git
     call that makes a run's worktree, records or compares its content, or merges it goes through here, and so do those that
     read ccx's copy of a folder without git (ccx/keptgit.py)."""
-    return {**(os.environ if env is None else env), **keptgit.env(), "GIT_NO_REPLACE_OBJECTS": "1",
+    return {**keptgit.env_of(os.environ if env is None else env), "GIT_NO_REPLACE_OBJECTS": "1",
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
 
 

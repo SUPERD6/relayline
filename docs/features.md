@@ -2337,13 +2337,15 @@ and leaves alone what you changed after the run. Experimental, checked with fake
 - **No copy, no run.** When the disk is full, git is missing, the folder has over 50,000 files or 2 GB to copy, or the hub
   cannot be written, the sub-agent is not started and the message says why. `ccx run --no-copy` (and `ccx resume
   --no-copy`) starts it all the same: its receipt then says that it cannot be undone, and so does `ccx undo`. What goes on from
-  such a run, a fix round or a resume, starts without a copy too.
-- Files that look like they hold a key, files over 20 MB, files that cannot be read and git repositories inside the folder are
-  not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
+  such a run, a fix round or a resume, starts without a copy too. A queue, a batch and a pipeline have no such option.
+- Files that look like they hold a key, files over 20 MB, files that cannot be read, what is behind a link to another folder
+  (a Windows junction) and git repositories inside the folder are not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
   those cannot be put back.
 - Folders that tools make again are left out without a word: `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox` and
   the caches of mypy, pytest and ruff. An empty folder is not noted. A new file that a `.gitignore` in the folder names stays
   where it is after an undo.
+- `snapshots.end` does nothing here. Of a file that a run made larger than 20 MB the text from before is put back.
+- A run in a folder that holds ccx's hub leaves out ccx's own records; in the folder of those records none is started.
 - ccx never deletes these copies. The receipt says so once when those of a folder pass 500 MB.
 - Runs that only read, and folders in a git project, are as before.
 

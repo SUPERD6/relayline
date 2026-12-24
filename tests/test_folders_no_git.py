@@ -69,6 +69,10 @@ class Home(Env):
     def git(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.store()[0]), *args], capture_output=True).stdout
 
+    def objects(self):
+        ids = [x.split()[0] for x in self.git("cat-file", "--batch-all-objects", "--batch-check").decode().splitlines()]
+        return [self.git("cat-file", "-p", x) for x in ids]
+
     def undo(self, run, *args):
         r = self.ccx("undo", run, *(args or ("--apply",)))
         return r.stdout + r.stderr
@@ -279,9 +283,7 @@ def test_files_that_are_only_named(home):
     assert ".env" not in rec["copies"]["cannot_undo"]
     names = home.git("ls-tree", "-r", "--name-only", f"refs/ccx/{rec['run_id']}").decode()
     assert "exact.bin" in names and "readable.txt" in names and ".env" not in names and "inner" not in names
-    ids = [x.split()[0] for x in home.git("cat-file", "--batch-all-objects", "--batch-check").decode().splitlines()]
-    texts = [home.git("cat-file", "-p", x) for x in ids]
-    assert texts.count(FAKE) == 1, "readable.txt has the text too: it is there once, so it could be found"
+    assert home.objects().count(FAKE) == 1, "readable.txt has the text too: it is there once, so it could be found"
     said = home.undo(rec["run_id"])
     now = everything(home.work)
     assert now["exact.bin"] == before["exact.bin"] and now["a.py"] == before["a.py"], said
@@ -293,8 +295,7 @@ def test_a_key_file_is_nowhere_in_the_copies(home):
     rec, r = home.run_it("open('.env','a').write('MORE=1')")
     assert rec["ok"] and ".env" in rec["copies"]["cannot_undo"], r.stderr
     home.undo(rec["run_id"])
-    ids = [x.split()[0] for x in home.git("cat-file", "--batch-all-objects", "--batch-check").decode().splitlines()]
-    assert ids and not any(b"not-a-real-one" in home.git("cat-file", "-p", x) for x in ids)
+    assert home.objects() and not any(b"not-a-real-one" in x for x in home.objects())
 
 
 @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads everything")
@@ -337,7 +338,7 @@ def test_the_check_the_pages_and_an_approval_see_the_run(home):
     assert seen["a.py"] == "M" and seen["pic.bin"] == "D" and seen["new.py"] == "?" and "broken" in card["diff"], card
     op = {"kind": "undo", "project": str(home.work), "payload": {"run_id": rec["run_id"]}}
     was = grant_actions._prepare(p, op)
-    assert was["tree"] and was["index"] and not was["preview"].get("refused")
+    assert was["tree"] and not was["preview"].get("refused")
     home.put({"a.py": b"changed since the yes\n"})
     assert grant_actions._prepare(p, op)["tree"] != was["tree"]
     home.put({"a.py": b"broken\n"})
@@ -368,6 +369,149 @@ def test_ccx_s_own_files_in_the_folder_are_left_alone(home):
     said = home.undo(rec["run_id"])
     assert (home.work / "a.py").read_bytes() == FILES["a.py"] and not (home.work / "new.py").exists(), said
     assert (home.runs / rec["run_id"] / "run.json").is_file(), said
+
+
+def test_an_approval_takes_no_key_in(home):
+    home.put({".env": FAKE, "big.bin": b"b" * (sn.BIG_BYTES + 1)})
+    rec, r = home.run_it("open('a.py','w').write('2')")
+    op = {"kind": "undo", "project": str(home.work), "payload": {"run_id": rec["run_id"]}}
+    was = grant_actions._prepare(Paths(home.hub), op)
+    assert not any(FAKE in x or len(x) > sn.BIG_BYTES for x in home.objects())
+    home.put({".env": b"MORE=1\n"})
+    assert grant_actions._prepare(Paths(home.hub), op)["tree"] != was["tree"]
+
+
+def test_a_file_that_grew_too_large_is_put_back_and_its_text_not_taken_in(home):
+    rec, r = home.run_it(f"open('a.py','wb').write(b'x' * {sn.BIG_BYTES + 1}); open('pic.bin','wb').write(b'2')")
+    assert rec["ok"], r.stderr
+    two, r = home.run_it("", "resume", rec["run_id"], "more")
+    assert two["ok"] and json.loads((home.runs / two["run_id"] / "undo.json").read_text("utf-8"))["chain_from"], r.stderr
+    assert max(map(len, home.objects())) < sn.BIG_BYTES
+    said = home.undo(two["run_id"])
+    now = everything(home.work)
+    assert now["a.py"] == FILES["a.py"] and now["pic.bin"] == FILES["pic.bin"], said
+
+
+def test_a_file_that_grew_too_large_and_that_the_person_then_changed_is_theirs(home):
+    rec, r = home.run_it(f"open('a.py','wb').write(b'x' * {sn.BIG_BYTES + 1}); open('pic.bin','wb').write(b'2')")
+    with (home.work / "a.py").open("ab") as f:
+        f.write(b"mine")
+    said = home.undo(rec["run_id"])
+    now = everything(home.work)
+    assert now["a.py"].endswith(b"mine") and "left_alone" in said and now["pic.bin"] == FILES["pic.bin"], said
+
+
+def test_an_ignored_key_is_named_in_a_follow_up_too(home):
+    home.put({".env": FAKE, ".gitignore": b".env\n"})
+    one, r = home.run_it("")
+    assert ".env" in r.stderr
+    two, r = home.run_it("open('.env','a').write('MORE=1')", "resume", one["run_id"], "more")
+    assert ".env" in r.stderr and ".env" in two["copies"]["cannot_undo"], r.stderr
+
+
+def test_after_an_edit_in_between_the_undo_of_the_first_run_says_what_came_later(home):
+    one, _ = home.run_it("open('a.py','w').write('1')")
+    home.put({"pic.bin": b"mine"})
+    two, r = home.run_it("open('a.py','w').write('2')", "resume", one["run_id"], "more")
+    assert json.loads((home.runs / two["run_id"] / "undo.json").read_text("utf-8")).get("chain_broken")
+    said = home.undo(one["run_id"])
+    assert two["run_id"] in said and (home.work / "a.py").read_bytes() == b"2", said
+    home.undo(two["run_id"]), home.undo(one["run_id"])
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"] and (home.work / "pic.bin").read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("lost", ["objects/[0-9a-f]*/*", "refs/ccx/*"])
+def test_a_copy_that_cannot_be_read_undoes_nothing(home, lost):
+    rec, _ = home.run_it(EDITS)
+    now = everything(home.work)
+    for f in home.store()[0].glob(lost):
+        f.chmod(0o600), f.unlink()
+    said = home.undo(rec["run_id"])
+    assert "nothing was changed" in said and "Traceback" not in said and everything(home.work) == now, said
+
+
+def test_no_room_for_the_copy(home):
+    usage = mock.Mock(free=folders.ROOM + 100)
+    code, text = in_process(home, mock.patch.object(folders.shutil, "disk_usage", return_value=usage))
+    assert code and not home.called.exists() and "disk is full" in text and "MB free" in text, text
+    assert not list(home.store()[0].glob("runs/*")) and not home.objects()
+
+
+def test_a_copy_that_fails_leaves_nothing_of_itself(home):
+    real = sn.Git.line
+
+    def full(g, *args, **k):
+        if args[0] == "write-tree":
+            raise sn.Failed("git write-tree failed: No space left on device")
+        return real(g, *args, **k)
+    code, text = in_process(home, mock.patch.object(sn.Git, "line", full))
+    assert code and "disk is full" in text, text
+    assert not list(home.store()[0].glob("runs/*")) and not home.objects()
+
+
+def test_started_from_the_hook_of_another_project(home, tmp_path):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    (other / "theirs.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "theirs.txt"], cwd=other, check=True)
+    index = (other / ".git" / "index").read_bytes()
+    env = {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index"), "GIT_PREFIX": "",
+           "GIT_WORK_TREE": str(other)}
+    with mock.patch.dict(os.environ, env):
+        p, d = Paths(home.hub), Paths(home.hub).runs / "20261201-000000-aaaa"
+        d.mkdir(parents=True)
+        cfg = {"snapshots": {"no_git": True}}
+        first = folders.begin(p, cfg, mock.Mock(mode="write", no_copy=False), d, home.work, None)
+        home.put({"a.py": b"2"})
+        ws.mark_run_end(d, home.work)
+        (d / "run.json").write_text(json.dumps({"run_id": d.name, "state": "finished", "mode": "write"}), encoding="utf-8")
+        assert folders.finish(p, d, home.work, False, first) == {}
+        ws.undo(p, d.name, apply=True)
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"]
+    assert (other / ".git" / "index").read_bytes() == index and sorted(x.name for x in other.iterdir()) == [".git", "theirs.txt"]
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="root looks everywhere")
+def test_a_folder_nobody_can_look_into_is_named_and_left_alone(home):
+    home.put({"shut/x.txt": b"theirs"})
+    (home.work / "shut").chmod(0)
+    try:
+        rec, r = home.run_it("open('a.py','w').write('2')")
+        assert rec["ok"] and "shut/ (could not be read)" in r.stderr, r.stderr
+    finally:
+        (home.work / "shut").chmod(0o700)
+    said = home.undo(rec["run_id"])
+    assert (home.work / "shut" / "x.txt").exists() and (home.work / "a.py").read_bytes() == FILES["a.py"], said
+
+
+def test_a_run_in_the_hub_itself(home):
+    home.config.unlink()
+    settings = Paths(home.hub).settings
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text("[snapshots]\nno_git = true\n", encoding="utf-8")
+    home.work = home.hub
+    home.put({"my notes.md": b"1"})
+    rec, r = home.run_it("open('my notes.md','w').write('2')")
+    assert rec["ok"], r.stdout + r.stderr
+    said = home.undo(rec["run_id"])
+    assert (home.hub / "my notes.md").read_bytes() == b"1" and (home.runs / rec["run_id"] / "run.json").is_file(), said
+    home.work = Paths(home.hub).state
+    home.called.unlink()
+    rec, r = home.run_it("open('x','w').write('2')")
+    assert not home.called.exists() and "own records" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("one", [True, False])
+def test_the_copies_know_whether_case_counts(home, monkeypatch, one):
+    monkeypatch.setattr(folders, "_case_is_one", lambda top: one)
+    store = folders._store(Paths(home.hub), home.work)
+    assert subprocess.run(["git", "--git-dir", str(store), "config", "core.ignorecase"], capture_output=True,
+                          text=True).stdout.strip() == str(one).lower()
+
+
+def test_whether_case_counts_is_asked_of_the_folder_s_own_disk(tmp_path):
+    (tmp_path / "Probe").mkdir()
+    assert folders._case_is_one(tmp_path / "Probe") == (tmp_path / "pROBE").exists()
 
 
 def test_a_file_that_is_a_folder_the_next_time(home):
@@ -407,10 +551,9 @@ def test_the_small_files_are_packed(home):
 
 
 def test_kept_changes_nothing_for_a_run_in_git():
-    with keptgit.kept({"repo": "x"}):
-        assert keptgit.env() == {}
-    with keptgit.kept(None):
-        assert keptgit.env() == {}
+    for snap in ({"repo": "x"}, None):
+        with keptgit.kept(snap):
+            assert not keptgit.active() and keptgit.env_of(os.environ) == dict(os.environ)
 
 
 def test_not_started_is_what_the_queue_and_the_command_line_know():
