@@ -967,7 +967,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
-    from .assessment import assess, why_stop
+    from .assessment import MUTUAL, assess, why_stop
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1085,6 +1085,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                               f"(`ccx resume {new} --brief-file FILE`) or verify it ok first")
         elif new != first:
             why = why_stop(said_now, ok=_run_ok(rec(new)))
+            if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
+                why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "

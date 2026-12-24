@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -52,6 +53,18 @@ class TestConcurrentDecision(RejectEnv):
         self.assertGreaterEqual(len(calls), turn)
         self.assertEqual(code, expected, out)
         return out, calls
+
+    def test_a_review_that_ends_meanwhile_with_issues_takes_the_piece_out_again(self):
+        i = self.piece("first", {"a": "a"})
+        f = self.p.runs / self.item(i)["run"] / "run.json"
+
+        def reviewed():
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "fix_round_not_started": "x", "review": {
+                "verdict": "issues", "late": True, "issues": ["wrong"], "at": time.time()}}), encoding="utf-8")
+        out, _ = self.during([i], 1, reviewed)
+        self.assertIn("ended during acceptance found issues", json.dumps(out))
+        self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
+        self.assertNotIn("verdict", self.rec(self.item(i)["run"]))
 
     def test_a_later_rejection_skips_the_piece_but_not_unrelated_work(self):
         a = self.piece("first", {"a": "a"})

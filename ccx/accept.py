@@ -1186,6 +1186,9 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     verdict = rec.get("verdict") or {}
     if verdict.get("ok") is False and not verdict.get("soft"):
         return f"you rejected run {rid} during acceptance", False
+    said = assess(rec)                       # why_not looked at it before the check, which takes its time
+    if late_problems(rec) or said["review"] == "issues" and said["decision"] != "accepted":
+        return f"a review of run {rid} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
     held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))

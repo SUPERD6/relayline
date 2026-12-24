@@ -280,9 +280,9 @@ def late_review(record: dict) -> None:
 
 def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
     """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too. `unknown`: some of
-    it is not known, so the figure is a floor (#1061)."""
+    it is not known, so the figure is a floor (#1061). A row made by accepting a run (ccx/adopt.py) has no costs of its own."""
     for root, item_id in _verdict_queues(record) if usd or unknown else []:
-        wq.update_of_run(root, item_id, record["run_id"], lambda it: {
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: None if it.get("adopted") else {
             "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6), **({"cost_unknown": True} if unknown else {})})
 
 
