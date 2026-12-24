@@ -30,10 +30,10 @@ from .workspace import full_tree
 
 NOT_LOOKED = 'nobody looked ([check] sensitivity = "reach" does)'
 WEAK, NOTE = "it passes without this change too", "it says nothing about this change: add a test that fails without it"
-COMPILED = (".pyc", ".pyo")
+_COMPILED = re.compile(r"(^|/)__pycache__/|\.py[co]$")
 DOCUMENTS = (".md", ".rst", ".adoc")             # not .txt: requirements.txt
 # beside is_test_file: what tests compare with, and .NET's names for test projects
-_TESTS = re.compile(r"(^|/)(testdata|__snapshots__)/|\.[Tt]ests?/|(Tests|(^|[/._-])tests)\.\w+$")
+_TESTS = re.compile(r"(^|/)(?i:testdata|__snapshots__)/|\.[Tt]ests?/|(Tests|(^|[/._-])tests)\.\w+$")
 # tests in the file they test: taking the file out takes them out too
 _INSIDE = re.compile(r"""#\[(\w+::)*test|cfg\(test\)|^\s*>>> |\bdef test_|\bunittest\b|@Test\b|import\.meta\.vitest|^test "|"""
                      r"\[(Fact|Theory|Test|TestMethod)\]", re.M)
@@ -70,7 +70,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     if not snap:
         return "unknown", "no snapshot from before the run"
     tree, names, untracked = found or (None, [], [])
-    if not all(_a_test(n) or n.endswith(COMPILED) for n in untracked):
+    if not all(_a_test(n) or _COMPILED.search(n) for n in untracked):
         return "unknown", "files Git did not track were changed, and their old text is not known"
     if not tree:
         return "unknown", "Git could not say what changed"
@@ -79,7 +79,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         return "unknown", start["reason"]
     # a new file is the run's when it was not there before; one that was there is, whatever Git calls the change (a rename)
     changed = {n: had for n, had in differing(start, base).items()
-               if (had or n in names) and not n.startswith(".ccx/") and not n.endswith(COMPILED)}
+               if (had or n in names) and not n.startswith(".ccx/") and not _COMPILED.search(n)}
     if any(not had and n not in untracked and n in (snap.get("untracked") or []) for n, had in changed.items()):
         return "unknown", "Git tracks files now that were there before the run, untracked"
     if any(_BUILD.search(n) and not is_test_settings(n) for n in changed):

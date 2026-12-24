@@ -157,7 +157,7 @@ def test_tests_in_the_file_they_test_leave_it_open(repo, text):
     assert check["reached"] == "unknown" and "same changed file" in check["reached_why"] and not check.get("weak")
 
 
-@pytest.mark.parametrize("name", ["src/__snapshots__/x.snap", "pkg/testdata/x.json", "Calc.Tests/Sum.cs", "src/CalcTests.cs"])
+@pytest.mark.parametrize("name", ["src/__snapshots__/x.snap", "pkg/testdata/x.json", "Calc.Tests/Sum.cs", "Calc.UnitTests/TestData/x.json", "src/CalcTests.cs"])
 def test_what_tests_compare_with_is_kept_too(repo, name):
     check, _ = looked(repo, {name: "new", "tests/test_new.py": "import calc\n"})
     assert "nothing but tests" in check["reached_why"]
@@ -269,7 +269,7 @@ def test_names_git_would_read_as_patterns(repo):
 
 def test_compiled_files_are_no_change(repo):
     write(repo, {".gitignore": ""})
-    check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "x", "tests/test_new.py": "import calc\n"})
+    check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "x", "__pycache__/calc.add.py313.nbi": "x", "tests/test_new.py": "import calc\n"})
     assert check["reached"] == "unknown" and "nothing but tests" in check["reached_why"], check
     check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "y", "calc.py": FIXED, "tests/test_new.py": TEST.format(3, 5)})
     assert check["reached"] == "yes", check                                    # there before, untracked, and written again
