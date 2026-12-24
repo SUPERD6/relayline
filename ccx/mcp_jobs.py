@@ -661,7 +661,12 @@ class Jobs:
             pid = 0
             if not d.exists():
                 return "its record is gone"
-        gone = age > STARTING if not pid else not runners.pid_alive(pid) or runners.unreaped(pid) or age > 10 * STARTING
+        try:                                               # another process may have the number by now (#1866)
+            start = (d / "bg.start").read_text(encoding="ascii")
+        except (OSError, ValueError):
+            start = None
+        gone = age > STARTING if not pid else (not runners.pid_alive(pid) or runners.unreaped(pid)
+                                               or not runners.same_process(pid, start) or age > 10 * STARTING)
         if not gone or (d / "run.json").exists():
             return None
         try:
