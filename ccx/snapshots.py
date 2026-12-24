@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -34,7 +35,7 @@ from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
 from .keyfiles import is_key
 from .runners import git_exe, group_flags, kill_tree, real_objects
-from .untracked import _undo_path
+from .untracked import _undo_path, untracked_by_run
 from .workspace import _record_name
 
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
@@ -46,6 +47,7 @@ PACKS_MAX = 50
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
 SHOWN = 5
+INNER_MAX = 20_000                   # files looked at in a repository inside this one, to tell whether it changed
 _CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 _WHY = {"secret_name": "may hold a key", "too_big": "over 20 MB", "not_local": "not on this disk",
         "locked": "could not be read", "own_repo": "a repository of its own"}
@@ -61,7 +63,8 @@ class Store:
     top: Path
 
     def cmd(self, *args: str) -> list[str]:
-        return [git_exe(self.top), "-c", "core.quotepath=off", "-c", "core.safecrlf=false", *args]
+        return [git_exe(self.top), "-c", "core.quotepath=off", "-c", "core.safecrlf=false",
+                "-c", "pack.packSizeLimit=0", *args]
 
 
 class _Git:
@@ -140,13 +143,38 @@ def _stamp(f: Path, st: os.stat_result, budget: list[int] | None = None) -> dict
     return out
 
 
+def _inner(folder: Path) -> str | None:
+    """What tells whether a repository inside this one is still the same: the names, sizes and times of its files and its
+    log of HEAD. No git is started in there. None when it has too many files or cannot be read."""
+    h, left = hashlib.sha256(), INNER_MAX
+
+    def bad(e: OSError):
+        raise e
+    try:
+        for top, dirs, files in os.walk(_undo_path(folder), onerror=bad):
+            if ".git" in dirs:
+                dirs.remove(".git")
+                files += [os.path.join(".git", x) for x in ("HEAD", os.path.join("logs", "HEAD"))
+                          if os.path.lexists(os.path.join(top, ".git", x))]
+            dirs.sort()
+            left -= len(files)
+            if left < 0:
+                return None
+            for x in sorted(files):
+                st = os.lstat(os.path.join(top, x))
+                h.update(os.fsencode(os.path.join(top, x)) + f"\0{st.st_size} {st.st_mtime_ns}\n".encode())
+    except (OSError, ValueError):
+        return None
+    return h.hexdigest()
+
+
 def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[bytes, dict]], int]:
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
     take, skip, total, budget = [], [], 0, [HASH_BYTES]
     for raw in loose:
         name, row = os.fsdecode(raw), {"path": _record_name(raw)}
         if name.endswith("/"):
-            skip.append((raw, {**row, "why": "own_repo"}))
+            skip.append((raw, {**row, "why": "own_repo", "state": _inner(top / name)}))
             continue
         try:
             st = os.lstat(_undo_path(top / name))
@@ -166,10 +194,14 @@ def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[by
 
 
 def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
-    """git changes line ends (or more: a filter) of some files on the way in. The text on disk of the files it does not
-    track is kept too, where the two differ, in a tree of its own; None when they are all the same."""
+    """git changes line ends of some files on the way in. The text on disk of the files it does not
+    track is kept too, where the two differ, in a tree of its own; None when they are all the same. Not of a file that a
+    filter of the project's own changes: only what the filter lets into git."""
     top = g.store.top
     names = [n for n in take if b"\n" not in n and b"\r" not in n and not n.startswith(b'"')]   # one a line, as git reads
+    if names:                                       # a filter may be there to keep the text out of git (git-crypt, LFS)
+        said = g.get("check-attr", "-z", "--stdin", "filter", data=b"\0".join(names) + b"\0").split(b"\0")
+        names = [n for n, x in zip(said[::3], said[2::3]) if x in (b"unspecified", b"unset")]
     if not names:
         return None
     kept = g.get("cat-file", "--batch-check=%(objectname) %(objecttype)",
@@ -189,33 +221,45 @@ def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
     return own.line("write-tree")
 
 
-def _folder(g: _Git, tmp: Path) -> dict:
-    """The whole folder as it is now -> {"tree", "exact"?, "not_saved"}, or {"tree": None, "no_tree": why, "not_saved"}."""
+def _new_keys(g: _Git, head: str | None, tree: str | None = None) -> list[bytes]:
+    """The files that look like they hold a key and are in `tree` (else in the index), but not in the last commit."""
+    if head:
+        names = g.names(*(["diff-tree", "-r", head, tree] if tree else ["diff-index", "--cached", head]), "-z",
+                        "--no-renames", "--diff-filter=A", "--name-only")
+    else:
+        names = g.names("ls-tree", "-r", "-z", "--name-only", tree) if tree else g.names("ls-files", "-z", "--cached")
+    return [n for n in names if is_key(os.fsdecode(n))]
+
+
+def _folder(g: _Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]]) -> dict:
+    """The whole folder as it is now -> {"tree", "exact"?}, or {"tree": None, "no_tree": why}. What is left out goes into
+    `skip`: [(name, its row in the record)]."""
     top = g.store.top
+    if keys := _new_keys(g, head):                  # staged, never committed: as new as one that was not staged
+        g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(keys) + b"\0")
     rows = g.names("ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
     loose = [r[2:] for r in rows if r.startswith(b"? ") and not (r.startswith(b"? .ccx/") or b"/.ccx/" in r)]
-    take, skip, total = _sort_out(top, loose)
+    loose += [n for n in keys if n not in loose and os.path.lexists(_undo_path(top / os.fsdecode(n)))]    # or an ignored one
+    take, left_out, total = _sort_out(top, loose)
+    skip += left_out
     for raw in g.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"):
         # one with keys in it is watched, though nobody expects a copy of it
         name = os.fsdecode(raw)
-        if not name.endswith("/") and is_key(name):
+        if not name.endswith("/") and is_key(name) and raw not in keys:
             with suppress(OSError, ValueError):
                 skip.append((b"", {"path": _record_name(raw), "why": "secret_name", "ignored": True,
                                    **_stamp(top / name, os.lstat(_undo_path(top / name)))}))
 
-    def done(**more) -> dict:
-        rows = [row for _, row in skip]             # keys first: a line of events.jsonl has room for 200
-        return {"tree": None, **more, "not_saved": sorted(rows, key=lambda r: r["why"] != "secret_name")}
     held = sum(not r.startswith(b"? ") for r in rows)
     if held + len(take) > FILES_MAX:
-        return done(no_tree=f"{held + len(take)} files, over {FILES_MAX}")
+        return dict(tree=None, no_tree=f"{held + len(take)} files, over {FILES_MAX}")
     if total > BYTES_MAX:
-        return done(no_tree=f"{total >> 20} MB of files git does not have, over {BYTES_MAX >> 20}")
+        return dict(tree=None, no_tree=f"{total >> 20} MB of files git does not have, over {BYTES_MAX >> 20}")
     spec = [b".", b":(exclude,glob)**/.ccx/**", *(b":(exclude,literal)" + raw for raw, _ in skip if raw)]
     rc, _, err = g.run("add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul",
                        data=b"\0".join(spec) + b"\0")
     if rc not in (0, 1):
-        return done(no_tree=f"git add failed: {err or f'exit {rc}'}")
+        return dict(tree=None, no_tree=f"git add failed: {err or f'exit {rc}'}")
     if rc == 1:                                     # it went on past the files it could not read
         known = {raw for raw, _ in skip}
         missed = [n for n in g.names("ls-files", "-z", "--others", "--exclude-standard")
@@ -223,7 +267,7 @@ def _folder(g: _Git, tmp: Path) -> dict:
         missed += [n for n in g.names("diff-files", "-z", "--name-only", "--no-renames")
                    if not (n.startswith(b".ccx/") or b"/.ccx/" in n)]
         if not missed:
-            return done(no_tree=f"git add failed: {err or 'exit 1'}")
+            return dict(tree=None, no_tree=f"git add failed: {err or 'exit 1'}")
         for raw in missed:
             row = {"path": _record_name(raw), "why": "locked"}
             with suppress(OSError, ValueError):
@@ -233,7 +277,7 @@ def _folder(g: _Git, tmp: Path) -> dict:
         take = [n for n in take if n not in gone]
     tree = g.line("write-tree")
     exact = _exact(g, tree, take, tmp)
-    return done(tree=tree, **({"exact": exact} if exact else {}))
+    return {"tree": tree, **({"exact": exact} if exact else {})}
 
 
 # ---- packs that git leaves alone ----
@@ -283,8 +327,44 @@ def _pack(g: _Git, objects: Path, tmp: Path, ids: list[str], less: list[str], no
             break
         if not again:                               # once more: another run may have merged the packs meanwhile
             raise Failed(f"git pack-objects failed: {err or f'exit {rc}'}")
-    if (base / f"pack-{name}.idx").exists():        # else nothing in it: all of it is kept already
+    if name:                                        # else nothing in it: all of it is kept already
+        if not (base / f"pack-{name}.idx").exists():
+            raise Failed(f"git did not write the pack it named: {name[:100]}")
         _install(base / f"pack-{name}", objects / "pack", note)
+
+
+def _head(g: _Git) -> str | None:
+    rc, out, _ = g.run("rev-parse", "-q", "--verify", "HEAD^{commit}")
+    return out.decode("ascii", "replace").strip() if rc == 0 else None
+
+
+def _less(g: _Git, head: str | None) -> list[str]:
+    return [head, g.line("rev-parse", f"{head}^{{tree}}")] if head else []
+
+
+def _allowed(g: _Git, head: str | None, ids: list[str]) -> tuple[list[str], list[str]]:
+    """-> (those of `ids`, what the undo goes by, that may be kept for good, the keys the others hold): a key that was
+    staged is in them, and then git's own clean-up is to have them, as it always did."""
+    ok, keys = [], set()
+    for x in dict.fromkeys(ids):
+        found = _new_keys(g, head, x) if x != head else []
+        keys.update(found)
+        ok += [] if found else [x]
+    return ok, sorted(_record_name(n) for n in keys)
+
+
+def _keep(store: Store, ids: list[str], note: str) -> list[str]:
+    """Keep what `ids` lead to and no more -> the keys because of which some of them are not kept. Raises Failed."""
+    g = _Git(store, COPY_S)
+    objects, head = _objects(g), _head(g)
+    ids, keys = _allowed(g, head, ids)
+    if want := [x for x in ids if x != head]:
+        tmp = Path(tempfile.mkdtemp(prefix="tmp_objdir-ccx-", dir=objects))
+        try:
+            _pack(g, objects, tmp, want, _less(g, head), note)
+        finally:
+            _wipe(tmp)
+    return keys
 
 
 def _copy(store: Store, ids: list[str], note: str) -> dict:
@@ -299,20 +379,24 @@ def _copy(store: Store, ids: list[str], note: str) -> dict:
         own.mkdir()
         if real.is_file():
             shutil.copy2(real, tmp / "index")       # with its time, by which git knows what to read again (#1054)
-        rc, head, _ = g.run("rev-parse", "-q", "--verify", "HEAD^{commit}")
-        head = head.decode("ascii", "replace").strip() if rc == 0 else None
+        head, skip = _head(g), []
         # what the copy adds is written aside, not among the project's own loose objects: a copy that fails leaves nothing
         more = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         aside = g.but(GIT_INDEX_FILE=str(tmp / "index"), GIT_OBJECT_DIRECTORY=str(own),
                       GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(objects), *([more] if more else [])]))
         try:
-            got = _folder(aside, tmp)
+            got = _folder(aside, tmp, head, skip)
         except Failed as e:                         # what the undo goes by is kept all the same
             got = {"tree": None, "no_tree": str(e)}
+        rows = [row for _, row in skip]             # keys first: a line of events.jsonl has room for 200
+        got["not_saved"] = sorted(rows, key=lambda r: r["why"] != "secret_name")
+        ids, keys = _allowed(g, head, ids)
+        if keys:
+            got["keys_in_undo"] = keys
         want = list(dict.fromkeys(x for x in (*ids, got["tree"], got.get("exact")) if x and x != head))
         g.until = max(g.until, time.monotonic() + COPY_S / 4)
         _pack(g.but(GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(own), *([more] if more else [])])),
-              objects, tmp, want, [head, g.line("rev-parse", f"{head}^{{tree}}")] if head else [], note)
+              objects, tmp, want, _less(g, head), note)
         return {"commit": head, "store": "repo", "folder": str(store.top), **got}
     finally:
         _wipe(tmp)
@@ -338,27 +422,33 @@ def copies(run_dir: Path) -> tuple[dict | None, dict | None]:
 
 
 def _write(run_dir: Path, when: str, rec: dict) -> dict:
+    """-> what was written, and `unwritten`, why, when it was not."""
     out = events.capped({"when": when, **rec})
     try:
         events.append(run_dir, "snapshot", "ccx", out)
     except (OSError, events.Refused) as e:
         print(f"ccx: the copy of the files ({when}) could not be written down: {_why(e)}", file=sys.stderr)
+        return {**out, "unwritten": _why(e)}
     return out
 
 
-def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
+def _undo_json(run_dir: Path) -> dict:
     try:
         snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return {}
+    return snap if isinstance(snap, dict) else {}
+
+
+def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
+    snap = _undo_json(run_dir)
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
     ids = [after.get("tree"), snap.get("end_index")] if end else [snap.get(k) for k in ("base", "start_tree", "start_index")]
     return [x for x in ids if isinstance(x, str) and len(x) >= 40 and set(x) <= set("0123456789abcdef")]
 
 
 def _named(rows: list[dict]) -> str:
-    more = f" and {len(rows) - SHOWN} more" if len(rows) > SHOWN else ""
-    return holds.plain(", ".join(f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows[:SHOWN])) + more
+    return holds.listed([f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows])
 
 
 def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
@@ -372,10 +462,10 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
         # not in a worktree of its own: the person may have been at the same files meanwhile
         rec["in_copy"] = worktree_repo(cwd) is not None
         rec["head_log"] = len(_log(_Git(store, COPY_S)))
-        if not undo:
-            rec["no_undo"] = True
     except Exception as e:                          # noqa: BLE001 — never the end of a run
         rec = {"error": _why(e)}
+    if not undo:
+        rec["no_undo"] = True
     rec = _write(run_dir, "start", rec)
     new = [r for r in rec.get("not_saved", []) if not r.get("ignored")]
     if new:
@@ -388,10 +478,10 @@ def _why(e: Exception) -> str:
     return (str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {' '.join(str(e).split())}")[:300]
 
 
-def end(run_dir: Path, cwd: Path, *, late: bool = False) -> dict | None:
+def end(run_dir: Path, cwd: Path, *, late: bool = False, first: dict | None = None) -> dict | None:
     """After a write run, once undo.json says how it left the folder: the second copy and what changed between the two.
     `late`: made for a run whose ccx was gone, when somebody next looked. None without a first copy."""
-    first, _ = copies(run_dir)
+    first = first or copies(run_dir)[0]
     if not first or not first.get("folder"):
         return None
     try:
@@ -399,13 +489,17 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False) -> dict | None:
         if store is None or canonical(store.top) != canonical(Path(first["folder"])):
             raise Failed("the project is not where it was at the start")
         rec = _copy(store, _undo_ids(run_dir, end=True), f"{run_dir.name} end")
-        g = _Git(store, COPY_S)
-        if first.get("tree") and rec["tree"]:
-            rec["files_changed"] = [_record_name(n) for n in g.names(
-                "diff-tree", "-r", "-z", "--no-renames", "--name-only", first["tree"], rec["tree"])]
-        rec.update(_commits(g, first.get("commit"), rec["commit"], first.get("head_log")))
     except Exception as e:                          # noqa: BLE001 — never the end of a run
         rec = {"error": _why(e)}
+    try:                                            # the copy is there, whatever comes of these
+        g = _Git(store, COPY_S) if "error" not in rec else None
+        if g and first.get("tree") and rec["tree"]:
+            rec["files_changed"] = [_record_name(n) for n in g.names(
+                "diff-tree", "-r", "-z", "--no-renames", "--name-only", first["tree"], rec["tree"])]
+        if g:
+            rec.update(_commits(g, first.get("commit"), rec["commit"], first.get("head_log")))
+    except Exception as e:                          # noqa: BLE001
+        rec["merged_unknown"] = _why(e)
     return _write(run_dir, "late" if late else "end", {**rec, "in_copy": first.get("in_copy")})
 
 
@@ -430,7 +524,7 @@ def sweep(p: Paths) -> list[str]:
 def _log(g: _Git) -> list[list[str]]:
     """The folder's own log of HEAD, newest first: [commit, how it came there]."""
     rc, out, _ = g.run("log", "-g", "--no-show-signature", "--no-color", "--format=%H%x09%gs", "HEAD")
-    return [(row.split("\t", 1) + [""])[:2] for row in out.decode("utf-8", "replace").splitlines()] if rc == 0 else []
+    return [(row.split("\t", 1) + [""])[:2] for row in out.decode("utf-8", "replace").split("\n") if row] if rc == 0 else []
 
 
 def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict:
@@ -441,11 +535,12 @@ def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict
     the files of those: nobody can say later that the run wrote such a file. `merged_unknown`: it cannot be told, so that
     goes for every file."""
     log = _log(g)
-    if had is None or len(log) < had:
-        return {"merged_unknown": "the log of HEAD is not the one of the start"}
-    steps = log[:len(log) - had][::-1]
+    steps = log[:len(log) - (had or 0)][::-1]
     if not now or (now == was and not steps):
         return {}
+    if (had is None or len(log) < had or (steps[-1][0] if steps else was) != now       # none is kept, or some are gone
+            or had and log[len(steps)][0] != was):
+        return {"merged_unknown": "the log of HEAD does not say how it got here"}
     own, last = [], was
     for x, how in steps:
         if how.startswith(("commit: ", "commit (initial): ")) or how.startswith("commit (amend): ") and last in own:
@@ -466,10 +561,15 @@ def touched(first: dict) -> list[dict]:
     """The files the first copy left out that are not as they were: these cannot be put back."""
     out = []
     for row in first.get("not_saved", []):
-        if row.get("size") is None or row["path"].startswith('"'):
+        f = Path(first["folder"]) / row["path"]
+        if row["path"].startswith('"') or row.get("size") is None and not row.get("state"):
+            continue
+        if row.get("state"):
+            if _inner(f) != row["state"]:
+                out.append(row)
             continue
         try:
-            st = os.lstat(_undo_path(Path(first["folder"]) / row["path"]))
+            st = os.lstat(_undo_path(f))
             if (st.st_size, st.st_mtime_ns) == (row["size"], row["mtime_ns"]):
                 continue
         except (OSError, ValueError):
@@ -478,24 +578,78 @@ def touched(first: dict) -> list[dict]:
     return out
 
 
-def finish(p: Paths, run_dir: Path, cwd: Path, both: bool) -> dict:
-    """At the end of a write run -> what its receipt says about the copies, {} when there is nothing to say."""
-    (first, _), out = copies(run_dir), {}
-    if first is None:
-        return out
+_PLAIN = re.compile(r"[\w.][\w .,()+@=/-]*")      # a name that no shell reads as more than a name between two quotes
+
+
+def _loose_changed(run_dir: Path, first: dict) -> str:
+    """The files git did not track that this run changed: the undo leaves them as they are, the copy has their text."""
+    snap, left_out = _undo_json(run_dir), {r["path"] for r in first.get("not_saved", [])}
+    names = [n for n in untracked_by_run(snap) if n not in left_out] if first.get("tree") else []
+    if not names:
+        return ""
+    shown, exact = names[:SHOWN], first.get("exact")
+    raw = set(_Git(Store(Path(first["folder"])), COPY_S).names(
+        "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", exact, "--", *shown)) if exact else set()
+    by: dict[str, list[str]] = {}
+    for n in shown:
+        by.setdefault(exact if os.fsencode(n) in raw else first["tree"], []).append(
+            f'"{n}"' if _PLAIN.fullmatch(n) else "<file>")
+    # as it was byte for byte: no line ends made anew on the way out
+    how = "; ".join(f"git -c core.autocrlf=false restore --source={x} -- {' '.join(ns)}" for x, ns in by.items())
+    return (f"not in git, so `ccx undo` leaves them as they are now: {holds.listed(names)}. Their text from before is in "
+            f"the copy; in {holds.plain(first['folder'])}: {holds.plain(how)} (没进 git 的，撤回不会动它；原来的内容在副本里，用这条命令取回)")
+
+
+def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = None) -> dict:
+    """At the end of a write run -> what its receipt says about the copies, {} when there is nothing to say. Never raises.
+    `first`: what `start` returned, for when it could not be written down."""
+    out: dict = {}
+    try:
+        first = first or copies(run_dir)[0]
+        if first is not None:
+            _finish(p, run_dir, cwd, both, first, out)
+    except Exception as e:                          # noqa: BLE001 — never the end of a run
+        out["copies_unknown"] = f"ccx could not look at the copies of this run: {_why(e)}"
+    return out
+
+
+def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: dict) -> None:
+    if first.get("unwritten"):
+        out["not_written_down"] = f"which copy belongs to this run: {first['unwritten']}"
     if first.get("no_undo"):
         out["undo_not_kept"] = ("git could not say how the files were before this run, so `ccx undo` cannot put them back "
                                 "(没有开工前的副本，撤不了)")
-    elif first.get("error"):
-        out["undo_not_kept"] = (f"the copy `ccx undo` goes by was not kept ({first['error']}): undo works until git cleans "
+    elif first.get("error") or first.get("keys_in_undo"):
+        why = first.get("error") or (f"it would hold a key that is staged and not committed: {holds.listed(first['keys_in_undo'])}; "
+                                     "`git rm --cached` takes it out")
+        out["undo_not_kept"] = (f"the copy `ccx undo` goes by was not kept ({why}): undo works until git cleans "
                                 "up, about two weeks (撤回要用的副本没存下，git 清理后就撤不了)")
-        return out
+    if first.get("error"):
+        return
+    if first.get("no_tree"):
+        out["no_folder_copy"] = (f"the folder as a whole was not copied ({first['no_tree']}); `ccx undo` still puts back what "
+                                 "git tracks (整个文件夹没存成，git 管的文件照样能撤)")
+    # what the undo tells the person's later edits by: without it, it would put those back too
     if both:
-        last = end(run_dir, cwd)
-        if last and last.get("error"):
-            out["end_copy"] = f"no copy of how this run left the files: {last['error']}"
+        last = end(run_dir, cwd, first=first) or {}
+        why, keys = last.get("error"), last.get("keys_in_undo")
+        if said := why or last.get("no_tree"):
+            out["end_copy"] = f"no copy of how this run left the files: {said}"
+    else:
+        why = keys = None
+        try:
+            store = open_store(cwd)
+            keys = _keep(store, _undo_ids(run_dir, end=True), f"{run_dir.name} end") if store else None
+        except Exception as e:                      # noqa: BLE001
+            why = _why(e)
+    if (why or keys) and not first.get("no_undo"):
+        out["undo_soon"] = (
+            f"how this run left the files is not kept ({why or 'it would hold a key: ' + holds.listed(keys)}): after about two "
+            "weeks `ccx undo` can no longer tell your own later edits from the run's (两周后再撤，会分不清哪些是你后来改的)")
     if rows := touched(first):
         out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
+    if said := _loose_changed(run_dir, first):
+        out["not_put_back"] = said
     with suppress(Exception):                       # noqa: BLE001 — the packs are as good unmerged
         size = tidy(p, cwd)
         if size > TELL_BYTES and _tell_once(p, Path(first["folder"])):
@@ -503,7 +657,6 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool) -> dict:
                 f"ccx keeps {size >> 20} MB of copies in this project's git folder and never deletes them; tell the person "
                 "once. To let git clean them up: delete the pack-*.keep files that begin with `ccx-snapshot` in "
                 "`git rev-parse --git-path objects/pack`, never the packs themselves (副本占地方了；要清只删这些 .keep 文件)")
-    return out
 
 
 # ---- many small packs into one ----
@@ -597,10 +750,12 @@ def _merge(g: _Git, objects: Path, sizes: dict[Path, int]) -> None:
                     g_file.unlink()
         except OSError:                             # Windows: something has it open; it stays, whole or for the next time
             continue
-    for f in _ours(packs):                          # what an earlier cut left: a pack git cannot see, all of it in another
-        with suppress(OSError):                     # a fresh one is another run's, on its way in (_install)
+    for f in _ours(packs):                          # what an earlier cut left, or somebody deleted the .idx of: git cannot
+        with suppress(OSError):                     # see it. A fresh one is another run's, on its way in (_install)
             if f.with_suffix(".idx").exists() or time.time() - f.stat().st_mtime < 3600:
                 continue
-            for x in (".rev", ".pack", ".keep"):
-                with suppress(OSError):
-                    f.with_suffix(x).unlink(missing_ok=True)
+            if f.with_suffix(".pack").exists():     # back among the others: the next merge has it
+                g.run("index-pack", str(f.with_suffix(".pack")))
+                continue
+            for x in (".rev", ".keep"):
+                f.with_suffix(x).unlink(missing_ok=True)

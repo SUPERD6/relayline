@@ -2,6 +2,7 @@
 with a .keep beside it, and (`[snapshots] end`) one from after it. Real git in temp folders, no agent."""
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -67,7 +68,7 @@ class Run:
 
     def end(self):
         ws.mark_run_end(self.dir, self.repo)
-        said = sn.finish(self.p, self.dir, self.repo, self.both)
+        said = sn.finish(self.p, self.dir, self.repo, self.both, self.first)
         rec = {"run_id": self.id, "ts": "2026-12-01T00:00:00", "cwd": str(self.repo), "mode": "write", "agent": "codex",
                "ok": True, "state": "finished"}
         (self.dir / "run.json").write_text(json.dumps(rec), encoding="utf-8")
@@ -338,7 +339,7 @@ def test_the_second_copy_says_what_changed(p, repo):
     put(repo, "own.txt", "untracked\n"), put(repo, "ä b.txt", "x\n")
     run = Run(p, repo, both=True)
     put(repo, "own.txt", "changed\n"), put(repo, "new 新.py", "n\n"), (repo / "d/b.txt").unlink()
-    assert run.end() == {}
+    assert list(run.end()) == ["not_put_back"]
     rec = run.last()
     assert (rec["when"], rec["store"], rec["in_copy"]) == ("end", "repo", False)
     assert rec["files_changed"] == ["d/b.txt", "new 新.py", "own.txt"]
@@ -454,6 +455,148 @@ def test_the_person_is_told_of_the_size_once(p, repo, monkeypatch):
     assert ".keep files" in Run(p, repo).end()["copies_size"]
     put(repo, "x", "y\n")
     assert Run(p, repo).end() == {}
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["as shipped", "with the second copy"])
+def test_what_the_person_did_after_the_run_is_left_alone_however_late(p, repo, both):
+    put(repo, "a.py", DIRTY["a.py"]), put(repo, "c.py", "c\n"), git(repo, "add", "c.py")
+    run = Run(p, repo, both=both)
+    put(repo, "d/b.txt", "the sub-agent was here\n")
+    assert run.end() == {}
+    put(repo, "a.py", "weeks later\n"), commit(repo, "a.py", "weeks later\n"), put(repo, "c.py", "later too\n")
+    forty_days_later(repo)
+    out = ws.undo(p, run.id, apply=True)
+    assert (repo / "d/b.txt").read_bytes() == b"b\n", out
+    assert ((repo / "a.py").read_bytes(), (repo / "c.py").read_bytes()) == (b"weeks later\n", b"later too\n"), out
+
+
+def test_when_the_end_cannot_be_kept_it_is_said(p, repo, monkeypatch):
+    put(repo, "a.py", DIRTY["a.py"])
+    run = Run(p, repo)
+    put(repo, "a.py", "the sub-agent was here\n")
+
+    def full(*a):
+        raise sn.Failed("no room")
+    monkeypatch.setattr(sn, "_pack", full)
+    assert "no room" in run.end()["undo_soon"]
+
+
+@pytest.mark.parametrize("when", ["before", "by the run"])
+def test_a_key_that_was_staged_is_not_kept_for_good(p, repo, when):
+    put(repo, "a.py", DIRTY["a.py"])
+    if when == "before":
+        put(repo, ".env", FAKE), git(repo, "add", ".env")
+    run = Run(p, repo)
+    put(repo, "a.py", "the sub-agent was here\n")
+    if when != "before":
+        put(repo, ".env", FAKE), git(repo, "add", ".env")
+    said = run.end()
+    assert ".env" in said["undo_soon"] and (".env" in said.get("undo_not_kept", "")) == (when == "before"), said
+    assert [r["path"] for r in run.first["not_saved"]] == ([".env"] if when == "before" else [])
+    assert ws.undo(p, run.id)["restore"]                 # as before for the two weeks git keeps it by itself
+    git(repo, "rm", "-q", "--cached", ".env")
+    forty_days_later(repo)
+    assert FAKE not in all_text(repo)
+    assert git(repo, "show", f"{run.first['tree']}:a.py") + "\n" == DIRTY["a.py"].decode()
+
+
+def test_a_file_that_was_not_in_git_can_be_fetched_from_the_copy(p, repo):
+    git(repo, "config", "core.autocrlf", "true")
+    before = {"notes 笔记.txt": b"one\r\ntwo\r\n", "lf.txt": b"x\n", "mixed.txt": b"one\r\ntwo\n", "same.txt": b"s\n"}
+    for name, data in before.items():
+        put(repo, name, data)
+    run = Run(p, repo)
+    for name in list(before)[:3]:
+        put(repo, name, "the sub-agent was here\n")
+    said = run.end()["not_put_back"]
+    assert "same.txt" not in said and "mixed.txt" in said
+    forty_days_later(repo)
+    ws.undo(p, run.id, apply=True)
+    for line in said.split(f"{repo}: ")[1].split(" (没进")[0].split("; "):
+        git(repo, *shlex.split(line)[1:])
+    assert {n: (repo / n).read_bytes() for n in before} == before
+    assert git(repo, "status", "--porcelain", "-uno") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no such names on Windows")
+def test_a_name_that_is_a_command_is_not_in_the_command(p, repo):
+    name = 'x"; echo $(id) `id`.txt'
+    put(repo, name, "x\n")
+    run = Run(p, repo)
+    put(repo, name, "y\n")
+    assert run.end()["not_put_back"].split(" -- ")[1].startswith("<file> (")
+
+
+def test_a_change_in_a_repository_inside_is_named(p, repo):
+    for name in ("inner", "other"):
+        git(repo, "init", "-q", name), put(repo, f"{name}/x.txt", "x\n")
+    run = Run(p, repo)
+    put(repo, "inner/x.txt", "the sub-agent was here\n")
+    said = run.end()["cannot_undo"]
+    assert "inner/" in said and "other/" not in said
+
+
+def test_a_folder_that_was_not_copied_whole_is_said(p, repo, monkeypatch):
+    put(repo, ".env", FAKE), put(repo, "n.txt", "n\n")
+    monkeypatch.setattr(sn, "FILES_MAX", 1)
+    run = Run(p, repo)
+    put(repo, ".env", "changed\n")
+    said = run.end()
+    assert "over 1" in said["no_folder_copy"] and ".env" in said["cannot_undo"]
+
+
+def test_the_receipt_knows_what_the_record_could_not_take(p, repo, monkeypatch):
+    def full(*a, **k):
+        raise OSError("no room")
+    monkeypatch.setattr(events, "append", full)
+    assert "no room" in Run(p, repo).end()["not_written_down"]
+    monkeypatch.setattr(sn, "_copy", full)
+    assert "no room" in Run(p, repo).end()["undo_not_kept"]
+
+
+def test_a_copy_that_failed_does_not_hide_that_there_is_no_undo(p, repo, monkeypatch):
+    def full(*a, **k):
+        raise OSError("no room")
+    monkeypatch.setattr(sn, "_copy", full), monkeypatch.setattr(ws, "undo_snapshot", lambda *a: None)
+    assert "cannot put them back" in Run(p, repo).end()["undo_not_kept"]
+
+
+def test_a_limit_on_the_size_of_packs_does_not_split_a_copy(p, repo):
+    git(repo, "config", "pack.packSizeLimit", "1m")
+    for i in range(3):
+        put(repo, f"{i}.bin", os.urandom(900_000))
+    first = Run(p, repo).first
+    assert len(packs(repo)) == 1
+    forty_days_later(repo)
+    assert len(git(repo, "ls-tree", "-r", "--name-only", first["tree"]).splitlines()) == 5
+
+
+def test_what_a_filter_keeps_out_of_git_stays_out(p, repo):
+    git(repo, "config", "filter.hide.clean", "sed s/TOKEN=.*/hidden/")
+    put(repo, ".gitattributes", "*.yml filter=hide\n"), put(repo, "prod.yml", FAKE)
+    first = Run(p, repo).first
+    assert git(repo, "show", f"{first['tree']}:prod.yml") == "hidden" and FAKE not in all_text(repo)
+
+
+def test_without_a_log_of_head_nobody_is_said_to_have_made_a_commit(p, repo):
+    git(repo, "config", "core.logAllRefUpdates", "false")
+    ws.shutil.rmtree(repo / ".git" / "logs")
+    run = Run(p, repo, both=True)
+    commit(repo, "new.py")
+    run.end()
+    assert run.last()["merged_unknown"] and "merged_in" not in run.last()
+
+
+def test_a_pack_whose_list_was_deleted_is_found_again(p, repo, monkeypatch):
+    monkeypatch.setattr(sn, "PACKS_MAX", 2)
+    put(repo, "only here.txt", "x\n")
+    first = Run(p, repo).first
+    keep, = packs(repo)
+    os.chmod(keep.with_suffix(".idx"), 0o644), keep.with_suffix(".idx").unlink()
+    os.utime(keep.with_suffix(".keep"), (time.time() - 7200,) * 2)
+    for i in range(3):
+        put(repo, "a.py", f"{i}\n"), Run(p, repo).end()
+    assert git(repo, "show", f"{first['tree']}:only here.txt") == "x"
 
 
 def test_a_folder_without_git_is_as_before(p, tmp_path):

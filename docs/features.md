@@ -2095,7 +2095,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
-  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
   same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
   changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
   A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
@@ -2287,20 +2287,29 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 `git log --all`, a push and a fetch do not see them.
 
 - A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
-  room, and over 50 packs become one.
-- With `ccx config set snapshots.end true` ccx also copies how the run left the folder, and writes down which files changed,
+  room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
+- At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
+  alone what *you* changed after the run.
+- `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
+  the run left it; its earlier text is in the copy, and the receipt gives the command that fetches it.
+- With `ccx config set snapshots.end true` ccx also copies how the run left the whole folder, and writes down which files changed,
   which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
   changed *while* it ran, not proof of who did it. Experimental, off.
 - Both copies are a line each in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added to
   and is meant to take the other things that happen in a run as well. A line cut off by a crash costs only itself, and
   `ccx doctor` says so. A list on a line stops at 200 names and says how many more there are.
 - Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
-  20 MB, files that are not on this disk or cannot be read, repositories inside this one, and what `.gitignore` names.
-  New ones are named before the run; the receipt says under `copies` which of all these the run changed, for those
-  cannot be put back.
-- A folder with more than 50,000 files, or with over 2 GB that git does not have, is not copied whole; the undo works as
-  before. When no copy could be kept, the receipt says so and the run goes on.
-- **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder takes
+  20 MB, files that are not on this disk or cannot be read, and repositories inside this one (submodules are not looked
+  into). They are named before the run; the receipt says under `copies` which of them the run changed, for those cannot
+  be put back. Of what `.gitignore` names, only files that look like they hold a key are named, and none inside a folder
+  that is ignored as a whole. A file that a filter of the project changes on its way into git (git-crypt, Git LFS) is
+  copied only as the filter leaves it.
+- A key you staged (`git add`) without committing it is part of what the undo goes by. ccx then does not keep that part
+  for good: the receipt says so, and the undo works for about two weeks, as it used to.
+- A folder with more than 50,000 files, or with over 2 GB that git does not have, is not copied whole; the receipt says
+  so, and the undo works as before. When no copy could be kept, the receipt says that too and the run goes on.
+- **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
+  `git clone` from a folder on the same disk too) takes
   old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
   recognised and is copied like any text.
 - ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
