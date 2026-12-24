@@ -435,7 +435,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         finished = (record.get("ok") and str(record.get("kind") or "ok").startswith("ok")      # then its queue does not start it again
-                    and (record.get("result") or {}).get("status") not in ("failed", "blocked"))
+                    and (record.get("result") or {}).get("status") != "failed")
         piece = None if finished else queue_piece(record)
         on = (f"ccx q{piece[0]} run --retry {piece[1]}" if piece else         # its queue goes on with it, not a run beside it
               f"ccx resume {record['run_id']}{env_ok} --brief-file FILE")

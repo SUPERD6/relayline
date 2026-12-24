@@ -232,4 +232,4 @@ def day_settle(record: dict, at: float, at_work: bool = False) -> None:
     part = day_part(record)
     if part.get("held"):
         lost = day_lost(record, at_work)
-        part.update(held=False, till=at, **({"lost": lost, "over": True} if len(lost) > len(part.get("lost") or ()) else {}))
+        part.update(held=False, till=at, **({"lost": lost, "over": True} if lost and lost is not part.get("lost") else {}))

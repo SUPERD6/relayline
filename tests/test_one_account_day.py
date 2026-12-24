@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, needsyou, recover  # noqa: E402
+from ccx import daymoney, ledger, metering, needsyou, recover  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -385,6 +385,12 @@ class TestHeld(Day):
         child.wait(30)
         self.assertEqual(len(self.calls()), before)
         self.assertAlmostEqual(self.left()[0], 1)
+
+    def test_an_odd_loss_does_not_keep_a_run_open(self):
+        for odd in (0.5, "x", {}, None):
+            rec = {"attempts": [], "day_part": {"with": ["dsh"], "usd": 1, "held": True, "lost": odd}}
+            metering.day_settle(rec, 1.0, at_work=True)
+            self.assertEqual((rec["day_part"]["held"], rec["day_part"]["lost"]), (False, [{"with": ["dsh"], "usd": 1.0}]))
 
     def test_an_odd_part_stops_nobody(self):
         self.cap(1)

@@ -80,6 +80,8 @@ class TestQueue(QEnv):
             self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
         rec.update(ok=True, kind="ok", result={"status": "done"})      # only its review did not run: the queue is done with it
         self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])
+        rec["result"] = {"status": "blocked"}                           # it has a question: no piece the queue has stopped
+        self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])
         rec["result"] = {"status": "failed"}                            # said by its agent: the queue has stopped the piece
         self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
 
