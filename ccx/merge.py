@@ -435,7 +435,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
     results = []
-    unbegun = f"nothing more was started for it: {no_more}. Run this piece again when that is put right" if no_more else ""
+    unbegun = f"nothing more was started for it: {no_more}" if no_more else ""
+    asked = fix_id and no_net != fix_id         # the follow-up asked for what nobody had reported; no run of its own does
     for n, (x, t, r) in enumerate(zip(pieces, tasks, reqs)):
         if n in spun:
             out = compact(spun[n], cfg)
@@ -483,13 +484,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             elif x["state"] == "unconfirmed":
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
-                               f"the diff (`ccx show {rec['run_id']} --full`)" + (f"; {unbegun}" if unbegun else ""))
+                               f"the diff (`ccx show {rec['run_id']} --full`)" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif _own_files([x]):
                 out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
-                out["hint"] = (f"not done, and {unbegun}" if unbegun else "not done after the merged run and its "
-                               "follow-up") + f"; see `ccx show {rec['run_id']} --full`"
+                out["hint"] = (f"not done, and {unbegun}. Run this piece again when that is put right" if unbegun else
+                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']} --full`"
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)

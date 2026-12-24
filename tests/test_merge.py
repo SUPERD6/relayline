@@ -393,11 +393,12 @@ def test_no_space_for_a_later_run_keeps_what_is_done(monkeypatch, nth):
             raise diskroom.DiskFull("not started: 60 MB more must be free")
         return usual(r, p)
     monkeypatch.setattr("ccx.delegate.run", run)
-    reqs = [req("a"), req("b", check="c"), req("c", check="c"), *([req("d")] if nth == 1 else [])]     # d: not a word of it
+    reqs = [req("a"), req("b", check="c"), req("c", check="c"), req("d")]     # d: not a word of it
     out = merge.finish(rec("M", None, "[a] done: x"), reqs, [{}] * len(reqs), Path("."), CFG)
     done, *rest = out["results"]
     assert (len(asked), done["ok"], out["merged"]["run_id"]) == (nth, True, "M")
-    assert all(not x["ok"] and x["merged_run"] == "M" and "60 MB more" in x["hint"] for x in rest)
+    assert all(not x["ok"] and x["merged_run"] == "M" for x in rest)
+    assert ["60 MB more" in x["hint"] for x in rest] == [True, True, nth == 1]        # d was asked for once, and never redone
 
 
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
