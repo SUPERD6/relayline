@@ -242,7 +242,7 @@ when no snapshot can be shown. A cached snapshot must be a JSON object with a `p
 `--refresh` bypasses both the five-minute cache and the retry delay.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
-with their group and evidence (board messages have no run evidence). No model or read receipts.
+with their group and evidence (board messages have no run evidence). A run that ccx stopped at git settings has `"told": true` there: the item with what to type says the same thing. No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
 `ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).

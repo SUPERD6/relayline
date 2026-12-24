@@ -12,6 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .gitpaths import worktree_repo
 from .handoff_store import DATABASE, open_db
 from .tailread import write_json
 
@@ -29,6 +30,8 @@ def keep(p, state: Path, room: str, rid: str, project: Path, who: str, title: st
             row = json.loads(f.read_text(encoding="utf-8"))
             if _old(row) or _place(row).exists() and not _waits(row):       # a disk that is away just now is not an answer
                 f.unlink()
+    with contextlib.suppress(OSError, RuntimeError):         # its own copy can be removed since; the stop is the repository's
+        folder = worktree_repo(folder) or folder
     write_json(p.state / FOLDER / f"{rid}.json", {
         "id": rid, "state": str(state), "room": room, "project": str(project), "who": who, "title": title, "at": time.time(),
         "folder": folder and str(folder),

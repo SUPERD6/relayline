@@ -62,12 +62,11 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
         from .tailread import write_json as write
     ledger = book(p)              # before counting: a change while it counts is seen by the next start
     from . import needsyou        # only to count again: the cache answered every other start
-    from . import viewdata, viewreader, waiting
-    rd = viewreader.Reader(p)
-    n = needsyou.waiting(p, rd=rd)
+    from . import viewdata, waiting
+    runs = needsyou.waiting_runs(p)                 # with no reader: only verdicts are parsed, and a closed ledger raises (#1567)
     asks = [x for x in waiting.asks(p, scratch=viewdata.scratch_roots(p))[0] if not x["test"]]
-    stopped = {rid for rid, stop in needsyou.waiting_runs(p, rd=rd).items() if stop} if any(x["of"] == "git" for x in asks) else ()
-    n += sum(not waiting.told(x, stopped) for x in asks)
+    stopped = {rid for rid, stop in runs.items() if stop}
+    n = len(runs) + sum(not waiting.told(x, stopped) for x in asks)
     at = time.time()
     write(p.state / FILE, {"n": n, "at": at, "ledger": ledger})
     return n, at
@@ -78,7 +77,8 @@ def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = No
     younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
     cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the
     ledger changed (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the
-    ledger show up at most `ttl` late: a put-off job started or withdrawn since (ccx/putoff.py), a run folder deleted or edited by hand, a project root removed, a run passing
+    ledger show up at most `ttl` late: a put-off job started or withdrawn since
+    (ccx/putoff.py), a run folder deleted or edited by hand, a project root removed, a run passing
     7 days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
     summary's process (#1689) counts again after every start, so the cache is usually a few seconds old.
     `share` (in a hook): counting on the spot may take this long; past it, the last count and its time, whatever its

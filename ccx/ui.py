@@ -1336,7 +1336,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not is_test(r, scratch):
             real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
-        root = Path(pr["path"]).resolve()
+        root = _resolved(pr["path"])
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
                                     piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since,

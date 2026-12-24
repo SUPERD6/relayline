@@ -5,6 +5,7 @@ desk events and the token panel all show these, so they read them here instead o
 `rd` is the page's reader (`viewreader.Reader`): it keeps what was read from a growing file, so nothing is read twice."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -91,7 +92,8 @@ def _work_folder(path: str) -> Path:
     <repo>/.ccx too (#1198)."""
     c = _resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
-        c = worktree_repo(c) or c
+        with contextlib.suppress(RuntimeError):     # a symlink loop
+            c = worktree_repo(c) or c
     return c
 
 

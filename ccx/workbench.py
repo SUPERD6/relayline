@@ -425,7 +425,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                 runs[found[0]][d.name] = found[1]
         except (FileNotFoundError, NotADirectoryError):
             continue
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):      # RuntimeError: also a symlink loop
             incomplete += 1
     entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
@@ -496,9 +496,11 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     asks = [x for x in asks if scope or demo or not x["test"]]
     for x in asks:
         home = group(root) if (root := x.pop("root")) else None
+        if home and home not in shown and scope:             # a repository in or around the one project shown here
+            home = group(scope)
         x |= {"project": _project(home) if home else None, "told": waiting.told(x, stopped)}
         if home and home not in shown and not scope:         # a project with no work yet can have something that waits
-            shown[home] = {"key": x["project"], "name": holds.plain(home.name or str(home)), "path": holds.plain(str(home)),
+            shown[home] = {"key": x["project"], "name": holds.plain(home.name or str(home)), "path": str(home),
                            "last": x["at"] or 0, "counts": Counter(), "progress": {"total": 0, "accepted": 0}}
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))

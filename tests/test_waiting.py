@@ -231,11 +231,13 @@ def test_odd_names_and_values_stop_no_page_and_hide_nothing(repo, state):
     json.dumps(ui.collect(paths(), None), ensure_ascii=False).encode("utf-8")         # as /api/data sends it
     assert all(c.isprintable() for x in rows for k in ("title", "why", "do") for c in x[k])
     now.render(now.collect(paths(), repo, offline=True), True).encode("utf-8")
-    waitcount.recount(paths())
+    assert waitcount.recount(paths())[0] == 3
 
 
 def test_a_folder_that_points_at_itself_hides_nothing(repo, state, monkeypatch):
+    from test_ui import put_run
     hold(repo / "loop", "codex")
+    put_run(paths().hub, "r5", repo / "loop")
     rid = put_off(state, repo)
     real = Path.resolve
 
@@ -248,7 +250,7 @@ def test_a_folder_that_points_at_itself_hides_nothing(repo, state, monkeypatch):
     assert ({x["id"] for x in rows}, bad) == ({"r1", rid}, 0)
     assert len(ui.collect(paths(), None)["asks"]) == 2
     assert len(workbench.collect(viewreader.Reader(paths()), None, 30)[0]["asks"]) == 2
-    assert waitcount.recount(paths())[0] == 2
+    assert waitcount.recount(paths())[0] == 3                    # the run waits for a verdict too
 
 
 def test_a_job_that_goes_on_in_a_repository_inside_waits_for_that_ones_stop(repo, state):
@@ -260,6 +262,8 @@ def test_a_job_that_goes_on_in_a_repository_inside_waits_for_that_ones_stop(repo
     putoff.keep(paths(), state, "one", "20261224-080000-ab12", repo, "codex", "Go on",
                 {"why": "held: a run changed it", "only_the_person": "look"}, inner)
     assert {x["need"] for x in asks() if x["kind"] == "job"} == {"job_held"}
+    index, _ = workbench.collect(viewreader.Reader(paths()), repo, 30)            # one project shown: both are its
+    assert len(index["asks"]) == 2 and {x["project"] for x in index["asks"]} == {index["projects"][0]["key"]}
     for h in holds.holds():
         h["file"].unlink()
     assert {x["need"] for x in asks()} == {"job_again"}
