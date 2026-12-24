@@ -96,6 +96,25 @@ def test_what_the_project_added_under_the_same_name_does_not_hide_it(repo):
     assert found(repo) == []                    # the very same, as after a cherry-pick
 
 
+def test_one_git_had_from_the_start_is_changed_not_new(repo):
+    save(repo, "server.pem"), put(repo, "server.pem", "new\n"), save(repo)
+    assert found(repo) == []
+    git(repo, "checkout", "-q", "-B", "piece", "project")
+    git(repo, "mv", "server.pem", "tls.pem"), save(repo), git(repo, "mv", "tls.pem", "server.pem"), save(repo)
+    assert found(repo) == []
+
+
+def test_the_way_on_without_it_holds_where_the_project_has_one_of_that_name_too(repo):
+    git(repo, "checkout", "-q", "-b", "piece"), put(repo, ".npmrc"), save(repo)
+    git(repo, "checkout", "-q", "project"), put(repo, ".npmrc", "color=false\n"), save(repo)
+    git(repo, "checkout", "-q", "piece"), git(repo, "merge", "-q", "-X", "ours", "--no-edit", "project")
+    way = autonomy.key_commits(repo, "project", "HEAD", "piece", repo)[1]
+    assert found(repo) == [".npmrc"] and "the project has .npmrc too" in way
+    put(repo, ".npmrc", "color=false\n"), git(repo, "reset", "--soft", way.split("reset --soft ")[1].split("`")[0])
+    assert staging.add_all(autonomy._git, repo) == (0, "", []) and git(repo, "diff", "--cached", "--name-only") == ""
+    assert found(repo) == []
+
+
 def test_a_branch_with_no_common_start_counts_from_its_first_commit(repo):
     git(repo, "checkout", "-q", "--orphan", "alone"), put(repo), git(repo, "add", "-A"), git(repo, "commit", "-qm", "all")
     assert found(repo) == [".env"]
@@ -103,7 +122,7 @@ def test_a_branch_with_no_common_start_counts_from_its_first_commit(repo):
 
 def test_no_answer_from_git_is_none(repo):
     assert staging.committed(repo, "project", "no-such-commit") is None
-    said = autonomy.key_commits(repo, "project", "no-such-commit", "b", repo)
+    said = " ".join(autonomy.key_commits(repo, "project", "no-such-commit", "b", repo))
     assert "cannot list" in said and "merge --no-ff --no-commit b" in said
 
 
@@ -205,6 +224,7 @@ class TestAccept(OwnEnv):
         why = {x["id"]: x["why"] for x in self.take(q2, dry_run=True)[0]["refused"]}[q2]
         self.assertIn("an earlier piece", why)
         self.assertIn(".env", why)
+        self.assertNotIn("reset --soft", why)               # that one is settled first
 
     def test_one_that_comes_with_the_last_commit_is_seen_too(self):
         q, wt = self.one()

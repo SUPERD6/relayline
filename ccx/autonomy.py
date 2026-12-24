@@ -376,25 +376,32 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
             + _by_hand(repo, branch, wt)]
 
 
-def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> str | None:
-    """Why the person looks before `own` is merged into `tip`: its commits add files that look like keys, or other content
-    to one that ccx took for moved. None when there is none."""
+def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[str, str] | None:
+    """(Why the person looks before `own` is merged into `tip`, how to go on then): its commits add files that look like
+    keys, or other content to one that ccx took for moved. None when there is none."""
     keys = staging.committed(repo, tip, own)
     if keys == []:
         return None
     if keys is None:
-        return (f"git cannot list what the commits of {branch} add (列不出分支的提交加了哪些文件), so the person merges it. "
-                + _by_hand(repo, branch, wt))
-    names = ", ".join(map(shown, keys[:staging.SHOWN])) + (
-        f" and {len(keys) - staging.SHOWN} more" if len(keys) > staging.SHOWN else "")
+        return (f"git cannot list what the commits of {branch} add (列不出分支的提交加了哪些文件), so the person merges it",
+                _by_hand(repo, branch, wt))
+
+    def named(names: list[str]) -> str:
+        more = len(names) - staging.SHOWN
+        return ", ".join(map(shown, names[:staging.SHOWN])) + (f" and {more} more" if more > 0 else "")
     rc, meet = _git(repo, "merge-base", tip, own)
-    again = (f"If not, `git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits, all that are "
-             "not in the project yet, back into uncommitted work; then the same command again, and ccx commits that as one, "
-             "without them (of a file that was moved and changed, the old place is deleted all the same). " if rc == 0 and meet else "")
-    return (f"the commits of {branch} add {names}, which by the name may hold a key; a merge brings the whole history, "
-            "so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，后来删掉"
-            f"的也算). The person looks first whether they belong in the project (先请人看过再合). {again}"
-            f"If they do: {_by_hand(repo, branch, wt)}")
+    there = staging.changed(repo, meet, own) if rc == 0 and meet else None
+    without = "" if there is None else (
+        "If not: " + (f"the project has {named(both)} too, so put the project's one back in the worktree first, or ccx "
+                      "commits this one as a change to it (项目里也有同名文件，先换回项目的那份). Then "
+                      if (both := [n for n in keys if n in there]) else "")
+        + f"`git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits, all that are not in the project yet, back into "
+        "uncommitted work; then the same command again, and ccx commits that as one, without them (of a file that was "
+        "moved and changed, the old place is deleted all the same). ")
+    return (f"the commits of {branch} add {named(keys)}, which by the name may hold a key; a merge brings the whole "
+            "history, so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，"
+            "后来删掉的也算). The person looks first whether they belong in the project (先请人看过再合)",
+            f"{without}If they do: {_by_hand(repo, branch, wt)}")
 
 
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:

@@ -187,7 +187,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         no.extend(autonomy._not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
         if head0 and (keys := autonomy.key_commits(repo, head0, f"refs/heads/{branch}", branch, wt)):
-            no.append(keys)
+            no.append(". ".join(keys))
     lines, files = 0, []
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
@@ -230,7 +230,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
     bent = autonomy._not_straight(p, rec, run_id, start, repo, sha, branch, wt)   # again, on the very commit that gets merged
     if keys := autonomy.key_commits(repo, head0, sha, branch, wt):
-        bent.append(keys)
+        bent.append(". ".join(keys))
     if bent:
         return {**out, "can_merge": False, "why_not": bent}
     # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are

@@ -101,11 +101,11 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
 
 def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
     """The files that look like keys and that merging `sha` into `tip` would bring in new, in any commit that `tip` does
-    not have yet: one that a later commit took out again comes along in the history. Judged as in `_new_to_git`: a file
-    of this kind that was only moved, and never had other content on the way, is not new. Nor is one that `tip` has by
-    now with the very same content; with another one it is, for that content comes along too. None: git cannot say."""
-    r = subprocess.run([git_exe(repo), "rev-list", sha, f"^{tip}", "--"], cwd=repo, capture_output=True,
-                       stdin=subprocess.DEVNULL, env=real_objects(None))
+    not have yet: one that a later commit took out again comes along in the history. As in `_new_to_git`, one that git
+    had when these commits began is not new, whatever they do to it, nor is one that was only moved. One that `tip` got
+    since is new when it had other content here. None: git cannot say."""
+    r = subprocess.run([git_exe(repo), "rev-list", "--topo-order", "--reverse", sha, f"^{tip}", "--"], cwd=repo,
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(None))
     if r.returncode != 0:
         return None
     r = subprocess.run([git_exe(repo), "diff-tree", "--stdin", "-r", "-c", "--root", "--raw", "--no-abbrev", "-z",
@@ -114,11 +114,13 @@ def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
     if r.returncode != 0:
         return None
     rows = z_names(r.stdout)
-    added, had = set(), {}                      # `had`: every content each of them has in these commits
+    first, had, added = {}, {}, set()           # what was done to each, oldest first, and every content it had here
     for about, name in zip(rows[::2], rows[1::2]):
         if is_key(name):
             *_, blob, how = about.split()
-            if set(how) == {"A"}:               # of a merge: in none of its parents
+            new = set(how) == {"A"}             # of a merge: in none of its parents
+            first.setdefault(name, new)
+            if new:
                 added.add(name)
             if set(blob) != {"0"}:
                 had.setdefault(name, set()).add(blob)
@@ -127,17 +129,24 @@ def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
     before, after = (_blobs(repo, None, "ls-tree", "-r", "-z", "--full-tree", x) for x in (tip, sha))
     if before is None or after is None:
         return None
-    gone = _full(before[n] for n in before if is_key(n) and n not in after)
-    known, new = set(gone), []
+    there = {n: x for n, x in before.items() if is_key(n)}
+    gone, known, out = _full(x for n, x in there.items() if n not in after), set(_full(there.values())), []
     for n in sorted(added):
-        if had[n] == {before.get(n)}:
+        if n in before and (not first[n] or had[n] == {before[n]}):
             continue
-        if had[n] <= known and (n not in after or after[n] in gone):
-            if n in after:
-                gone.remove(after[n])
-        else:
-            new.append(n)
-    return new
+        if had[n] <= known and n not in after:
+            continue
+        if had[n] <= known and after[n] in gone:
+            gone.remove(after[n])
+            continue
+        out.append(n)
+    return out
+
+
+def changed(repo: Path, a: str, b: str) -> set[str] | None:
+    """The files that both commits have, with other content. None: git cannot say."""
+    names = _names(repo, None, "diff-tree", "-r", "--no-renames", "--no-relative", "--diff-filter=MT", "--name-only", "-z", a, b)
+    return None if names is None else set(names)
 
 
 def left_out(wt: Path, env: dict | None = None) -> list[str] | None:
