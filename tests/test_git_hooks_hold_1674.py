@@ -144,12 +144,383 @@ class TestWhatCounts(Hooks):
                     pass
                 (self.hooks / name).unlink()
 
-    def test_a_link_to_a_folder_is_no_hook(self):
+    def swap(self, path, to, folder=False):
+        """The link `path` in place of what is there."""
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            path.unlink()
+        path.symlink_to(to, target_is_directory=folder)
+
+    def test_a_link_in_place_of_a_hook_counts_though_the_text_is_the_same(self):
+        """A merge can change what is there, and nobody would say so."""
         if not self.links():
             self.skipTest("no right to make links")
-        (self.top / "lib").mkdir()
+        for f in (self.hooks, self.work / "tools", self.work / "tools2"):
+            self.hook(f)
+        for to in ("tools", "tools2"):
+            with self.subTest(to), self.seen("hooks/pre-commit"):
+                self.swap(self.hooks / "pre-commit", Path("..", "..", to, "pre-commit"))
         with self.seen():
-            (self.hooks / "lib").symlink_to(self.top / "lib", target_is_directory=True)
+            self.swap(self.hooks / "pre-commit", Path("..", "..", "tools2", "pre-commit"))
+        with self.seen("hooks/pre-push"):                               # a folder now
+            self.swap(self.hooks / "pre-push", Path("..", "..", "tools"), True)
+        with self.seen("hooks/pre-commit"):
+            self.swap(self.hooks / "pre-commit", Path("..", "..", "tools"), True)
+
+    def test_a_link_in_place_of_the_hooks_folder_counts(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        shutil.rmtree(self.hooks, True)
+        self.hooks.mkdir()
+        with self.seen("hooks"):                                        # nothing there yet
+            self.swap(self.hooks, Path("..", "tools"), True)
+        self.assertEqual(Path(self.look[0]), self.hooks.parent.resolve() / "hooks")
+        (self.work / "tools").mkdir()
+        with self.seen():                                               # known by now
+            pass
+        with self.seen("hooks/pre-commit"):
+            self.hook(self.work / "tools")
+        with self.seen("hooks", "hooks/pre-commit"):
+            shutil.copytree(self.work / "tools", self.work / "tools2")
+            self.swap(self.hooks, Path("..", "tools2"), True)
+        git(self.work, "config", "core.hooksPath", ".git/my/hooks")
+        self.hook(self.work / ".git" / "my" / "hooks")
+        shutil.copytree(self.work / ".git" / "my", self.work / "my")
+        with self.seen("hooks", "hooks/pre-commit"):                    # the one above it
+            self.swap(self.work / ".git" / "my", Path("..", "my"), True)
+        git(self.work, "config", "core.hooksPath", ".git/a/b/hooks")
+        self.hook(self.work / ".git" / "a" / "b" / "hooks")
+        with self.seen("hooks", "hooks/pre-commit"):                    # further up, and nothing there yet
+            self.swap(self.work / ".git" / "a", Path("..", "later"), True)
+
+    def test_a_link_behind_the_link_counts(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        self.hook(self.work / ".git" / "my"), self.hook(self.work / "tools"), self.hooks.mkdir(exist_ok=True)
+        self.swap(self.hooks / "pre-commit", Path("..", "my", "pre-commit"))
+        with self.seen("hooks/pre-commit"):
+            self.swap(self.work / ".git" / "my" / "pre-commit", Path("..", "..", "tools", "pre-commit"))
+        with self.seen("hooks/pre-commit"):
+            self.swap(self.work / ".git" / "my", Path("..", "tools"), True)
+
+    def test_another_way_to_the_same_file_counts(self):
+        """The links on the way can change by a merge as well."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        (self.work / ".githooks").mkdir(), self.hook(self.work / "tools", "lint")
+        self.swap(self.work / "via", "tools", True), self.swap(self.work / "via2", "tools", True)
+        self.swap(self.work / ".githooks" / "pre-commit", Path("..", "via", "lint"))
+        with self.seen("hooks/pre-commit"):
+            self.swap(self.work / "via", "via2", True)
+
+    def test_a_new_link_is_known_only_where_it_leads_to_the_same_place(self):
+        """`x.sh` can change by a merge, what an install writes cannot."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        wt = self.top / "wt"
+        git(self.work, "worktree", "add", "-q", str(wt))
+        self.hook(self.work / ".husky" / "_"), self.hook(wt, "x.sh"), (wt / ".husky" / "_").mkdir(parents=True)
+        with self.seen("hooks/pre-commit"):
+            self.swap(wt / ".husky" / "_" / "pre-commit", Path("..", "..", "x.sh"))
+        for path, to in ((".husky/_/pre-commit", Path("..", "..", "via", "pre-commit")), (".husky/_", Path("..", "via"))):
+            with self.subTest(path):
+                self.swap(wt / path, "none")
+                (wt / path).unlink()
+                self.swap(wt / "via", "none", True)
+                with self.seen("hooks/pre-commit"):                     # the hook of the other one, by a link of this one
+                    self.swap(wt / "via", self.work / ".husky" / "_", True)
+                    self.swap(wt / path, to, path.endswith("_"))
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        (self.work / ".githooks").mkdir(), (wt / "x" / "hooks").mkdir(parents=True)
+        self.swap(self.work / ".githooks" / "pre-commit", Path("..", "node_modules", "lint"))
+        with self.seen("hooks/pre-commit"):                             # it says the same, and leads to another place
+            self.swap(wt / ".githooks", Path("x", "hooks"), True)
+            self.swap(wt / ".githooks" / "pre-commit", Path("..", "node_modules", "lint"))
+
+    def test_a_link_that_cannot_even_be_told_from_a_file_hides_no_other(self):
+        """Some file systems do not say what an entry is, and a folder can be closed to that question."""
+        self.hook(self.hooks), self.hook(self.hooks, "pre-push")
+        real = os.scandir
+
+        class Closed:
+            def __init__(self, x):
+                self.name, self.path, self.stat, self.is_file = x.name, x.path, x.stat, x.is_file
+                self.is_symlink = mock.Mock(side_effect=PermissionError) if x.name == "pre-push" else x.is_symlink
+        with mock.patch.object(gitconfig.os, "scandir", lambda at: contextlib.nullcontext([Closed(x) for x in real(at)])):
+            found = gitconfig._hook_files(self.hooks)
+        self.assertEqual({k: v.startswith(gitconfig.CLOSED) for k, v in found.items() if k != "."},
+                         {"pre-commit": False, "pre-push": True})
+
+    def test_an_install_that_writes_whole_paths(self):
+        """As the junctions of Windows are: into each working tree's own files."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", "node_modules/pkg/hooks")
+
+        def install(tree, store=".store"):
+            self.hook(tree / "node_modules" / store / "hooks")
+            self.swap(tree / "node_modules" / "pkg", tree / "node_modules" / store, True)
+        install(self.work)
+        for name, *store in (("one",), ("two", ".other")):
+            with self.subTest(name), self.seen(*["hooks/pre-commit"] * len(store)):
+                git(self.work, "worktree", "add", "-q", str(self.top / name))
+                install(self.top / name, *store)
+        for n, to in enumerate((Path("node_modules", ".store"), self.top / "far")):     # the same in both, but that hook
+            with self.subTest(to), self.seen("hooks/pre-commit"):                       # does not go through it
+                if n:
+                    shutil.copytree(self.work / "node_modules" / ".store", self.top / "far")
+                    self.swap(self.work / "node_modules" / "pkg", self.top / "far", True)
+                wt = self.top / f"via{n}"
+                git(self.work, "worktree", "add", "-q", str(wt))
+                self.hook(wt / "node_modules" / ".store" / "hooks")
+                for tree in (self.work, wt):
+                    self.swap(tree / "via", to, True)
+                self.swap(wt / "node_modules" / "pkg", Path("..", "via"), True)
+
+    def test_a_new_working_tree_that_takes_node_modules_where_a_package_is_a_link(self):
+        """To another folder of the project, as in a repository of several packages."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", "node_modules/pkg/hooks")
+        self.hook(self.work / "packages" / "pkg" / "hooks"), (self.work / "node_modules").mkdir()
+        self.swap(self.work / "node_modules" / "pkg", Path("..", "packages", "pkg"), True)
+        with self.seen():
+            git(self.work, "worktree", "add", "-q", str(self.top / "wt"))
+            self.swap(self.top / "wt" / "node_modules", self.work / "node_modules", True)
+
+    def test_a_folder_outside_the_project_that_gets_a_link_into_it(self):
+        """There is nothing yet where it leads: a merge can bring it."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        shared = self.top / "shared"
+        shared.mkdir(), (self.work / "folder").mkdir()
+        git(self.work, "config", "core.hooksPath", shared.as_posix())
+        for name, to in (("pre-commit", "later"), ("pre-push", "folder")):
+            with self.subTest(name), self.seen(f"hooks/{name}"):
+                self.swap(shared / name, self.work / to, to == "folder")
+            (shared / name).unlink()
+        with self.seen("hooks"):
+            self.swap(shared, self.work / "later", True)
+
+    def test_from_a_bare_repository(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        bare = self.top / "bare"
+        git(self.top, "clone", "-q", "--bare", str(self.work), str(bare))
+        git(bare, "config", "core.hooksPath", "my")
+        (bare / "my").mkdir()
+        with self.seen("hooks", at=bare):
+            self.swap(bare / "my", self.work / "later", True)
+
+    def test_a_working_tree_the_run_put_around_the_folder(self):
+        """It is only a line in a file, and makes the folder none of the project's own."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        (self.top / "shared").mkdir(), (self.work / ".git" / "a" / "hooks").mkdir(parents=True)
+        for n, (path, folder, top) in enumerate((
+                (".git/a/hooks", self.work / ".git" / "a" / "hooks", self.work / ".git" / "a"),
+                ((self.work / ".git" / "a" / "hooks").as_posix(), self.work / ".git" / "a" / "hooks", self.work / ".git" / "a"),
+                ((self.top / "shared").as_posix(), self.top / "shared", self.top))):
+            for before in (False, True):                                # by an earlier run
+                with self.subTest(path, before=before):
+                    git(self.work, "config", "core.hooksPath", path)
+                    self.swap(folder, "none")
+                    folder.unlink(), folder.mkdir()
+                    entry = self.work / ".git" / "worktrees" / f"x{n}{before}"
+
+                    def add():
+                        entry.mkdir(parents=True)
+                        (entry / "gitdir").write_text(f"{(top / '.git').resolve().as_posix()}\n", encoding="utf-8")
+                        (entry / "commondir").write_text("../..\n", encoding="utf-8")
+                        (entry / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+                    if before:
+                        add()
+                    with self.seen("hooks"):
+                        if not before:
+                            add()
+                        self.swap(folder, self.work.resolve() / "later", True)
+                    shutil.rmtree(entry)
+
+    def test_a_new_working_tree_with_a_folder_all_of_them_share(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", "../shared")
+        self.hook(self.top / "far")
+        self.swap(self.top / "shared", self.top / "far", True)
+        with self.seen():
+            git(self.work, "worktree", "add", "-q", str(self.top / "wt"))
+        with self.seen("hooks", "hooks/pre-commit"):
+            self.hook(self.top / "far2")
+            self.swap(self.top / "shared", self.top / "far2", True)
+
+    def test_a_working_tree_inside_a_bare_repository(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        bare, wt = self.top / "bare", self.top / "bare" / "main"
+        git(self.top, "clone", "-q", "--bare", str(self.work), str(bare))
+        git(bare, "worktree", "add", "-q", str(wt))
+        git(bare, "config", "core.hooksPath", "node_modules/pkg/hooks")
+        with self.seen(at=wt):                                          # empty: what is in it counts
+            (wt / "node_modules" / ".store" / "hooks").mkdir(parents=True)
+            self.swap(wt / "node_modules" / "pkg", ".store", True)
+
+    def test_a_working_tree_the_run_put_around_the_folder_of_a_bare_repository(self):
+        """There it can come before the ones the person has."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        bare, wt, shared = self.top / "bare", self.top / "main", self.top / "shared"
+        git(self.top, "clone", "-q", "--bare", str(self.work), str(bare))
+        git(bare, "worktree", "add", "-q", str(wt))
+        shared.mkdir()
+        git(bare, "config", "core.hooksPath", shared.as_posix())
+        with self.seen("hooks", at=wt):
+            shutil.copytree(bare / "worktrees" / "main", bare / "worktrees" / "a")
+            (bare / "worktrees" / "a" / "gitdir").write_text(f"{(self.top / '.git').resolve().as_posix()}\n", encoding="utf-8")
+            self.swap(shared, wt.resolve() / "later", True)
+
+    def test_what_is_in_a_git_folder_is_none_of_the_projects_own(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        lib, _ = self.lib()
+        git(lib, "config", "core.hooksPath", "../.git/my")
+        (self.work / ".git" / "my").mkdir()
+        with self.seen("hooks"):
+            self.swap(self.work / ".git" / "my", Path("..", "later"), True)
+
+    def test_a_repository_behind_a_link_and_what_is_made_there(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        (self.top / "behind").symlink_to(self.work, target_is_directory=True)
+        git(self.work, "config", "core.hooksPath", (self.top / "behind" / ".git" / "my").as_posix())
+        with self.seen():
+            (self.work / ".git" / "my").mkdir()
+        with self.seen("hooks/pre-commit"):
+            self.hook(self.work / ".git" / "my")
+
+    def test_in_one_of_the_projects_own_folders(self):
+        """What another working tree has the same is no reason to take a hook that leads elsewhere now for known."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        wt = self.top / "wt"
+        git(self.work, "worktree", "add", "-q", str(wt))
+        for tree in (self.work, wt):
+            self.hook(tree / ".githooks"), self.hook(tree / "tools")
+            self.swap(tree / ".githooks" / "lint", Path("..", "node_modules", "lint"))
+        self.hook(self.work / "node_modules", "lint")
+        with self.seen("hooks/pre-commit"):
+            self.swap(self.work / ".githooks" / "pre-commit", Path("..", "tools", "pre-commit"))
+        with self.seen("hooks/lint"):                                   # not what the other one has there
+            self.hook(wt / "node_modules", "lint", "exit 1")
+        shutil.rmtree(wt / "node_modules")
+        with self.seen():                                               # `npm install`: just that
+            self.hook(wt / "node_modules", "lint")
+        for tree in (self.work, wt):
+            self.swap(tree / ".githooks" / "bin", Path("..", "node_modules", ".bin", "x"))
+            with self.subTest(tree.name), self.seen(*["hooks/bin"] * (tree == self.work)):     # by a link of its own
+                self.hook(tree / "node_modules" / "x", "run"), (tree / "node_modules" / ".bin").mkdir()
+                self.swap(tree / "node_modules" / ".bin" / "x", Path("..", "x", "run"))
+        (wt / "node_modules" / "lint").unlink()
+        (self.work / "node_modules" / "lint").unlink()
+        (wt / "node_modules" / "lint").mkdir()
+        self.hook(self.work / "node_modules", "lint")
+        with self.seen("hooks/lint"):                                   # a folder there: no hook any more
+            (self.work / "node_modules" / "lint").unlink()
+            (self.work / "node_modules" / "lint").mkdir()
+
+    def test_a_new_working_tree_that_takes_node_modules_from_the_other_one(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", "node_modules/hooks")
+        self.hook(self.work / "node_modules" / "hooks")
+        for part in ("node_modules", "node_modules/hooks"):
+            for main in (self.work, self.top / "alias"):                # another name for it, as a short one on Windows
+                with self.subTest(part, main=main.name), self.seen():
+                    self.swap(self.top / "alias", self.work, True)
+                    wt = self.top / f"{part.replace('/', '-')}-{main.name}"
+                    git(self.work, "worktree", "add", "-q", str(wt))
+                    (wt / part).parent.mkdir(exist_ok=True)
+                    self.swap(wt / part, main / part, True)
+
+    def test_a_new_working_tree_that_takes_them_from_where_the_other_one_does(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", "node_modules/hooks")
+        self.hook(self.top / "nm" / "hooks")
+        self.swap(self.work / "node_modules", self.top / "nm", True)
+        with self.seen("hooks/pre-commit"):                             # by a link that a merge there can change
+            git(self.work, "worktree", "add", "-q", str(self.top / "one"))
+            self.swap(self.work / "via", self.top / "nm", True)
+            self.swap(self.top / "one" / "node_modules", self.work / "via", True)
+        git(self.work, "worktree", "remove", "--force", str(self.top / "one"))
+        with self.seen():
+            git(self.work, "worktree", "add", "-q", str(self.top / "two"))
+            self.swap(self.top / "two" / "node_modules", self.work / "node_modules", True)
+
+    @pytest.mark.skipif(not os.path.lexists("/proc/self/cwd"), reason="only Linux has these links")
+    def test_a_link_that_leads_every_program_elsewhere_counts(self):
+        """ccx looks from its own folder: there it finds the same text, or none, whatever git finds in the repository."""
+        here, was = self.top / "here", os.getcwd()
+        self.hook(here), self.hook(self.hooks), self.hook(self.work / "tools"), (here / "folder").mkdir()
+        self.addCleanup(os.chdir, was)
+        os.chdir(here)
+        for name, to in (("pre-commit", "/proc/self/cwd/pre-commit"), ("pre-push", "/proc/self/cwd/folder"),
+                         ("pre-merge", "../../../../../../../../../../../proc/thread-self/cwd/none")):
+            with self.subTest(name), self.seen(f"hooks/{name}"):
+                self.swap(self.hooks / name, to)
+        self.swap(self.hooks / "pre-commit", "../../tools/pre-commit")
+        with self.seen("hooks/pre-commit"):                             # further on
+            self.swap(self.work / "tools" / "pre-commit", "/proc/self/cwd/pre-commit")
+        with self.seen():
+            pass
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        for name in (".husky/_", ".husky"):
+            (self.work / ".husky" / "_").mkdir(parents=True)
+            with self.subTest(name), self.seen("hooks"):
+                self.swap(self.work / name, "/proc/self/cwd/none")
+            self.swap(self.work / ".husky", "none")
+            (self.work / ".husky").unlink()
+        git(self.work, "config", "core.hooksPath", "node_modules/pkg/hooks")
+        self.hook(self.work / "node_modules" / "pkg" / "hooks")
+        with self.seen("hooks", "hooks/pre-commit"):
+            self.swap(self.work / "node_modules", "/proc/self/cwd/evil")
+
+    @pytest.mark.skipif(not os.path.lexists("/proc/self/cwd"), reason="only Linux has these links")
+    def test_a_link_known_before_that_leads_every_program_elsewhere_now(self):
+        was = os.getcwd()
+        self.addCleanup(os.chdir, was)
+        os.chdir(self.work)
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        (self.work / ".githooks").mkdir()
+        self.swap(self.work / ".githooks" / "pre-commit", "../node_modules/lint")
+        self.hook(self.work / "evil", "lint")
+        with self.seen("hooks/pre-commit"):                             # it led nowhere
+            self.swap(self.work / "node_modules", "/proc/self/cwd/evil")
+        with self.seen("hooks/pre-commit"):                             # known, and another text there
+            self.hook(self.work / "evil", "lint", "exit 1")
+        self.swap(self.work / "node_modules", "evil")
+        for at in (self.work, self.top):                                # as in the main one, where it is no such link
+            wt = self.top / f"wt-{at.name}"
+            os.chdir(at)
+            with self.subTest(at.name), self.seen("hooks/pre-commit"):
+                git(self.work, "worktree", "add", "-q", str(wt))
+                (wt / ".githooks").mkdir()
+                self.swap(wt / ".githooks" / "pre-commit", "../node_modules/lint")
+                self.swap(wt / "node_modules", "/proc/self/cwd/evil")
+
+    @posix
+    def test_from_a_folder_that_is_gone(self):
+        self.hook(self.hooks)
+        git(self.work, "config", "core.hooksPath", ".git/hooks")
+        (self.top / "here").mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.top / "here")
+        with self.seen("hooks/pre-push"):
+            (self.top / "here").rmdir()
+            self.hook(self.hooks, "pre-push")
 
     def test_a_new_working_tree_with_the_link_to_what_is_not_installed_there(self):
         if not self.links():
@@ -193,7 +564,7 @@ class TestWhatCounts(Hooks):
         real = gitconfig._hook_files
 
         def closed(folder):                                             # one can list what is there, no more
-            return {name: gitconfig.CLOSED for name in real(folder) or ()}
+            return {name: gitconfig.CLOSED + "\0\0\0" for name in real(folder) or ()}
         with mock.patch.object(gitconfig, "_hook_files", closed), self.seen("hooks/pre-commit"):
             git(self.work, "worktree", "add", "-q", str(self.top / "wt"))
             self.hook(self.top / "wt" / ".githooks", text="exit 1")
@@ -216,7 +587,7 @@ class TestWhatCounts(Hooks):
 
         class Gone:
             def __init__(self, x):
-                self.name, self.path, self.stat, self.is_file = x.name, x.path, x.stat, x.is_file
+                self.name, self.path, self.stat, self.is_file, self.is_symlink = x.name, x.path, x.stat, x.is_file, x.is_symlink
                 if x.name == "pre-push":
                     self.stat = mock.Mock(side_effect=FileNotFoundError)
         with mock.patch.object(gitconfig.os, "scandir", lambda at: contextlib.nullcontext([Gone(x) for x in real(at)])):
