@@ -542,7 +542,7 @@ def test_an_undo_of_a_folder_that_waits_for_a_person_says_that(home):
     held = holds.Held("held: look at its git settings")
     with mock.patch.object(keptgit, "git_exe", side_effect=held), pytest.raises(holds.Held):
         ws.undo(Paths(home.hub), rec["run_id"], apply=True)
-    assert not list(home.store()[0].glob("index*"))
+    assert not list(home.store()[0].glob("runs/*/index*"))
 
 
 def test_what_to_do_about_it_is_not_cut_off_in_a_batch():
