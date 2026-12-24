@@ -1,0 +1,28 @@
+# Not for main: a one-time run of the "waits for you" tests on Windows.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-waiting-313"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    name: windows (${{ matrix.python }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_waiting.py
