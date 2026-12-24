@@ -141,6 +141,7 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertEqual(out["mcp_retry"]["servers"], ["research-literature"])
         self.assertEqual(out["mcp_retry"]["off"], ["node_repl", "research-literature"])
         self.assertNotIn("mcp_off", out)
+        self.assertNotIn("escalated", out)                                # the same rung, not a climb
         self.assertIn("started without MCP servers: node_repl, research-literature; went on with them on after the "
                       "sub-agent asked for: research-literature", self.ccx("show", out["run_id"]).stdout)
         self.j("resume", out["run_id"], "and the next one")              # the session keeps them: not off, not asked

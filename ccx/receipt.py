@@ -243,8 +243,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
         if record.get(key):
             out[key] = record[key]
-    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
-             if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
+    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy or MCP retry stays on its rung
+             if not (k and atts[k - 1].get("kind") in ("policy", "mcp") and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:
         out["escalated"] = " -> ".join(chain)
     blocked = sum(a.get("kind") == "policy" for a in atts)
