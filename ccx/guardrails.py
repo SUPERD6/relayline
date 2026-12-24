@@ -993,7 +993,8 @@ class RunAt(NamedTuple):
     cwd: Path
     piece: str          # of a queue; "": it was for none
     open: bool          # at work, or cut off and nobody went on with it or set it aside
-    over: bool          # someone said yes to it, set it aside or went on from it
+    waits: bool         # it could change files or was for a piece, and nobody said yes to it, set it aside or took it over
+    wrong: bool         # judged wrong
 
 
 def _is_answer(rec: dict) -> bool:
@@ -1010,29 +1011,25 @@ def _went_on_from(rec: dict) -> str | None:
 
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
-    seen, up = [], {}                           # up: by run, the one whose work it took over
+    seen, gone_on, taken_over = [], set(), set()
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
             cwd = workspace.canonical(Path(rec["cwd"]))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
-        up[d.name] = _went_on_from(rec)
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
         label = str(rec.get("label") or "")
-        yes = bool(rec.get("dismissed")) or assessment.assess(rec)["decision"] == "accepted"
+        said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
-        seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d), yes), cut_off))
-    gone_on, named = set(up.values()), {r.run_id: r.piece for r, _ in seen}
-
-    def piece_of(rid: str) -> str:              # one that went on under another label is for the same piece
-        been = set()
-        while rid in named and not named[rid] and rid not in been:
-            been.add(rid)
-            rid = up[rid]
-        return named.get(rid, "")
-    return [r._replace(piece=piece_of(r.run_id), open=r.open or (cut_off and r.run_id not in gone_on),
-                       over=r.over or r.run_id in gone_on) for r, cut_off in seen]
+        work = not _is_answer(rec) and bool(piece or rec.get("mode") != "read")
+        gone_on.add(up := _went_on_from(rec))
+        if work:                                # one that only looked at it took over nothing
+            taken_over.add(up)
+        seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d),
+                           work and not (rec.get("dismissed") or said == "accepted"), said == "rejected"), cut_off))
+    return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), waits=r.waits and r.run_id not in taken_over)
+            for r, cut_off in seen]
 
 
 def as_typed(path: Path | str) -> str | None:

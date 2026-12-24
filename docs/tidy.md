@@ -57,8 +57,8 @@ ccx project reopen                   # gives it back
   it. `merged` means: nothing in it that is not in git elsewhere, and no run and no piece of the queue needs it. Another program may
   still be at work in it, which ccx cannot tell: remove it in the program that opened it, or with `git worktree remove`. For a project that is a folder inside a repository all worktrees are listed here: they belong to the whole repository.
   "Needs" goes by the runs of all your projects and by this project's queue. A piece still needs its worktree until it is accepted
-  (also one judged wrong that is to be put right) or given up, and so does a later run (`ccx resume`) of it until someone says
-  yes to that run or sets it aside. A worktree made for a piece of another project's queue stays: whether that piece was accepted is not known here. So does one whose run has no record that can be read.
+  (also one judged wrong that is to be put right) or given up, and so does any later run that worked in that worktree
+  and could change files (`ccx resume`, `ccx run --after`), whatever its label, until someone says yes to it, sets it aside or says yes to the run that took it over. A worktree made for a piece of another project's queue stays: whether that piece was accepted is not known here. So does one whose run has no record that can be read.
   When the queue cannot be read, all worktrees stay. A run that was not for a queue needs no yes: merged and pushed is enough. `--no-worktrees` leaves the list out.
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs

@@ -278,11 +278,50 @@ def test_a_run_waits_until_one_that_took_over_its_work_has_a_yes(proj, last, wai
     assert wt.exists() is bool(waits)
 
 
-def test_runs_that_name_each_other_are_no_endless_way(proj):  # noqa: F811
+@pytest.mark.parametrize("middle, last, waits", [
+    ({"dismissed": {"note": "cut off"}}, {}, "c"), ({"resume_chain": 0}, {}, "c"), (None, {}, "c"), ({}, {"continued": True}, "bc"),
+    ({}, {"mode": "read"}, "b"), ({"dismissed": {"note": "x"}}, {"mode": "read"}, ""),
+    ({"dismissed": {"note": "x"}}, {"in": "pkg"}, "c"), ({"verdict": {"ok": False}}, {"verdict": {"ok": True}}, ""),
+    ({"verdict": {"ok": False}}, {"dismissed": {"note": "x"}}, "b")])
+def test_it_is_the_folder_that_counts_not_what_a_later_run_is_called_or_came_from(proj, middle, last, waits):  # noqa: F811
     root, p = proj
-    record(p, root, "r-a", resumed_from="r-b")
-    record(p, root, "r-b", resumed_from="r-a")
-    assert [r.piece for r in guardrails.runs_places(p)] == ["", ""]
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", verdict=True, verdict_run="r-a")
+    if middle is not None:                      # (None: its record is gone)
+        record(p, wt, "r-b", label="polish", resumed_from="r-a", **{"resume_chain": 1, "mode": "write", **middle})
+    more = {"label": "polish", "resume_chain": 2, "mode": "write", **last}
+    record(p, wt / more.pop("in", ""), "r-c", resumed_from="r-b", **more)
+    left = [u for u in closing.preview(root, p)["unfinished"]]
+    assert "".join(sorted(u["id"].removeprefix("r-") for u in left)) == waits and all("piece q1" in u["text"] for u in left)
+    put_away(root, p, "prune")
+    assert wt.exists() is bool(waits)
+
+
+@pytest.mark.parametrize("give_up", [False, True])
+def test_what_ccx_says_to_do_about_a_later_run_ends_the_wait(proj, give_up):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "20261224-101010-aaaa")
+    queue.update(root, "q1", verdict=True, verdict_run=wt.name)
+    b, c = "20261224-111010-aaaa", "20261224-121010-aaaa"
+    record(p, wt, b, label="polish", resumed_from=wt.name, state="finished", ok=True, kind="ok")
+    said = closing.preview(root, p)["unfinished"][0]["next"]
+    assert f"ccx verify {b} --ok 1" in said and f"ccx verify {b} --dismiss" in said and "q done" not in said
+    verify(root, p, b, "0")
+    left = {u["id"]: u for u in closing.preview(root, p)["unfinished"]}         # (the piece was rejected with it)
+    assert set(left) == {"q1", b} and "judged wrong" in left[b]["text"]
+    assert left[b]["next"].startswith(f"ccx resume {b}") and left[b]["next"].endswith("ccx q done q1 --ok 0")
+    if give_up:
+        said = subprocess.run([sys.executable, str(REPO / "ccx.py"), "q", "done", "q1", "--ok", "0"], cwd=root, timeout=60,
+                              capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)})
+        assert said.returncode == 0, said.stdout + said.stderr
+        assert closing.preview(root, p)["unfinished"] == []
+        put_away(root, p, "prune")
+        assert not wt.exists()
+        return
+    record(p, wt, c, label="polish", resumed_from=b, state="finished", ok=True, kind="ok")
+    assert {u["id"] for u in closing.preview(root, p)["unfinished"]} == {"q1", c}
+    verify(root, p, c, "1")
+    assert closing.preview(root, p)["unfinished"] == []
 
 
 @pytest.mark.parametrize("set_aside", [False, True])

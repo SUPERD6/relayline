@@ -266,12 +266,13 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
     places, _, later = needed(root, p)
     leave |= places
-    going_on |= {r.run_id for r in later}
-    unfinished += [{"kind": "run", "id": r.run_id, "text": f"a later run of the finished piece {r.piece}, with no yes of its own",
-                    "next": f"ccx show {r.run_id}, then ccx verify {r.run_id} --ok 1; or, when it does not matter any more: "
-                            f"ccx verify {r.run_id} --dismiss, or, to give up the whole piece, "
-                            + command(root, cwd, f"q done {r.piece} --ok 0")}
-                   for r in later]
+    going_on |= {r.run_id for r, _ in later}
+    unfinished += [{"kind": "run", "id": r.run_id, "text": f"a later run in the worktree of the finished piece {piece}, "
+                    + ("judged wrong" if r.wrong else "with no yes of its own"),
+                    "next": f"ccx resume {r.run_id} to put it right, then a yes to that run; or, to give up the whole piece: "
+                            + command(root, cwd, f"q done {piece} --ok 0") if r.wrong else
+                            f"ccx show {r.run_id}, then ccx verify {r.run_id} --ok 1; or, when it does not matter any more: "
+                            f"ccx verify {r.run_id} --dismiss"} for r, piece in later]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
     theirs = guardrails.not_ccxs(root, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
     unfinished += _left_over(root, cwd, got, theirs)
@@ -333,9 +334,10 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     return f"ccx {words}" + (f"  ({note})" if note else "")
 
 
-def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[guardrails.RunAt]]:
+def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tuple[guardrails.RunAt, str]]]:
     """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
-    queue of this project cannot be read; the runs that went on with a finished piece and that nobody said yes to). Runs
+    queue of this project cannot be read; the later runs in the worktree of a finished piece that nobody said yes to, with
+    that piece). Runs
     count of any project. The worktree of a piece of a queue is let go only when this project's queue noted a run there for a
     piece that is finished, and nothing after that waits for a word: ccx puts the worktrees of all projects in a repository
     into one place, and what another queue says is not known here. One whose run has no record to read stays too."""
@@ -343,15 +345,23 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[guar
     try:
         pieces, places, _ = _pieces(root, p)
         noted = queue.runs_named(root)
+        given_up = {i for i, it in queue.load(root)["items"].items() if it.get("status") != "done" and it.get("verdict") is False}
     except (OSError, ValueError) as e:
         return (frozenset((*(r.cwd for r in runs if r.open), *trees)),
                 [{"path": str(queue.journal(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}], [])
     unfinished = {i for i, _, _ in pieces}
-    ours = {r.cwd for r in runs if (r.piece, r.run_id) in noted}
-    later = [r for r in runs if r.piece and r.cwd in ours and not r.over and (r.piece, r.run_id) not in noted]
-    places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or r.cwd not in ours)))]
+    linked = set(trees[1:])
+
+    def tree(r):                                # (it may have been started in a folder of the worktree)
+        return next((x for x in (r.cwd, *r.cwd.parents) if x in linked), r.cwd)
+    # Whatever a later run there is called and whatever it came from: it worked in the folder of that piece.
+    ours = {tree(r): r.piece for r in runs if (r.piece, r.run_id) in noted}
+    later = [r for r in runs if r.waits and tree(r) in ours and (r.piece, r.run_id) not in noted
+             and not (r.wrong and ours[tree(r)] in given_up)]
+    places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or tree(r) not in ours)))]
     places += [t for t in trees if workspace.made_by_ccx(t) and t.name not in {r.run_id for r in runs}]
-    return frozenset(places), [], [r for r in later if r.cwd in trees[1:] and not r.open and r.piece not in unfinished]
+    return frozenset(places), [], [(r, ours[tree(r)]) for r in later
+                                   if tree(r) in linked and not r.open and r.piece not in unfinished]
 
 
 def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:
