@@ -187,10 +187,11 @@ asking again; only step 2's one question and what step 7 lists stop you.
      it (each row's `source` says where) and `ccx roles unset review` removes it (with `--project` for one recorded
      with it). A habit you only
      notice in past runs: suggest it in a line, never set it yourself;
-   - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
+   - a model or effort the person pinned, or "only X may do it": the queue keeps only the vendor (#941), and lets others
+     go on when it stops, so say so (the model is routing's). Only
      a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
      outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
-     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"`; after checking, commit as its
+     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"` ("only X": and `--no-fallback`); after checking, commit as its
      `commit_state.next` says, merge its branch `ccx/<run_id>` and `ccx verify <run_id> --ok 1|0`. An effort
      without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that

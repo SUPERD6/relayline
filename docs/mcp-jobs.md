@@ -8,7 +8,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 | Tool | What it does |
 |---|---|
-| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
+| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself (`to` is who starts: when that AI runs out of quota or stops midway another goes on, unless `only_to` is true, which is for a person who said "only this one"), `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
 | `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |

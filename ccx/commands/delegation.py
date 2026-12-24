@@ -2463,7 +2463,8 @@ def register(sub) -> None:
     adv.add_argument("--not-agent", type=int, action="append", metavar="PID", help="with --carry-on or --after: the process ccx "
                      "named when it refused is not at work here, you looked; once for each number")
     r.add_argument("--user-task-file", help="UTF-8 original task for test review, preferred over the worker brief")
-    r.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
+    r.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto", help="who starts it; when that one "
+                   "runs out of quota or stops midway another may go on, unless --no-fallback")
     adv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     adv.add_argument("--provider", help="model API behind an agent CLI, e.g. deepseek (see [providers] in config)")
     r.add_argument("--bg", action="store_true", help="run detached; wait for it with `ccx show <run_id> --wait`")
@@ -2551,9 +2552,9 @@ def register(sub) -> None:
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
-    adv.add_argument("--no-fallback", action="store_true", help="when its quota runs out or it stops "
-                   "without a result, stop instead of going on with another agent (it does not stop a model swap when "
-                   "the account cannot use the model; `ccx ask --no-fallback` does)")
+    adv.add_argument("--no-fallback", action="store_true", help="only this agent, for when the person said so (naming it "
+                   "with --to does not mean that): when its quota runs out or it stops without a result, stop instead "
+                   "of going on with another agent (it does not stop a model swap when the account cannot use the model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "
                    "you changed), read by code from your session file. auto = write tasks only (default, "

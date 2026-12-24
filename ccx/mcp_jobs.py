@@ -225,20 +225,21 @@ class Jobs:
             who = "AGENT[:MODEL[:EFFORT]], agents: " + ", ".join(config.DELEGATE_AGENTS)
             props = {
                 "task": _text("What to do and how to tell it is done.", maxLength=TASK),
-                "to": _text(f"Who does it, {who}. Omit: ccx picks agent, model and effort.", pattern=WHO),
-                "reviewer": _text("Who reviews, written the same way. Omit: the usual rule.", pattern=WHO),
+                "to": _text(f"Who starts it, {who}. Omit: ccx picks.", pattern=WHO),
+                "only_to": {"type": "boolean", "description": "Nobody goes on for it. Only if the person said so."},
+                "reviewer": _text("Who reviews, written likewise. Omit: the usual rule.", pattern=WHO),
                 "mode": _text("read changes no files. Omit: judged from the task.",
                               enum=["read", "write"][:1 if self.level == "read" else 2]),
-                "after": _text("Go on from this finished job. The same AI and mode keep the session, another AI is "
+                "after": _text("Go on from this finished job. The same AI and mode keep the session, another is "
                                "told how far it got.", pattern=JOB),
-                "request_id": _text("Your own id: sent again, the call is the same job, not a second one.", pattern=KEY),
-                "plan_only": {"type": "boolean", "description": "Only say who would do it and why; nothing starts."}}
+                "request_id": _text("Your own id: sent again, it is the same job.", pattern=KEY),
+                "plan_only": {"type": "boolean", "description": "Only say who and why; nothing starts."}}
             if self.checks:
                 props["check"] = _text("Check ccx runs itself afterwards.", enum=sorted(self.checks))
-            yield _spec("ccx_run", "Give a job to another AI. Returns its id at once; follow it with ccx_show.", props,
+            yield _spec("ccx_run", "Give a job to another AI. Returns its id at once; see ccx_show.", props,
                         ["task"], write=True)
         yield _spec("ccx_show", "Without id: open jobs of this project and notes for you; with since: only what is new. "
-                    "With id: state and result of that job.",
+                    "With id: its state and result.",
                     {"id": job, "request_id": _text("Yours, instead of id.", pattern=KEY), "wait": {"type": "integer", "minimum": 0, "maximum": 3600, "description":
                                          f"Seconds to wait for its end, with since for news; at most {self.wait_limit}."},
                      "since": _text("The upto of your last answer.", pattern=r"^\d{1,15}\.\d{1,15}$"),
@@ -246,10 +247,10 @@ class Jobs:
                                    enum=["review", "diff", "check", "answer", "agents"])}, write=False)
         if self.level != "look":
             yield _spec("ccx_decide", "Your view of a finished job (accept, reject), or stop yours. A view is only "
-                        "recorded; for corrections use ccx_run with after.",
+                        "recorded; to correct it: ccx_run with after.",
                         {"id": job, "decision": _text("", enum=["accept", "reject", "stop"]),
                          "note": _text("Why. Required for reject.", maxLength=BODY)}, ["id", "decision"], write=True)
-        yield _spec("ccx_note", "Leave a short note for another AI. It starts no work.",
+        yield _spec("ccx_note", "A short note for another AI. It starts no work.",
                     {"to": _text("For whom.", enum=self.peers), "text": _text("The note.", maxLength=BODY - 60),
                      "id": job}, ["to", "text"], write=True)
 
@@ -796,6 +797,8 @@ class Jobs:
                             ("--check", self.checks.get(a.get("check") or ""))):
             if value:
                 argv += [flag, value]
+        if a.get("only_to"):
+            argv += ["--no-fallback"]
         folder = self.where[0] / "tasks"
         folder.mkdir(mode=0o700, exist_ok=True)
         for old in folder.glob("*.md"):                    # each is read once, by the job that starts with it
