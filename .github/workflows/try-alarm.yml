@@ -26,11 +26,11 @@ jobs:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
         run: |
-          python .try/sleep_trial.py ready . "C:/ccx sleep"
-          python .try/sleep_trial.py sleep "C:/ccx sleep" 2.5
+          python .try/sleep_trial.py ready . "../ccx sleep"
+          python .try/sleep_trial.py sleep "../ccx sleep" 2.5
           Start-Sleep 200
-          python .try/sleep_trial.py look "C:/ccx sleep"
-          python .try/sleep_trial.py off "C:/ccx sleep"
+          python .try/sleep_trial.py look "../ccx sleep"
+          python .try/sleep_trial.py off "../ccx sleep"
       - if: always()
         env:
           PYTHONUTF8: "1"
