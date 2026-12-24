@@ -32,41 +32,41 @@ def transition(failed: dict, target: dict | None, cfg: dict | None = None) -> di
             "tier_upgrade": raised, "cost_increase": None}
 
 
-def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[dict],
-              fallback_used: bool, why: dict[str, str] | None = None) -> tuple[list[dict], dict | None, bool]:
-    """Skip every effort of failed models; keep existing ladder and budget constraints. `why` gets the reason of each
-    agent that could work but has no model fit to go on."""
+def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[dict], someone_else,
+              why: dict[str, str] | None = None) -> tuple[list[dict], dict | None]:
+    """(the rungs to go on with, their environments). Skip every effort of failed models; keep existing ladder and budget
+    constraints. `someone_else()`: (the rung of another vendor's agent that has not had this job yet, what the model list turned
+    down, the reasons of those that could work but have no model fit to go on), as after a quota stop. `why` gets the reasons."""
     from . import allowlist
-    from .plan import _fallback_plan, _model_named, _provider_envs, _usable, _within_budget, not_listed
-    from .takeover_run import MOVED
+    from .plan import _model_named, _provider_envs, _usable, _within_budget, not_listed
 
-    if sum(a.get("kind") == "capacity" for a in attempts) > MAX_SWITCHES:
-        return [], None, fallback_used
     seen = {(a["agent"], a["model"]) for a in attempts}
     remaining = [s for s in plan[index + 1:] if (s["agent"], s["model"]) not in seen]
-    if remaining:
-        return remaining, None, fallback_used
-    if not req.fallback or fallback_used:
-        if fallback_used and why is not None:
-            why[""] = MOVED
-        return [], None, fallback_used
-    if ((req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]
-            and ((req.resume_run and not req.continued) or _model_named(req))):
+    if remaining and sum(a.get("kind") == "capacity" and a["agent"] == plan[index]["agent"] for a in attempts) <= MAX_SWITCHES:
+        return remaining, None
+    if not req.fallback:
+        return [], None
+    if (len({a["agent"] for a in attempts}) == 1 and (req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]
+            and ((req.resume_run and not req.continued and not req.handover) or _model_named(req))):
         if why is not None:        # a crowd may be over in a moment, and nothing here waits and asks that model again
             why[""] = "a model named without a difficulty is not moved to another vendor because it is at capacity; try again later"
-        return [], None, fallback_used
-    fb = _fallback_plan(req, p, cfg, plan[index], why=why)
+        return [], None
+    fb, listed, unfit = someone_else()
+    if listed:                                # #1059: the caller says which model the list turned down
+        req.allowlist_note = {**(req.allowlist_note or {}), "stopped": listed}
+    if why is not None:
+        why.update(unfit)
     if not fb:
-        return [], None, fallback_used
+        return [], None
     allow = allowlist.predicate(cfg)          # #1059: None = no list, and the call below is as it was
     fb = _usable(p, fb, allow, req)
     if allow is not None and not_listed(req, cfg, fb, "the capacity switch"):
-        return [], None, fallback_used
+        return [], None
     if (fb["agent"], fb["model"]) in seen:
-        return [], None, fallback_used
+        return [], None
     try:
         envs = _provider_envs(cfg, [fb])
         _within_budget(p, cfg, [fb])
     except ValueError:
-        return [], None, fallback_used
-    return [fb], envs, True
+        return [], None
+    return [fb], envs

@@ -57,4 +57,4 @@ class TestResumeTakesTheLastRound(ChainEnv):
 
 def wq_file(root):
     from ccx import queue as wq
-    return wq._file(root)
+    return wq.journal(root)

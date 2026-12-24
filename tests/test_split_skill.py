@@ -89,6 +89,17 @@ class TestDescriptions(unittest.TestCase):
             self.assertIn("project-manager if installed, else your own way of dispatching work", d, n)
             self.assertNotIn('"分工做" is project-manager', d, n)
 
+    def test_without_project_manager_the_split_is_done_here(self):
+        """#1627: without project-manager, "分工做" splits here and picks how each piece runs by the three-way guide."""
+        three_way = "../agent-delegate/references/three-way.md"
+        self.assertTrue((SKILLS / "task-split" / three_way).resolve().is_file())
+        en = " ".join(text("task-split").split())
+        self.assertIn("Without project-manager, split it here, then for each piece choose how it runs", en)
+        self.assertIn(three_way, en)
+        zh = text("task-split", "README.zh.md")
+        self.assertIn("没装就在这里拆", zh)
+        self.assertIn(three_way, zh)
+
     def test_the_four_short_descriptions_stay_short(self):
         """Clients cap the total length of skill descriptions: these four were 902 characters before, 806 after."""
         four = {

@@ -10,7 +10,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router
+from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -225,8 +225,7 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        cap = (cfg["providers"][ag] or {}).get("daily_usd")
-        if ag in cash.get("agents", []) and (cap is None or ledger.spent_today(p, ag) < float(cap)):
+        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
             out.append(ag)
     return out
 
@@ -390,9 +389,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         for key in ("stale", "not_considered"):
             if pk.get(key):
                 route[key] = pk[key]
-        if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
+        if pk.get("advice") and not spec.get("force") and (spec.get("person_to") or spec.get("goes_on")) \
                 and pk["advice"].startswith("do-it-yourself"):
-            route["cheaper_self"] = PERSON_TO_NOTE
+            if spec.get("person_to"):
+                route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
             if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
@@ -403,7 +403,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth"))
+        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on"))         # nor does a job that is under way
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves
@@ -431,7 +431,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     route.update(source="tier" if named_tier or spec.get("tier", "auto") != "auto" else "keywords", tier=tier)
     if why:
         route["why"] = why
-    if tier == "T0" and not spec.get("force"):
+    if tier == "T0" and not spec.get("force") and not spec.get("goes_on"):
         if spec.get("person_to"):
             route["cheaper_self"] = PERSON_TO_NOTE
         else:

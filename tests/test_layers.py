@@ -1,6 +1,8 @@
-"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml)."""
+"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml), and five amounts
+that may only go down (`AT_MOST`)."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import sys
@@ -17,6 +19,18 @@ import layers  # noqa: E402
 REAL = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
 TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "not_here_yet"]},
          "known": [], "moving": []}
+# These may only go down: a change that needs more of one takes some away elsewhere, or does it another way (what to do is
+# next to each). After a merge that made one smaller, lower its number here. Not an exact match, so two pull requests that
+# are open at once do not trip over a number. "JSON files" is every place such a name stands alone in the code, so also a
+# text file of the page's own and a hint for people.
+AT_MOST = {
+    "lines of delegate.run": (1785, "put the new part in a function of its own that `run` calls"),
+    "inner names of another module": (630, "use what that module offers without a `_`, or make the name one of those"),
+    "JSON files named in a shell": (88, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
+                                        "one in `tools`"),
+    "queue written from outside": (11, "write through a function of ccx/queue.py"),
+    "settings": (99, "do without it, or take one out that nobody needs"),
+}
 
 
 class TheRepository(unittest.TestCase):
@@ -29,12 +43,100 @@ class TheRepository(unittest.TestCase):
                          "the lists of old wrong-way imports in scripts/layers.toml only get shorter: fewer lines, "
                          "lower this number (again, after a merge that lowered it too); more, take the new import out")
 
+    def test_what_may_only_go_down(self):
+        now = layers.amounts(REAL)
+        self.assertEqual(now.keys(), AT_MOST.keys())
+        for what, (most, instead) in AT_MOST.items():
+            with self.subTest(what):
+                if most:
+                    self.assertGreater(len(now[what]), 0, "the check found none. Is there none left? Then make the limit 0")
+                self.assertLessEqual(len(now[what]), most, f"{what}: this may only go down. Instead, {instead}. What there "
+                                     f"is now, to compare with main: python scripts/layers.py --amounts \"{what}\"")
+
     def test_the_command_line_may_not_import_an_optional_feature(self):
         self.assertEqual(list(REAL["layers"])[-1], "extras")
         table = {**REAL, "layers": {**REAL["layers"], "extras": ["addon"]}, "known": [], "moving": []}
         wrong, _ = layers.check({"cli", "addon"}, {("cli", "addon"): "ccx/cli.py:1"}, table)
         self.assertIn("cli (shells) imports addon (extras)", wrong[0])
         self.assertEqual(layers.check({"cli", "addon"}, {("addon", "cli"): "ccx/addon.py:1"}, table)[0], [])
+
+
+class TheAmounts(unittest.TestCase):
+    def of(self, what: str, sources: dict) -> list[str]:
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "ccx", "commands").mkdir(parents=True)
+            for name, text in {"__init__": "", "commands/__init__": "", "queue": "", "a": "", **sources}.items():
+                Path(td, "ccx", f"{name}.py").write_text(text, encoding="utf-8")
+            return layers.amounts({"layers": {"base": ["a", "queue"], "shells": ["ui", "commands.x"]}}, Path(td))[what]
+
+    def test_inner_names(self):
+        what = "inner names of another module"
+        for text in ("from .a import _x", "from . import a\na._x", "from . import a as b\ndef f():\n    return b._x()",
+                     "import ccx.a as b\nb._x = 1", "from ccx.a import _x as y"):
+            with self.subTest(text):
+                self.assertEqual(self.of(what, {"ui": text + "\n"}), ["ccx/ui.py a._x"])
+        self.assertEqual(self.of(what, {"commands/x": "from ..a import _x\nfrom .. import a\na._x\na._y\n"}),
+                         ["ccx/commands/x.py a._x", "ccx/commands/x.py a._x", "ccx/commands/x.py a._y"])
+        self.assertEqual(self.of(what, {"commands/__init__": "from . import x\nx._z\n", "commands/x": "",
+                                        "a": "from .commands import x\nx._z\n"}),
+                         ["ccx/a.py commands.x._z", "ccx/commands/__init__.py commands.x._z"])
+        for text in ("from .a import x", "from . import a\na.x\na.__name__", "import os\nos._exit", "_x = 1\n_x", "self._x",
+                     "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .a import _X"):
+            with self.subTest(text):
+                self.assertEqual(self.of(what, {"ui": text + "\n"}), [])
+
+    def test_the_queue_written_from_outside(self):
+        what, own = "queue written from outside", {"queue": "def _append(r, e): ...\n_append(1, 2)\n"}
+        text = ("from . import queue as wq\nwith wq._lock(r):\n    wq._append(r, {})\n    wq.append_many(r, [])\n"
+                "wq.add(r)\nwq._file(r)\n")
+        self.assertEqual(self.of(what, {**own, "a": text}),
+                         ["ccx/a.py queue._append", "ccx/a.py queue._file", "ccx/a.py queue.append_many"])
+        text = "from . import queue as wq\nfrom .queue import _append\nwq._append(r, {})\nwq._append(r, {})\n_append(r, {})\n"
+        self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 3)
+        text = "from .queue import _append as put, add\nput(1, 2)\nput(3, 4)\nadd(1)\n"     # each call, not the import
+        self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 2)
+        copy, text = "def append(): ...\ndef begin(): ...\n", "from . import queuecopy\nqueuecopy.append()\nqueuecopy.begin()\n"
+        self.assertEqual(self.of(what, {"queuecopy": copy, "a": text, "queue": text}), ["ccx/a.py queuecopy.append"])
+
+    def test_what_writes_the_queue_file_has_a_name_that_is_counted(self):
+        """Renamed, one of these would drop out of the count without a word. ccx/queuecopy.py writes the file, for
+        ccx/queue.py alone."""
+        def top(name):
+            return [f for f in ast.parse((ROOT / "ccx" / name).read_text(encoding="utf-8")).body if isinstance(f, ast.FunctionDef)]
+
+        def calls(f):
+            return {ast.unparse(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)}
+        WRITERS = {"_add", "_mirror", "_replace", "_put", "_settle", "_rename", "_copy_for", "_mark"}
+        writes = [f.name for f in top("queuecopy.py") if f.name[0] != "_" and calls(f) & WRITERS]
+        self.assertEqual(writes, ["begin", "append", "settle_strays", "begin_anew", "settle_moved"], "another function writes "
+                         "the queue, or one has a new name: have COPY_WRITE in scripts/layers.py match it, then name it here")
+        for name in writes[1:]:                              # `begin` copies what is there and may be called by everyone
+            self.assertTrue(layers.COPY_WRITE.match(name), name)
+        self.assertEqual([ast.unparse(n) for f in top("queue.py") for n in ast.walk(f) if isinstance(n, ast.Call)
+                          and ast.unparse(n.func).endswith(("open", "open_append", "write_text", "write_bytes"))
+                          and any(x in ast.unparse(n) for x in ("_file(root)", "journal(root"))], [], "ccx/queue.py writes through "
+                         "ccx/queuecopy.py")
+        self.assertEqual([f.name for f in top("queue.py") if "queuecopy.append" in calls(f)], ["_append_many", "confirm"],
+                         "another function adds lines, or one has a new name: have QUEUE_WRITE in scripts/layers.py match it if "
+                         "it takes the lines from its caller, then name it here")
+        self.assertLessEqual({"_append", "_append_many", "_file"}, {f.name for f in top("queue.py")},
+                             "renamed: have QUEUE_WRITE in scripts/layers.py match the new name, then change it here")
+        for name in ("_append", "_append_many", "_file"):
+            self.assertTrue(layers.QUEUE_WRITE.match(name), name)
+
+    def test_json_files_named_in_a_shell(self):
+        text = ('"""Shows run.json"""\nA = r / "run.json"\nB = f"{r}/state/x.jsonl"\nC = r.glob("*.json")\nD = f"{x}.json"\n'
+                'E = x + ".jsonl"\nF = [".json", "see run.json", "x.py"]\n'
+                'p.with_suffix(".json")\nx += ".json"\n')
+        self.assertEqual(self.of("JSON files named in a shell", {"ui": text, "a": text}),
+                         [f"ccx/ui.py {n}" for n in ("*.json", ".json", ".json", ".json", ".jsonl", "/state/x.jsonl", "run.json")])
+
+    def test_the_length_of_run_and_the_settings(self):
+        text = "def run():\n    def run():\n        pass\n\n    return 1\n"
+        self.assertEqual(len(self.of("lines of delegate.run", {"delegate": text, "a": text})), 5)
+        text = 'OTHER = {"x": 1}\nSETTINGS = {\n    "a.b": 1,\n    "a.c": 2}\n'
+        self.assertEqual(self.of("settings", {"settings": text, "a": text}),
+                         ["ccx/settings.py 'a.b'", "ccx/settings.py 'a.c'"])
 
 
 class TheCheck(unittest.TestCase):

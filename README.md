@@ -161,7 +161,8 @@ ccx run --to codex --brief-file task.md
 
 ## Safety boundary
 
-- Codex sub-agents run in Codex's sandbox (`workspace-write` or `read-only`); Claude sub-agents get an allow-list of
+- Codex sub-agents run in Codex's sandbox (`workspace-write`, which writes in the project's folder and has no network
+  unless you open it, or `read-only`); Claude sub-agents get an allow-list of
   tools, which is not a sandbox (in write mode it includes python, node and git). A sub-agent cannot delegate again
   through ccx (its own CLI's sub-agents stay within `--budget`).
 - Text from outside (board messages, other sessions, files the person passes in, issues `ccx intake` takes) is

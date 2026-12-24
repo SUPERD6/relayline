@@ -32,9 +32,10 @@ import dataclasses
 import re
 from pathlib import Path
 
-from . import gitconfig, plan_check
+from . import diskroom, gitconfig, jobcost, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
+from .plan import DayUsedUp
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
 # a piece line as models write it: "- [p1] done: ...", "**[p1]** — DONE", "1. `[p1]`: 完成", several on one line
@@ -302,7 +303,21 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     stop_run = rec["run_id"]
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
-    fix_id, fix_runs = None, []
+    fix_id, fix_runs, fix, no_net = None, [], None, None      # no_net: the later run that met a computer without a network
+    no_more = None                                    # why nothing more was started for what is not done
+
+    def later(req):
+        """One more run for this group; None when it was not started. What the group has done stays."""
+        nonlocal no_net, no_more
+        try:
+            got = run(req, p)
+        except (diskroom.DiskFull, DayUsedUp) as e:
+            no_more = str(e)
+            return None
+        if got.get("offline"):
+            no_net, no_more = got["run_id"], f"{got['offline']} ({got['run_id']})"
+        return got
+
     todo = [] if _own_files(pieces) else [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
     told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
@@ -316,10 +331,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
             else:
                 lines.append(f"- [{x['id']}] you reported it as {x['state']}")
-        fix = run(Request(to=rec["to"], brief=FIX.format(failed="\n".join(lines)), resume_run=rec["run_id"],
-                          caller=reqs[0].caller, cwd=cwd, check=None, escalate=False, allow_subagents=False,
-                          review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
-                          progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
+        try:
+            fix = later(Request(to=rec["to"], brief=FIX.format(failed="\n".join(lines)), resume_run=rec["run_id"],
+                                caller=reqs[0].caller, cwd=cwd, check=None, escalate=False, allow_subagents=False,
+                                review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
+                                progress=reqs[0].progress, merge_of=first, finish_note=FINISH))
+        except jobcost.JobSpent as e:           # what is done stands; only the follow-up does not start
+            stop_kind, rec["max_usd"] = "max_usd", {**e.hit, "stopped_before": "fix round"}
+    if fix:
         fix_id = fix["run_id"]
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
@@ -346,13 +365,15 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
+        if (x["ok"] or stop_kind or held or no_more or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
                 or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
         # piece's own settings and ladder; the follow-up above was its one shared chance
-        own = run(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first,
-                                      reviewer_kept=True), p)     # named for this work: gone by now, its review says so
+        own = later(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first,
+                                        reviewer_kept=True))      # named for this work: gone by now, its review says so
+        if own is None:
+            break
         x["spun_off"] = own["run_id"]
         spun[n] = own
         git_held = bool(own.get("git_held"))
@@ -397,7 +418,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
             d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
-                                        "git_config_changed", "git_held", "own_files_longer") if k in rec})
+                                        "git_config_changed", "git_held", "own_files_longer", "max_usd") if k in rec})
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass
@@ -416,6 +437,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
     results = []
+    unbegun = f"nothing more was started for it: {no_more}" if no_more else ""
+    asked = fix_id and no_net != fix_id         # the follow-up asked for what nobody had reported; no run of its own does
     for n, (x, t, r) in enumerate(zip(pieces, tasks, reqs)):
         if n in spun:
             out = compact(spun[n], cfg)
@@ -455,7 +478,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["recap"] = "check_baseline_failed: baseline already fails; no check repair or escalation"
             elif x["state"] == "not_run":
                 out["kind"] = stop_kind
-                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `ccx resume {stop_run}`"
+                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `{' '.join(['ccx resume', stop_run, *jobcost.raised(fix or rec)])}`"
             elif held:
                 out["kind"] = held
                 out["hint"] = (f"ccx or its review turned down the merged run as a whole ({held}): its pieces are not "
@@ -463,14 +486,15 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             elif x["state"] == "unconfirmed":
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
-                               f"the diff (`ccx show {rec['run_id']} --full`)")
+                               f"the diff (`ccx show {rec['run_id']} --full`)" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif _own_files([x]):
                 out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
-                out["hint"] = f"not done after the merged run and its follow-up; see `ccx show {rec['run_id']} --full`"
+                out["hint"] = (f"not done, and {unbegun}. Run this piece again when that is put right" if unbegun else
+                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']} --full`"
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)
-    return {"results": results, "merged": {"run_id": rec["run_id"], **merged}}
+    return {"results": results, "merged": {"run_id": rec["run_id"], **merged}, "offline": no_net}
 

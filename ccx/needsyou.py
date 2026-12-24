@@ -5,11 +5,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger, own_files
+from . import jobcost, leadview, ledger, livecap, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
-from .runroot import project_root
+from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
 from .viewreader import Reader
 
@@ -33,6 +33,30 @@ def _who_rung(rung: str | None) -> str:
 
 def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
+    act = _asks(rec, verdict, now, beat)
+    more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
+    if more:                                         # the job has used up its cap: going on needs a higher one
+        for i, b in enumerate(act["buttons"]):
+            argv = b.get("argv") or []
+            if "{usd}" in argv and more[0] == "--max-usd":
+                if "--max-usd" in argv:
+                    b["usd"] = more[1]                   # what the form starts with
+                else:
+                    act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+            elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
+                act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+    return act
+
+
+def _used_up(cap: dict) -> list:
+    """What was spent and which cap that reached, for the page."""
+    if day := cap.get("day"):
+        return ["w_day_money", {"cap": f"{day.get('setting') or 'daily_usd'} = {day.get('daily_usd')}"}]
+    return ["w_max_usd", {"used": livecap.amount(cap, "spent", ",.2f"), "cap": livecap.amount(cap)} if {"cap", "spent"} <= {*cap}
+            else {"used": "?", "cap": "?"}]
+
+
+def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
     kind = rec.get("kind")
@@ -82,9 +106,13 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
             ok, *then = own_files.accept_with(rec)
-            why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
-            return {"kind": "decide", "what": "a_own_files", "buttons": [show],
-                    "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
+            why = {"files": ", ".join(c["own_files_changed"]), "ok": ok, **({"then": then[0]} if then else {})}
+            text = "w_own_files" + ("_q" if then else "")
+            if c.get("cmd"):
+                why["cmd"] = c["cmd"]
+            else:                                    # it was the page of `ccx walk`: there is no check to run again
+                text += "_page"
+            return {"kind": "decide", "what": "a_own_files", "buttons": [show], "why": [text, why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
                 "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
@@ -94,6 +122,12 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                                        "primary"),
                             _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
                                                    "the task was already met"])]}
+    cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+    if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
+        more = jobcost.raised(rec) or ["--max-usd", "N"]
+        return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
+                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget",
+                                       queue + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
     if kind == "check_failed":
         c = rec.get("check") or {}
         return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
@@ -107,11 +141,14 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                 "why": ["w_" + name, {"at": ra}],
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
-        cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again; no form for a number
-            return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(
-                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(cap["cap"])], "primary")]}
-        return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
+        if cap.get("day"):                           # today's money of an account billed per token (ccx/daymoney.py)
+            return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
+                    "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
+        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again on top; no form for a number
+            used = cap["spent"] if isinstance(cap.get("spent"), int) else cap["cap"]
+            return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap), "buttons": [show, _btn(
+                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(max(used, cap["cap"]) + cap["cap"])], "primary")]}
+        return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap) if kind == "max_usd" else ["w_over_budget", {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):
         return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
@@ -130,6 +167,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         from .envfail import disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
+        elif rec.get("offline"):
+            why = "w_env_offline"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
         return {"kind": "decide", "what": "a_env",

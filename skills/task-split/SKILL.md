@@ -47,7 +47,8 @@ The current agent can execute the pieces itself. Use task-checkpoint only when i
 work needs a resumable record. Use task-routing and agent-delegate only if a model choice
 or delegation is actually required and authorized; do not automatically chain all skills. A request to split
 the work *and get it done* ("分工做", "几个一起做") is that authorization: follow project-manager section 7 if
-installed, else your own way of dispatching work.
+installed. Without project-manager, split it here, then for each piece choose how it runs (yourself, your own
+built-in sub-agent or ccx) with agent-delegate's three-way guide (`../agent-delegate/references/three-way.md`).
 
 Record verified outcomes only (ccx handles its own runs):
 

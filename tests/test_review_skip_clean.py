@@ -352,6 +352,13 @@ class TestSkipWhenCleanCLI(AdapterEnv):
         row = self.ledger_row(out["run_id"])
         assert row["review_skipped"] is True and "review_timing" not in row
 
+    def test_on_with_a_page_nobody_clicked_through_is_reviewed(self):
+        from ccx import walk
+        walk.set_for(Paths(self.hub), self.work, "serve", "http://127.0.0.1:1/")
+        out = self.go("true", write=FIX + ";index.html=<h1>x</h1>")
+        assert self.reviewer_calls()
+        assert "going through the page left something to look into" in self.rec(out["run_id"])["review_skip"]["unmet"]
+
     def test_on_with_claimed_files_not_matching_is_reviewed(self):
         out = self.go("true", claimed="a.py")
         assert len(self.reviewer_calls()) == 1 and out["review"]["verdict"] == "pass"

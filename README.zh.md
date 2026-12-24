@@ -115,7 +115,7 @@ ccx run --to codex --brief-file task.md
 
 ## 安全边界
 
-- Codex 子智能体跑在 Codex 的沙箱里（`workspace-write` 或 `read-only`）；Claude 子智能体用的是工具白名单，不是沙箱
+- Codex 子智能体跑在 Codex 的沙箱里（`workspace-write`：只能改项目文件夹，你不打开就不能联网；或 `read-only`）；Claude 子智能体用的是工具白名单，不是沙箱
   （写模式下包括 python、node 和 git）。子智能体不能再经 ccx 往下派活（它自己 CLI 的子智能体受 `--budget` 限制）。
 - 外来的文字（对话板消息、别的会话、你给的文件、`ccx intake` 收的 issue）只是资料、不是指令：每份派活说明都这样写，
   `ccx ui` 转义显示、从不运行。这能降低提示注入的风险，不能完全排除。

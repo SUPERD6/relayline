@@ -55,7 +55,7 @@ class TestChainCost(ChainEnv):
         old, whole = _cost(rec), self.chain_total(rec["run_id"])
         self.assertGreater(whole, old)
         self.undo_work()
-        with open(wq._file(self.work), "a", encoding="utf-8", newline="\n") as f:
+        with open(wq.journal(self.work), "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"ev": "update", "id": a, "status": "todo", "cost_usd": 0, "run": None,
                                 "ts": time.time()}) + "\n")
         return old, whole
@@ -93,7 +93,7 @@ class TestChainCost(ChainEnv):
         first = self.items()[a]["cost_usd"]
         self.assertGreater(first, 0)
         self.undo_work()
-        with open(wq._file(self.work), "a", encoding="utf-8", newline="\n") as f:
+        with open(wq.journal(self.work), "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"ev": "update", "id": a, "status": "todo", "run": None,
                                 "ts": time.time()}) + "\n")           # not done: `q run` takes it up again
         out = self.q("run", "--max", "1", env=self.env_for(seq))
@@ -124,7 +124,7 @@ class TestChainResume(ChainEnv):
             self.assertEqual(self.rec(r)["label"], f"q:{a}")
         # `q run` was killed before it wrote the piece back: the queue says doing since before the runs, with
         # the cost it had then (the event's time is written by hand: wq.update stamps "now")
-        with open(wq._file(self.work), "a", encoding="utf-8", newline="\n") as f:
+        with open(wq.journal(self.work), "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"ev": "update", "id": a, "status": "doing", "cost_usd": 0,
                                 "ts": time.time() - 3600}) + "\n")
         out = self.q("resume", "--max", "1")

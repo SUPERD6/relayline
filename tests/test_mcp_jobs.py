@@ -83,7 +83,7 @@ class Client:
             self.proc.stderr.close()
 
 
-class TestJobs(AdapterEnv):
+class JobsEnv(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -139,6 +139,8 @@ class TestJobs(AdapterEnv):
     def runs(self):
         return [r for r in ledger.rows(Paths(self.hub)) if not r.get("type") and not str(r.get("label")).startswith("review:")]
 
+
+class TestJobs(JobsEnv):
     def test_a_whole_job_from_plan_to_the_view_of_the_one_who_asked(self):
         c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"')
         plan = c.call("run", task="add half.py", to="codex", reviewer="claude:opus:high", check="small", plan_only=True)
@@ -166,7 +168,13 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
         c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
-        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+        self.assertEqual(out["moved"], "claude -> codex", out)
+        for said in ("claude: out of quota", "codex: out of quota", "no other tool is set up and allowed"):
+            self.assertIn(said, out["not_moved"])
+        c = self.client("read", FAKE_STATUS_CODEX="auth", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="codex")["id"])
+        self.assertEqual((out["state"], out["moved"]), ("done", "codex -> claude"), out)
+        self.assertEqual(out["needs_login"], ["codex looks logged out: log in once with `codex login`"])
 
     def test_a_record_with_a_damaged_list_of_moves_is_still_shown(self):
         jobs = self._jobs()
@@ -519,6 +527,15 @@ class TestJobs(AdapterEnv):
         self.assertIn("gemini is not installed", c.call("run", True, task="look", to="gemini", mode="read")["error"])
         self.assertEqual(self.runs(), [])
 
+    def test_too_little_disk_is_said_before_a_person_is_asked(self):
+        own = Paths(self.hub).user_tiers
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("[run]\nmin_free_mb = 1e12\n", encoding="utf-8")
+        self._waits_for_the_person()
+        c = self.client()
+        self.assertIn("MB more must be free", c.call("run", True, task="add half.py", to="codex")["error"])
+        self.assertEqual(self.runs(), [])
+
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
         jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
         dead = self._in_env(jobs._reserve, ask, str(self.repo), True)[1]   # the server dies here
@@ -828,7 +845,8 @@ class TestJobs(AdapterEnv):
         other = c.call("run", task="finish it", after=first, to="claude")
         self.done(c, other["id"])
         self.assertEqual(self.rec(same["id"])["mode"], "write")
-        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or ""))
+        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or "")
+                      and "[ccx review of" not in x["prompt"])        # its reviewer reads the whole of what was asked
         self.assertIn("[ccx relay: you go on from a job another agent finished", prompt)
         self.assertIn("Done by: codex", prompt)
         self.assertNotIn("did not finish", prompt)
