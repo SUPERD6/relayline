@@ -288,6 +288,7 @@ def test_files_that_are_only_named(home):
     now = everything(home.work)
     assert now["exact.bin"] == before["exact.bin"] and now["a.py"] == before["a.py"], said
     assert now["big.bin"] == b"2" and now[".env"] == FAKE
+    assert "big.bin" in json.loads(said)["cannot_undo"], said
 
 
 def test_a_key_file_is_nowhere_in_the_copies(home):

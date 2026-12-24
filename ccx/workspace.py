@@ -2942,9 +2942,12 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
 
 
 def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
-    """See _undo_in, which looks at a folder that is not in git through ccx's own copy."""
+    """See _undo_in, which looks at a folder that is not in git through ccx's own copy. What the run changed and no copy
+    was kept of is said here again: this is where somebody takes everything as put back."""
     with keptgit.kept(_json_or_none(p.runs / run_id / "undo.json")):
-        return _undo_in(p, run_id, *args, **kwargs)
+        out = _undo_in(p, run_id, *args, **kwargs)
+    said = (_json_or_none(p.runs / run_id / "run.json") or {}).get("copies")
+    return {**out, **{k: said[k] for k in ("cannot_undo", "not_checked") if isinstance(said, dict) and said.get(k)}}
 
 
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,

@@ -2340,7 +2340,7 @@ and leaves alone what you changed after the run. Experimental, checked with fake
   such a run, a fix round or a resume, starts without a copy too. A queue, a batch and a pipeline have no such option.
 - Files that look like they hold a key, files over 20 MB, files that cannot be read, what is behind a link to another folder
   (a Windows junction) and git repositories inside the folder are not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
-  those cannot be put back.
+  those cannot be put back, and `ccx undo` says it again.
 - Folders that tools make again are left out without a word: `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox` and
   the caches of mypy, pytest and ruff. An empty folder is not noted. A new file that a `.gitignore` in the folder names stays
   where it is after an undo.
