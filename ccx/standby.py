@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, awake, jobcost, ledger, owed, paidreview, waitlist
+from . import alarm, awake, jobcost, ledger, paidreview, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
 from .gitpaths import unquoted
@@ -267,8 +267,6 @@ def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | No
     rid = rec["run_id"]
     if not own(rec) or rec.get("host") not in (None, socket.gethostname()):
         return ""
-    if owed.waits(p, rec):
-        return ""                                       # the work is done: its review is made later (ccx/latereview.py)
     if now - since > KEEP_S:
         return "it waited for more than a week"
     if who := _paid(rec, cfg):
