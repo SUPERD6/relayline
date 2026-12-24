@@ -1,6 +1,7 @@
 """Looking at what happened: show, stats, report, config, repair, archive, undo."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -227,8 +228,9 @@ def cmd_show(a) -> int:
     run_id = ids[0]
     if a.wait is None and whochanged.is_file(p, run_id):
         snapshots.sweep(p)
-        _out(whochanged.history(p, run_id))
-        return 0
+        out = whochanged.history(p, run_id)
+        _out(out)
+        return 0 if out["jobs"] or os.path.lexists(run_id) else 1        # a name that is nothing here, and what may explain it
     if a.wait is not None:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)

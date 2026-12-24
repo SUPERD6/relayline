@@ -2387,8 +2387,9 @@ with fake CLIs on Linux only.
   is `maybe (可能)`, with `why_maybe`, for a run that worked in the project folder itself (you or another program can have been
   at the file meanwhile), when commits that touch the file came into its branch while it was at work or a merge was left open,
   and when only the agent's word is left. With `snapshots.end` on ccx also knows which of those commits the run made itself;
-  with it off such a run is a maybe. A text that a run fetched from another branch without a merge (`git checkout other -- file`,
-  a squash, `cherry-pick -n`) counts as its own change: git keeps no trace of where it came from.
+  with it off such a run is a maybe. A text that a run fetched from another branch without committing it or a plain merge
+  (`git checkout other -- file`, a squash, a cherry-pick that is not committed) counts as its own change: ccx does not see
+  where it came from.
 - Runs of which it cannot be told any more (cut off, or from before ccx kept copies and cleaned up by git) are named under
   `not_checked`, those still at work under `still_running`.
 - Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.

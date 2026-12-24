@@ -1,9 +1,11 @@
 """`ccx show FILE`: which jobs changed this file, and a "maybe" where somebody else can have done it. Real git, the real
 command line, a fake sub-agent (which always says that it changed a.py), temp folders with a space and Chinese in the name."""
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -27,10 +29,10 @@ def git(*args):
     return f"import subprocess; subprocess.run(['git', '-c', 'user.name=x', '-c', 'user.email=x@x', *{list(args)!r}], check=True)\n"
 
 
-def show(p, name, cwd=None):
+def show(p, name, cwd=None, code=0):
     r = subprocess.run([sys.executable, str(Path(who.__file__).parents[1] / "ccx.py"), "show", str(name)], cwd=cwd or p.work,
                        env=p.env, capture_output=True, text=True, encoding="utf-8")
-    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.returncode == code, r.stdout + r.stderr
     return json.loads(r.stdout)
 
 
@@ -169,9 +171,11 @@ def test_what_ccx_does_not_see(proj, both):
     (proj.work / ".ccx" / "mine.md").write_text("mine\n")
     proj.run_it("", *HERE, "a look")
     proj.run_it(put("a.txt", "2\n"), *HERE, "change a")
-    for name in (".env", ".ccx/mine.md"):
+    (proj.work / "sub" / ".ccx").mkdir(parents=True)
+    (proj.work / "sub" / ".ccx" / "x").write_text("x")
+    for name in (".env", ".ccx/mine.md", "sub/.ccx/x"):
         out = show(proj, name)
-        assert not out["jobs"] and "not_checked" not in out and "看不到" in out["note"] + "看不到" * (name[1] == "c"), out
+        assert not out["jobs"] and "not_checked" not in out and ("ignores" if name == ".env" else "its own folder") in out["note"], out
 
 
 def test_one_damaged_record_hides_nothing_else(proj):
@@ -207,6 +211,36 @@ def test_a_run_that_was_cut_off_is_not_left_out(proj):
     snap = json.loads(f.read_text(encoding="utf-8"))
     f.write_text(json.dumps({k: v for k, v in snap.items() if k != "after"}), encoding="utf-8")
     assert show(proj, "a.txt")["not_checked"]["runs"] == [run]
+    out = show(proj, "only-in-the-copy.txt", code=1)
+    assert out["not_checked"]["runs"] == [run] and "no such file now" in out["note"], out
+    f = f.with_name("run.json")
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "state": "running", "ccx_pid": os.getpid(),
+                             "ccx_start": None, "ts": time.time()}), encoding="utf-8")
+    assert "still_running" in show(proj, "only-in-the-copy.txt", code=1)
+
+
+def test_a_key_file_and_runs_that_go_on(proj):
+    """No copy is kept of it: told by the marks."""
+    def last():
+        return [j["runs"] for j in show(proj, "k/.env")["jobs"]]
+    (proj.work / "k").mkdir()
+    (proj.work / "k" / ".env").write_text("K=not-a-real-one\n")
+    one = proj.run_it(put("k/.env", "K=other\n"), *HERE, "change it")[0]["run_id"]
+    two = proj.run_it(put("a.txt", "2\n"), "resume", one, "leave it")[0]["run_id"]
+    assert last() == [[one]]
+    three = proj.run_it(put("k/.env", "K=not-a-real-one\n"), "resume", two, "as it was")[0]["run_id"]
+    assert last() == [[three, one]], "the way back is a change as well"
+    four = proj.run_it(put("a.txt", "4\n"), "resume", three, "leave it")[0]["run_id"]
+    assert json.loads((proj.runs / four / "undo.json").read_text(encoding="utf-8"))["chain_from"] == one
+    assert last() == [[three, one]]
+
+
+def test_a_folder_without_git_or_copies(home):
+    settings(home, "")
+    run = home.run_it("open('a.py','w').write('x'); open('sub/b.py','w').write('x')")[0]["run_id"]
+    assert runs(show(home, "a.py")) == [([run], False)], "the agent says so"
+    for where in (home.work, home.work / "sub"):
+        assert show(home, home.work / "sub" / "b.py", cwd=where)["not_checked"]["runs"] == [run]
 
 
 def test_a_folder_without_git(home):
