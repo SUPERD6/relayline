@@ -876,7 +876,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 
 这些选项保留用于复现，但不推荐日常启用：已测候选没有过门槛，或公开证据不足（Unknown）。默认值不变，
 下列实验行为仍须主动选择。这些是历史结果，不是对当前 main 的评测。
-费用除来源另有说明外均为 API 等价美元；日期、pin 和限制见各行出处。
+费用除来源另有说明外均为 API 等价美元；日期、pin 和限制见各行出处。数字汇总在[实测](measured.zh.md)：B3 在[它的表](measured.zh.md#experimental-switches)，fix_rereview 和 r6a 在[下一节](measured.zh.md#other-experimental)。
 表中 Pass/Fail 仅用于有预登记门槛的项；无门槛的建议不记为 Fail。
 
 | 开关 / 实验 | 测了什么 | 结果、数字与出处 |

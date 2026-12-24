@@ -1568,7 +1568,7 @@ name in `security.env_pass`.
 These options remain available for reproduction, but are not recommended for routine use: the measured
 candidates did not clear their gates, or the published evidence is insufficient (Unknown). Defaults are unchanged;
 all experimental behaviors below remain opt-in. These are historical results, not a test of today's main.
-Costs are API-equivalent unless the source says otherwise; dates, pins and limitations are in each source.
+Costs are API-equivalent unless the source says otherwise; dates, pins and limitations are in each source. The numbers are collected in [measured](measured.md): B3 in [its table](measured.md#experimental-switches), fix_rereview and r6a in [the next section](measured.md#other-experimental).
 Pass/Fail labels apply only to items with preregistered gates; recommendations without a gate are not labelled Fail.
 
 | Option / experiment | What was tested | Verdict, numbers and source |
