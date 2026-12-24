@@ -545,7 +545,10 @@ def test_what_another_program_saves_while_ccx_waits_for_it_is_kept(hub, packed, 
         hub.settings.write_text("saved in an editor", encoding="utf-8")
     monkeypatch.setattr(backup.os, "replace", replace)
     monkeypatch.setattr(backup.time, "sleep", sleep)
-    later = Path(backup.restore(hub, packed)["later"])
+    try:
+        later = Path(backup.restore(hub, packed)["later"])
+    finally:
+        os.name = system
     assert waited and "editor" in (later / "ccx/settings.toml").read_text(encoding="utf-8")
 
 
