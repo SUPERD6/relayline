@@ -184,7 +184,10 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     for row in reader.ledger_rows():
         reader._exclude(row)
     told = {x["id"] for x in index["asks"] if x["told"]}      # the run that a stop is about: the stop says what to do
-    items = [*_asked(index["asks"]), *(i for i in _work(entries, reader) if i["source"] != "run" or i["run_id"] not in told)]
+    items = [*_asked(index["asks"]), *_work(entries, reader)]
+    for i in items:
+        if i["source"] == "run" and i["run_id"] in told:
+            i["told"] = True                                  # still in the data, for the AI that asked for the run
     project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
@@ -304,7 +307,7 @@ def render(card, show_all=False) -> str:
     if card.get("github") in now_github.INCOMPLETE:
         status += f" · GitHub {card['github']}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
-    items = card["items"]
+    items = [r for r in card["items"] if not r.get("told")]
     if not show_all:
         items = [r for r in items if r["group"] != "merged"]
         prs = [r for r in items if r["source"] == "github"]
@@ -336,6 +339,10 @@ def _render(lines, items, show_all, *, try_full=False):
         if not show_all and len("\n".join([*lines, *extra, *tail, NOTICE])) >= LIMIT:
             if try_full:
                 return None
+            if not i:                                         # a card says at least what the first one is
+                ref = row.get("ask") or row.get("queue_id") or row.get("run_id") or row.get("task") or ""
+                lines.extend([HEADINGS[row["group"]], f"- {row['status']} {_short(ref, 64)} · too long for this card"])
+                more = f"{len(items) + len(sessions)} in all · ccx now --all"
             return "\n".join([*lines, more, NOTICE])
         lines.extend(extra)
         group = row["group"]

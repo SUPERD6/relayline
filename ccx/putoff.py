@@ -19,8 +19,10 @@ FOLDER = "put-off"
 DAYS = 3                    # as long as the connection itself follows a job that waits (nested.DAYS)
 
 
-def keep(p, state: Path, room: str, rid: str, project: Path, who: str, title: str, refusal: dict) -> None:
-    """`refusal`: what the AI was told, for its words on what the person has to do. A hub that cannot be written to does
+def keep(p, state: Path, room: str, rid: str, project: Path, who: str, title: str, refusal: dict,
+         folder=None) -> None:
+    """`folder`: where the job would work when it goes on from another one, which can be a repository of its own inside the
+    project. `refusal`: what the AI was told, for its words on what the person has to do. A hub that cannot be written to does
     not stop the answer to the AI, which still says it."""
     for f in _files(p):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
@@ -29,6 +31,7 @@ def keep(p, state: Path, room: str, rid: str, project: Path, who: str, title: st
                 f.unlink()
     write_json(p.state / FOLDER / f"{rid}.json", {
         "id": rid, "state": str(state), "room": room, "project": str(project), "who": who, "title": title, "at": time.time(),
+        "folder": folder and str(folder),
         **{k: refusal.get(k) for k in ("why", "only_the_person")}, "rules": bool(refusal.get("rules"))})
 
 

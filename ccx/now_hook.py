@@ -174,7 +174,7 @@ def _render(card, rows, removed, start, slim):
             room = limit - len(os.linesep.join([*lines, "", *tail, NOTICE, ""]))
             if len(lines) == 1 and room >= 40:
                 if i < len(rows) and rows[i]["source"] == "ask":           # half a command is worse than none
-                    line = f"{_ref(rows[i])} waits for the person: `ccx now` says what to do"
+                    line = f"{_ref(rows[i])} waits for the person: `ccx now --all` says what to do"
                 lines.append(_short(line, room))
                 if left:
                     lines.append(f"{left} more · ccx now --all")
@@ -207,7 +207,7 @@ def append(parts, p, agent, data, *, start=False, slim=False, peek=False):
         session_keys = {}
         card = now.collect(p, cwd, offline=True, exclude_session=reader, session_keys=session_keys)
         hookbudget.check()
-        items = [r for r in card["items"] if r["group"] != "merged"]
+        items = [r for r in card["items"] if r["group"] != "merged" and not r.get("told")]
         current, sessions, changed, removed = _changes(items, old, session_keys)
         from .agents.now_github import INCOMPLETE
         if removed and card["incomplete"] > (card["github"] in INCOMPLETE):   # records unreadable, not only GitHub

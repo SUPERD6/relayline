@@ -331,7 +331,7 @@ class Jobs:
             return plan
         if refusal:                                        # not asked about a job ccx would turn down after the yes
             plan = self._plan(a, mode, why, last)
-            return self._turned_down(a, plan) if plan["state"] == "not started" else self._put_off(a, mode, refusal)
+            return self._turned_down(a, plan) if plan["state"] == "not started" else self._put_off(a, mode, refusal, last)
         folder = str(Path(last["cwd"]) if last else self.project)
         seq, rid, known = self._reserve(a, folder, mode == "write")
         if known:
@@ -355,7 +355,7 @@ class Jobs:
             if not self._detached(rid):
                 self._forget(seq, rid, why={"why": str(exc)} if isinstance(exc, Rejected) and not cancel.is_set() else None)
                 if isinstance(exc, holds.Held):            # it came since that was looked at above
-                    return self._put_off(a, mode, _held(str(exc)))
+                    return self._put_off(a, mode, _held(str(exc)), last)
                 raise
             out = {"run_id": rid}                          # it did start; only what ccx said about it was lost
             if not isinstance(exc, Rejected):
@@ -367,7 +367,7 @@ class Jobs:
             if same := out.get("same_task"):               # nothing runs under this id: the caller can wait for that one
                 refused = {"state": "not started", "why": "another job is doing this same task now", "same_as": same,
                            "next": "ccx_show with that id"}
-            return self._put_off(a, mode, refused) if asks else {"id": rid} | refused
+            return self._put_off(a, mode, refused, last) if asks else {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
             mark = self.p.runs / rid / CANCELLED           # looked at when the same request comes again: the job may
@@ -543,7 +543,7 @@ class Jobs:
                          (self.room, self.actor, request_id)).fetchone()
         return {"id": row["run_id"], "state": "stopped", "next": "it was withdrawn; use a new request_id to ask again"} if row else None
 
-    def _put_off(self, a: dict, mode: str, refusal: dict) -> dict:
+    def _put_off(self, a: dict, mode: str, refusal: dict, last: dict | None = None) -> dict:
         """The job gets its id now and waits under it: it can be looked at, listed and withdrawn. The same call sent again
         starts it under this id once the person has agreed."""
         digest, request, db = self._digest(a), a.get("request_id") or "auto-" + uuid.uuid4().hex, self._db()
@@ -571,7 +571,8 @@ class Jobs:
                     self._saw(db, job, "needs the person", _cut(a["task"], 70))
         finally:
             db.close()
-        putoff.keep(self.p, self.where[0], self.room, job, self.project, self.actor, _cut(a["task"], 70), refusal)
+        putoff.keep(self.p, self.where[0], self.room, job, self.project, self.actor, _cut(a["task"], 70), refusal,
+                    last and last["cwd"])
         return {"id": job} | refusal
 
     def _meanwhile(self, db, request_id: str | None) -> dict | None:

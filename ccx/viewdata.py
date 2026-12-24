@@ -81,7 +81,7 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
 def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
     try:
         return Path(path).resolve()
-    except OSError:
+    except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
         return Path(path)
 
 

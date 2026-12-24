@@ -188,7 +188,9 @@ def test_a_stop_a_run_on_the_page_already_tells_is_told_once_there(repo):
     index, _ = workbench.collect(viewreader.Reader(paths()), repo, 30)
     assert {x["of"]: x["told"] for x in index["asks"]} == {"git": True, "codex": False}
     rows = now.collect(paths(), repo, offline=True)["items"]                # here the stop is what says what to do
-    assert sorted((i["source"], i["status"]) for i in rows) == [("ask", "held")] * 2
+    assert sorted((i["source"], i.get("told", False)) for i in rows) == [("ask", False)] * 2 + [("run", True)]
+    text = now.render(now.collect(paths(), repo, offline=True), True)
+    assert "- run r1" not in text and text.count("- held r1") == 2
 
 
 def test_a_stop_of_a_run_nobody_shows_is_still_told(repo, monkeypatch):
@@ -232,6 +234,43 @@ def test_odd_names_and_values_stop_no_page_and_hide_nothing(repo, state):
     waitcount.recount(paths())
 
 
+def test_a_folder_that_points_at_itself_hides_nothing(repo, state, monkeypatch):
+    hold(repo / "loop", "codex")
+    rid = put_off(state, repo)
+    real = Path.resolve
+
+    def resolve(self, *a, **k):
+        if self.name == "loop":
+            raise RuntimeError("Symlink loop")                   # as Python 3.11 and 3.12 say it
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    rows, bad = waiting.asks(paths())
+    assert ({x["id"] for x in rows}, bad) == ({"r1", rid}, 0)
+    assert len(ui.collect(paths(), None)["asks"]) == 2
+    assert len(workbench.collect(viewreader.Reader(paths()), None, 30)[0]["asks"]) == 2
+    assert waitcount.recount(paths())[0] == 2
+
+
+def test_a_job_that_goes_on_in_a_repository_inside_waits_for_that_ones_stop(repo, state):
+    inner = repo / "vendor" / "inner"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    hold(inner)
+    put_off(state, repo)
+    putoff.keep(paths(), state, "one", "20261224-080000-ab12", repo, "codex", "Go on",
+                {"why": "held: a run changed it", "only_the_person": "look"}, inner)
+    assert {x["need"] for x in asks() if x["kind"] == "job"} == {"job_held"}
+    for h in holds.holds():
+        h["file"].unlink()
+    assert {x["need"] for x in asks()} == {"job_again"}
+
+
+def test_an_entry_too_long_for_the_card_is_still_named(repo, state):
+    rid = put_off(state, repo, refusal={"why": "w", "only_the_person": "run: ccx autonomy set L2 --project " + "x" * 2000})
+    text = now.render(now.collect(paths(), repo, offline=True))
+    assert f"Waiting for you\n- job {rid} · too long for this card\n1 in all · ccx now --all" in text and len(text) < 1000
+
+
 def test_a_long_command_is_never_cut(repo, state):
     level = {"why": "w", "only_the_person": "run: ccx autonomy set L2 --project " + "x" * 700 + " --end"}
     put_off(state, repo, refusal=level)
@@ -239,7 +278,7 @@ def test_a_long_command_is_never_cut(repo, state):
     assert "--end, then tell codex" in now.render(card, True)
     rows = [i for i in card["items"] if i["source"] == "ask"]
     turn = now_hook._render(card, rows, [], False, False)
-    assert "`ccx now` says what to do" in turn and "autonomy" not in turn and len(turn) <= 300
+    assert "`ccx now --all` says what to do" in turn and "autonomy" not in turn and len(turn) <= 300
 
 
 def test_the_count_is_taken_again_when_something_comes_or_goes(repo, state):
@@ -309,12 +348,17 @@ def test_a_hub_that_cannot_be_written_to_does_not_stop_the_answer(repo, state):
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang):
     from ccx import settings
+    from test_ui import put_run
     from test_ui_runs import HeadlessBrowser
     monkeypatch.setattr("ccx.viewdata.scratch_roots", lambda p: [])
     settings.set_setting(paths(), "ui.lang", lang)
     put_off(state, repo, title="<b>Add</b> a parser")
     hold(repo)
     issue()
+    other = tmp_path / "other"                                   # a stop that a run in the list tells already
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    put_run(paths().hub, "r9", other, ok=False, kind="env", git_held=["core.pager"])
+    hold(other, run_id="r9")
     words = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))[lang]
     for page in (False, True):
         srv = ui.UI(paths(), workbench=page)
@@ -332,7 +376,10 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
             assert "<b>Add</b> a parser" in text and 'ccx autonomy set L2 --project "example"' in text
             assert "--kind git --ok" in text and "Which format?" in text and words["ask_job_level"] in text
             count = "#filters button:nth-child(2) strong" if page else "#nav .badge"
-            assert browser.evaluate(f"document.querySelector('{count}').textContent") == "3"
+            assert browser.evaluate(f"document.querySelector('{count}').textContent") == "4"
+            if page:                                             # the project list says that something waits there
+                sides = browser.evaluate("[...document.querySelectorAll('.projectInfo')].map(x => x.innerText).join('|')")
+                assert ("2 待处理" if lang == "zh" else "2 waiting") in sides, sides
         finally:
             browser.close()
             srv.stop()

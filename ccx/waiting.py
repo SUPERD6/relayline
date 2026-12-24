@@ -11,9 +11,10 @@ from pathlib import Path
 
 from . import holds, intake, printed, putoff, runroot, viewdata
 from .gitpaths import _group
+from .hookbudget import check
 
 AGAIN = "then tell {who} to send the job again"
-ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError)
+ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
 
 
 def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
@@ -33,6 +34,7 @@ def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
             found, unread = [], 1
         bad += unread
         for make in found:
+            check()
             try:
                 x, path, file = make()
                 if home and path and file not in here and not _about(Path(path), home):
@@ -72,7 +74,7 @@ def _jobs(p):
 def _job(r):
     why, do, who = str(r.get("why") or ""), str(r.get("only_the_person") or ""), r["who"]
     cmd = do.removeprefix("run: ") if do.startswith("run: ") else None
-    if why.startswith("held: ") and not holds.held(r["project"], "git"):
+    if why.startswith("held: ") and not any(holds.held(x, "git") for x in (r["project"], r.get("folder")) if x):
         need, why, do = "job_again", "ccx had stopped in this repository; that is settled", f"tell {who} to send the job again"
     else:
         if why.startswith("held: "):                         # the hold is a row of its own, with what to type

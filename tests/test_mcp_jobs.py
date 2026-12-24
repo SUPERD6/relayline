@@ -1454,6 +1454,7 @@ class TestJobs(AdapterEnv):
         for words in ("run no git here", "`ccx held --kind git --ok`"):
             self.assertIn(words, out["git_settings"])
         self.assertNotIn("problem", out)
+        self.assertTrue([j for j in c.call("show")["jobs"] if out["id"] in str(j)])          # still among its jobs (#1894)
         self.assertRegex(c.call("show", id=out["id"], part="diff")["diff"], "^not read. held: .*ccx held .* --kind git --ok")
         asked = c.call("run", task="add third.py", to="codex")               # and the next one, before it starts
         self.assertEqual(asked["state"], "needs the person", asked)
@@ -1479,7 +1480,7 @@ class TestJobs(AdapterEnv):
             answers = [jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)]
         jobs._apart_from = mock.Mock(side_effect=holds.Held(why))
         jobs._detached, jobs._forget = lambda rid: False, mock.Mock()
-        jobs._put_off = lambda a, mode, refusal: {"id": "r1"} | refusal
+        jobs._put_off = lambda a, mode, refusal, last: {"id": "r1"} | refusal
         answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
         jobs._forget.assert_called_once()
         for out in answers:

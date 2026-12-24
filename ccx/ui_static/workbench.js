@@ -260,13 +260,14 @@
     const names=new Map();
     for (const p of data.projects) names.set(p.name,(names.get(p.name)||0)+1);
     // Many projects with nothing recent would push the busy ones away: fold them, unless searching or chosen.
-    const idle = p => !Object.values(p.counts).some(Boolean) && p.key!==project;
+    const asksOf = p => (data.asks || []).filter(a => !a.told && a.project === p.key).length;
+    const idle = p => !Object.values(p.counts).some(Boolean) && !asksOf(p) && p.key!==project;
     const folded = query || idleOpen ? [] : projects.filter(idle);
     const list = projects.filter(p => !folded.includes(p)).map(p => {
       const b = button("","",() => choose(p.key,filter));
       b.setAttribute("aria-pressed",p.key === project); b.title = p.path;
       const active = p.counts.running || 0, count = Object.values(p.counts).reduce((a,n)=>a+n,0);
-      const need = data.attention.reduce((n,k) => n+(p.counts[k]||0),0);
+      const need = data.attention.reduce((n,k) => n+(p.counts[k]||0),asksOf(p));
       const mark = span(null,"mark t"+(active?1:need?2:0)); mark.append(icon(active?"work":need?"inbox":"project"));
       const info = [need && need + t(" 待处理"," waiting"),active && active + t(" 执行中"," active")].filter(Boolean);
       const desc = span(p.name,"projectInfo");
