@@ -14,9 +14,10 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
                "context; ccx picks which agent takes each piece and checks what comes back.")
 
-# `ccx -h` lists the everyday commands, at most eight (tests/test_cli_help.py); `ccx -h --all` (or `ccx advanced`) lists every group. Every command stays
-# callable under its old name either way. Groups in NAMES_ONLY list names only; Developer (measuring ccx itself)
-# comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo` before it lands) is skipped.
+# `ccx -h` lists the everyday commands, at most eight (tests/test_cli_help.py); `ccx -h --all` (or `ccx advanced`)
+# lists every group. Every command stays callable under its old name either way. Groups in NAMES_ONLY list names only;
+# Developer (measuring ccx itself) comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo`
+# before it lands) is skipped.
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (

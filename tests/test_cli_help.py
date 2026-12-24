@@ -94,8 +94,8 @@ def test_default_help_is_the_persons_commands_and_all_lists_the_rest(capsys):
 def test_first_screen_is_the_core_commands_and_ask_now_sit_under_advanced():
     every = NL + _section(cli.build_parser().format_help(), "Everyday")
     listed = [x.split()[0] for x in every.split(NL) if x.startswith("  ") and not x.startswith("   ")]
+    # agreed on 2026-12-24: eight at most; swap one or drop one, never add a ninth
     assert listed == ["setup", "doctor", "run", "show", "resume", "stop", "undo", "ui"]
-    assert len(listed) <= 8                 # agreed on 2026-12-24: this number may go down, not up
     full = cli.build_parser(full=True).format_help()
     adv = NL + _section(full, "Advanced")
     assert NL + "  ask " in adv and NL + "  now " in adv
