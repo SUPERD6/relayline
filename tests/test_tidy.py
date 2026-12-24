@@ -21,6 +21,7 @@ from test_guardrails_1500 import _write_handoff
 from test_undo_chain_gap_890 import FIRST, env, put, run, text  # noqa: F401 (env is a fixture)
 
 DAY = 86400.0
+REPO = Path(guardrails.__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -208,7 +209,7 @@ def test_what_is_no_pack_here_is_refused(proj):
     assert "error" in tidy.packs_of(root, 9)["packs"][0]
 
 
-def forged(path: Path, names: dict[str, bytes]) -> Path:
+def forged(path: Path, names: dict[str, bytes], about: dict | None = None) -> Path:
     """A pack that reads as one of ccx, made by someone else."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest(), "mtime_ns": 0, "mode": 0o4755}
@@ -216,18 +217,22 @@ def forged(path: Path, names: dict[str, bytes]) -> Path:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for n, b in names.items():
             z.writestr("files/" + n, b)
-        z.writestr("ccx-pack.json", json.dumps({"schema": "ccx.pack.v1", "made_at": "x", "about": {}, "files": rows}))
+        z.writestr("ccx-pack.json", json.dumps({"schema": "ccx.pack.v1", "made_at": "x", "about": about or {}, "files": rows}))
     return path
 
 
 def test_a_pack_from_someone_elses_repository_writes_nothing_but_what_ccx_packs(proj):
     root, p = proj
-    (root / ".git" / "hooks").mkdir(parents=True)
-    bad = forged(tidy.folder(root) / "tidy-1.zip", {".ccx/reports/a.log": b"a", ".git/hooks/post-checkout": b"#!/bin/sh\n"})
+    git = forged(tidy.folder(root) / "tidy-0.zip", {".ccx/reports/.git/config": b"[core]\nfsmonitor = touch /tmp/x\n"})
+    with pytest.raises(packs.BadPack):
+        tidy.bring_back(root, p.runs, git.name)
+    assert not (root / ".ccx" / "reports" / ".git").exists()
+    git.unlink()
+    bad = forged(tidy.folder(root) / "tidy-1.zip", {".ccx/reports/a.log": b"a", "src/setup.py": b"x"})
     assert "never packs" in tidy.packs_of(root, 9)["packs"][0]["error"]
-    with pytest.raises(packs.BadPack, match="post-checkout"):
+    with pytest.raises(packs.BadPack, match="src/setup.py"):
         tidy.bring_back(root, p.runs, bad.name)
-    assert not list((root / ".git" / "hooks").iterdir()) and not (root / ".ccx" / "reports" / "a.log").exists()
+    assert not (root / "src").exists() and not (root / ".ccx" / "reports" / "a.log").exists()
     d = p.runs / "r-1"
     forged(d / "raw-output.zip", {"events.0.log": b"x", "undone.json": b"{}"})
     with pytest.raises(packs.BadPack, match="undone.json"):
@@ -254,24 +259,129 @@ def test_a_handoff_brought_back_is_not_shown_as_a_new_one(proj):
     assert kept[old[0].name] == "brought_back"
 
 
+def not_utf8(folder: Path) -> bool:
+    """A file whose name is no text; False where the system does not allow one (Windows, macOS)."""
+    try:
+        with open(os.path.join(os.fsencode(folder), b"2026-12-20T090000-codex-to-claude\xff.md"), "wb") as f:
+            f.write(b"# Handoff\n")
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def test_a_name_no_pack_can_hold_does_not_hold_up_the_rest(proj):
     root, p = proj
-    report(root, "a.log")
-    os.utime(report(root, "ancient.log"), (-5, -5) if os.name != "nt" else (0, 0))
-    twins = 0
+    d = root / ".ccx" / "reports"
+    a, old = report(root, "a.log"), report(root, "ancient.log")
     if os.name != "nt":
-        with open(os.fsencode(root / ".ccx" / "reports") + b"/bad\xff.log", "wb"):
-            pass
-        os.utime(os.fsencode(root / ".ccx" / "reports") + b"/bad\xff.log", (0, 0))
-        report(root, "README.md")
-        twins = not (root / ".ccx" / "reports" / "readme.md").exists()
-        report(root, "readme.md")
+        os.utime(old, (-5, -5))
+    report(root, "README.md")
+    twins = not (d / "readme.md").exists()                      # one file where capitals make no difference
+    report(root, "readme.md")
+    odd = not_utf8(d)
+    for f in d.iterdir():
+        if f.name.startswith("2026"):
+            os.utime(f, (0, 0))
     out = prune(root, p)
-    assert out["pack"]["files"] == 2 + (1 if os.name != "nt" else 0)
-    why = sorted(e["error"] for e in out["reports"]["errors"])
-    assert why == (["odd_name", "same_name"] if twins else ["odd_name"] if os.name != "nt" else [])
-    json.dumps(out)
+    assert out["pack"]["files"] == 3 and not a.exists() and not old.exists()
+    assert sorted(e["error"] for e in out["reports"]["errors"]) == ["odd_name"] * odd + ["same_name"] * twins
     assert not tidy.bring_back(root, p.runs, out["pack"]["name"])["kept"]
+
+
+def test_an_odd_name_is_printed_and_holds_up_no_handoff(proj):
+    root, p = proj
+    hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(3)]
+    odd = os.fsencode(hs[0].parent) + b"/2026-12-20T090000\xff-codex-to-claude.md"
+    try:
+        with open(odd, "wb") as f:
+            f.write(hs[0].read_bytes())
+    except (OSError, ValueError):
+        pytest.skip("this system has no such names")
+    (root / ".ccx" / "handoff.seen.json").write_text(json.dumps({"claude": [f.name for f in hs] + [os.fsdecode(odd).rsplit("/", 1)[1]]}),
+                                                     encoding="utf-8")
+    r = subprocess.run([sys.executable, "-X", "utf8", str(REPO / "ccx.py"), "project", "prune", "--cwd", str(root), "--apply",
+                        "--no-worktrees", "--keep-handoffs", "1"], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "CCX_HUB": str(p.hub)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = json.loads(r.stdout)
+    assert out["pack"]["files"] == 4 and [e["error"] for e in out["handoffs"]["errors"]] == ["odd_name"]
+    assert os.path.exists(odd) and not hs[0].exists()
+
+
+def test_the_pack_stays_when_the_originals_went_meanwhile(proj, monkeypatch):
+    root, p = proj
+    a = report(root, "a.log", "only here now\n")
+    real = packs.pack
+
+    def then_gone(*args, **kw):
+        out = real(*args, **kw)
+        a.unlink()                                                      # another program moved it away
+        return out
+    monkeypatch.setattr(packs, "pack", then_gone)
+    name = prune(root, p)["pack"]["name"]
+    tidy.bring_back(root, p.runs, name)
+    assert text(a) == "only here now\n"
+
+
+def test_a_handoff_stays_with_items_that_cannot_go(proj, monkeypatch):
+    root, p = proj
+    hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(3)]
+    project.pending_handoff(root, "claude")
+    items = hs[0].with_name(hs[0].stem + ".items.json")
+    real = Path.unlink
+
+    def held(self, *args, **kw):
+        if self.name == items.name:
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kw)
+    monkeypatch.setattr(Path, "unlink", held)
+    out = prune(root, p, keep_handoffs=1)
+    assert hs[0].exists() and items.exists() and not hs[1].exists()
+    assert [r["name"] for r in out["handoffs"]["archived"]] == [hs[1].name]
+
+
+def test_a_damaged_or_forged_pack_marks_nothing_as_read(proj):
+    root, p = proj
+    seen = root / ".ccx" / "handoff.seen.json"
+    seen.write_text(json.dumps({"claude": ["x.md"], "said": {"claude": ["x.md"]}, "codex": 5}), encoding="utf-8")
+    before = json.loads(text(seen))
+    f = forged(tidy.folder(root) / "tidy-1.zip", {".ccx/handoffs/y.md": b"y" * 5000},
+               {"shown": {"said": ["y.md"], "counted": ["y.md"], "codex": ["y.md"], "claude": "y.md"}})
+    good = f.read_bytes()
+    f.write_bytes(good.replace(b"files/.ccx/handoffs/y.md" + good.split(b"files/.ccx/handoffs/y.md", 1)[1][:8],
+                               b"files/.ccx/handoffs/y.md" + b"\0" * 8, 1))
+    with pytest.raises(packs.BadPack):
+        tidy.bring_back(root, p.runs, f.name)
+    assert json.loads(text(seen)) == before
+    f.write_bytes(good)
+    assert tidy.bring_back(root, p.runs, f.name)["restored"]
+    assert json.loads(text(seen)) == before
+
+
+def test_what_was_left_half_written_goes_and_an_unreadable_list_is_not_lost(proj, monkeypatch):
+    root, p = proj
+    a = report(root, "deep/a.log")
+    name = prune(root, p)["pack"]["name"]
+    a.parent.mkdir(exist_ok=True)
+    left = a.parent / f".{'0' * 32}.ccxtmp"
+    left.write_text("half", encoding="utf-8")
+    os.utime(left, (0, 0))
+
+    def held(path):
+        raise PermissionError(13, "in use")
+    with monkeypatch.context() as m:
+        m.setattr(tidy.tailread, "read_json", held)
+        with pytest.raises(PermissionError):
+            tidy.bring_back(root, p.runs, name)
+    assert not a.exists() and not left.exists()
+
+
+def test_the_list_of_packs_is_short_and_says_how_many_there_are(proj):
+    root, _ = proj
+    for i in range(5):
+        forged(tidy.folder(root) / f"tidy-{i}.zip", {".ccx/reports/a.log": b"a"})
+    got = tidy.packs_of(root, 2)
+    assert [x["name"] for x in got["packs"]] == ["tidy-4.zip", "tidy-3.zip"] and got["packs_total"] == 5
 
 
 def test_what_changed_while_the_pack_was_written_stays(proj, monkeypatch):
@@ -366,6 +476,9 @@ def test_the_page_says_it_was_put_away_and_shows_it_again_when_brought_back(proj
     assert after["put_away"] == cmd and [c["text"] for c in after["chunks"]] == ["all done"]
     got = viewdata.run_activity(Reader(p), d, ledger.read_record(d / "run.json"))
     assert got["put_away"] == cmd and got["events"] == []
+    (d / "stderr.0.log").write_text("warned\n", encoding="utf-8", newline="")          # one of them is there: said too
+    assert tidy.away(d) == cmd
+    (d / "stderr.0.log").unlink()
 
     assert sorted(tidy.bring_back(root, p.runs, "r-1")["restored"]) == ["events.0.log", "stderr.0.log"]
     assert ws.read_stream(p, "r-1")["chunks"] == before and "put_away" not in ws.read_stream(p, "r-1")

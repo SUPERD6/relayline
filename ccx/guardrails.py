@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, project, runners, tidy, workspace
+from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, runners, tidy, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -287,7 +287,7 @@ def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tupl
     hdir = root / ".ccx" / "handoffs"
     sides = {n: n[:-len(".md")] + ".items.json" for n in handoffs["candidates"]}
     sides = {n: s for n, s in sides.items() if (hdir / s).is_file() and not gitpaths._is_link_or_reparse(hdir / s)}
-    # a handoff's items first: they are made again from its text, so it is the one to stay when only one can go
+    # a handoff's items first: they are made again from its text, which goes only when they have gone (tidy._drop)
     names = [_HANDOFFS + x for n in handoffs["candidates"] for x in (sides.get(n), n) if x]
     names += [_REPORTS + r["rel"] for r in reports["candidates"]]
     if not names:
@@ -300,7 +300,8 @@ def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tupl
     try:
         got = tidy.put_away(root, names, {
             "kind": "prune", "handoffs": len(handoffs["candidates"]), "reports": len(reports["candidates"]),
-            "shown": handoffs.get("shown") or {}}, still)
+            "shown": {who: [n for n in had if packs.packable(n)] for who, had in (handoffs.get("shown") or {}).items()}},
+            still)
     except (OSError, ValueError, oslock.Busy) as exc:       # nothing was removed
         for part, key in ((handoffs, "name"), (reports, "rel")):
             if part["candidates"]:
@@ -440,7 +441,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
         git_exe = runners.git_exe(cwd) or "git"
         env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
-            [git_exe, "-C", str(cwd), *args],
+            [git_exe, "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=env,

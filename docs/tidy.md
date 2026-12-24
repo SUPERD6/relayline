@@ -32,11 +32,12 @@ brings it back.
   originals removed, each one only if it still equals its copy. Cut off at any point, the files are there or in the pack.
 - A file that is in use, changed meanwhile, or has a name no pack can hold stays, and is listed under `errors`; the
   others go. So does a handoff that was answered `blocked` while the pack was being written.
-- `--restore` never writes over a file, and the pack stays. A handoff or report brought back is left alone for 30 days,
+- `--restore` never writes over a file, and the pack stays. What comes back is a plain file: a script loses its execute bit. A handoff or report brought back is left alone for 30 days,
   and a handoff that had been shown is not shown again as a new one. A run id works in any folder.
 - A damaged pack is refused as a whole; nothing is removed or written. The same for one that holds anything but
   handoffs and reports (or, in a run's folder, printed output): it did not come from ccx.
-- Two at the same time: the second one packs nothing and says `busy` under `errors`. Worktrees are looked at all the same.
+- Two at the same time: the second one packs no handoff and no report and says `busy` under `errors`. Printed output has a
+  lock per run, so with `--run-output` it may take the runs the first has not come to; worktrees are looked at all the same.
 - A pack can hold what a handoff or report says, a key someone pasted too. On Linux and macOS only you can read it; on
   Windows whoever may read the project folder can, as with the originals. `.ccx/archives/` has its own `.gitignore`, so packs do not get into git
   unless someone adds them by force.

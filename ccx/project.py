@@ -509,9 +509,12 @@ def _names_under(seen: dict, key: str, me: str) -> list:
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
+_NO_TOOL = ("counted", "said")      # keys of handoff.seen.json that are no tool's name
+
+
 def shown_to(seen: dict, name: str, ts: str) -> list[str]:
     """Which tools were shown this handoff, for a file that is about to leave the folder: the list forgets those gone."""
-    return [me for me, val in seen.items() if me != "counted" and _seen_in(val, name, ts)]
+    return [me for me, val in seen.items() if me not in _NO_TOOL and _seen_in(val, name, ts)]
 
 
 @contextmanager
@@ -522,7 +525,7 @@ def shown_before(root: Path, marks: dict[str, list[str]]):
         seen = _seen(root, strict=True)
         for me, names in marks.items():
             old = seen.get(me)
-            if me != "counted" and not isinstance(old, str):        # (old format: everything up to a time)
+            if me not in _NO_TOOL and (old is None or isinstance(old, list)):       # (old format: all up to a time)
                 seen[me] = sorted({*(n for n in old or [] if isinstance(n, str)), *names}, key=lambda n: _order(Path(n)))
         if marks:
             _write_seen(root, seen)

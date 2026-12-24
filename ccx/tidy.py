@@ -100,8 +100,16 @@ def _sweep(root: Path, names: list[str]) -> None:
 def _drop(root: Path, made: dict, still: Callable[[], set[str]] | None = None) -> dict:
     """Remove what is in the pack just made. When every original is still there, the pack goes again: one that could not
     be removed would else leave another copy each time."""
-    pack = Path(made["pack"])
-    gone = packs.drop_packed(root, pack, still().__contains__ if still else None)
+    pack, names = Path(made["pack"]), {r["name"] for r in made["files"]}
+    may: set[str] | None = None
+
+    def only(name: str) -> bool:
+        nonlocal may
+        if may is None:                         # asked once, when the pack has been read and the first is about to go
+            may = still() if still else names
+        items = name.removesuffix(".md") + ".items.json"
+        return name in may and not (name.endswith(".md") and items in names and os.path.lexists(root / items))
+    gone = packs.drop_packed(root, pack, only)
     out = {"pack": made["pack"], "bytes": made["bytes"], "removed": gone["removed"], "kept": gone["kept"]}
     if not gone["removed"] and not any(k["why"] == "gone" for k in gone["kept"]):
         try:
@@ -261,7 +269,7 @@ def bring_back(root: Path | None, runs: Path, what: str) -> dict:
 
 def _bring_pack_back(root: Path, f: Path) -> dict:
     with _lock(_ready(root)):
-        made = _checked(packs.listing(f), _OURS)
+        made = _checked(packs.check(f), _OURS)
         names = [r["name"] for r in made["files"]]
         _sweep(root, names)
         now = time.time()

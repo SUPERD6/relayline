@@ -79,6 +79,12 @@ def test_no_hard_links_on_this_disk(root, tmp_path, monkeypatch):
     def no(*a, **k):
         raise OSError(1, "not here")
     monkeypatch.setattr(packs.os, "link", no)
+
+    def taken(*a):
+        raise FileExistsError                   # Windows, for a name taken since the look
+    with monkeypatch.context() as m:
+        m.setattr(packs.os, "rename", taken)
+        assert not packs._place(tmp_path / "x", tmp_path / "y")
     one, two = (packs.pack(root, ["a.md"], tmp_path / "p.zip") for _ in range(2))
     assert Path(one["pack"]) != Path(two["pack"])
     packs.drop_packed(root, Path(one["pack"]))
@@ -130,20 +136,21 @@ def test_a_damaged_pack_removes_and_writes_nothing(root, tmp_path, at):
         assert packs.restore(p, tmp_path / "other")["kept"] == [] and _tree(tmp_path / "other") == FILES
 
 
-def _forge(path: Path, names: list[str], listed: list[str] | None = None) -> Path:
+def _forge(path: Path, names: list[str], listed: list[str] | None = None, how=zipfile.ZIP_DEFLATED, **row) -> Path:
     import hashlib
-    rows = [{"name": n, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest(), "mtime_ns": 0, "mode": 0o600}
+    rows = [{"name": n, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest(), "mtime_ns": 0, "mode": 0o600, **row}
             for n in (names if listed is None else listed)]
-    with zipfile.ZipFile(path, "w") as z:
+    with zipfile.ZipFile(path, "w", how) as z:
         for n in names:
             z.writestr("files/" + n, b"x")
         z.writestr(packs.LIST, json.dumps({"schema": packs.SCHEMA, "files": rows}))
     return path
 
 
-@pytest.mark.parametrize("name", ["../out", "/out", "a/../../out", "C:out", "a\\b", "a:stream", "a//b", "dot.", ""])
+@pytest.mark.parametrize("name", ["../out", "/out", "a/../../out", "C:out", "a\\b", "a:stream", "a//b", "dot.", "",
+                                  ".git/config", "a/.GIT/config", "a/.g\u200cit/config", "GIT~1/config"])
 def test_a_name_that_leads_out_is_refused(root, tmp_path, name):
-    with pytest.raises(packs.BadPack):
+    with pytest.raises(packs.BadPack, match="entry that cannot be right"):
         packs.restore(_forge(tmp_path / "p.zip", [name]), root)
     assert not (tmp_path / "out").exists()
     with pytest.raises(ValueError):
@@ -152,9 +159,27 @@ def test_a_name_that_leads_out_is_refused(root, tmp_path, name):
 
 
 def test_a_pack_whose_list_and_files_differ_is_refused(tmp_path):
-    for names, listed in ((["a", "b"], ["a"]), (["a"], ["a", "b"]), (["a", "A"], None)):
-        with pytest.raises(packs.BadPack):
+    for names, listed, why in ((["a", "b"], ["a"], "other files"), (["a"], ["a", "b"], "other files"),
+                               (["a", "A"], None, "cannot be right")):
+        with pytest.raises(packs.BadPack, match=why):
             packs.listing(_forge(tmp_path / "p.zip", names, listed))
+
+
+def test_a_pack_ccx_did_not_write_is_refused_not_a_crash(tmp_path):
+    packs.listing(_forge(tmp_path / "ok.zip", ["a"]))
+    with pytest.raises(packs.BadPack, match="does not write"):
+        packs.listing(_forge(tmp_path / "p.zip", ["a"], how=zipfile.ZIP_STORED))
+    for row in ({"mode": 2 ** 70}, {"mtime_ns": 2 ** 70}, {"size": -1}):
+        with pytest.raises(packs.BadPack, match="cannot be right"):
+            packs.listing(_forge(tmp_path / "p.zip", ["a"], **row))
+    packs.restore(_forge(tmp_path / "p.zip", ["a"], mtime_ns=2 ** 63 - 1, mode=2 ** 62), tmp_path / "out")      # no crash
+
+
+def test_an_original_gone_meanwhile_is_told_from_a_changed_one(root, tmp_path):
+    p = Path(packs.pack(root, ["a.md", "empty"], tmp_path / "p.zip")["pack"])
+    (root / "a.md").unlink()
+    got = packs.drop_packed(root, p, only=lambda n: False)
+    assert got == {"removed": [], "kept": [{"name": "a.md", "why": "gone"}, {"name": "empty", "why": "changed"}]}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs rights on Windows")

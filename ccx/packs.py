@@ -24,6 +24,8 @@ LIST = "ccx-pack.json"
 _FILES = "files/"
 _CHUNK = 1 << 20
 _LIST_MAX = 64 << 20            # a list longer than this is not one of ours
+_GIT = (".git", "git~1")        # the second is its short name on Windows
+_IGNORED = re.compile("[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]")        # what macOS leaves out of a name
 _TMP = re.compile(r"\.[0-9a-f]{32}\.ccxtmp")
 
 
@@ -33,9 +35,10 @@ class BadPack(ValueError):
 
 def packable(name: str) -> bool:
     """A name that stays under the root on every system: `a/b.txt`, not `/a`, `../a`, `C:a`, `a\\b` or `a:stream`;
-    nor one no zip can hold (bytes that are no text, as Linux allows)."""
+    nor one no zip can hold (bytes that are no text, as Linux allows), nor anything in a `.git`, whose settings name
+    programs that git runs."""
     parts = name.split("/")
-    if any(0xD800 <= ord(c) <= 0xDFFF for c in name):
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in name) or any(_IGNORED.sub("", p).casefold() in _GIT for p in parts):
         return False
     return bool(name) and not any(p in ("", ".", "..") or p != p.rstrip(". ") for p in parts) \
         and not re.search(r'[\x00-\x1f\\:*?"<>|]', name)
@@ -224,10 +227,10 @@ def drop_packed(root: Path, path: Path, only: Callable[[str], bool] | None = Non
     for r in check(path)["files"]:
         f = root / r["name"]
         try:
-            if only is not None and not only(r["name"]):
-                why = "changed"
-            elif not os.path.lexists(f):
+            if not os.path.lexists(f):          # first: a caller that sees `gone` keeps the pack, now the only copy
                 why = "gone"
+            elif only is not None and not only(r["name"]):
+                why = "changed"
             elif not gitpaths._path_stays_inside(f, root) or not _same(f, r):
                 why = "changed"
             else:
