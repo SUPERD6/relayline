@@ -36,6 +36,7 @@ base = [
     "newname",
     "oslock",
     "osproc",
+    "packs",
     "personcheck",
     "printed",
     "readscope",
