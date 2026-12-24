@@ -82,11 +82,11 @@ the live UI; static export remains read-only.
 
 ## Commands: everyday first, nothing removed
 
-`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `resume`, `stop`, `undo`, `verify`,
-`show`, `ui`, `mem`, `handoff` (and `demo`). `ccx advanced` (same as `ccx -h --all`) lists every group: memory and
-context, accounting and reports (with `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
+`ccx -h` lists the eight everyday commands only: `setup`, `doctor`, `run`, `show`, `resume`, `stop`, `undo`,
+`ui`. `ccx advanced` (same as `ccx -h --all`) lists every group: memory and context (with `mem` and `handoff`),
+accounting and reports (with `verify` and `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -801,7 +801,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
-     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it: a later `ccx q run --max-usd`
+     gives a part no more than its share. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its share from then on).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -1623,6 +1624,22 @@ say who wrote a file. The review is told which changed files the sub-agent did n
 their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
+
+### A project's own review rules (`REVIEW.md`, experimental)
+
+The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
+of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before
+the work began, so an agent cannot relax the rules its own work is reviewed by, also not when its edit is committed and the
+work goes on from there (`ccx resume`, `--after`, also after its reviewer, `--carry-on`, a queue piece begun again or split, a step of a task
+started anew; of a conversation ccx did not run,
+only what is not committed yet can be told). A new task goes by the edit once it is committed. A repository with no commit yet has no
+such text: the reviewer is given none. Where the file in the folder is not that one, whoever edited it, ccx says so
+in the review's `notes` (`ccx way --preset`: in `review_rules`, also when its docs stage did it) and to the reviewer, who is told not to go
+by it. The judge that picks one of two versions (`ccx way`) reviews nothing and gets neither.
+Where the file cannot be
+read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
