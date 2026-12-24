@@ -508,7 +508,9 @@ def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
         agent, model, _ = split_rung(rung)
     except ValueError:
         return "not written as agent:model:effort"
-    return _not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+    from .agents import unsafe_to_read
+    return (_not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+            or p is not None and unsafe_to_read(p, cfg, agent) or "")
 
 
 def _not_here(cfg: dict, agent: str, installed) -> str:
@@ -649,7 +651,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
     those outside security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
-    from .agents import NAMES
+    from .agents import NAMES, unsafe_to_read
     from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
@@ -658,7 +660,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     if agent not in NAMES and not pv:
         names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
         raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
-    if why := _not_here(cfg, agent, installed):
+    if why := _not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
         raise ValueError(f"{say}{why}")
     rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
@@ -739,12 +741,12 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
     `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
-    from .agents import NAMES, get, vendor
+    from .agents import NAMES, get, unsafe_to_read, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
-        if vendor(agent, cfg) == worker_vendor and installed(agent):
+        if vendor(agent, cfg) == worker_vendor and installed(agent) and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 if p is not None and allow is not None and not allow(agent, t1["model"]):

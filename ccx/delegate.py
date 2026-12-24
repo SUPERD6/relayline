@@ -803,6 +803,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                            f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
+    if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
+        unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
+        plan = [x for x in plan if x["agent"] not in unsafe]
+        if not plan:
+            raise NotReadOnly("not started, this work is read-only: " + "; ".join(unsafe.values()))
+        req.not_read_only = "; ".join(unsafe.values()) or None
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -817,12 +823,15 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
+    if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
+        raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
@@ -839,6 +848,13 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
 class NotInstalled(FileNotFoundError):
     """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
     not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
+    refused = "not_installed"
+
+
+class NotReadOnly(NotInstalled):
+    """The work is read-only, and the self-check of the tool that would get it could write a file in such work
+    (agents.unsafe_to_read). It ends as a missing program does: nothing began, the piece stays as it was."""
+    refused = "not_read_only"
 
 
 def require_installed(cfg: dict, agent: str) -> None:
@@ -959,6 +975,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
                                        "retry_after": oc and oc.retry_after,
+                                       **({"exit_code": oc.exit_code} if oc and not oc.ok else {}),
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
@@ -1503,6 +1520,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
+        **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
@@ -1815,6 +1833,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
             kept_back = f"{step} {gate['why']}"
+            _write_record(run_dir, record)
+            break
+        # a look that ended after this run began, or a switch that asked nobody's readiness
+        if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, spec["agent"])):
+            kept_back = f"not given to {spec['rung']}, this work is read-only: {unsafe}"
+            record["not_read_only"] = unsafe
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=kept_back)
             _write_record(run_dir, record)
             break
         to = spec["agent"]
@@ -2321,7 +2347,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
+            "error": oc.error, **({"exit_code": oc.exit_code} if not oc.ok else {}), "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),

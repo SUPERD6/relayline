@@ -228,6 +228,9 @@ SETTINGS = {
     "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "
                                    "which models the account has (no model is asked); a new one is said once and shown "
                                    "by `ccx models`, never used by itself (default false)"),
+    "routing.self_check": (_bool, "true | false: experimental: after Claude Code or Codex was updated, run it against a pretend "
+                                  "service on this computer (no login, no quota), in the background; one that ccx can no "
+                                  "longer work with gets no new work until it passes (default true)"),
     "routing.cold_start": (_bool, "true | false: experimental: with no learned outcome yet for the candidate "
                                   "vendors, task-routing's first rung takes its tier from the [cold_start] table "
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "

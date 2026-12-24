@@ -654,9 +654,10 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
-def _not_here(it: dict, why: str) -> dict:
-    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
+    """The answer for a piece whose AI has no program on this machine, or cannot be kept to reading: it stays as it was,
+    the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
 def _none_here(a, p, root: Path) -> str | None:
@@ -889,7 +890,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
-                return {**_not_here(it, why), **left}
+                return {**_not_here(it, why, e.refused), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}

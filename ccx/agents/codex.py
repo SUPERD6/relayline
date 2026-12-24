@@ -499,7 +499,7 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota, ask_models=ask_models,
     live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
-    turn_hook=False, model_args=MODEL_ARGS,
+    turn_hook=False, model_args=MODEL_ARGS, stand_in="ccx.agents.standin_codex:TOOL",
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)
     login_files=("auth.json",), login_how=("codex login",),
