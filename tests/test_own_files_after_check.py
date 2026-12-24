@@ -24,6 +24,7 @@ from test_queue_pipeline import QEnv  # noqa: E402
 
 APPROVED = '{"id": 2, "state": "approved"}\n'
 HOLD = {"kind": "git", "cwd": "/a", "places": ["/a"], "ids": [], "names": [], "look_at": "x", "why": "y", "at": "1", "nr": "2"}
+A, B = "a" * 64, "b" * 64              # two queue records
 WRITE = "import os, pathlib\nf = pathlib.Path(os.environ['CCX_HUB']) / 'ccx' / {name!r}\n"
 
 
@@ -39,6 +40,9 @@ def place(tmp_path, monkeypatch):
     (p.state / own_files.STOPPED).write_text("{}", encoding="utf-8")
     p.settings.write_text("[defaults]\n", encoding="utf-8")
     (p.state / "grants.jsonl").write_bytes(b'{"id": 1}\n{"id": 2}\n')
+    (p.state / "queues").mkdir()
+    (p.state / f"queues/{A}.jsonl").write_bytes(b'{"ev": "queue", "root": "/a", "node": 1}\n{"ev": "add"}\n{"ev": "claim"}\n')
+    (p.state / "queues/begun.json").write_text("{}", encoding="utf-8")
 
     def go(name: str, code: str, **kw) -> dict:
         (work / "check.py").write_text(WRITE.format(name=name) + code, encoding="utf-8")
@@ -54,6 +58,12 @@ def place(tmp_path, monkeypatch):
     ("autonomy.json", "f.write_text('{}')"),
     ("grants.jsonl", "f.write_bytes(f.read_bytes().replace(b'1', b'3'))"),
     ("grants.jsonl", "f.unlink()"),
+    ("queues/begun.json", "f.unlink()"),
+    (f"queues/{A}.jsonl", "f.write_bytes(f.read_bytes().replace(b'claim', b'done'))"),
+    (f"queues/{A}.jsonl", "f.write_bytes(f.read_bytes().replace(b'{\"ev\": \"claim\"}\\n', b''))"),
+    (f"queues/{A}.jsonl", f"f.with_name('{B}.jsonl').write_bytes(f.read_bytes()); f.write_bytes(f.read_bytes().replace(b'claim', b'done'))"),
+    (f"queues/{A}.jsonl", "f.unlink()"),
+    (f"queues/{A}.jsonl", "f.rename(f.with_name('b.jsonl'))"),                 # no name that ccx gives
     ("held/one.json", "f.unlink()"),
     ("held/one.json", "f.write_text(f.read_text().replace('/a', '/b'))"),      # it holds another repository now
     ("held/one.json", "f.write_text('')"),
@@ -91,6 +101,10 @@ def test_an_approval_that_was_added_is_pointed_out_and_changes_no_result(place, 
     ("held/one.json", "f.write_text(f.read_text().replace('\"1\"', '\"3\"').replace('\"2\"', '\"4\"'))"),    # again the same
     ("grants.jsonl", "f.write_bytes(f.read_bytes() + b'{\"id\": 1, \"state\": \"done\"}\\n')"),        # another window uses one
     (own_files.LOOKED, "(f / 'one.json').unlink()"),
+    (f"queues/{A}.jsonl", "f.write_bytes(f.read_bytes() + b'{}\\n')"),                       # another window goes on with it
+    (f"queues/{A}.jsonl", f"f.write_bytes(f.read_bytes().replace(b'/a', b'/b')); f.rename(f.with_name('{B}.jsonl'))"),     # its folder moved
+    (f"queues/{A}.jsonl", f"f.rename(f.with_name('{B}.jsonl')); f.write_bytes(b'{{}}\\n')"),    # another folder has its name now
+    (f"queues/{B}.jsonl", "f.write_text('{}\\n')"),
     ("ledger.jsonl", "f.write_text('{}\\n')"),
     ("runs", "f.mkdir()"),
 ])
