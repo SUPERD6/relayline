@@ -1,0 +1,55 @@
+# Not for main: the tests of ccx walk on macOS for batch/walk-1952 (#1952), and how long a page there takes to listen.
+name: try-mac
+on:
+  push:
+    branches: ["try/walk-1952"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    name: macos (${{ matrix.python }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - name: how long until it listens
+        run: |
+          cat > "$RUNNER_TEMP/t.py" <<'P'
+          import socket, subprocess, sys, time
+          for n in range(3):
+              t = time.time(); name = socket.getfqdn("127.0.0.1"); print("getfqdn 127.0.0.1", repr(name), round(time.time() - t, 2), "s")
+          for args in (["-m", "http.server", "{p}", "--bind", "127.0.0.1"], ["-m", "http.server", "{p}"],
+                       ["-c", "import http.server as h; h.socketserver.TCPServer(('127.0.0.1', {p}), h.SimpleHTTPRequestHandler).serve_forever()"]):
+              for n in range(2):
+                  with socket.socket() as s:
+                      s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+                  t = time.time(); p = subprocess.Popen([sys.executable, *(a.replace("{p}", str(port)) for a in args)], stdout=-3, stderr=-3)
+                  while time.time() - t < 60:
+                      try:
+                          socket.create_connection(("127.0.0.1", port), 1).close(); break
+                      except OSError:
+                          time.sleep(.05)
+                  print(args[1][:30], args[2:], "listens after", round(time.time() - t, 2), "s"); p.kill(); p.wait()
+          P
+          python "$RUNNER_TEMP/t.py"
+      - name: the test as main has it
+        continue-on-error: true
+        run: |
+          git show fefe1849242e5e8146eb994187af722a804040a9:tests/test_walk.py > tests/test_walk_old.py
+          python -m pytest -q -rs tests/test_walk_old.py -k put_in_the_background; rm tests/test_walk_old.py
+      - run: python -m pytest -q -rs -n auto tests/test_walk.py
