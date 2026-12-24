@@ -71,7 +71,9 @@ class GoesOn(Env):
         for where, name, value in (
                 (alarm, "here", lambda: True), (alarm, "put", self.windows.put), (alarm, "there", self.windows.there),
                 (alarm, "drop", self.windows.drop), (standby, "HERE", True), (standby, "_trial_hub", lambda p: False),
-                (awake, "on_mains", lambda: self.mains), (common, "detach", self.detach)):
+                (awake, "on_mains", lambda: self.mains), (common, "detach", self.detach),
+                # up all the time, however lately the computer that runs this was started; `boots` says otherwise
+                (standby, "clock_base", lambda now=time.time(): now - 99 * HOUR), (standby, "_last_shutdown", lambda: 0.0)):
             patch = mock.patch.object(where, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -469,10 +471,23 @@ class GoesOn(Env):
             self.rings()
         self.assertEqual(most, [1, 1])
 
+    def test_a_run_over_before_ccx_looked_a_second_time_is_on_the_list_too(self):
+        """Its record is written between two looks, and it is over before the second: a fast computer, a short run."""
+        real, before = standby.Watch._begin, []
+
+        def begin(watch):
+            before.append(watch.beat.record)
+            over = watch.over.wait
+            watch.over.wait = lambda t: over(60)
+            real(watch)
+        with mock.patch.object(standby.Watch, "_begin", begin):
+            self.stopped()
+        self.assertEqual((before, self.windows.puts.count((None, False))), ([None], 2), "as it worked, and as it stopped")
+
     def test_a_drive_that_is_not_there_yet_is_waited_for(self):
         rid, _ = self.stopped()
         rec = self.rec(rid)
-        ledger.write_record(self.p.runs / rid, {**rec, "cwd": str(Path("/not there") / "x")})
+        ledger.write_record(self.p.runs / rid, {**rec, "cwd": str(Path("/not there").resolve() / "x")})
         real = os.path.exists
         with mock.patch.object(standby.os.path, "exists", lambda f: str(f) != Path("/").resolve().anchor and real(f)):
             self.rings()
