@@ -16,7 +16,7 @@
      "title": "Move to the new exchange-rate API",
      "state": "running",
      "lane": "reviewing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -30,7 +30,7 @@
      "asked_by": "claude",
      "mode": "write",
      "check": "passed",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.44
      },

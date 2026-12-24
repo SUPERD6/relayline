@@ -2,13 +2,14 @@
 call does not break without a new version."""
 import copy
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from ccx import __version__, apispec, assessment, mcp_jobs
+from ccx import __version__, apijobs, apispec, assessment, mcp_jobs
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = apispec.load()
@@ -46,14 +47,19 @@ def test_what_does_something_can_be_sent_twice():
 
 
 def test_its_words_are_those_ccx_uses_already():
-    assert set(mcp_jobs.STATES) <= set(SPEC["words"]["state"]["words"])
+    assert set(map(apijobs.word, mcp_jobs.STATES)) <= set(SPEC["words"]["state"]["words"])
     for word in ("missing", "passed", "not-independent", "issues", "skipped", "not-run", "unknown"):
-        assert f'"{word}"' in assessment.__doc__ and word in SPEC["words"]["review"]["words"]
-    for word in set(SPEC["words"]["check"]["words"]) - {"not yet"}:
+        assert f'"{word}"' in assessment.__doc__ and apijobs.word(word) in SPEC["words"]["review"]["words"]
+    for word in set(SPEC["words"]["check"]["words"]) - {"not_yet"}:
         assert f'"{word}"' in assessment.__doc__
-    assert set(SPEC["words"]["action"]["words"]) - {"bring back"} <= set(SPEC["calls"])
+    assert set(SPEC["words"]["action"]["words"]) - {"bring_back"} <= set(SPEC["calls"])
     assert set(SPEC["words"]["list"]["words"]) <= set(SPEC["calls"]["look"]["out"])
-    assert {w.replace(" ", "_") for w in SPEC["words"]["lane"]["words"]} == set(SPEC["objects"]["counts"]["fields"])
+    assert set(SPEC["words"]["lane"]["words"]) == set(SPEC["objects"]["counts"]["fields"])
+
+
+def test_every_name_is_spelled_the_same_way():
+    names = {w for x in SPEC["words"].values() for w in x["words"]} | {w.split(".")[-1] for w, _ in _rules()} | set(SPEC["calls"])
+    assert [n for n in names if not re.fullmatch("[a-z]+(_[a-z]+)*", n)] == []
 
 
 @pytest.mark.parametrize("name", SAMPLES)
@@ -143,7 +149,7 @@ BREAKS = {
     "a field renamed in a call": lambda s: s["calls"]["look"]["out"].update(rows=s["calls"]["look"]["out"].pop("jobs")),
     "another type": lambda s: s["objects"]["quota"]["fields"]["read_at"].update(type="text"),
     "may be missing now": lambda s: s["objects"]["job"]["fields"]["state"].update(optional=True),
-    "a word gone": lambda s: s["words"]["proof"]["words"].pop("own word"),
+    "a word gone": lambda s: s["words"]["proof"]["words"].pop("own_word"),
     "one more argument asked for": lambda s: s["calls"]["look"]["in"].update(sort=MUST),
     "an argument asked for now": lambda s: s["calls"]["look"]["in"]["limit"].pop("optional"),
     "more asked for inside an argument": lambda s: s["objects"]["wish"]["fields"].update(sort=MUST),

@@ -105,7 +105,7 @@ class TestReads(AdapterEnv):
     def test_a_question_only_reads(self):
         rid = self.go("what is here?", mode="read")
         row = self.row(rid)
-        self.assertEqual((row["proof"], row["review"], row["files"]), ("read only", "skipped", 0))
+        self.assertEqual((row["proof"], row["review"], row["files"]), ("read_only", "skipped", 0))
         self.assertNotIn("in_folder", row)
         self.assertNotIn("files", self.ask("job", {"id": rid}))
 
@@ -123,21 +123,21 @@ class TestReads(AdapterEnv):
         passed = {"passed": True, "exit": 0, "cmd": "t"}
         by = {"by": "claude:sonnet:medium"}
         for more, state, proof in (
-                ({"state": "running", "ccx_pid": os.getpid()}, "running", "not yet"),
-                ({"kind": "refused", "ok": False, "result": None}, "not started", "not yet"),
+                ({"state": "running", "ccx_pid": os.getpid()}, "running", "not_yet"),
+                ({"kind": "refused", "ok": False, "result": None}, "not_started", "not_yet"),
                 ({"kind": "interrupted", "ok": False, "result": None}, "interrupted", "unfinished"),
                 ({"result": {"status": "partial", "summary": "half"}}, "partial", "unfinished"),
-                ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False}}, "check failed", "failed"),
-                ({"kind": "review_failed", "review": {**by, "verdict": "issues", "issues": ["x"]}}, "review found problems", "failed"),
-                ({"review": {**by, "verdict": "pass", "independent": False}, "check": passed}, "done", "not reviewed"),
-                ({"review": {"verdict": "not-run", "error": "nobody"}, "check": passed}, "done", "not reviewed"),
-                ({"review_mode": "off", "check": passed}, "done", "not reviewed"),
-                ({"review_mode": None, "check": passed}, "done", "not reviewed"),            # an old record: nobody knows why not
-                ({"check": passed}, "done", "own word"),
-                ({}, "done", "own word"),
+                ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False}}, "check_failed", "failed"),
+                ({"kind": "review_failed", "review": {**by, "verdict": "issues", "issues": ["x"]}}, "review_found_problems", "failed"),
+                ({"review": {**by, "verdict": "pass", "independent": False}, "check": passed}, "said_done", "not_reviewed"),
+                ({"review": {"verdict": "not-run", "error": "nobody"}, "check": passed}, "said_done", "not_reviewed"),
+                ({"review_mode": "off", "check": passed}, "said_done", "not_reviewed"),
+                ({"review_mode": None, "check": passed}, "said_done", "not_reviewed"),            # an old record: nobody knows why not
+                ({"check": passed}, "said_done", "own_word"),
+                ({}, "said_done", "own_word"),
                 ({"review": {**by, "verdict": "pass"}}, "done", "checked"),
-                ({"review": {**by, "verdict": "odd"}}, "done", "unknown"),
-                ({"mode": "read"}, "done", "read only")):
+                ({"review": {**by, "verdict": "odd"}}, "said_done", "unknown"),
+                ({"mode": "read"}, "done", "read_only")):
             with self.subTest(more=more):
                 row = self.row(self.record(**more))
                 self.assertEqual((row["state"], row["proof"]), (state, proof))
@@ -170,7 +170,7 @@ class TestReads(AdapterEnv):
         aside = self.record(resumed_from=first, resume_chain=0, result={"status": "blocked", "summary": "x", "open_questions": ["?"]})
         self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {first, other})
         self.assertEqual([self.row(x)["id"] for x in (follow, aside, other)], [first, first, other])
-        self.assertEqual(self.row(first)["state"], "done")            # a message answered on the side says nothing of the result
+        self.assertEqual(self.row(first)["state"], "said_done")            # a message answered on the side says nothing of the result
 
     def test_records_that_name_each_other_in_a_ring_end(self):
         a = self.record()
@@ -183,7 +183,7 @@ class TestReads(AdapterEnv):
         good, bad = self.record(), self.record()
         (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
         rows = {j["id"]: j for j in self.ask("look", api=Api(self.p))["jobs"]}
-        self.assertEqual((rows[good]["state"], rows[bad]["state"], rows[bad]["proof"]), ("done", "unreadable", "unknown"))
+        self.assertEqual((rows[good]["state"], rows[bad]["state"], rows[bad]["proof"]), ("said_done", "unreadable", "unknown"))
         self.no("unreadable", "job", {"id": bad})
 
     def test_strange_values_in_a_record_give_no_invalid_answer(self):
@@ -203,7 +203,7 @@ class TestReads(AdapterEnv):
         self.assertEqual(row["moved"], {"from": {"agent": "codex", "model": "gpt-x", "effort": "low"}, "at": 1798000000, "why": "cut off",
                                         "to": {"agent": "claude", "model": "sonnet", "effort": "medium"}, "named": True})
         self.assertEqual((row["by"]["agent"], row["spent"]), ("claude", {"usd": 0.1, "unpriced": 1}))
-        self.assertIn("handed over", [s["what"] for s in self.ask("job", {"id": rid})["steps"]])
+        self.assertIn("handed_over", [s["what"] for s in self.ask("job", {"id": rid})["steps"]])
 
     def test_a_review_under_way(self):
         rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
@@ -211,7 +211,7 @@ class TestReads(AdapterEnv):
                     ccx_pid=os.getpid(), mode="read")
         look = self.ask("look")
         row, = look["jobs"]                                            # the review is no job of its own
-        self.assertEqual((row["lane"], row["reviewer"]["agent"], row["review"]), ("reviewing", "claude", "not yet"))
+        self.assertEqual((row["lane"], row["reviewer"]["agent"], row["review"]), ("reviewing", "claude", "not_yet"))
         self.assertIn("claude is reviewing", row["step"])
         doing = {a["agent"]: a["doing"] for a in look["agents"]}
         self.assertEqual((doing["claude"][0]["part"], doing["codex"]), ("reviews", []))
@@ -226,7 +226,7 @@ class TestReads(AdapterEnv):
         needs = {n.get("job"): n for n in look["needs"]}
         self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
         rows = {j["id"]: j for j in look["jobs"]}
-        self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs you", needs[asks]["id"], "blocked"))
+        self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs_you", needs[asks]["id"], "blocked"))
         self.assertEqual(look["counts"]["needs_you"], 2)
         self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
@@ -242,14 +242,14 @@ class TestReads(AdapterEnv):
         look = self.ask("look", caller=ai)
         self.assertEqual(([j["id"] for j in look["jobs"]], len(look["projects"]), look["counts"]["doing"]), ([mine], 1, 0))
         self.assertNotIn(theirs, json.dumps(look))
-        self.assertEqual(self.no("not found", "job", {"id": theirs}, ai), self.no("not found", "job", {"id": "20200101-000000-aaaa"}, ai))
-        self.no("not found", "text", {"id": theirs, "what": "answer"}, ai)
-        self.no("not allowed", "look", {"project": viewdata._pid(other)}, ai)
+        self.assertEqual(self.no("not_found", "job", {"id": theirs}, ai), self.no("not_found", "job", {"id": "20200101-000000-aaaa"}, ai))
+        self.no("not_found", "text", {"id": theirs, "what": "answer"}, ai)
+        self.no("not_allowed", "look", {"project": viewdata._pid(other)}, ai)
         news = self.ask("changes", {"since": "x.0"}, ai)
         self.assertNotIn(theirs, json.dumps(news))
         self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {mine, theirs})
         self.assertEqual([j["id"] for j in self.ask("look", project=viewdata._pid(other))["jobs"]], [theirs])
-        self.no("not found", "look", {"project": "p-none"})
+        self.no("not_found", "look", {"project": "p-none"})
 
     def test_no_button_that_does_not_work_yet(self):
         rid = self.record()
@@ -303,7 +303,7 @@ class TestReads(AdapterEnv):
         later.start()
         got = self.ask("changes", {"since": upto, "wait": 30})
         later.join()
-        self.assertEqual([j["state"] for j in got["jobs"]], ["done"])
+        self.assertEqual([j["state"] for j in got["jobs"]], ["said_done"])
         self.assertLess(time.monotonic() - began, 20)
 
     def test_much_news_comes_in_parts_and_none_is_lost(self):
@@ -349,13 +349,13 @@ class TestReads(AdapterEnv):
     def test_what_is_not_in_the_interface_is_turned_down(self):
         ai = Caller("ai", "claude", self.work)
         for args in ({"x": 1}, {"limit": 0}, {"limit": 201}, {"limit": 1.5}, {"only": ["all"]}, {"lang": "fr"}, [], None):
-            self.no("bad request", "look", args)
+            self.no("bad_request", "look", args)
         for name, args in (("nope", {}), (None, {}), ("job", {}), ("job", {"id": "a", "request_id": "b"}), ("changes", {}),
                            ("changes", {"since": "x", "wait": 51}), ("text", {"id": "a", "what": "secret"}), ("text", {"id": "a", "what": "diff", "from": -1})):
-            self.no("bad request", name, args)
-        self.no("not found", "job", {"id": "../../etc"})
-        self.no("not built", "stop", {"all": True, "request_id": "r"})
-        self.no("not allowed", "undo", {"job": "a", "seen": "r", "request_id": "r"}, ai)
+            self.no("bad_request", name, args)
+        self.no("not_found", "job", {"id": "../../etc"})
+        self.no("not_built", "stop", {"all": True, "request_id": "r"})
+        self.no("not_allowed", "undo", {"job": "a", "seen": "r", "request_id": "r"}, ai)
 
     def test_what_goes_wrong_inside_is_still_an_answer(self):
         with mock.patch.dict(self.api.calls, {"look": mock.Mock(side_effect=RuntimeError("C:/secret/path"))}):

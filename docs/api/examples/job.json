@@ -47,16 +47,7 @@
     ]
    },
    "asked": "Orders without an address must be refused, with a message the customer understands.",
-   "heard": {
-    "say": "An order needs an address; without one the customer is told why.",
-    "done_when": "tests/test_orders.py passes"
-   },
    "said": "Orders without an address are refused. The message names the missing field.",
-   "did": [
-    "app/orders.py refuses them",
-    "tests/test_orders.py has two new cases"
-   ],
-   "because": "The payment page already expects a refused order to carry a message.",
    "why_review": "big",
    "files": [
     {
@@ -83,8 +74,7 @@
       "effort": "medium"
      },
      "must": true,
-     "fixed": "yes",
-     "how": "The address is stripped before it is checked."
+     "fixed": "yes"
     },
     {
      "say": "tests/test_orders.py::test_no_address failed",
@@ -110,13 +100,15 @@
       "effort": "high"
      },
      "say": "Orders without an address are refused with a message.",
-     "ok": true
+     "ok": true,
+     "who": "ai"
     },
     {
      "at": 1798083000,
      "what": "checked",
      "say": "pytest -q tests/test_orders.py: 1 failed",
-     "ok": false
+     "ok": false,
+     "who": "ccx"
     },
     {
      "at": 1798083300,
@@ -127,7 +119,8 @@
       "effort": "high"
      },
      "say": "The failing test passes.",
-     "ok": true
+     "ok": true,
+     "who": "ai"
     },
     {
      "at": 1798084200,
@@ -138,25 +131,23 @@
       "effort": "medium"
      },
      "say": "One problem, corrected; passed the second time.",
-     "ok": true
+     "ok": true,
+     "who": "ai"
     },
     {
      "at": 1798085000,
      "what": "taken",
-     "say": "You took it."
+     "say": "You took it.",
+     "who": "page"
     }
    ],
    "folder": "C:\\work\\.ccx\\shop-api-d4e1",
    "sessions": [
     {
      "agent": "codex",
-     "id": "0199-7c2e",
-     "open": "codex resume 0199-7c2e"
+     "id": "0199-7c2e"
     }
-   ],
-   "expected": {
-    "usd": 0.5
-   }
+   ]
   },
   "made_up": true
  }

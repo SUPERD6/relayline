@@ -35,12 +35,11 @@
     },
     "why": "small",
     "why_review": "small",
-    "pieces": [],
     "cost": {},
     "cost_from": "unknown",
     "can_undo": "yes",
     "notes": [
-     "cost unknown"
+     "cost_unknown"
     ],
     "others": [],
     "until": 1798092900

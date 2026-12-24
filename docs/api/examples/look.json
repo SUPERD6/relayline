@@ -61,7 +61,6 @@
       }
      ],
      "no_new_work_below": 10,
-     "stops_below": 5,
      "models": [
       "opus",
       "sonnet",
@@ -98,7 +97,6 @@
       }
      ],
      "no_new_work_below": 10,
-     "stops_below": 5,
      "models": [
       "gpt-6.3-astra"
      ],
@@ -106,7 +104,6 @@
     },
     {
      "agent": "antigravity",
-     "name": "Antigravity",
      "installed": true,
      "version": "1.6.1",
      "signed_in": "yes",
@@ -125,7 +122,6 @@
       }
      ],
      "no_new_work_below": 10,
-     "stops_below": 5,
      "models": [
       "gemini-pro"
      ],
@@ -165,8 +161,6 @@
      "usd": 1.67,
      "unpriced": 1
     },
-    "left": 4.84,
-    "cap": 10.0,
     "job_cap": 2.0,
     "by_agent": [
      {
@@ -191,7 +185,7 @@
      "project": "p-3f9a12",
      "title": "Add discount codes",
      "state": "blocked",
-     "lane": "needs you",
+     "lane": "needs_you",
      "proof": "unfinished",
      "proof_why": "it asks something and has stopped until you answer",
      "by": {
@@ -207,7 +201,7 @@
      "asked_by": "user",
      "mode": "write",
      "check": "missing",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.31
      },
@@ -227,13 +221,13 @@
      "rev": "r780",
      "project": "p-77c0de",
      "title": "Translate the guide",
-     "state": "needs the person",
-     "lane": "needs you",
-     "proof": "not yet",
+     "state": "needs_the_person",
+     "lane": "needs_you",
+     "proof": "not_yet",
      "asked_by": "claude",
      "mode": "write",
      "check": "missing",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {},
      "changed_at": 1798088700,
      "need": "n-40",
@@ -249,7 +243,7 @@
      "title": "\"Remember me\" on the login page",
      "state": "running",
      "lane": "doing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "claude",
       "model": "sonnet",
@@ -262,8 +256,8 @@
      },
      "asked_by": "user",
      "mode": "write",
-     "check": "not yet",
-     "review": "not yet",
+     "check": "not_yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.07,
       "unpriced": 1
@@ -284,7 +278,7 @@
      "title": "Move to the new exchange-rate API",
      "state": "running",
      "lane": "reviewing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -298,7 +292,7 @@
      "asked_by": "claude",
      "mode": "write",
      "check": "passed",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.44
      },
@@ -317,9 +311,9 @@
      "rev": "r770",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
-     "state": "not reviewed yet",
+     "state": "not_reviewed_yet",
      "lane": "reviewing",
-     "proof": "not reviewed",
+     "proof": "not_reviewed",
      "proof_why": "claude finished it; codex and antigravity could not review it yet",
      "by": {
       "agent": "claude",
@@ -411,7 +405,7 @@
      "title": "Which pages does nobody link to?",
      "state": "done",
      "lane": "ended",
-     "proof": "read only",
+     "proof": "read_only",
      "by": {
       "agent": "claude",
       "model": "sonnet",
@@ -444,7 +438,7 @@
    "needs": [
     {
      "id": "n-39",
-     "kind": "sign in",
+     "kind": "sign_in",
      "since": 1798088000,
      "ask": "Sign in to DeepSeek if you want to use it.",
      "options": [],
@@ -458,26 +452,6 @@
      "job": "20261224-050500-b8c5",
      "since": 1798088700,
      "ask": "May claude start \"Translate the guide\", divided like this?",
-     "pieces": [
-      {
-       "key": "a",
-       "title": "Chapters 1 to 4",
-       "by": {
-        "agent": "claude",
-        "model": "sonnet",
-        "effort": "medium"
-       }
-      },
-      {
-       "key": "b",
-       "title": "Chapters 5 to 9",
-       "by": {
-        "agent": "claude",
-        "model": "sonnet",
-        "effort": "medium"
-       }
-      }
-     ],
      "options": [
       {
        "key": "yes",

@@ -356,7 +356,7 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     since = {"official_cli": at, "login_file": state.get("login_file_at") or 0}.get(source, 0)
     if ran["auth"] > max(since, ran["ok"]):
         logged, source, at = (False if now - ran["auth"] <= max_age * 60 else None), "last_run", ran["auth"]
-    elif logged is not True and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
+    elif (logged is not True or source != "official_cli") and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
         logged, source, at = True, "last_run", ran["ok"]
     if logged is None:
         return {"state": "unknown", "source": None, "at": None}

@@ -57,11 +57,13 @@
       "agent": "antigravity",
       "model": "gemini-pro"
      },
-     "say": "Began with 2024."
+     "say": "Began with 2024.",
+     "who": "ai"
     },
     {
      "what": "stopped",
-     "say": "Its ccx process ended in the middle."
+     "say": "Its ccx process ended in the middle.",
+     "who": "unknown"
     }
    ],
    "sessions": []

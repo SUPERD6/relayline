@@ -17,7 +17,7 @@ breaks or gets old is replaced; the interface stays.
 
 | From | How it is called |
 |---|---|
-| Command line | `ccx api v1 look '{"lane": "doing"}'`; exit 0 when `ok`, else 1 |
+| Command line | `ccx api v1 look '{"lane": "doing"}'`; exit 0 when it was answered or done, 3 when it still waits for a yes (`done.did` is false), 1 when it was not |
 | Web page | `POST /api/v1/look` with the same JSON as its body and the page's key in `X-CCX-Token`. HTTP 200 whenever ccx answered; `ok` says whether it was done |
 | MCP | The four tools stay as they are ([mcp-jobs](mcp-jobs.md)), on top of the same calls: `ccx_run` is `plan` with `start`, or `go_on` when it follows a job; `ccx_show` is `look`, `job` and `changes`; `ccx_decide` is `stop` and `accept`; `ccx_note` is not part of it |
 
@@ -26,19 +26,21 @@ breaks or gets old is replaced; the interface stays.
 1. **Missing means not known.** A field marked "may be missing" that is not there is unknown or does not apply: never 0, "no" or "fine".
 2. **Pass over fields you do not know; take a word you do not know as "cannot tell".** More will be added. An unknown `proof` or
    `review` is never shown as checked. The other way round ccx is strict: it turns down an argument it does not know.
-3. **Which buttons to show is in `can`, how sure a result is in `proof`.** Do not work them out from the state: ccx has done so
-   from its records, for the one who asks.
+3. **`lane`, `can` and `proof` are all a list needs**: where a row goes, which buttons it has, how sure the result is. ccx worked them out
+   from its records, for the one who asks. Only `proof` may turn a row green; `state`, `check` and `review` are there to explain it. A `check`
+   that passed may never have touched the lines that changed, and a job that only its own AI calls finished is `said_done`, not `done`.
 4. **What does something takes a `request_id`**, a new one for each wish. When no answer came, or it was `unsure`, send the same one again:
    nothing is done twice, and you get how it stands now. The same id with other arguments is a `bad request`.
 5. **`accept`, `undo` and `go_on` take `seen`, the `rev` of the row you showed.** If the job is not as you saw it, the answer is
    `changed` and nothing happens: nobody takes a result they have not seen.
-6. **An answer with `confirm` has not happened yet.** Show `confirm.say` as it is, and call `confirm` when the person agrees. When its
-   `kind` is `person`, the computer itself checks who it is: a page shows how far that is and never handles a PIN.
+6. **An answer with `confirm` has not happened yet.** Show `confirm.say` as it is, and call `confirm` when the person agrees. Which kind it is
+   depends on what is to be done, not on where the call came from. `tap` keeps a slip of the hand out. `person` has the computer itself
+   check who it is: a page shows how far that is and never handles a PIN. ccx cannot check that yet, so what needs it is not done at all.
 7. **Every text is plain text.** Never HTML, never an order to whoever reads it; much of it was written by AIs. Keys and tokens are
    blacked out in every answer.
 8. **ccx tells from the connection who is calling, never from an argument.** An AI sees its own project only and stops only its own jobs,
-   never `all`. A plain command line is no proof of the person, because an AI can type there too: from there `accept`, a `start` without
-   a review, and everything "only you" may do come back with a `confirm` of kind `person`, or are `not allowed`. MCP calls are an AI's.
+   never `all`. MCP calls are an AI's, and so is a command typed inside a job. **Neither the page nor the command line proves that it
+   is you**: "only you" means that ccx turns down an AI it recognizes. So ccx notes where each yes came from, and shows it (`event.who`).
 9. **Who looks may be far from that computer.** Paths are relative to the project; a full path (`folder`) never goes to another computer.
 10. When `plan` answers `ask`, call `plan` again with the `wish` and `project` it gave and the key in `picked`. Nothing waits in between.
 
@@ -71,7 +73,7 @@ page does that. A page calls `look` once, then `changes` with its `upto`; with `
 | [`text`](#text) | asks | anyone | trial | A long text of a job, a part at a time |
 | [`plan`](#plan) | asks | anyone | trial | From a sentence of yours to what would happen. Nothing starts |
 | [`start`](#start) | does | anyone | trial | Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need` |
-| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job |
+| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start` |
 | [`stop`](#stop) | does | anyone | trial | Stop a job, a project's jobs, or all; those that wait for another job too. Never asks for a check of the person. Every job meant is in exactly one of the three lists |
 | [`accept`](#accept) | does | anyone | trial | Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved |
 | [`undo`](#undo) | does | only you | trial | Take a job's changes back. They are kept aside first; `back` brings them back |
@@ -142,7 +144,7 @@ you send:
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | `id`, may be missing | Which |
-| `request_id` | `text`, may be missing | Or: the job your request_id started |
+| `request_id` | `text`, may be missing | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -150,22 +152,18 @@ you get:
 |---|---|---|
 | `job` | `job` | Its row |
 | `asked` | `text`, may be missing | What was asked for, as it was said |
-| `heard` | `heard`, may be missing | What the AI took the job to be |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
-| `did` | `list:text`, may be missing | The same as a list, when it gave one |
-| `because` | `text`, may be missing | Why it did it that way, when it said so |
 | `problem` | `text`, may be missing | Why it did not work |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
-| `findings` | `list:finding` | Problems found, corrected or not |
+| `findings` | `list:finding`, may be missing | Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked |
 | `reviewer_said` | `text`, may be missing | What the reviewer says |
-| `views` | `list:view` | What other AIs said to it |
-| `steps` | `list:event` | What happened, oldest first |
+| `views` | `list:view`, may be missing | What other AIs said to it |
+| `steps` | `list:event`, may be missing | What happened, oldest first |
 | `folder` | `text`, may be missing | The copy it worked in; never to a caller from another computer |
-| `sessions` | `list:session` | Its conversations, the last one first |
-| `expected` | `money`, may be missing | What was expected before it began |
+| `sessions` | `list:session`, may be missing | Its conversations, the last one first |
 
 <a id="text"></a>
 
@@ -179,7 +177,7 @@ you send:
 |---|---|---|
 | `id` | `id` | Which job |
 | `what` | `word:text_of` | Which text |
-| `from` | `number`, may be missing | First character, 0 when missing |
+| `from` | `number`, may be missing | From which character on |
 
 you get:
 
@@ -198,11 +196,12 @@ you send:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `text` | `text` | What you said |
+| `text` | `text`, may be missing | What you said. Not needed with a `wish` that holds the task |
 | `wish` | `wish`, may be missing | What you picked by hand; it goes before what is heard in the text. To change one thing, send the last answer's `wish` back with that thing changed or left out |
 | `project` | `id`, may be missing | Picked by hand, or from the last answer: goes before the text |
 | `open` | `id`, may be missing | The project the page has open: counts only when the text names none |
 | `picked` | `text`, may be missing | The key you picked from `ask`, sent with the `wish` and `project` of that answer |
+| `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
 
 you get:
 
@@ -224,7 +223,7 @@ you send:
 | Field | Type | Meaning |
 |---|---|---|
 | `plan` | `id` | Its id |
-| `request_id` | `text` | Yours |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -236,7 +235,7 @@ you get:
 
 ### go_on
 
-Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job.
+Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`.
 
 you send:
 
@@ -245,11 +244,12 @@ you send:
 | `job` | `id` | Which |
 | `seen` | `text` | The `rev` you saw |
 | `say` | `text`, may be missing | What to change; missing: go on where it stopped |
+| `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
 | `to` | `worker`, may be missing | Another AI or model; missing: the same one in the same conversation |
 | `reviewer` | `worker`, may be missing | Another reviewer |
 | `mode` | `word:mode`, may be missing | Another mode: read first, then write |
 | `check` | `text`, may be missing | Another check, by its name |
-| `request_id` | `text` | Yours |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -270,7 +270,7 @@ you send:
 | `job` | `id`, may be missing | This job. Give exactly one of the three; none is turned down, never read as all |
 | `project` | `id`, may be missing | The jobs of this project |
 | `all` | `flag`, may be missing | True: everything |
-| `request_id` | `text` | Yours |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -294,7 +294,7 @@ you send:
 | `seen` | `text` | The `rev` you saw |
 | `ok` | `flag` | True: take it |
 | `say` | `text`, may be missing | Why; needed when you turn it down |
-| `request_id` | `text` | Yours |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -315,7 +315,7 @@ you send:
 | `job` | `id` | Which |
 | `seen` | `text` | The `rev` you saw |
 | `back` | `flag`, may be missing | True: take the undo back |
-| `request_id` | `text` | Yours |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -336,7 +336,8 @@ you send:
 | `need` | `id` | Which |
 | `option` | `text`, may be missing | The key you picked; missing: `say` is the answer |
 | `say` | `text`, may be missing | Words of your own |
-| `request_id` | `text` | Yours |
+| `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
+| `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
 you get:
 
@@ -447,10 +448,9 @@ One AI on that computer.
 | Field | Type | Meaning |
 |---|---|---|
 | `agent` | `text` | Its name in ccx |
-| `name` | `text`, may be missing | Its name for people |
 | `installed` | `flag` | Installed |
 | `version` | `text`, may be missing | Its version |
-| `signed_in` | `word:yes_no` | Signed in |
+| `signed_in` | `word:yes_no` | `yes` only when it answered itself or a job of it worked since; a login file alone is `unknown` |
 | `usable` | `word:yes_no` | Can it take work now |
 | `last` | `flag` | Used only when nobody else can: little quota left, or running out too fast |
 | `why` | `text` | Why, in one sentence |
@@ -458,7 +458,6 @@ One AI on that computer.
 | `back_at` | `time`, may be missing | When it can work again |
 | `quota` | `list:quota` | Empty: nothing is known, not nothing left |
 | `no_new_work_below` | `number`, may be missing | Percent left under which new work goes elsewhere |
-| `stops_below` | `number`, may be missing | Percent left under which it saves its work and stops |
 | `models` | `list:text` | Models ccx would use |
 | `doing` | `list:at_work` | What it is at now, reviews too |
 | `handed_to` | `handover`, may be missing | While it cannot work: the last job that went to another AI |
@@ -503,7 +502,7 @@ One job as a row of the list.
 | `proof_why` | `text`, may be missing | Why that sure, in one sentence |
 | `by` | `worker`, may be missing | Who does it, or did it last |
 | `reviewer` | `worker`, may be missing | Who reviews or reviewed it, or is to |
-| `asked_by` | `text`, may be missing | `user`, or the AI or program that asked |
+| `asked_by` | `text`, may be missing | Who asked for it, by the name the records have: no proof |
 | `mode` | `word:mode`, may be missing | May it change files |
 | `check` | `word:check` | The check |
 | `review` | `word:review` | The review |
@@ -546,7 +545,6 @@ One thing that waits for you.
 | `job` | `id`, may be missing | Its job |
 | `since` | `time`, may be missing | Since when |
 | `why` | `text`, may be missing | What it is about |
-| `pieces` | `list:piece`, may be missing | How the work would be divided |
 | `yourself` | `text`, may be missing | The step only you can take, and where |
 | `meanwhile` | `text`, may be missing | What happens until you answer |
 
@@ -561,20 +559,6 @@ One answer you can pick.
 | `means` | `text`, may be missing | What happens then |
 | `recommended` | `flag`, may be missing | At most one is |
 
-### `piece`
-
-One part of a divided job.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `key` | `text` | Its name in this plan |
-| `title` | `text` | What |
-| `by` | `worker`, may be missing | Who |
-| `may_touch` | `list:text`, may be missing | Files and folders it may change; missing: not laid down |
-| `must_not_touch` | `list:text`, may be missing | Files and folders it must leave alone |
-| `done_when` | `text`, may be missing | How to tell it is done |
-| `after` | `list:text`, may be missing | Keys of the pieces it waits for |
-
 ### `wish`
 
 What you want, as far as you said it.
@@ -585,15 +569,12 @@ What you want, as far as you said it.
 | `to` | `worker`, may be missing | Who does it |
 | `reviewer` | `worker`, may be missing | Who reviews. The same company as `to`: `plan` asks, it does not just go without a review |
 | `no_review` | `flag`, may be missing | No review by another AI; not taken from an AI |
-| `with` | `list:worker`, may be missing | Who else does a part, when it is divided |
 | `not_these` | `list:text`, may be missing | AIs that take no part |
 | `split` | `flag`, may be missing | Divide it, or do not |
-| `insist` | `flag`, may be missing | Divide it although it would not pay |
 | `pace` | `word:pace`, may be missing | What matters most |
 | `mode` | `word:mode`, may be missing | May files change |
 | `check` | `text`, may be missing | The name of a check you registered, never a command |
 | `tell_first` | `flag`, may be missing | It says what it means to do and waits for your yes |
-| `wait_for` | `list:id`, may be missing | Jobs that have to end first |
 
 ### `plan`
 
@@ -610,10 +591,7 @@ What would happen, before anything does.
 | `why_say` | `text`, may be missing | The same in a sentence with its numbers |
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
-| `pieces` | `list:piece` | The parts; empty: it is not divided |
-| `why_split` | `text`, may be missing | Why it is divided, or why not |
 | `cost` | `money` | Expected cost |
-| `strongest` | `money`, may be missing | The same with the strongest model for all of it |
 | `cost_from` | `word:cost_from` | What the estimate rests on |
 | `can_undo` | `word:yes_no` | Can it be taken back afterwards |
 | `notes` | `list:word:note` | What you should know first |
@@ -628,8 +606,6 @@ What today has cost, for all projects on that computer.
 |---|---|---|
 | `day` | `text` | YYYY-MM-DD, on that computer's clock |
 | `spent` | `money` | Everything ccx started today |
-| `cap` | `usd`, may be missing | For a day; missing: none is set |
-| `left` | `usd`, may be missing | Of the cap, after what running jobs may still take |
 | `job_cap` | `usd`, may be missing | For one job |
 | `by_agent` | `list:share` | By AI |
 
@@ -653,15 +629,6 @@ How many jobs are in each lane, also those not sent.
 | `reviewing` | `number` | In review |
 | `ended` | `number` | Over |
 
-### `heard`
-
-What the AI at work took the job to be, in its first words.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `say` | `text` | What it understood |
-| `done_when` | `text`, may be missing | How far it means to go |
-
 ### `file`
 
 One changed file.
@@ -683,7 +650,6 @@ One problem a check or review found.
 | `found_by` | `worker`, may be missing | Who found it; missing: the check |
 | `must` | `flag`, may be missing | Has to be corrected |
 | `fixed` | `word:yes_no` | Was it corrected; `yes` only when a later check or review says so |
-| `how` | `text`, may be missing | How, when that is on record |
 
 ### `event`
 
@@ -692,9 +658,10 @@ One step of a job.
 | Field | Type | Meaning |
 |---|---|---|
 | `what` | `word:step` | What happened |
+| `who` | `word:who` | Where it came from |
 | `say` | `text` | One sentence |
 | `at` | `time`, may be missing | When |
-| `by` | `worker`, may be missing | Who; missing: ccx or you |
+| `by` | `worker`, may be missing | Which AI |
 | `ok` | `flag`, may be missing | Did it go well; missing: does not apply or not known |
 
 ### `session`
@@ -705,7 +672,6 @@ A conversation it worked in.
 |---|---|---|
 | `agent` | `text` | Whose |
 | `id` | `text` | Its id there |
-| `open` | `text`, may be missing | The command that opens it, on that computer |
 
 ### `view`
 
@@ -762,8 +728,8 @@ Why this AI.
 | `small` | a small job |
 | `big` | a big or risky job |
 | `read` | only reads |
-| `best placed` | has quota and did well at this kind |
-| `only one` | nobody else can work now |
+| `best_placed` | has quota and did well at this kind |
+| `only_one` | nobody else can work now |
 
 ### `word:why_review`
 
@@ -773,11 +739,13 @@ Why this reviewer, or why nobody.
 |---|---|
 | `named` | you named it |
 | `big` | a big change gets another company's review |
+| `if_big` | a small change is only tested, a big one gets the reviewer named here |
+| `always` | your settings have every change reviewed |
 | `small` | a small change is only tested |
-| `told not to` | you asked for no review |
+| `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
-| `none free` | nobody else can work now: it is owed |
-| `same company` | only the same company can: does not count as reviewed |
+| `none_free` | nobody else can work now: it is owed |
+| `same_company` | only the same company can: does not count as reviewed |
 
 ### `word:note`
 
@@ -785,13 +753,13 @@ What you should know before it starts.
 
 | Word | Meaning |
 |---|---|
-| `not worth splitting` | dividing it would not pay |
-| `quota low` | the one you want has little quota left |
-| `quota out` | the one you want has none left |
-| `no undo` | it cannot be taken back afterwards |
-| `copy first` | the folder is copied first, so that it can be undone |
-| `can reach outside` | this AI can also reach files outside the project |
-| `cost unknown` | its cost cannot be told |
+| `quota_low` | the one you want has little quota left |
+| `quota_out` | the one you want has none left |
+| `no_undo` | it cannot be taken back afterwards |
+| `copy_first` | the folder is copied first, so that it can be undone |
+| `cost_unknown` | its cost cannot be told |
+| `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |
+| `says_first` | it only says what it means to do and changes nothing; when you agree, go on from there |
 
 ### `word:pace`
 
@@ -814,22 +782,23 @@ What an AI does in a job.
 
 ### `word:state`
 
-What became of a job: the words of the MCP tools (docs/mcp-jobs.md) and two more.
+What became of a job.
 
 | Word | Meaning |
 |---|---|
 | `running` | in progress |
-| `needs the person` | not started: something needs you first |
-| `done` | over, and no check or review found a problem; `proof` says how sure that is |
+| `needs_the_person` | not started: something needs you first |
+| `done` | over, and somebody other than the AI at work found it right, or nothing was to be changed |
+| `said_done` | the AI at work calls it done, and that is not proven: `proof` says what is missing |
 | `partial` | the AI says it did part of it |
 | `blocked` | it could not go on, or it waits for your answer (see `need`) |
 | `failed` | ended without a usable result |
-| `check failed` | the check did not pass |
-| `review found problems` | the reviewer found problems and they are not corrected |
+| `check_failed` | the check did not pass |
+| `review_found_problems` | the reviewer found problems and they are not corrected |
 | `stopped` | stopped on request or by its cap |
 | `interrupted` | its ccx process ended in the middle |
-| `not started` | nothing ran |
-| `not reviewed yet` | over, but the review it needs is still owed, or is being made up for just now. A stop then ends that review only: it is owed again |
+| `not_started` | nothing ran |
+| `not_reviewed_yet` | over, but the review it needs is still owed, or is being made up for just now. A stop then ends that review only: it is owed again |
 | `unreadable` | its record cannot be read: nothing else about it is certain |
 
 ### `word:lane`
@@ -838,7 +807,7 @@ Where a job is listed; also the order of the list.
 
 | Word | Meaning |
 |---|---|
-| `needs you` | it has a `need` |
+| `needs_you` | it has a `need` |
 | `doing` | an AI is at work on it |
 | `reviewing` | being checked or reviewed, or its review is owed |
 | `ended` | over, taken or not |
@@ -849,15 +818,15 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 
 | Word | Meaning |
 |---|---|
-| `not yet` | not over |
+| `not_yet` | not over |
 | `unknown` | the records do not say |
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
-| `read only` | nothing was to be changed: there is an answer, not a change to prove |
+| `read_only` | nothing was to be changed: there is an answer, not a change to prove |
 | `mutual` | two AIs each wrote a part and each reviewed the other's; no independent review |
-| `not reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
+| `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
 | `checked` | another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself |
-| `own word` | only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet) |
+| `own_word` | only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet) |
 
 ### `word:check`
 
@@ -865,7 +834,7 @@ The check ccx ran itself.
 
 | Word | Meaning |
 |---|---|
-| `not yet` | there is one and it has not run yet |
+| `not_yet` | there is one and it has not run yet |
 | `passed` | passed |
 | `self_checked` | passed, on tests the AI wrote itself |
 | `weak` | passed, but it proves little |
@@ -880,14 +849,14 @@ The review by another AI.
 
 | Word | Meaning |
 |---|---|
-| `not yet` | there will be one, or it is under way |
-| `passed` | passed, by another company |
-| `not-independent` | passed, but by the same company or by one that wrote part of it: counts as not reviewed |
+| `not_yet` | there will be one, or it is under way |
+| `passed` | an AI of another company read the change and found no problem. Whether it ran anything is not recorded |
+| `not_independent` | passed, but by the same company or by one that wrote part of it: counts as not reviewed |
 | `mutual` | two AIs each reviewed the part the other wrote |
 | `owed` | due, nobody could do it yet; ccx makes up for it by itself |
 | `issues` | found problems |
 | `skipped` | the rules did not ask for one (a small change, no change) |
-| `not-run` | was due and did not run |
+| `not_run` | was due and did not run |
 | `missing` | nobody was asked, and no rule skipped it |
 | `unknown` | cannot tell |
 
@@ -916,13 +885,12 @@ What waits for you.
 
 | Word | Meaning |
 |---|---|
-| `start` | may this job start: an AI asked for it and the rules leave it to you; `pieces` when it is divided |
+| `start` | may this job start: an AI asked for it and the rules leave it to you |
 | `look` | settings in the repository want a look first |
-| `question` | the AI at work asks something |
-| `told` | it said what it means to do and waits for your yes |
-| `found late` | a late review found a problem in something you had taken |
-| `out of quota` | nobody who could go on has quota left |
-| `sign in` | an AI needs you to sign in or set it up |
+| `question` | the AI at work asks something. The answer goes back to it as words: it never permits anything |
+| `found_late` | a late review found a problem in something you had taken |
+| `out_of_quota` | nobody who could go on has quota left |
+| `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
 | `unclear` | only in an answer of `plan`: it is not clear what you mean |
 
@@ -936,7 +904,7 @@ What the one who asks may do with a job now.
 | `accept` | accept |
 | `go_on` | go_on |
 | `undo` | undo |
-| `bring back` | undo with `back` |
+| `bring_back` | undo with `back` |
 | `answer` | answer |
 
 ### `word:taken`
@@ -968,7 +936,7 @@ Where a list of files comes from.
 |---|---|
 | `record` | ccx compared the folder before and after |
 | `now` | how the folder is now: later edits may be in it |
-| `own word` | the AI's own list |
+| `own_word` | the AI's own list |
 
 ### `word:step`
 
@@ -977,15 +945,15 @@ One step of a job.
 | Word | Meaning |
 |---|---|
 | `wrote` | an AI worked on it |
-| `handed over` | another AI took over |
+| `handed_over` | another AI took over |
 | `checked` | ccx ran the check |
 | `reviewed` | an AI reviewed it |
 | `fixed` | corrected after a check or review |
 | `stopped` | stopped or broke off |
 | `taken` | you took it |
-| `turned down` | you turned it down |
+| `turned_down` | you turned it down |
 | `undone` | taken back; `ok` false: not all of it |
-| `brought back` | the undo was taken back |
+| `brought_back` | the undo was taken back |
 
 ### `word:text_of`
 
@@ -1026,7 +994,7 @@ How your yes is given.
 
 | Word | Meaning |
 |---|---|
-| `tap` | one tap on what is shown |
+| `tap` | one tap on what is shown. It keeps a slip of the hand out, not an AI that works on this computer |
 | `person` | the computer checks that it is you (PIN, finger, face) |
 
 ### `word:confirm_state`
@@ -1038,8 +1006,8 @@ How far a confirmation is.
 | `yours` | send `confirm` |
 | `asked` | the question is on the screen of that computer; send the same token again to hear how it went |
 | `refused` | turned down: nothing happened |
-| `too late` | not answered in time: nothing happened |
-| `not built` | that computer cannot check it yet; `say` has the command to type there |
+| `too_late` | not answered in time: nothing happened |
+| `not_built` | that computer cannot check it yet, so it is not done, and there is no command that does it instead |
 
 ### `word:error`
 
@@ -1047,15 +1015,27 @@ Why a call was turned down; nothing happened, except with `unsure`.
 
 | Word | Meaning |
 |---|---|
-| `bad request` | not written as described, or a request_id used before for something else |
-| `not found` | no such project, job or need |
-| `not allowed` | this caller may not do it |
+| `bad_request` | not written as described, or a request_id used before for something else |
+| `not_found` | no such project, job or need |
+| `not_allowed` | this caller may not do it |
 | `changed` | it is not as you saw it any more: look again |
 | `cannot` | it cannot be done as things are, `say` has why: the files were changed since, there is no copy, ... |
 | `busy` | another change is under way: try again soon |
 | `secret` | the text holds what looks like a key; it was not kept and not sent on |
 | `unreadable` | a record cannot be read |
 | `unsure` | it may have happened: send the same request_id again to hear |
-| `not built` | described here, not built yet |
+| `not_built` | described here, not built yet |
+
+### `word:who`
+
+Where a step came from, as far as ccx can tell. It is no proof of who it was.
+
+| Word | Meaning |
+|---|---|
+| `ai` | an AI |
+| `ccx` | ccx itself |
+| `page` | a click on ccx's own page |
+| `line` | a command typed on that computer, by you or by an AI |
+| `unknown` | not recorded |
 
 <!-- end -->

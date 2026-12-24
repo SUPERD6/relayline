@@ -20,9 +20,9 @@
      "rev": "r815",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
-     "state": "not reviewed yet",
+     "state": "not_reviewed_yet",
      "lane": "reviewing",
-     "proof": "not reviewed",
+     "proof": "not_reviewed",
      "proof_why": "claude finished it; codex and antigravity could not review it yet",
      "by": {
       "agent": "claude",

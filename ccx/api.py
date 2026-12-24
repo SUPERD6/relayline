@@ -36,13 +36,13 @@ class Api:
     def _data(self, name: str, args, caller: Caller, lang: str | None) -> dict:
         rule = self.spec["calls"].get(name) if isinstance(name, str) else None
         if rule is None:
-            raise Refused("bad request", say("api_no_call", self.p, lang=lang))
+            raise Refused("bad_request", say("api_no_call", self.p, lang=lang))
         if bad := apispec.asked_faults(self.spec, name, args):
-            raise Refused("bad request", "; ".join(bad)[:400])
+            raise Refused("bad_request", "; ".join(bad)[:400])
         if args.get("lang") not in (None, *LANGS):
-            raise Refused("bad request", "lang: en or zh")
+            raise Refused("bad_request", "lang: en or zh")
         if rule["who"] == "person" and caller.kind == "ai":
-            raise Refused("not allowed", say("api_not_yours", self.p, lang=lang))
+            raise Refused("not_allowed", say("api_not_yours", self.p, lang=lang))
         if name not in self.calls:
-            raise Refused("not built", say("api_not_built", self.p, lang=lang))
+            raise Refused("not_built", say("api_not_built", self.p, lang=lang))
         return self.calls[name](args, caller)

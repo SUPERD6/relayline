@@ -46,7 +46,7 @@
      "taken": "yes",
      "can": [
       "go_on",
-      "bring back"
+      "bring_back"
      ],
      "undone": true
     }

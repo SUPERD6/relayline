@@ -4,7 +4,8 @@
   "need": "n-41",
   "option": "shop",
   "say": "And show the zone on the page.",
-  "request_id": "w-1007"
+  "request_id": "w-1007",
+  "not_secret": false
  },
  "answer": {
   "version": 1,
@@ -21,7 +22,7 @@
      "title": "Add discount codes",
      "state": "running",
      "lane": "doing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -34,8 +35,8 @@
      },
      "asked_by": "user",
      "mode": "write",
-     "check": "not yet",
-     "review": "not yet",
+     "check": "not_yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.31
      },

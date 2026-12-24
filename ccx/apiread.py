@@ -28,6 +28,11 @@ POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
 
+def signed_in(login: dict) -> str:
+    """A login file or a key that is there may be long expired: only the tool's own answer or a job that worked says yes."""
+    return "unknown" if login["state"] == "yes" and login["source"] not in ("official_cli", "last_run") else login["state"]
+
+
 class Refused(Exception):
     """A call that is turned down: one of the words of `word:error`, and a sentence."""
 
@@ -101,7 +106,7 @@ class Caller:
         if self.kind != "ai":
             return asked
         if asked and asked != self.project:
-            raise Refused("not allowed", say("api_other_project"))
+            raise Refused("not_allowed", say("api_other_project"))
         return self.project
 
 
@@ -221,7 +226,7 @@ class Reads:
             fix = r.get("set_model") and r["usable"] == "no" and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
             back = [q["resets_at"] for q in quota if q.get("left_pct") == 0 and q.get("resets_at")]
             out.append(kept({
-                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": r["login"]["state"],
+                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),
                 "usable": r["usable"], "last": bool(r.get("tight")), "why": clean(r["why"]), "fix": fix or None,
                 "back_at": max(back) if back and r["usable"] == "no" else None, "quota": quota, "models": [str(m) for m in r["models"]["list"]],
                 "no_new_work_below": round(100 * (1 - limit)) if r["installed"]["ok"] else None,
@@ -272,21 +277,21 @@ class Reads:
                              "options": [], **more}))
         for a in ais:
             if a["installed"] and a["signed_in"] == "no":
-                need("sign in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
+                need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
             if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
-            if f.state == "needs the person":
+            if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
                 need("question", rid, " ".join(asked), said=True, **of, yourself=f'ccx resume {rid} "..."')
             elif cap:
                 need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
             elif rec.get("kind") == "quota":
-                need("out of quota", rid, "quota", **of, yourself=f"ccx resume {rid}")
+                need("out_of_quota", rid, "quota", **of, yourself=f"ccx resume {rid}")
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
         for root, q in self.queues.items():
             for it in q["items"].values():
@@ -299,7 +304,7 @@ class Reads:
     # ---- for one caller ----
 
     def _row(self, caller: Caller, f: Facts | None, row: dict) -> dict:
-        can = [x for x in row["can"] if ("undo" if x == "bring back" else x) in self.does]
+        can = [x for x in row["can"] if ("undo" if x == "bring_back" else x) in self.does]
         if caller.kind == "ai":                            # its own jobs only, and nothing that is the person's
             first = f.job.runs[0] if f else {}
             own = caller.name in (first.get("asked_by"), first.get("caller"))
@@ -313,13 +318,13 @@ class Reads:
 
     def _known(self, everything: dict, scope: str | None) -> None:
         if scope and scope not in {x["id"] for x in everything["projects"]}:
-            raise Refused("not found", say("api_no_project"))
+            raise Refused("not_found", say("api_no_project"))
 
     def look(self, a: dict, caller: Caller) -> dict:
         only, lang = a.get("only") or PARTS, a.get("lang")
         limit = a.get("limit", LIMIT)
         if not 1 <= limit <= MOST or limit != int(limit):
-            raise Refused("bad request", f"limit: 1 to {MOST}")
+            raise Refused("bad_request", f"limit: 1 to {MOST}")
         scope = caller.scope(a.get("project"))
         everything = self._now(lang, fresh=bool(a.get("fresh")))
         if a.get("project"):
@@ -336,7 +341,7 @@ class Reads:
             out["needs"] = [n for n in everything["needs"] if scope is None or n.get("project") == scope]
         if "jobs" in only:
             rows = self._shown(caller, everything, scope)
-            out["counts"] = {lane.replace(" ", "_"): sum(r["lane"] == lane for r in rows) for lane in LANES}
+            out["counts"] = {lane: sum(r["lane"] == lane for r in rows) for lane in LANES}
             rows = [r for r in rows if a.get("lane") in (None, r["lane"])]
             if a.get("before"):
                 place = next((i for i, r in enumerate(rows) if r["id"] == a["before"]), None)
@@ -362,7 +367,7 @@ class Reads:
     def changes(self, a: dict, caller: Caller, stop=None) -> dict:
         wait = a.get("wait", 0)
         if not 0 <= wait <= 50:
-            raise Refused("bad request", "wait: 0 to 50")
+            raise Refused("bad_request", "wait: 0 to 50")
         scope, until = caller.scope(a.get("project")), time.monotonic() + wait
         while True:
             everything = self._now(a.get("lang"))
@@ -392,14 +397,14 @@ class Reads:
         if f is None and jid in everything["rows"] and scope is None:
             raise Refused("unreadable", say("api_why_unreadable", self.p, lang=lang))
         if f is None or scope not in (None, f.job.project):            # the same words: an AI is not told that it exists elsewhere
-            raise Refused("not found", say("api_no_job", self.p, lang=lang))
+            raise Refused("not_found", say("api_no_job", self.p, lang=lang))
         return f, self._row(caller, f, everything["rows"][f.job.id][1])
 
     def job(self, a: dict, caller: Caller) -> dict:
         if ("id" in a) == ("request_id" in a):
-            raise Refused("bad request", "give id or request_id")
+            raise Refused("bad_request", "give id or request_id")
         if "request_id" in a:
-            raise Refused("not built", say("api_not_built", self.p, lang=a.get("lang")))
+            raise Refused("not_built", say("api_not_built", self.p, lang=a.get("lang")))
         f, row = self._one(a["id"], caller, a.get("lang"))
         out = f.detail()
         if caller.far:
@@ -409,7 +414,7 @@ class Reads:
     def text(self, a: dict, caller: Caller) -> dict:
         start = a.get("from", 0)
         if start < 0 or start != int(start):
-            raise Refused("bad request", "from: 0 or more")
+            raise Refused("bad_request", "from: 0 or more")
         f, _ = self._one(a["id"], caller, a.get("lang"))
         try:
             whole = f.text(a["what"])

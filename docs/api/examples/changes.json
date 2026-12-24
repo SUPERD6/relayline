@@ -17,7 +17,7 @@
      "project": "p-3f9a12",
      "title": "Add discount codes",
      "state": "blocked",
-     "lane": "needs you",
+     "lane": "needs_you",
      "proof": "unfinished",
      "proof_why": "it asks something and has stopped until you answer",
      "by": {
@@ -33,7 +33,7 @@
      "asked_by": "user",
      "mode": "write",
      "check": "missing",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.31
      },
@@ -55,7 +55,7 @@
      "title": "Move to the new exchange-rate API",
      "state": "running",
      "lane": "reviewing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -69,7 +69,7 @@
      "asked_by": "claude",
      "mode": "write",
      "check": "passed",
-     "review": "not yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.44
      },
@@ -90,7 +90,7 @@
      "title": "\"Remember me\" on the login page",
      "state": "running",
      "lane": "doing",
-     "proof": "not yet",
+     "proof": "not_yet",
      "by": {
       "agent": "claude",
       "model": "sonnet",
@@ -103,8 +103,8 @@
      },
      "asked_by": "user",
      "mode": "write",
-     "check": "not yet",
-     "review": "not yet",
+     "check": "not_yet",
+     "review": "not_yet",
      "spent": {
       "usd": 0.07,
       "unpriced": 1

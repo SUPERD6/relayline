@@ -5,11 +5,9 @@
   "open": "p-3f9a12",
   "wish": {
    "pace": "best",
-   "check": "shop-tests",
-   "wait_for": [
-    "20261224-053000-a1f0"
-   ]
-  }
+   "check": "shop-tests"
+  },
+  "not_secret": false
  },
  "answer": {
   "version": 1,
@@ -28,22 +26,11 @@
     "not_these": [
      "antigravity"
     ],
-    "with": [
-     {
-      "agent": "claude",
-      "model": "sonnet",
-      "effort": "medium"
-     }
-    ],
     "split": true,
-    "insist": false,
     "pace": "best",
     "mode": "write",
     "check": "shop-tests",
-    "tell_first": false,
-    "wait_for": [
-     "20261224-053000-a1f0"
-    ]
+    "tell_first": false
    },
    "project": "p-3f9a12",
    "plan": {
@@ -70,55 +57,13 @@
      "effort": "medium"
     },
     "why_review": "named",
-    "why_split": "two parts that share no file, each longer than ten minutes",
-    "pieces": [
-     {
-      "key": "a",
-      "title": "API and data",
-      "by": {
-       "agent": "codex",
-       "model": "gpt-6.3-astra",
-       "effort": "high"
-      },
-      "may_touch": [
-       "app/api",
-       "app/models"
-      ],
-      "must_not_touch": [
-       "web"
-      ],
-      "done_when": "tests/test_api.py passes"
-     },
-     {
-      "key": "b",
-      "title": "The page",
-      "by": {
-       "agent": "claude",
-       "model": "sonnet",
-       "effort": "medium"
-      },
-      "may_touch": [
-       "web"
-      ],
-      "must_not_touch": [
-       "app/models"
-      ],
-      "done_when": "every button works when clicked",
-      "after": [
-       "a"
-      ]
-     }
-    ],
     "cost": {
      "usd": 0.77
-    },
-    "strongest": {
-     "usd": 1.4
     },
     "cost_from": "records",
     "can_undo": "yes",
     "notes": [
-     "quota low"
+     "quota_low"
     ],
     "others": [
      {
