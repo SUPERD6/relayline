@@ -37,6 +37,8 @@ def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
             check()
             try:
                 x, path, file = make()
+                if "\0" in str(path):                       # no folder has such a name; Windows' Python 3.13 does not object
+                    raise ValueError("not a folder")
                 if home and path and file not in here and not _about(Path(path), home):
                     continue
                 x["root"] = runroot.project_root(path) if path else None
