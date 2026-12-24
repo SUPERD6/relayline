@@ -465,6 +465,23 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
         self.assertEqual(_act(rec, None, time.time(), None)["what"], "a_late_issues")
 
+    def test_the_cap_of_the_job_counts_what_went_on_meanwhile(self):
+        _, rec = self.one_vendor(args=("--no-worktree", "--max-usd", "0.05"))
+        self.assertEqual(rec["max_usd_cap"], 0.05)
+        self.steps("claude", {"files": {"two.py": TWO + "# more\n"}})
+        later = self.j("resume", rec["run_id"], "--review", "off", "--max-usd", "0.04", "one more line")["run_id"]
+        self.quota("codex", 0.1)
+        asked = []
+
+        def look(req, p, cfg, shadow, *a, **kw):
+            asked.append((req.max_usd, round(req.chain_usd + _spent(shadow), 6)))
+            raise RuntimeError("enough")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(review, "review_run", look):
+            latereview.pay_all(self.p, load_config(self.p))
+        spent = round(_spent(self.rec(rec["run_id"])) + _spent(self.rec(later)), 6)
+        self.assertEqual(asked, [(0.04, spent)])                         # the cap named last, and all of the job
+        self.assertGreater(spent, _spent(rec))
+
     def test_no_fix_when_the_settings_of_the_repository_were_not_compared(self):
         got, _ = self.problems(repo_settings_not_compared=["x"])
         self.assertIn("not known whether the run changed settings", got["fix"])
@@ -751,6 +768,24 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertIn("def one", self.reviews()[0]["prompt"])
         self.assertIn("def two", self.reviews()[0]["prompt"])
         self.assertEqual(assessment.review_status(rec), "passed")
+
+    def test_two_legs_of_one_job_are_reviewed_once_as_one(self):
+        self.says("codex", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}})
+        self.quota("codex", 1.0)
+        first = self.write(to="claude")[1]
+        self.assertTrue(owed.is_owed(first), first["review"])
+        self.steps("codex", {"files": {"two.py": TWO}})
+        self.quota("codex", 0.1)
+        self.quota("claude", 1.0)
+        out = self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")
+        second = self.rec(out["run_id"])
+        self.assertEqual((second["went_on_from"]["run"], owed.is_owed(second)), (first["run_id"], True), second["review"])
+        self.quota("claude", 0.1)
+        got = [*self.pay(), *self.pay()]                                 # the first is told by the review of the second
+        self.assertEqual({x["run_id"]: x["review"] for x in got},
+                         {r["run_id"]: "reviewed by each other" for r in (first, second)}, got)
+        self.assertEqual(sorted(x["who"] for x in self.reviews()), ["claude", "codex"])      # each part once
 
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()

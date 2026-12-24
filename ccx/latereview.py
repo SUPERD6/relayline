@@ -24,7 +24,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import holds, ledger, oslock, owed
+from . import holds, jobcost, ledger, oslock, owed
 from .assessment import check_status, given_up, review_shown, review_status, review_word
 from .check_baseline import _remove_tree
 from .config import Paths
@@ -304,6 +304,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
+    jobcost.later(p, req, rec, shadow)
     started, t0 = utc_now(), time.perf_counter()
     capped = req.max_usd is not None or req.max_tokens is not None
 
@@ -570,6 +571,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
                           **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
+            jobcost.later(p, req, rec, rec)
             if _capped(req, rec, "fix round"):
                 why = f"the budget cap of the run is reached ({flag(rec['max_usd'])})"
         if not why:

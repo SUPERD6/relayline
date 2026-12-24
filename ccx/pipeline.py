@@ -896,7 +896,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         if max_usd:
-            req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+            req.update(max_usd=max_usd, caps_given=("max_usd",), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a

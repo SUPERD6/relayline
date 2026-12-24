@@ -55,7 +55,7 @@ def check(a) -> None:
     """What can be said before anything is looked at."""
     if not getattr(a, "carry_on", None):
         for x in ("old_stopped", "not_agent"):
-            if getattr(a, x, None):
+            if getattr(a, x, None) and not (x == "not_agent" and getattr(a, "after", None)):
                 raise ValueError(f"--{x.replace('_', '-')} goes with --carry-on")
         return
     wrong = [f"--{x}" for x in NOT_WITH if getattr(a, x, None)]
