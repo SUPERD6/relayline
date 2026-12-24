@@ -91,6 +91,9 @@ def go_on(record: dict, result, status, ended: bool, rung) -> list[str]:
 
 
 def not_gone_on(record: dict) -> None:
-    """The run was to go on with the servers and ended first (a stop, a spending cap): `mcp_retry` says so."""
-    if (retry := record.get("mcp_retry")) and retry.get("attempt") == len(record["attempts"]):
-        retry["started"] = False
+    """The one that asked for the servers was to go on with them and did not (a stop, a spending cap, the day's money:
+    the run ended or went to another agent): `mcp_retry` says so."""
+    if retry := record.get("mcp_retry"):
+        asked, *after = record["attempts"][retry["attempt"] - 1:]
+        if not after or after[0].get("agent") != asked.get("agent"):
+            retry["started"] = False

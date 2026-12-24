@@ -433,10 +433,14 @@ def test_a_higher_cap_of_a_piece_that_is_taken_over_is_told(repo, monkeypatch, c
     queue.update(repo, "q2", status="failed")
     assert take(id="q2", max_usd=20, status="todo") == 4 and take(id="q2", status="failed") == 4
     assert take(id="q2", max_usd=30) == 5                                                 # and can be put back later
+    queue.add(repo, "own", "own", budget_usd=1)                                           # its other limit
+    queue.update(repo, "q3", cost_usd=1)
+    assert take(id="q3", budget_usd=0.5) == 5 and take(id="q3", budget_usd=100) == 6
+    assert take(id="q3", cost_usd=0) == 7 and take(id="q3", budget_usd=None) == 8
     assert cli.main(["config", "set", "run.max_usd", "1"]) == 0
     had = len(onlyperson.to_tell(paths()))
-    assert take(ev="add", id="q3", title="t", brief="b", depth=0, deps=[], max_usd=1) == had
-    assert take(ev="add", id="q4", title="t", brief="b", depth=0, deps=[], max_usd=50) == had + 1   # more than the usual cap
+    assert take(ev="add", id="q4", title="t", brief="b", depth=0, deps=[], max_usd=1) == had
+    assert take(ev="add", id="q5", title="t", brief="b", depth=0, deps=[], max_usd=50) == had + 1   # more than the usual cap
 
 
 @pytest.mark.parametrize("sub", ["run", "resume"])

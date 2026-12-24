@@ -203,9 +203,11 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
         went = {**rec, "mcp_retry": dict(rec["mcp_retry"]), "attempts": rec["attempts"] * 2}
         self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
-        for r in (rec, went):
+        other = {**went, "mcp_retry": dict(rec["mcp_retry"]), "attempts": [*rec["attempts"], {"agent": "claude"}]}    # its day's money was used up
+        for r in (rec, went, other):
             readmcp.not_gone_on(r)
-        self.assertIn("asked for: papers, and the run ended before it went on with them", "; ".join(leadview.receipt_notes(rec)))
+        for r in (rec, other):
+            self.assertIn("asked for: papers, but did not go on with them", "; ".join(leadview.receipt_notes(r)))
         self.assertIn("; went on with them on after the sub-agent asked for: papers", "; ".join(leadview.receipt_notes(went)))
 
     def test_only_once_and_only_for_a_server_it_went_without(self):

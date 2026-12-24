@@ -170,8 +170,8 @@ LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "
 
 def how_left(x: dict) -> str:
     """One of `hands` that did not end the job, in words."""
-    says = {"quota": "was out of quota", "error": "stopped midway", "login": "was logged out"}
-    return f"{x['agent']} {says[x['end']]}"
+    says = {"quota": " was out of quota", "capacity": "'s model was at capacity", "error": " stopped midway", "login": " was logged out"}
+    return f"{x['agent']}{says[x['end']]}"
 
 
 def hands(record: dict) -> list[dict]:

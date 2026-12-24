@@ -67,6 +67,11 @@ QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeove
         {**two['attempts'][0], 'kind': 'auth', 'login_refused': True}, {**two['attempts'][1], 'kind': 'quota'}, two['attempts'][2]],
       'takeover': {'from': 'claude', 'to': 'codex', 'logged_out': True}, 'quota_fallback': {'from': 'codex', 'to': 'antigravity'}},
      'claude was logged out; codex was out of quota'),                                  # each once, in the order they had it
+    ({**two, 'attempts': [{**two['attempts'][0], 'kind': 'quota'}, {**two['attempts'][1], 'kind': 'capacity'}, two['attempts'][2]],
+      'capacity_recovery': [{'from': 'codex:gpt:low', 'to': 'antigravity:gem:low'}], **QUOTA},
+     'claude was out of quota; codex:gpt:low was at capacity'),
+    (tries('codex gpt', resumed_from='r0', hands_before=[{'agent': 'claude', 'end': 'capacity'}, {'agent': 'codex', 'end': 'ok'}]),
+     "claude's model was at capacity"),                                                 # the entry stays with the earlier run
     (tries('claude haiku', 'claude sonnet', 'claude opus', rung_why={'changes': [CHEAP]}), CHEAP + '; an earlier try did not pass'),
     (tries('claude sonnet', 'codex gpt', capacity_recovery=[{'from': 'claude:sonnet:low', 'to': 'codex:gpt:low'}, {'from': 'codex:gpt:low', 'to': None}]),
      'claude:sonnet:low was at capacity'),

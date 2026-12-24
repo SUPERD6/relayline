@@ -139,15 +139,21 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
             c.startswith(("cheap-first dispatch: starts on", "daily budget:")) or f"{first}:{wanted}:" in c and "left out" in c)]
     swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
     full = rec.get("capacity_recovery")
-    moves = [f"{m.get('from')} was at capacity" for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
-    from .takeover_run import hands, how_left
-    left = [how_left(x) for x in hands(rec)[:-1] if x["end"] in ("quota", "error", "login")]        # in the order they had it
-    here = sum(x["end"] in ("quota", "error", "login") for x in hands({**rec, "hands_before": None})[:-1])
+    moves = [str(m.get("from")) for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
+    from .takeover_run import LEFT, hands, how_left
+    had, left = hands(rec), []
+    for n, x in enumerate(had):                            # in the order they had it; one can change its own model first
+        full_ones = [m for m in moves if m.split(":")[0] == x["agent"]]
+        left += [f"{m} was at capacity" for m in full_ones]
+        if n + 1 < len(had) and x["end"] in LEFT and not (full_ones and x["end"] == "capacity"):
+            left.append(how_left(x))
+    left += [f"{m} was at capacity" for m in moves if m.split(":")[0] not in [x["agent"] for x in had]]
+    here = sum(x["end"] in ("quota", "error", "login") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
     for name, end in (("quota_fallback", "quota"), ("takeover", "error")):                          # a record of before that list
         if (move := entry(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
             left.append(how_left({"agent": move.get("from"), "end": end}))
             here += 1
-    why += swaps + moves + left
+    why += swaps + left
     told = len(moves) + here + sum(bool(a.get("substituted_for")) and ran[i] != ran[i + 1] for i, a in enumerate(tried[1:]))
     if sum(a != b for a, b in zip(ran, ran[1:])) > told:
         why.append("an earlier try did not pass")
@@ -235,7 +241,7 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("started without MCP servers: " + ", ".join(r.get("off") or r["servers"])
                      + ("; the sub-agent asked for: " if r.get("started") is False else
                         "; went on with them on after the sub-agent asked for: ") + ", ".join(r["servers"])
-                     + (", and the run ended before it went on with them" if r.get("started") is False else ""))
+                     + (", but did not go on with them" if r.get("started") is False else ""))
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)
