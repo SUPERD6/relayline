@@ -110,11 +110,17 @@ def _lifts(a) -> bool:
         return True                                         # as above
 
 
+def _who() -> str:
+    """Who typed this: CCX_LEAD can say that an AI did, not that none did (as in lead.a_person)."""
+    from .lead import lead_identity
+    who = lead_identity()
+    return who if who != "user" else lead_identity({k: v for k, v in os.environ.items() if k != "CCX_LEAD"})
+
+
 def raised_cap(p, line: str) -> None:
     """A job goes on with a higher cap than it had (jobcost.take_over): told as the commands above are. A sub-agent never
     gets there, it can start no work."""
-    from .lead import lead_identity
-    if (who := lead_identity()) != "user":
+    if (who := _who()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
 
@@ -133,7 +139,7 @@ def through(a, argv: list[str], run) -> int:
         return run(a)
     from . import nested                                    # not for every command (#1686)
     from .config import paths
-    from .lead import a_person, lead_identity
+    from .lead import a_person
     what, tell = said
     try:
         p = paths()
@@ -152,7 +158,10 @@ def through(a, argv: list[str], run) -> int:
     row = _request(a, argv, what)
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
-    again = "CCX_QUEUE_BG" in os.environ                    # the detached half of `q run --bg`: the first one came through here
+    again = None                                            # the detached half of `q run --bg`: the first one came through here
+    if tell:
+        from . import personcheck
+        again = personcheck.handed_on(p, argv, row["folder"])
     if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)
         print(json.dumps({
@@ -163,9 +172,7 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
     if tell:                                                # off unless the person has switched it on
-        from . import personcheck
-        answer, why = ("ok", "") if again and personcheck.handed_on(p, argv, row["folder"]) else \
-            personcheck.check(what, argv, row["folder"])
+        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"])
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
@@ -175,6 +182,7 @@ def through(a, argv: list[str], run) -> int:
                               "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
                              ensure_ascii=False, indent=2))
             return 2
+        personcheck.passed(argv, row["folder"], answer == "ok")
     code = None
     try:
         code = run(a)
@@ -182,7 +190,7 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and (who := lead_identity()) != "user":
+        if tell and not again and (who := _who()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:
@@ -193,8 +201,7 @@ def through(a, argv: list[str], run) -> int:
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
-    from .lead import lead_identity
-    if (who := lead_identity()) != "user":
+    if (who := _who()) != "user":
         _note(paths(), {"what": "cap", "short": line}, who, ok)
 
 

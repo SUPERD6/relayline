@@ -20,7 +20,7 @@ def ps(tmp_path, monkeypatch):
     log = tmp_path / "ps.log"
     monkeypatch.setenv("FAKE_PS_LOG", str(log))
     monkeypatch.setattr(personcheck, "_seen", {})
-    monkeypatch.setattr(personcheck, "_agreed", [])
+    monkeypatch.setattr(personcheck, "_passed", [])
     monkeypatch.setattr(personcheck, "_too_old", lambda *a: "")
     real = hello.run_script
     monkeypatch.setattr(hello, "run_script", lambda mode, message, argv=None, timeout=60.0: real(
@@ -300,8 +300,9 @@ def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypat
     assert half(child, word) == 0 and ran == [child] and len(ps()) == 4
     assert half(child, word) == 2 and len(ps()) == 5                                # once
     now, here = time.time(), str(project)
-    for change in ({"line": child, "folder": here, "at": 0}, {"line": ["q", "run"], "folder": here, "at": now}, [],
-                   {"line": child, "at": now}):
+    for change in ({"line": child, "folder": here, "at": 0, "agreed": True},
+                   {"line": ["q", "run"], "folder": here, "at": now, "agreed": True}, [], {"line": child, "at": now, "agreed": True},
+                   {"line": child, "folder": here, "at": now, "agreed": False}, {"line": child, "folder": here, "at": now}):
         personcheck._handed(paths(), word).write_text(json.dumps(change), encoding="utf-8")
         assert half(child, word) == 2
 
@@ -312,9 +313,9 @@ def test_a_word_that_was_never_used_is_cleared_away(project, ps):
     old.parent.mkdir(parents=True, exist_ok=True)
     old.write_text("{}", encoding="utf-8")
     os.utime(old, (1, 1))
-    assert personcheck.check("cap", ["q", "run", "--bg"], str(project))[0] == "ok"
+    personcheck.passed(["q", "run", "--bg"], str(project), True)
     words = [personcheck.hand_on(paths(), ["q", "run", "--bg"]) for _ in range(2)]
-    assert {f.stem for f in old.parent.glob("*.agreed")} == set(words)
+    assert {f.stem for f in old.parent.glob("*.passed")} == set(words)
 
 
 def test_nobody_was_asked_and_nothing_is_handed_on(project, ps):

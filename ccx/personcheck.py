@@ -29,7 +29,7 @@ SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected br
         "publish": ("把东西发到 GitHub", "put something of yours on GitHub")}
 _seen: dict = {}
 _asking = threading.Lock()
-_agreed: list = []          # the commands the person agreed to in this process, and where
+_passed: list = []          # the command lines this process let through, where, and whether the person agreed to them
 
 
 def _on(repair: bool = False) -> bool:
@@ -124,11 +124,11 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
                        *([] if named else [_place(folder)])])
     if len(text) > hello.MAX_SUMMARY:                       # never a part of it: the rest may be what matters
         return "unavailable", "the command is too long for the window: give it fewer words at a time"
-    print("ccx: note: asking Windows whether it is you. Its window may be behind this one. / "
-          "正在请 Windows 核对是不是你本人，窗口可能被挡在后面。", file=sys.stderr, flush=True)
+    print("ccx: note: asking Windows whether it is you, which takes some seconds. If its window comes up it may be behind this "
+          "one; if none does, the reason follows here. / 正在请 Windows 核对是不是你本人，要等几秒。窗口弹出来时可能被挡在后面；"
+          "没有弹的话，这里会接着说明原因。", file=sys.stderr, flush=True)
     word = hello.HelloVerifier()(text)
     if word == hello.VERIFIED:
-        _agreed.append({"line": _line(argv), "folder": folder})
         return "ok", ""
     return "no" if word in ("hello:Canceled", "hello:RetriesExhausted") else "unavailable", _said(word)
 
@@ -152,35 +152,45 @@ def _line(argv: list[str]) -> list[str]:
     return [x for x in argv if x != "--bg"]                 # as commands/common.py `detach` types it again
 
 
+def passed(argv: list[str], folder: str, agreed: bool) -> None:
+    """This process lets the line through. `agreed`: the person was asked and said yes, not only that nobody had to be."""
+    _passed.append({"line": _line(argv), "folder": folder, "agreed": agreed})
+
+
 def hand_on(p, argv: list[str]) -> str:
-    """For the detached half of a command, which is the same line again: a word that saves it from asking twice, once."""
-    said = [x for x in _agreed if x["line"] == _line(argv)]
+    """For the detached half of a command, which is the same line again: a word that says, once, that it was let through here.
+    "1": it was not, or that could not be written down; then the other half is looked at as any command."""
+    said = [x for x in _passed if x["line"] == _line(argv)]
     if not said:
         return "1"
     word = secrets.token_hex(16)
-    for old in _handed(p, word).parent.glob("*.agreed"):    # left behind by one that never started
+    for old in _handed(p, word).parent.glob("*.passed"):    # left behind by one that never started
         with contextlib.suppress(OSError):
             if time.time() - old.stat().st_mtime > HANDED_S:
                 old.unlink()
-    write_json(_handed(p, word), {**said[-1], "at": time.time()})
+    try:
+        write_json(_handed(p, word), {**said[-1], "at": time.time()})
+    except OSError:
+        return "1"
     return word
 
 
-def handed_on(p, argv: list[str], folder: str) -> bool:
-    """Did the person agree to this very line in this folder a moment ago, in the process that started this one?"""
+def handed_on(p, argv: list[str], folder: str) -> dict | None:
+    """What `passed` was told of this very line in this folder a moment ago, in the process that started this one."""
     word = os.environ.get("CCX_QUEUE_BG", "")
     if not p or not re.fullmatch("[0-9a-f]{32}", word):
-        return False
+        return None
     try:
         row = json.loads(_handed(p, word).read_text(encoding="utf-8"))
         _handed(p, word).unlink()                           # before the yes: what cannot be used up is none
-        return row["line"] == _line(argv) and row["folder"] == folder and 0 <= time.time() - row["at"] < HANDED_S
+        same = row["line"] == _line(argv) and row["folder"] == folder and 0 <= time.time() - row["at"] < HANDED_S
+        return row if same and type(row["agreed"]) is bool else None
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return False
+        return None
 
 
 def _handed(p, word: str):
-    return p.state / "only-person" / f"{word}.agreed"
+    return p.state / "only-person" / f"{word}.passed"
 
 
 def by_hand(mode: str) -> int:

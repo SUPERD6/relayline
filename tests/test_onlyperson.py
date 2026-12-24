@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import cli, jobcost, nested, now, onlyperson, queue, waitcount, waiting
+from ccx import cli, jobcost, nested, now, onlyperson, personcheck, queue, waitcount, waiting
+from ccx.agents import all_adapters
 from ccx.config import load_config, paths
 from ccx.request import Request
 
@@ -229,11 +230,40 @@ def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monke
     queue.add(repo, "one", "one")
     queue.update(repo, "q1", max_usd=2)
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
-    monkeypatch.setenv("CCX_QUEUE_BG", "1")
     monkeypatch.setenv("CCX_LEAD", "claude")
-    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0 and onlyperson.to_tell(paths()) == []
+    for word in ("1", "0" * 32):                                                             # anyone can type that
+        monkeypatch.setenv("CCX_QUEUE_BG", word)
+        assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+    words = []
+
+    def first(a):                                                                            # the line with --bg, let through
+        words.extend(personcheck.hand_on(paths(), argv) for _ in range(2))
+        return 0
+    with monkeypatch.context() as m:
+        m.setattr(nested, "inside_job", lambda *a, **k: None)
+        assert onlyperson.through(cli.parse([*argv, "--bg"]), [*argv, "--bg"], first) == 0
+    assert len(onlyperson.to_tell(paths())) == 1
+    monkeypatch.setenv("CCX_QUEUE_BG", words[0])
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0 and len(onlyperson.to_tell(paths())) == 1
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2                       # once
+    monkeypatch.setenv("CCX_QUEUE_BG", words[1])
     monkeypatch.setenv("CCX_DEPTH", "1")                                                     # for certain a sub-agent's
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+
+
+@pytest.mark.parametrize("word", ["1", "0" * 32])
+def test_a_raised_cap_is_told_whatever_the_environment_says(repo, monkeypatch, word):
+    argv = ["q", "run", "--max-usd", "50"]
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    monkeypatch.setattr(nested, "inside_job", lambda *a, **k: None)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CCX_LEAD", "user")
+    monkeypatch.setenv("CCX_QUEUE_BG", word)
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
+    onlyperson.did("ccx q confirm")
+    onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 3")
+    assert [x["who"] for x in onlyperson.to_tell(paths())] == ["claude"] * 3
 
 
 @pytest.mark.parametrize("new, more, told", [
@@ -365,6 +395,8 @@ def test_a_request_changed_on_disk_is_not_shown(repo, inside, capsys):
 
 
 def test_the_persons_own_hand_is_not_told(repo, monkeypatch, capsys):
+    for var in [k for ad in all_adapters() for k in ad.lead_env]:         # these tests may be run by an AI
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("CCX_LEAD", "user")
     assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
     assert onlyperson.to_tell(paths()) == []
