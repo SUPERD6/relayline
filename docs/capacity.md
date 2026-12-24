@@ -19,7 +19,7 @@ Recovery skips already attempted agent/model pairs, including other effort level
 and uses the remaining configured ladder first, at most two switches of one agent's own. Then another vendor
 goes on, by the same rules as after a quota stop: each vendor has one turn, whatever stopped the one before
 (docs/features.md). Each switch starts a fresh session: a model of the same agent gets the original brief, another
-vendor also what was done so far. The caps count the whole job over every switch.
+vendor in a write job also what was done so far. The caps count the whole job over every switch.
 `--no-escalate` removes the remaining ladder; `--no-fallback` disables the additional cross-vendor
 fallback as before. Set both to stop after the first capacity error.
 An explicit resume/follow-up, and a review's fix round, stop on capacity instead of silently discarding their
