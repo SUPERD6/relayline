@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -348,6 +348,16 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                                or rv.get("error") == "no reviewer from another vendor installed"):
             note = "no independent review was completed. Check this change yourself."
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+        if owed.is_owed(record):
+            out["review"].update({k: rv[k] for k in ("owed", "since", "waiting_for", "until") if rv.get(k)})
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+                f"not reviewed yet, so not finished: {left}. Say so" if (left := owed.left_to_you(record)) else
+                "not reviewed yet, so not finished: ccx reviews it by itself once another company's agent can "
+                "(`ccx owed`). Say so; do not review it yourself in its place")
+        elif rv.get("mutual"):
+            out["review"].update({k: rv[k] for k in ("mutual", "parts") if rv.get(k)})
+        if rv.get("late"):
+            out["review"]["late"] = True
         if rv.get("review_mode") == "tests":
             out["review_mode"] = "tests"
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
@@ -368,6 +378,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
         out["needs_lead"] = f"review_failed: {first}"[:300]
+    elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
+        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                             f"{record['fix_round_not_started']}. The person decides")[:300]
     if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
         out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:
@@ -385,7 +398,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -600,6 +613,8 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
+    if c and c.get("passed") and c.get("reached"):
+        check += f" (did it test the change: {c['reached']})"
     review = review_word(record.get("review"))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""

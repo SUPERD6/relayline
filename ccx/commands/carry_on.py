@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import folderhold, printed, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
+from ..review_task import first_commit
 from ..testrules import edited_before, is_test_settings
 from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
 
@@ -71,7 +72,8 @@ def check(a) -> None:
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
     Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
-    changed here, "tests": the test files changed there}; None without --carry-on."""
+    changed here, "tests": the test files changed there, "began": the last commit before that work, "began_unsure":
+    the run whose record would tell more and cannot be read}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -102,7 +104,32 @@ def begin(p, a, held) -> dict | None:
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words,
             "before": _before(p, session, cwd) if a.mode == "write" else None,
-            "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else []}
+            "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else [],
+            **_began(p, session, cwd)}
+
+
+def _began(p, session: str, cwd: Path) -> dict:
+    """{"began", "began_unsure"} of `_carried`: the last commit before the work began that is taken over, which is what ccx's newest run in this conversation was
+    part of; also for one that only reads: one that may write can go on from it. A run that changed nothing here does not
+    say where that was: then the one before it, as what is there may be that one's."""
+    from .. import ledger
+    top = folderhold.tree(cwd)[0]
+
+    def whole(r: dict) -> dict:
+        try:
+            return ledger.load_run(p, r["run_id"])
+        except (OSError, ValueError, RecursionError):
+            return r
+    own = sorted(_runs_with(p, session), key=lambda r: str(r["run_id"]), reverse=True)
+    unsure = ""
+    for r in own or _chain(p, session):                   # none: the conversation was the person's, and a run of ccx's went on with it
+        r = whole(r)
+        if isinstance(r, dict) and _same_tree(r.get("cwd"), _snapshot(p, r), top):
+            commit, unread = first_commit(p, r)
+            if commit:
+                return {"began": commit, "began_unsure": unread or unsure}
+            unsure = unsure or unread
+    return {"began": None, "began_unsure": unsure}
 
 
 def _before(p, session: str, cwd: Path) -> dict | None:

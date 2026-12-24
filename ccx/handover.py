@@ -27,7 +27,7 @@ def reviewer(req, prev: dict) -> str | None:
 def texts(p, prev: dict, cwd: Path, words: str, asked: str) -> tuple[str, str]:
     """(what the new agent is sent, the task as this run's brief.md keeps it for whoever comes after): the task as first
     given with what was `asked` since, what is there now, and then the words of this leg."""
-    first, words = (relaypack._task_text(p, prev) or ""), words.strip()
+    first, words = (relaypack.task_text(p, prev) or ""), words.strip()
     task = (("" if first and first in words else first) + asked).strip()
     if not first:
         task = f"{LOST}\n\n{task}".strip()

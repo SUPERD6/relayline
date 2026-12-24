@@ -10,7 +10,7 @@ from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..delegate import undo
-from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, _fix_round, fix_round_due, fix_round_finishing,
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, lead_out, lead_session_id
@@ -119,7 +119,7 @@ class RunWaiter:
                     rec = None
             if not (rec and rec.get("state") != "running"):
                 return None
-            nxt = _fix_round(self.p, rec)
+            nxt = fix_round(self.p, rec)
             if nxt:
                 self.rid, self.ended_at = nxt["run_id"], None
                 continue

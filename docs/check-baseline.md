@@ -10,7 +10,7 @@ Real-model evaluation and cost savings: **not run / Unknown**. No command or opt
 ```toml
 [check]
 baseline = "off"  # default; optional: "on_fail"
-sensitivity = "off"  # experimental; optional: "warn", "escalate"
+sensitivity = "off"  # experimental; optional: "warn", "escalate", "reach"
 ```
 
 Enable with `ccx config set check.baseline on_fail`; restore with `ccx config set check.baseline off`.
@@ -91,6 +91,7 @@ This uses the snapshot, isolated clone and per-command cache above; retries do n
 | `off` (default) | Existing baseline/check policy, no sensitivity work |
 | `warn` | Record sensitivity and tell the lead when the check did not verify the requirement; no retry-policy change |
 | `escalate` | Also treat an insensitive cheap-first result as unverified and advance once to the originally requested rung, within existing pin, budget, authentication and escalation limits |
+| `reach` | Asks something else, and compares nothing here: [below](#did-the-check-test-this-change-experimental-default-off) |
 
 `--no-escalate` keeps the original starting rung and returns the insensitive hint in `needs_lead`.
 Outside cheap-first dispatch, `escalate` has the same behavior as `warn`. A sensitive or unknown result does not
@@ -133,7 +134,7 @@ For identical failures, the prompt explicitly says they existed before the chang
 it does not send the raw failure tail or use focused "fix only the failures" instructions. The lead's request
 to add a requirement test stays in the lead receipt, not in the worker retry prompt.
 `run.json.checks` retains sensitivity for every actual attempt, and the final
-`run.json.check` / `ccx show` receipt exposes it. With this setting enabled, top-level `check_sensitivity`
+`run.json.check` / `ccx show` receipt exposes it. With `warn` or `escalate`, top-level `check_sensitivity`
 defaults to `unknown` when no check ran, and `check_sensitivity_mode` records the mode.
 `check.sensitivity_seconds` records the extra baseline wall time, including clone, execution and cleanup
 (zero when a cached baseline is reused); `check_baseline_seconds` exposes the total in run and ledger, and in
@@ -141,3 +142,48 @@ the receipt only with sensitivity enabled. The one-line view includes only the s
 baseline seconds; full baseline details and import origins remain in `ccx show` / `run.json`.
 No model call is made by baseline comparison. This feature has engineering checks only; real-model accuracy,
 cost and time effects remain **not run / Unknown**.
+
+## Did the check test this change (experimental, default off)
+
+`ccx config set check.sensitivity reach` asks another question than `warn`: not whether the check would have failed before
+the run, but whether it still passes with the change taken out. After a check that passed, ccx makes a copy of the folder
+where every file the run changed is as it was before, except tests, test settings and the files the command names
+(`python verify.py`), and runs the same command there. The tests the run wrote are therefore kept: they are what must fail.
+What the check itself writes does not count as a change. If the command fails, it runs once more in a copy with
+the change, to be sure that such a copy can pass at all. The folder itself is not touched and no model is asked; it costs
+the time of one or two more runs of the check.
+
+| `check.reached` | Meaning |
+|---|---|
+| `yes` | the check does not pass without the change, and does with it |
+| `no` | it passes without the change too, so passing says nothing about it. The check is marked `weak`: the receipt reads `UNVERIFIED` unless a review passed, and an automatic merge is refused |
+| `unknown` | ccx could not tell, or nobody looked |
+
+`check.reached_why` says in a sentence how that is known. It is `unknown`, for example, when:
+
+- nothing but tests or documents (`.md`, `.rst`, `.adoc`) was changed, or a file that was there before, untracked by Git, was
+  changed or is tracked now;
+- the folder is no Git repository, or has symbolic links or submodules;
+- a build file or a list of dependencies was changed (`CMakeLists.txt`, `go.mod`, a lock file): the tests may need that as
+  much as the code does;
+- the command names the folder by its full path, or still runs code from it; or it passes without the change and reaches
+  outside the copy: `cd` to a full path, `docker`, `localhost`, or, when it is not Python, any full path;
+- it passes without the change, and the program the command names is new or was changed as well (`python app.py
+  --selftest`);
+- it passes without the change, and a changed file holds tests as well as code (Rust's `#[cfg(test)]`, doctests): both
+  were taken out together;
+- it does not pass in a copy at all, because something ignored by Git (installed packages, a virtual environment) is
+  missing there.
+
+With the setting on, the receipt of `ccx run` has both fields under `check`, beside the command and its exit code;
+`ccx_show` (docs/mcp-jobs.md) says `check_reached`, and with `part: check` the command, the exit code and the reason. What
+another company's review said stays a field of its own: one is about who looked, the other about what ran.
+
+What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is not
+there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
+files were new. Where ccx does not recognise a test as one (an unusual name or place), it is taken out with the change,
+and the answer can be wrong either way; code whose name ends like a test's (`latest.py`) stays in. A check that asks a
+server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
+see it in the command. A command that fails now and then can give a wrong answer. The checks of single pieces in a
+merged batch are not looked at.
+Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.

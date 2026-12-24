@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, onlyperson, own_files, \
     plan_check, printed, queue as wq, resources, verdicts, waitcount
-from ..assessment import assess, review_word
+from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, require_space, run
@@ -366,6 +366,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
+        elif unm and rec and late_problems(rec):
+            row += (f" its later review found issues: ccx resume {it['run']}, or ccx verify {it['run']} --ok 1 to keep it as "
+                    "it is")
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             if it.get("run") and assess(rec)["decision"] != "accepted":
@@ -735,7 +738,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
-    max_usd: `ccx q run --max-usd`; the piece keeps it."""
+    max_usd: `ccx q run --max-usd`; the piece keeps what `wq.named_cap` makes of it."""
     rec, live = None, None
     published = finished = False
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
@@ -752,7 +755,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        named = it.get("max_usd") if max_usd is None else max_usd
+        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
@@ -798,7 +801,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note["max_usd"] = max_usd
+            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}))
+        again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
+        if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
+            note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
@@ -825,6 +831,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                  + spec["brief"]
                  + ("" if resume else handdown.before(p, wq.load(root), it, root))      # its session has it
                  + decisions.answers(questions))
+        if not resume and again:
+            kw["route"] = {**(kw.get("route") or {}), "again_of": again}           # the same work: review_task.first_commit
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:
@@ -1793,7 +1801,8 @@ def register(sub) -> None:
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
         r.add_argument("--max-usd", type=float, metavar="USD", help="spending cap of each piece it starts, all its runs "
-                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit)")
+                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit); a part of a split "
+                       "piece gets no more than its share, unless named with --retry")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "

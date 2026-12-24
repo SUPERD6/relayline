@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import archive, closing, guardrails, ledger, oslock, packs, project, queue, recover, runners, tidy, workspace
+from ccx import archive, closing, guardrails, ledger, oslock, owed, packs, project, queue, recover, runners, tidy, workspace
 from ccx.config import Paths
 from test_guardrails_1500 import _write_handoff, git, work_repo
 from test_tidy import DAY, REPO, printed, report, text
@@ -294,6 +294,146 @@ def test_a_cut_off_run_keeps_what_it_needs_until_someone_says_it_is_over(proj, h
     record(p, wt / "sub", "r-2", **cut, **{how: {"ok": False, "note": ""}})
     out = closing.close(root, p)
     assert out["mode"] == "applied" and out["worktrees_cleared"] == 1 and not talk.exists()
+
+
+def no_review_yet(p, cwd, rid: str, **more):
+    """A finished run whose review waits until another company can work again (`review.late`)."""
+    d = record(p, cwd, rid, state="finished", ok=True, kind="ok", review={"verdict": "not-run", "owed": True}, **more)
+    owed.write(p, rid, {"run_id": rid, "cwd": str(cwd)})
+    return d
+
+
+def waiting(proj, **more):
+    """One in a worktree, merged, with a conversation; its folder in the hub, the worktree and the conversation."""
+    root, p = proj
+    wt, sid = worktree(root, "r-1"), "11111111-2222-3333-4444-555555555555"
+    talk = chat(p, wt, "r-1", sid)
+    d = no_review_yet(p, wt, "r-1", to="claude", attempts=[{"agent": "claude", "session_id": sid}], **more)
+    return d, wt, talk
+
+
+def change(d, **more):
+    ledger.write_record(d, {**ledger.read_record(d / "run.json"), **more})
+
+
+@pytest.mark.parametrize("how", ["dismissed", "rejected", "reviewed"])
+def test_work_that_waits_for_its_review_is_unfinished_and_keeps_what_the_fix_needs(proj, how):
+    root, p = proj
+    d, wt, talk = waiting(proj)
+    before = everything(p.runs, p.state)
+    out = closing.preview(root, p)
+    assert [(u["kind"], u["id"]) for u in out["unfinished"]] == [("run", "r-1")] and "cannot_be_taken_back" not in out
+    assert "review" in out["unfinished"][0]["text"]
+    assert out["unfinished"][0]["next"] == ("ccx owed --run r-1; or, when it does not matter any more: "
+                                            "ccx verify r-1 --dismiss")
+    assert everything(p.runs, p.state) == before
+    assert closing.close(root, p)["why"] == "unfinished" and talk.exists()
+    out = closing.close(root, p, anyway=True)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists() and talk.exists()
+    assert out["unfinished_total"] == 1
+    if how == "reviewed":
+        change(d, review={"verdict": "pass"})
+    else:
+        r = cli(p, "verify", "r-1", *(["--dismiss"] if how == "dismissed" else ["--ok", "0"]))
+        assert r.returncode == 0, r.stderr
+    out = closing.close(root, p)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 1 and not talk.exists()
+
+
+def test_one_accepted_before_its_review_is_told_a_way_on_that_works(proj):
+    root, p = proj
+    d, wt, _ = waiting(proj)
+    assert cli(p, "verify", "r-1", "--ok", "1").returncode == 0
+    assert cli(p, "verify", "r-1", "--dismiss").returncode != 0         # so that is not what it says
+    said = closing.preview(root, p)["unfinished"][0]["next"]
+    assert said.startswith("ccx owed --run r-1; ") and "--anyway" in said and "--dismiss" not in said
+    change(d, review={"verdict": "not-run", "owed": True, "not_kept": "no room"})      # no review can be made any more
+    said = closing.preview(root, p)["unfinished"][0]["next"]
+    assert "look at the change yourself" in said and "--anyway" in said and "ccx owed --run" not in said
+    assert closing.close(root, p, anyway=True)["mode"] == "applied" and wt.exists()
+
+
+def test_it_goes_by_the_record_when_the_file_of_the_debt_is_gone(proj):
+    root, p = proj
+    d, wt, _ = waiting(proj)
+    owed.drop(p, "r-1")
+    assert closing.close(root, p)["why"] == "unfinished"
+    kept = guardrails.prune_project(root, p, apply=True, prune_worktrees=True)["worktrees"]["kept"]
+    assert [w["reason"] for w in kept] == ["review_owed"] and wt.exists()
+
+
+def test_changes_in_a_worktree_that_waits_for_a_review_are_named_too(proj):
+    root, p = proj
+    _, wt, _ = waiting(proj)
+    (wt / "more.txt").write_text("x", encoding="utf-8")
+    said = closing.preview(root, p)["unfinished"]
+    assert [u["kind"] for u in said] == ["run", "worktree"] and "not committed" in said[1]["text"]
+
+
+def test_problems_a_later_review_found_are_unfinished_until_someone_says_what_becomes_of_it(proj):
+    root, p = proj
+    d, wt, talk = waiting(proj, verdict={"ok": True, "ts": 1})
+    change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="accepted")
+    out = closing.preview(root, p)
+    assert [(u["kind"], u["id"]) for u in out["unfinished"]] == [("run", "r-1")] and "found problems" in out["unfinished"][0]["text"]
+    kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
+    assert [w["reason"] for w in kept] == ["unfinished"]
+    assert closing.close(root, p, anyway=True)["worktrees_cleared"] == 0 and talk.exists()
+    assert cli(p, "verify", "r-1", "--ok", "1", "--note", "seen").returncode == 0
+    assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists()
+
+
+@pytest.mark.parametrize("later", [{"ok": False, "kind": "quota"}, {"ok": True, "kind": "ok", "mode": "read"},
+                                   {"ok": True, "kind": "ok"}], ids=["failed", "only looked", "nobody said yes"])
+def test_problems_are_not_settled_by_a_run_that_went_on(proj, later):
+    root, p = proj
+    d, wt, _ = waiting(proj, verdict={"ok": True, "ts": 1})
+    change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="accepted")
+    record(p, wt, "r-2", state="finished", resumed_from="r-1", **later)
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["r-1"]
+    kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
+    assert [w["reason"] for w in kept] == ["unfinished"]
+
+
+def test_a_late_review_that_is_being_made_is_at_work(proj):
+    """Also between its result and the start of the fix, when the record owes nothing any more."""
+    root, p = proj
+    d, wt, _ = waiting(proj)
+    change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2})
+    owed.write(p, "r-1", {"run_id": "r-1", "cwd": str(wt), "making": {"ccx_pid": os.getpid(), "host": socket.gethostname()}})
+    assert workspace.canonical(wt) in closing.needed(root, p)[0]
+    out = closing.close(root, p, anyway=True)
+    assert out["why"] == "running" and "ccx stop r-1" in out["next"] and wt.exists()
+    kept = guardrails.prune_project(root, p, apply=True, prune_worktrees=True)["worktrees"]["kept"]
+    assert [w["reason"] for w in kept] == ["active_run"]
+    owed.write(p, "r-1", {"run_id": "r-1", "cwd": str(wt), "making": {"ccx_pid": "x"}})                # a damaged file
+    assert closing.close(root, p, anyway=True)["mode"] == "applied"
+
+
+def test_an_odd_record_of_a_review_stops_nothing(proj):
+    root, p = proj
+    for i, odd in enumerate([{"review": "x"}, {"review": {"late": True, "verdict": "issues", "at": "x"}, "fix_round_not_started": "y",
+                              "verdict": {"ok": True, "ts": 1}}, {"review": {"verdict": "not-run", "owed": True}, "verdict": "x"}]):
+        record(p, root, f"odd-{i}", state="finished", ok=True, kind="ok", **odd)
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["odd-2"]
+
+
+def test_waiting_for_a_review_and_for_a_yes_are_two_things(proj):
+    """Either one alone keeps a worktree."""
+    root, p = proj
+    a, b = worktree(root, "r-1"), worktree(root, "r-2")
+    d = no_review_yet(p, a, "r-1", verdict={"ok": True})                # a yes, no review
+    it = queue.add(root, "paint", "blue")
+    record(p, b, "r-2", state="finished", ok=True, kind="ok", label=f"q:{it['id']}", review={"verdict": "pass"})
+    queue.update(root, it["id"], status="review", worktree=str(b), branch="ccx/r-2", run="r-2")        # a review, no yes
+
+    def kept():
+        leave = closing.needed(root, p)[0]
+        got = guardrails.prune_project(root, p, prune_worktrees=True, leave=leave)["worktrees"]["kept"]
+        return {Path(w["path"]).name: w["reason"] for w in got}
+    assert kept() == {"r-1": "review_owed", "r-2": "unfinished"}
+    change(d, review={"verdict": "pass"})
+    assert kept() == {"r-2": "unfinished"}
 
 
 def test_a_dead_run_nobody_swept_is_named_once(proj):
@@ -664,17 +804,18 @@ def theirs(root, p) -> dict:
 
 def test_a_worktree_a_run_needs_gets_no_command(proj):
     root, p = proj
-    for n in ("free", "busy", "cut", "over", "went-on", "piece"):
+    for n in ("free", "busy", "cut", "over", "went-on", "piece", "no-review"):
         git(root, "worktree", "add", "-q", "-b", n, str(root.parent / n))
     record(p, root.parent / "busy" / "sub", "r-1", state="abandoned", ccx_pid=os.getpid())
     record(p, root.parent / "cut", "r-2", state="interrupted")
     record(p, root.parent / "over", "r-3", state="interrupted", dismissed=True)
     record(p, root.parent / "went-on", "r-4", state="interrupted")
     record(p, root.parent / "went-on", "r-5", resumed_from="r-4")
+    no_review_yet(p, root.parent / "no-review", "r-6")
     it = queue.add(root, "paint", "blue")
     queue.update(root, it["id"], status="done", worktree=str(root.parent / "piece"), branch="piece")
     want = {"free": "merged", "busy": "unfinished", "cut": "unfinished", "over": "merged",
-            "went-on": "merged", "piece": "unfinished"}
+            "went-on": "merged", "piece": "unfinished", "no-review": "unfinished"}
     assert theirs(root, p) == want
     r = cli(p, "project", "prune", "--cwd", str(root))
     assert {Path(w["path"]).name: w["state"] for w in json.loads(r.stdout)["worktrees_you_decide"]["list"]} == want

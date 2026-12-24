@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, livecap, notin, own_files
+from . import jobcost, leadview, ledger, livecap, notin, owed, own_files
+from .assessment import late_problems, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -29,6 +30,24 @@ def _who_rung(rung: str | None) -> str:
         return ""
     bits = str(rung).split(":")
     return " · ".join(b for b in bits[:2] if b)
+
+
+def late_issues(rec: dict, verdict: dict | None) -> dict | None:
+    """assessment.late_problems: the person is told, also when they had accepted the work before."""
+    if not late_problems(rec, verdict):
+        return None
+    review = rec["review"]
+    said = any(isinstance(v, dict) and v.get("ok") is not None for v in (rec.get("verdict"), verdict))
+    rid, found = rec["run_id"], "; ".join(review.get("issues") or [])[:300]
+    return {"kind": "decide", "what": "a_late_issues", "issues": review.get("issues") or [],
+            "why": ["w_late_issues_accepted" if said else "w_late_issues",
+                    {"by": _who_rung(review.get("by")), "s": rec["fix_round_not_started"]}],
+            "buttons": [_btn("b_see", f"ccx show {rid} --full"),
+                        _btn("b_one_more", ["ccx", "resume", rid, "A later review finds: " + found], "primary"),
+                        _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                 "review overruled: the person accepted it"], "good"),
+                        _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                          "handled by hand"])]}
 
 
 def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
@@ -89,6 +108,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
                     "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return None
+    if late := late_issues(rec, verdict):
+        return late
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
     from . import gitconfig
@@ -205,12 +226,17 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
+        review = rec.get("review") or {}
+        seen = review_shown(review)
+        waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
+        why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
+               ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
         apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
-        # done in part: accept takes it only after the person's own yes, so that one comes first
-        land = [accept_btn(rid, apart)] if apart and res["status"] == "done" else []
-        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
+        # done in part, or not reviewed yet: it goes in only after the person's own yes, so that one comes first
+        land = [accept_btn(rid, apart)] if apart and res["status"] == "done" and seen != "owed" else []
+        return {"kind": "review", "what": "a_review", "why": why,
                 "reasons": True,
                 "buttons": [*(land or [ok]),
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",

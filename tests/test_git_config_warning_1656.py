@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import gitconfig  # noqa: E402
+from ccx import gitconfig, holds  # noqa: E402
 from ccx import delegate, merge  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -177,6 +177,17 @@ class TestRun(Env):
         record = json.loads(f.read_text(encoding="utf-8"))
         self.assertEqual((record["state"], record["git_config_changed"]), ("interrupted", ["core.fsmonitor"]))
 
+    def test_a_check_cut_off_with_ctrl_c_keeps_git_off_the_folder(self):
+        """The error is the check's own, and no git of ccx runs there before the person has looked."""
+        def cut_off(*_, **__):
+            self.config.write_text(self.plain + "[core]\n\tfsmonitor = ./run-me\n", encoding="utf-8")
+            raise KeyboardInterrupt
+        req = delegate.Request(to="codex", model="gpt-6-luna", effort="low", brief="change it", mode="write",
+                               caller="claude", cwd=self.work, review="off", check="true")
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_TOUCH": "1"}), mock.patch.object(delegate, "run_check", cut_off):
+            with self.assertRaises(KeyboardInterrupt):
+                delegate.run(req, Paths(self.hub))
+            self.assertTrue(holds.held(self.work))
 
     def test_a_config_that_could_not_be_read_is_said(self):
         req = delegate.Request(to="codex", model="gpt-6-luna", effort="low", brief="change it", mode="write",

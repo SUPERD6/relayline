@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import holds, queue as wq
 from ccx.commands import workqueue
@@ -75,7 +76,7 @@ def refused(name, read=True, write=True, after=0, times=10 ** 9):
             deny(self)
         return raw(self)
     with mock.patch("builtins.open", open_), mock.patch.object(Path, "read_text", read_text), \
-            mock.patch.object(Path, "read_bytes", read_bytes), mock.patch("time.sleep", CLOCK.sleep):
+            mock.patch.object(Path, "read_bytes", read_bytes), mock.patch("time.sleep", own_sleep(CLOCK.sleep)):
         yield
 
 
@@ -176,7 +177,7 @@ def _busy_lock(times=10 ** 9):
             raise wq.LockBusy("queue lock still busy")
         with real(*a, **kw) as held:
             yield held
-    with mock.patch.object(wq, "_lock", lock), mock.patch("time.sleep", CLOCK.sleep):
+    with mock.patch.object(wq, "_lock", lock), mock.patch("time.sleep", own_sleep(CLOCK.sleep)):
         yield
 
 
@@ -324,7 +325,7 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         if self.parent.name == fix:
             raise DENIED
         return real(self, *a, **kw)
-    with mock.patch.object(Path, "read_text", read_text), mock.patch("time.sleep", CLOCK.sleep):
+    with mock.patch.object(Path, "read_text", read_text), mock.patch("time.sleep", own_sleep(CLOCK.sleep)):
         assert cli.main(["q", "resume"]) == 0
     assert fix in json.loads(capsys.readouterr().out)["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing"
@@ -408,7 +409,7 @@ def test_a_lock_just_made_and_still_empty_is_held(root):
         if len(looks) == 2:
             f.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
         real(0)
-    with mock.patch("time.sleep", sleep):
+    with mock.patch("time.sleep", own_sleep(sleep)):
         assert workqueue._claim(root)["pid"] == os.getpid()
     assert f.exists()
 
@@ -416,7 +417,7 @@ def test_a_lock_just_made_and_still_empty_is_held(root):
 @pytest.mark.parametrize("text", ["", "{", "[]", '{"pid": 0}'])
 def test_a_lock_that_names_no_living_process_is_taken_over(root, text):
     _lock_file(root, text)
-    with mock.patch("time.sleep", CLOCK.sleep):
+    with mock.patch("time.sleep", own_sleep(CLOCK.sleep)):
         assert workqueue._claim(root) is None
         assert workqueue.runner(root)["pid"] == os.getpid()
         workqueue._release(root)
@@ -425,7 +426,7 @@ def test_a_lock_that_names_no_living_process_is_taken_over(root, text):
 
 def test_a_release_outlasts_a_short_refusal(root):
     assert workqueue._claim(root) is None
-    with refused("run.lock"), mock.patch("time.sleep", CLOCK.sleep):
+    with refused("run.lock"), mock.patch("time.sleep", own_sleep(CLOCK.sleep)):
         workqueue._release(root)                        # refused all along: left, never raised
     f = wq.qdir(root) / workqueue.RUNNER
     assert f.exists()
