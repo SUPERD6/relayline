@@ -93,7 +93,7 @@ def _prepare(p, op, queue=None):
     """All git work and previews run before taking the short-lived queue and ledger locks."""
     kind, root, args = op["kind"], Path(op["project"]), op["payload"]
     if kind == "undo":
-        preview = landed.refusal(p, args["run_id"], True) or workspace._undo(p, grant_preview=True, **args)
+        preview = landed.refusal(p, args["run_id"], True)[0] or workspace._undo(p, grant_preview=True, **args)
         return {"preview": preview, **_undo_now(p, args["run_id"], root)}
     if kind not in ("accept", "merge"):
         return {}

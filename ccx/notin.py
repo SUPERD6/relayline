@@ -71,11 +71,8 @@ def undo_group(run_dir: Path) -> str:
 
 
 def taken_back(runs: Path, rec: dict, among) -> str | None:
-    """The run whose `ccx undo` took the change of this one back: itself, or one of `among` in the same chain. Not once it was
-    put into the project: an undo in its copy took nothing out of there (an older ccx did one; now ccx/landed.py answers)."""
+    """The run whose `ccx undo` took the change of this one back: itself, or one of `among` in the same chain."""
     rid = rec["run_id"]
-    if (runs / rid / "merge.json").exists():
-        return None
     for i in (rid, *(x for x in among if x != rid)):
         done = undone(runs / i)
         if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid):
