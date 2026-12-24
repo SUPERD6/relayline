@@ -104,19 +104,18 @@
   /* A click while an answer is on its way waits for it, so none is lost. */
   let later = [];
   function idle() { busy = false; while (later.length && !busy) later.shift()(); draw(); }
-  /* A plan is there: its whole wish goes back with one thing changed. A question is there: the click goes along with the last
-     answer, so the question stays until it is answered; to take back what an answer said, the questions begin again. Nothing is
-     there yet: kept for the first plan. */
+  /* A plan is there: its whole wish goes back with one thing changed. A question is there: the click is kept here and goes along
+     with the answer to it. Nothing is there yet: kept for the first plan. */
+  let beside = {};
   function choose(change) {
     if (busy) return later.push(() => choose(change));
     const w = {...wish(), ...change}, gone = Object.keys(w).filter(k => w[k] === undefined);
     for (const k of gone) delete w[k];
-    if (!answer || answer.secret) { pick = w; return draw(); }
-    if (answer.plan) return replan(w);
-    if (sent.picked && gone.some(k => k in answer.wish && !(k in (sent.wish || {})))) return plan({wish: pick});
-    const asked = {...sent.wish, ...change};
-    for (const k of gone) delete asked[k];
-    plan({...sent, wish: asked});
+    if (answer?.plan) return replan(w);
+    if (answer?.wish) { answer.wish = w; beside = {...beside, ...change}; return draw(); }
+    pick = w;
+    if (sent) sent.wish = w;
+    draw();
   }
   const left = (w, a) => { const rest = (w.not_these || []).filter(x => x !== a); return rest.length ? rest : undefined; };
   function picker() {
@@ -143,7 +142,7 @@
     try {
       const out = await call("plan", {...now, ...flag(now.text)});
       if (mine !== seq) return;
-      answer = out; sent = now;
+      answer = out; sent = now; beside = {};
       if (out.project) $("project").value = out.project;
     } catch (e) {
       if (mine !== seq) return;
@@ -152,8 +151,13 @@
     idle();
   }
   /* The same again, for another project or in another language: nothing that was picked is lost. */
-  const again = more => answer?.plan ? replan(answer.wish, more) : answer ? plan({...sent, ...more}) : plan(more);
-  function reset() { seq++; answer = sent = null; pick = {}; own = busy = open.pick = false; later = []; }
+  function again(more) {
+    if (answer?.plan) return replan(answer.wish, more);
+    const kept = beside;
+    plan({...sent, ...more});
+    if (Object.keys(kept).length) later.unshift(() => choose(kept));
+  }
+  function reset() { seq++; answer = sent = null; pick = {}; own = open.pick = false; busy = acting; later = []; }
   async function start(first) {
     const mine = seq;
     let p = answer;
@@ -174,8 +178,10 @@
       if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
+      later = [];                              // perhaps it did start: what was clicked meanwhile makes no second one, and the lists tell
       oops(e);
       idle();
+      load();
     }
   }
   function planCard({plan: p, wish: w}) {
@@ -348,7 +354,7 @@
   }
   function jobFoot() {
     const j = job.job, talk = job.sessions || [], fold = (f, label, inside) => h("details", {open: open[f], ontoggle: e => { open[f] = e.target.open; }}, h("summary", {"data-f": f}, t(label)), inside);
-    return [j.spent?.usd != null && h("p.small", t(j.lane === "ended" ? "spent_done" : "spent", {n: usd(j.spent.usd)}), j.spent.unpriced > 0 && " " + t("unpriced", {n: j.spent.unpriced})),
+    return [(j.spent?.usd != null || j.spent?.unpriced > 0) && h("p.small", j.spent.usd == null ? t("cost_unsure") : t(j.lane === "ended" ? "spent_done" : "spent", {n: usd(j.spent.usd)}), j.spent.unpriced > 0 && " " + t("unpriced", {n: j.spent.unpriced})),
       job.steps?.length > 0 && fold("steps", "steps", h("ul.steps", job.steps.map(event))),
       talk.length > 0 && fold("talk", "talk", talk.map(s => h("p.small", t("talk_line", {who: name(s.agent)}), " ", h("code", s.id))))];
   }

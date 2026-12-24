@@ -363,13 +363,16 @@ class Sample:
             words["unclear"] = _w(f"不要 {zh} 审。换谁审，还是不另请人审？", f"{en} is not to review. Who does, or no separate review?")
         keys = hear.choices(wish, ask, list(MODELS)) if ask["about"] != "nobody" else [f"{ask['n']}/do:{a}" for a in MODELS if a != (wish.get("reviewer") or {}).get("agent")]
 
+        kept = ask["about"] == "unknown" and wish.get("reviewer" if ask.get("part") == "review" else "to")
+
         def option(key: str) -> dict:
             what, _, agent = key.partition("/")[2].partition(":")
             agent, _, model = agent.partition("/")
             who = " ".join(x for x in (LABEL.get(agent, ""), model) if x)
             return {"key": key, "say": {
-                "do": _w(f"让 {who} 做", f"{who} does it"), "review": _w(f"让 {who} 审", f"{who} reviews"), "not": _w(f"不用 {who}", f"Leave {who} out"),
-                "as_said": _w("只是活里的一句话", "It is only a part of the task"), "any": _w("你帮我挑", "Choose for me"),
+                "do": _w(f"改让 {who} 做", f"{who} does it instead") if wish.get("to") else _w(f"让 {who} 做", f"{who} does it"),
+                "review": _w(f"改让 {who} 审", f"{who} reviews instead") if wish.get("reviewer") else _w(f"让 {who} 审", f"{who} reviews"), "not": _w(f"不用 {who}", f"Leave {who} out"),
+                "as_said": _w("只是活里的一句话", "It is only a part of the task"), "any": _w("就按现在的来", "Leave it as it is") if kept else _w("你帮我挑", "Choose for me"),
                 "no_review": _w("不另请人审", "No separate review")}[what]}
         return {"ask": words[ask["about"]], "options": [option(k) for k in keys]}
 

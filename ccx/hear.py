@@ -2,22 +2,26 @@
 cheap, "tell me first". Fixed rules, no model call; text in, a `wish` out (the shared interface's word for it).
 
 An order is a clause that says nothing else: "Codex 写", "Claude reviews", "别用 Codex", "no review". Only such whole clauses
-are left out of the task; everything else stays in it letter by letter. One longer form counts too, at the beginning: "让
-Codex 把…", "have Codex fix …" says who does it (and stays in the task). Any other name is asked about, unless it plainly is a
-part of the task ("the Codex log", "what Codex wrote", a name in quotes). When in doubt: ask."""
+are left out of the task; everything else stays in it letter by letter. A few longer forms count too, at the beginning: "让
+Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Any other name or model is asked about, unless it
+plainly is a part of the task ("the Codex log", "what Codex wrote", a name in quotes). When in doubt: ask."""
 from __future__ import annotations
 
 import re
 
 # what people call them; a model word names its company too
+_CLAUDES = r"(?:opus|sonnet|haiku|fable)(?:[- ]?\d[\d.-]*)?"
+_GPT = r"gpt[- ]?\d[A-Za-z0-9.-]*"
+_WITH = r"[\s-]*(?:的|用|with\b|using\b)?\s*"
 NAMES = {
-    "claude": r"claude(?:\s*code)?(?:\s*的?\s*(?P<claude>opus|sonnet|haiku|fable))?|(?P<claude2>opus|sonnet|haiku|fable)|克劳德",
-    "codex": r"codex|(?:chat)?gpt",
-    "antigravity": r"(?:google\s*)?antigravity|gemini(?:\s*(?P<antigravity>pro|flash))?|反重力",
+    "claude": rf"claude(?:[\s-]*code)?(?:{_WITH}(?P<claude>{_CLAUDES}))?|(?P<claude2>{_CLAUDES})|克劳德",
+    "codex": rf"codex(?:-cli)?(?:{_WITH}(?P<codex>{_GPT}))?|(?P<codex2>{_GPT})|(?:chat)?gpt",
+    "antigravity": r"(?:google\s*)?antigravity|gemini(?:-cli)?(?:[\s-]*(?P<antigravity>\d[\d.]*(?:[\s-]*(?:pro|flash))?|pro|flash))?|反重力",
 }
-OTHERS = r"kimi|qwen|千问|通义|copilot|grok|deep\s?seek|豆包|智谱|glm(?:-?[\d.]+)?|cursor|gpt[- ]?\d[\w.-]*"
+OTHERS = r"kimi|qwen|千问|通义|copilot|grok|deep\s?seek|豆包|智谱|glm(?:-?[\d.]+)?|cursor"
 _NAME = re.compile(r"(?<![A-Za-z0-9_./\\-])(?:" + "|".join(f"(?P<is_{a}>{p})" for a, p in {"other": OTHERS, **NAMES}.items()) + r")(?![A-Za-z0-9_/\\-]|\.[A-Za-z])", re.I)
-_A_WORD = re.compile(r"opus|sonnet|haiku|fable|[Cc]ursor")                    # "write a haiku": outside an order it names nobody
+_A_WORD = re.compile(r"cursor", re.I)                                         # mostly the one on the screen: outside an order it names nobody
+_A_POEM = re.compile(r"(?:\b(?:an?|the|this|that|one|two|short|little)|[首篇个段])\s*$", re.I)     # "write a haiku"
 
 
 def _rx(*patterns: str) -> re.Pattern:
@@ -42,10 +46,10 @@ _BAN = _rx(rf"{_S}{_NO}\s*(?:用|找|use)?\s*@\s*(?:了|参与)?{_E}", rf"{_S}(?
 _BAN_DO = _rx(rf"{_S}{_NO}\s*(?:让|叫|用|找)\s*@{_HELP}(?:{_DOES}|碰|参与)\s*了?{_E}", rf"{_S}{_NO} (?:let|have) @ (?:{_DO_IT}|touch (?:it|this)){_E}")
 _NOT_REVIEW = _rx(rf"{_S}(?:{_NO}|不需要|无需|不必|跳过)\s*(?:让|叫|找|用)?\s*@{_HELP}{_CHECK}\s*了?{_E}", rf"{_S}(?:{_NO} (?:let|have|need)|without|skip|no) @(?: to)? (?:review|check)(?:ing)?{_THE}{_E}")
 # at the beginning, with the task behind it
-_LEAD = _rx(rf"{_S}(?:让|叫|请|用)\s*@{_HELP}(?:把.|给(?!的|了|出|过)..|(?:修复|修|改|写|做|加|添加|删|重构|重写|优化|翻译|实现|开发|整理|升级|更新|查|看|检查|审|调|换|拆|补|生成|搭|解释|分析)"
-            r"(?!的|了|过|完|好|错|出|得|不|法|成|失败|有)..).*",
-            rf"{_S}(?:(?:can|could) you )?(?:(?:let|have) @|(?:get|ask|use) @ to) (?:fix|add|write|build|make|refactor|rewrite|implement|create|update|change|remove|rename|move|clean|translate|explain|"
-            r"review|check|find|look at|investigate|document|migrate|upgrade) \S.*")
+_LEAD = _rx(rf"{_S}(?:让|叫|请|用)\s*@{_HELP}(?:把..+|给(?!的|了|出|过)[^的]{{1,20}}(?:加|写|做|补|换|修)..+|(?:修|改|写|做|加|删|查|看|检查|审|补|优化|整理|翻译|解释|分析)(?:一下|一个|个|掉).+|"
+            r"(?:修复|修(?!改|订)|改(?!动|名)|重构|重写)[^的后时更才就会能自只不再都过]{2,})",
+            rf"{_S}(?:(?:can|could) you )?(?:(?:let|have) @|(?:get|ask|use) @ to) (?:fix|add|write|build|make|refactor|rewrite|implement|create|update|change|remove|rename|move|clean up|translate|explain|"
+            r"review|check|find|look at|investigate|document|migrate|upgrade) (?:the|an?|my|our|this|that|these|those|all) \S.*")
 _TOPIC = _rx(r"\s*(?:的(?!话)|['’]s\b|api\b|sdk\b|cli\b|mcp\b|接口|适配器|插件|模型|日志|文档|命令|设置|配置|额度|账号|对话|会话|记录|登录|支持|集成|别名|"
              r"adapters?\b|plugins?\b|logs?\b|docs?\b|settings?\b|config|sessions?\b|models?\b|quota|parser|output|integration|support\b|accounts?\b|"
              r"(?:之前|刚才|昨天|上次|已经|刚|又)?[写做改修弄搞干加提留删审查](?:过|了|好|完|出来|下来?)*的|(?:wrote|made|did|broke|fixed|added|changed|left)\b)")
@@ -58,14 +62,16 @@ _ORDERS = [(k, v, _rx(p)) for k, v, p in (
     ("split", False, rf"{_SO}(?:不要|别|不用)(?:分工|分头|分开|拆)(?:开|做|分)*{_E}|{_SO}don['’]?t split(?: it| this)?(?: up)?{_E}|(?:just )?one (?:ai|agent) only"),
     ("no_review", True, rf"{_SO}(?:不用|不要|别|不需要|不必)(?:再|另外|另请|找?别人|别家|找人|请人)*(?:来)?(?:审查?|复审)了?{_E}|{_SO}不审{_E}|(?:with )?no review(?: needed)?{_E}|"
                         rf"{_SO}skip (?:the )?review{_E}|without (?:a )?review{_E}"),
-    ("pace", "fast", rf"(?:这次|这个|这件)(?:要|得|尽量)?快(?:点|一点|些)?{_E}|尽快(?:做|弄|搞|完成)?{_E}|赶时间|很急|(?:i'?m )?in a hurry|asap|as fast as (?:you can|possible)|it'?s urgent"),
+    ("pace", "fast", rf"(?:这次|这个|这件)(?:要|得|尽量)?快(?:点|一点|些)?{_E}|尽快(?:做|弄|搞|完成)?{_E}|赶时间|很急|(?:i'?m )?in a hurry|asap|as fast as you can|it'?s urgent"),
     ("pace", "cheap", rf"(?:这次|这个|这件)(?:要|尽量)?省(?:着)?(?:点|一点|些)(?:用)?\s*(?:token|额度|钱)?{_E}|(?:尽量)?省(?:点|一点|些)?\s*(?:token|额度|钱){_E}|用(?:最)?便宜的{_E}|"
                       rf"keep it cheap|do it cheaply|save (?:tokens|quota|money)|use the cheapest(?: one| model)?{_E}"),
     ("pace", "best", rf"(?:这次)?用最(?:好|强)的(?:模型|来|做)*{_E}|质量(?:第一|优先)|use the (?:best|strongest)(?: one| model)?{_E}|best quality"),
     ("tell_first", True, rf"{_SO}(?:先说说|先讲讲|先说(?:一下|下)?)(?:你的|你)?(?:打算|想法|思路|计划|方案)?{_E}|先(?:给我?|出)(?:个|一个)?(?:方案|计划){_E}|先别动手{_E}|"
-                         rf"{_SO}tell me (?:the plan |your plan |what you(?:'ll| will| plan to) do )?first{_E}|{_SO}(?:show|give) me (?:the|a|your) plan first{_E}|plan first"),
-    ("", None, r"(?:谢谢|多谢|辛苦)(?:你|了|啦)*|thanks|thank you|thx|please"))]
-_TELL = re.compile(r"\s*(?:先说说|先讲讲|先说一?下)")                            # with something behind it, at the very beginning
+                         rf"{_SO}tell me (?:the plan |your plan |what you(?:'ll| will| plan to) do )?first{_E}|{_SO}(?:show|give) me (?:the|a|your) plan first{_E}|plan first"))]
+_TELL = re.compile(r"\s*先(?:说说|讲讲|说一?下).{0,12}?(?:打算|想法|思路|计划|方案|怎么|如何)")     # with something behind it, at the very beginning
+_WHO = re.compile(r"\s*(?:分工|人员|人手|安排)\s*")                              # "分工：Codex 写，Claude 审"
+_THANKS = re.compile(r"(?:(?:谢谢|多谢|辛苦|拜托)(?:你|了|啦)*|thanks|thank you|thx|please|[\s，,。.！!])*", re.I)
+_CODE = re.compile(r"代码|改动|\b(?:the code|changes?|everything)\b", re.I)
 
 _STOP = re.compile(r"[，。,;；！!？?\n:：]+|\.(?=\s|$)")
 _ENDS = re.compile(r"[。！!？?\n.]")
@@ -97,17 +103,18 @@ class _Heard:
         names = []
         for m in _NAME.finditer(self.plain, a, b):
             agent = next(k for k in ("other", *NAMES) if m[f"is_{k}"])
-            model = next((v.lower() for k, v in m.groupdict().items() if v and not k.startswith("is_")), None)
+            model = next((re.sub(r"(?<=[a-z])[\s-]*(?=\d)|[\s-]+", "-", v.lower().rstrip("-. ")) for k, v in m.groupdict().items() if v and not k.startswith("is_")), None)
             names.append(("" if agent == "other" else agent, model, m[0], m.start() - a, m.end() - a))
         flat, at = "", 0
         for *_, i, j in names:
             flat, at = flat + self.plain[a:b][at:i] + "\0", j
         flat = re.sub(r"[ \t]+", " ", (flat + self.plain[a:b][at:]).translate({ord(c): None for c in "「」『』“”\"`《》"})).strip()
         now = not self.later and not self.listing                       # "whenever it fails, …" and "three buttons: …" are the task
-        if len(flat) <= _LONGEST and (self.nameless(flat, now) if not names else now and self.order(flat, names)):
+        listed = bool(_WHO.fullmatch(flat)) and self.plain[b:end].strip()[:1] in (":", "：")
+        if listed or len(flat) <= _LONGEST and (self.nameless(flat, now) if not names else now and self.order(flat, names)):
             self.cuts.append((a, end))
             return True
-        lead = now and self.first and names and _LEAD.match(flat[:400])
+        lead = now and self.first and names and _LEAD.fullmatch(flat[:400]) and not _WHEN.search(flat)
         if lead:
             self.add(self.does, names[0], "do")
         if self.first and _TELL.match(flat):
@@ -122,7 +129,7 @@ class _Heard:
             if key == "no_review" and (not now or self.tasks > 1):       # "buttons Approve, Reject, Skip review"
                 self.asks.append({"about": "no_review", "agents": []})
                 return False
-            if key and now:
+            if now:
                 self.orders.setdefault(key, value)
             return now
         return False
@@ -144,7 +151,9 @@ class _Heard:
             else:
                 return False
         for kind, name in zip(found, names):
-            if kind == "not_review":
+            if kind in ("not_do", "barred") and name[1]:                 # "not Opus" does not rule out all of Claude
+                self.asks.append({"about": "unclear", "agents": [name[0]], "models": {name[0]: name[1]}})
+            elif kind == "not_review":
                 self.asks.append({"about": "unclear", "agents": [name[0]], "part": "review"} if name[0] else {"about": "unknown", "agents": [name[2]], "part": "review"})
             elif kind in ("does", "reviews"):
                 self.add(getattr(self, kind), name, "do" if kind == "does" else "review")
@@ -167,21 +176,22 @@ class _Heard:
 
     def others(self, flat: str, names: list, skip: int) -> None:
         """Names in the middle of something else: each is asked about, two that belong together at once."""
-        at, together = -1, []
+        at, together, lost = -1, [], []
         for i, (agent, model, word, *_) in enumerate(names):
             at = flat.index("\0", at + 1)
             pair = _PAIR.match(flat, at)
-            if i < skip or (not pair and not together and _TOPIC.match(flat, at + 1)) or _A_WORD.fullmatch(word):
+            if i < skip or (not pair and not together and _TOPIC.match(flat, at + 1)) or _A_WORD.fullmatch(word) or (model == word and _A_POEM.search(flat[:at])):
                 together = []
                 continue
             together.append((agent, model, word))
             if pair:
                 continue
-            for who in [w for w in together if not w[0]]:
-                self.asks.append({"about": "unknown", "agents": [who[2]], "part": "do"})
+            lost += [w[2] for w in together if not w[0]]
             if known := [w for w in together if w[0]]:
                 self.asks.append({"about": "unclear", "agents": list(dict.fromkeys(w[0] for w in known)), "models": {w[0]: w[1] for w in known if w[1]}})
             together = []
+        if lost:
+            self.asks.append({"about": "unknown", "agents": list(dict.fromkeys(lost)), "part": "do"})
 
     def task(self) -> str:
         """The person's own text without the clauses that are nothing but an order."""
@@ -190,6 +200,8 @@ class _Heard:
             out.append(self.text[at:a])
             at = b
         whole = "".join([*out, self.text[at:]]).strip()
+        if self.cuts and _THANKS.fullmatch(whole):
+            return ""
         return re.sub(r"[\s，,、;；:：]+$", "", whole) if self.cuts and at >= len(self.text) else whole
 
 
@@ -207,7 +219,8 @@ def hear(text: str) -> dict:
       task      nothing was said about what is to be done"""
     h = _Heard((text or "").strip())
     wish = dict(h.orders)
-    does, reviews = (list(dict.fromkeys(x)) for x in (h.does, h.reviews))
+    # "Claude does it, best with Opus": one and the same
+    does, reviews = ([n for n in dict.fromkeys(x) if n[1] or not any(m[0] == n[0] and m[1] for m in x)] for x in (h.does, h.reviews))
     doers, reviewers = (list(dict.fromkeys(a for a, _ in x)) for x in (does, reviews))
 
     def worker(named: tuple) -> dict:
@@ -225,11 +238,15 @@ def hear(text: str) -> dict:
         wish.pop("no_review", None)
     if out := [a for a in dict.fromkeys(h.barred + h.not_do) if a not in reviewers and a not in [n[0] for n in clash]]:
         wish["not_these"] = out
-    if task := h.task():
+    task = h.task()
+    if not task and not does and len(reviews) == 1 and _CODE.search(h.text):      # "have Claude review the changes": that is the task
+        wish["to"], task = wish.pop("reviewer"), h.text
+    if task:
         wish["task"] = task
     asks = []
     for a in h.asks:
-        said = a["about"] == "unclear" and not a.get("part") and set(a["agents"]) <= {*doers, *reviewers, *h.barred, *h.not_do}
+        said = a["about"] == "unclear" and not a.get("part") and all(
+            (n, a["models"][n]) in [*does, *reviews] if n in a.get("models", {}) else n in [*doers, *reviewers, *h.barred, *h.not_do] for n in a["agents"])
         a = {k: v for k, v in a.items() if v or k != "models"}
         if not said and a not in asks:
             asks.append(a)
@@ -239,13 +256,16 @@ def hear(text: str) -> dict:
     return {"wish": wish, "asks": asks}
 
 
-def _settled(ask: dict, wish: dict) -> bool:
-    """Does the wish answer it already (by a click beside the question)?"""
-    doer, reviewer = "to" in wish, bool({"reviewer", "no_review"} & wish.keys())
-    chosen = {w.get("agent") for w in (wish.get("to"), wish.get("reviewer")) if w}
-    about = "review" if ask.get("part") == "review" else ask["about"]
-    return {"several": doer, "unknown": doer, "review": reviewer, "reviewer": reviewer, "no_review": reviewer, "task": bool(wish.get("task")),
-            "both": set(ask["agents"]) <= {*chosen, *wish.get("not_these", [])}, "unclear": set(ask["agents"]) <= {*chosen, *wish.get("not_these", [])}}[about]
+def _settled(ask: dict, wish: dict, heard: dict) -> bool:
+    """Does the wish answer it already, by what was clicked? What was `heard` in the same text does not answer it."""
+    review = {"reviewer", "no_review"}
+    doer, reviewer = "to" in wish, bool(review & wish.keys())
+    chosen = {w["agent"]: w.get("model") or "" for w in (wish.get("to"), wish.get("reviewer")) if w}
+    if ask["about"] == "unknown":
+        return reviewer and not review & heard.keys() if ask["part"] == "review" else doer and "to" not in heard
+    if ask["about"] in ("both", "unclear") and not ask.get("part"):
+        return all(a in wish.get("not_these", []) or a in chosen and ("-" + chosen[a]).endswith("-" + ask.get("models", {}).get(a, "")) for a in ask["agents"])
+    return {"several": doer, "unclear": reviewer, "reviewer": reviewer, "no_review": reviewer, "task": bool(wish.get("task"))}[ask["about"]]
 
 
 def _same(wish: dict) -> dict | None:
@@ -260,23 +280,20 @@ def _same(wish: dict) -> dict | None:
 def understand(text: str, wish: dict | None = None, picked: str | None = None) -> dict:
     """{wish, ask} of a sentence and what was clicked beside it, which wins. ask: None, or the first question left.
     A wish that holds the task is whole (it came from an earlier answer): the sentence is not heard again, only the questions
-    behind the one that `picked` answers are asked. An unknown `picked` is a ValueError."""
-    wish, left = dict(wish or {}), []
+    behind the one that `picked` answers are asked. `picked` is the last word. An unknown one is a ValueError."""
+    wish, left, got = dict(wish or {}), [], hear(text)
     if picked:
         n, _, key = picked.partition("/")
-        after = pick(wish, key)
-        clicked = {"to"} if key.startswith("do:") else {"reviewer", "no_review"} if key.startswith(("review:", "no_review")) else set()
-        wish = wish if clicked & wish.keys() else after                 # clicked beside the question since: that wins
-        left = [] if n == "same" else list(enumerate(hear(text)["asks"]))[int(n) + 1:]
+        wish = pick(wish, key)
+        left = [] if n == "same" else list(enumerate(got["asks"]))[int(n) + 1:]
     elif not wish.get("task"):
-        got = hear(text)
         clicked, wish = wish, {**got["wish"], **wish}
         left = list(enumerate(got["asks"]))
         if "reviewer" in clicked:
             wish.pop("no_review", None)
         elif clicked.get("no_review"):
             wish.pop("reviewer", None)
-    ask = next(({**a, "n": str(n)} for n, a in left if not _settled(a, wish)), None)
+    ask = next(({**a, "n": str(n)} for n, a in left if not _settled(a, wish, got["wish"])), None)
     if not ask and (same := _same(wish)):
         ask = {**same, "n": "same"}
     if not ask and not wish.get("task"):
@@ -289,6 +306,8 @@ def choices(wish: dict, ask: dict, agents) -> list[str]:
     best first. After the number: do:NAME | review:NAME | not:NAME | as_said (none of it was an order) | any (ccx
     chooses) | no_review."""
     named, about = ask["agents"], ask["about"]
+    if about == "unknown" and ask.get("part") == "review":
+        wish = {k: v for k, v in wish.items() if k != "reviewer"}
     others = [a for a in agents if a not in named and a not in wish.get("not_these", [])]
     doer, reviewer = ((wish.get(k) or {}).get("agent") for k in ("to", "reviewer"))
 
@@ -297,14 +316,14 @@ def choices(wish: dict, ask: dict, agents) -> list[str]:
     def keys_for(what: str, names, but: str | None) -> list[str]:
         return [f"{what}:{a}" + (f"/{models[a]}" if a in models else "") for a in names if a != but]
 
-    def do(names):
-        return [] if doer else keys_for("do", names, reviewer)
+    def do(names):                                                     # also in place of the one there is
+        return [k for k in keys_for("do", names, reviewer) if k != f"do:{doer}"]
 
     def review(names):
-        return [] if reviewer else keys_for("review", names, doer)
-    no = ["not:" + a for a in named]
+        return [k for k in keys_for("review", names, doer) if k != f"review:{reviewer}"]
+    no = ["not:" + a for a in named if a not in models or a not in (doer, reviewer)]      # "as_said" leaves the model out
     keys = {"several": lambda: [*do(named), "any"],
-            "unclear": lambda: [*review(others), "no_review"] if ask.get("part") else [*do(named), *review(named), *no, "as_said"],
+            "unclear": lambda: [*review(others), "no_review"] if ask.get("part") else [*(review(named) + do(named) if doer and not reviewer else do(named) + review(named)), *no, "as_said"],
             "no_review": lambda: ["no_review", "as_said"],
             "reviewer": lambda: review(named),
             "same": lambda: [*review(others), "no_review"],
@@ -318,6 +337,7 @@ def pick(wish: dict, key: str) -> dict:
     what, _, who = key.partition(":")
     agent, slash, model = who.partition("/")
     if what == "not" and who in NAMES:
+        wish = {k: v for k, v in wish.items() if k not in ("to", "reviewer") or v.get("agent") != who}
         return {**wish, "not_these": [*[a for a in wish.get("not_these", []) if a != who], who]}
     if what in ("do", "review") and agent in NAMES and bool(slash) == bool(re.fullmatch(r"[\w.-]{1,40}", model)):
         left = [a for a in wish.get("not_these", []) if a != agent]

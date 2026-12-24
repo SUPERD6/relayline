@@ -402,6 +402,36 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
             b.wait_for(f"[...document.querySelectorAll('#job .way li')].findIndex(n=>n.classList.contains('now'))==={now}")
         b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'checked'")
         b.wait_for(f"({shown}).includes('Reviewed, no problem found.')")
+        # the named one did not finish it; steps without a price; a problem found later stands beside the result
+        b.evaluate(look % "lane:'done',state:'said_done',need:undefined,moved:{from:{agent:'codex'},to:{agent:'claude'},why:'quota',named:true},spent:{usd:null,unpriced:2}")
+        b.wait_for(f"({shown}).includes('You named Codex') && ({shown}).includes('2 more steps without a price')")
+        # clicks beside an open question go along with its answer, also what was taken back, and a new language does not lose them
+        text = "document.querySelector('#reply').innerText"
+        say = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
+        click = "document.querySelector('[data-f=%s]').click()"
+        b.evaluate(click % "close" + ";" + say % "'Do not use Claude, have Kimi write it. Fix the footer. Claude users say thanks'")
+        b.wait_for(f"({text}).includes('Kimi') && {free}")
+        b.evaluate("document.querySelector('[data-f=rev-claude]')||document.getElementById('who').click()")
+        b.evaluate(click % "rev-claude" + ";document.getElementById('lang').click()")
+        b.wait_for(f"/[\u4e00-\u9fff]/.test({text}) && {free}")
+        b.evaluate("document.getElementById('lang').click()")
+        b.wait_for(f"({text}).includes('cannot be used') && {free}")
+        while not b.evaluate("!!document.querySelector('[data-f=start]')"):
+            b.evaluate("document.querySelector('#reply [data-f=o0]').click()")
+            b.wait_for(free)
+        assert "Claude sonnet reviews" in b.evaluate(text) and "without Claude" not in b.evaluate(text)
+        # picked after a text was refused for what looks like a key
+        b.evaluate(say % json.dumps("Codex writes. Fix the header " + KEY))
+        b.wait_for(f"!!document.querySelector('[data-f=notsecret]') && {free}")
+        b.evaluate("document.querySelector('[data-f=to-antigravity]')||document.getElementById('who').click()")
+        b.evaluate(click % "to-antigravity" + ";" + click % "notsecret")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
+        # when nobody knows whether it started, what was clicked meanwhile makes no second plan
+        b.evaluate("(()=>{const f=window.fetch;window.plans=0;window.fetch=async(u,o)=>{const n=u.split('/').pop();if(n==='plan')plans++;if(n==='start'){await new Promise(d=>setTimeout(d,100));throw new Error('cut')}return f(u,o)}})();"
+                   + click % "start" + ";" + click % "to-codex")
+        b.wait_for(free)
+        assert b.evaluate("plans") == 0 and b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
     finally:
         b.close()
 
