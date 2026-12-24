@@ -4,7 +4,7 @@ override for one no loaded config defines stops Codex ("invalid transport", code
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
+from unittest import mock
 
 from test_adapters import AdapterEnv
 
@@ -203,9 +203,10 @@ class TestDelegatedCodexRun(AdapterEnv):
         rec = {"attempts": [{"agent": "codex"}], "mcp_off": ["papers"]}
         self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
         went, other = json.loads(json.dumps([rec, rec]))
-        on = SimpleNamespace(mcp_off=[], argv=[])
-        readmcp.launched(went, on, "codex", "write", {}, False)            # the same one, or another vendor on the Codex CLI
-        readmcp.launched(other, on, "claude", "write", {}, False)          # the day's money of the first was used up
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}):
+            # other: a provider whose own config has none of them
+            for r, extra in ((went, {}), (other, {"CODEX_HOME": "its own", "CODEX_SQLITE_HOME": "its own"})):
+                cx.launch_kw(None, {}, extra, {"codex_memories": True, "clean": True}, r)
         self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
         for r in (rec, went, other):
             readmcp.not_gone_on(r)

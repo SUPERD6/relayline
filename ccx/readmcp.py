@@ -65,8 +65,6 @@ def launched(record: dict, inv, cli: str, mode: str, cfg: dict, warned: bool) ->
         record["mcp_off"] = inv.mcp_off
     else:
         record.pop("mcp_off", None)
-        if cli == "codex" and record.get("mcp_retry"):      # any Codex: they stay on for the rest of the run (launch_kw)
-            record["mcp_retry"]["started"] = True
     if cli == "claude" and mode == "read":
         record["read_mcp_tools"], warn = state(inv.argv, cfg)
         if warn and not warned:
@@ -94,6 +92,6 @@ def go_on(record: dict, result, status, ended: bool, rung) -> list[str]:
 
 def not_gone_on(record: dict) -> None:
     """The one that asked for the servers was to go on with them and did not (a stop, a spending cap, the day's money:
-    the run ended or went to an agent that has none of them): `mcp_retry` says so, `launched` that it did."""
+    the run ended or went to an agent that has none of them): `mcp_retry` says so, agents.codex.launch_kw that it did."""
     if retry := record.get("mcp_retry"):
         retry.setdefault("started", False)

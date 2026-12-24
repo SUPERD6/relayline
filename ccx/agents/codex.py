@@ -276,13 +276,15 @@ def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: 
     rung), and the person's MCP servers off ([codex_subagent] mcp = false and no --mcp, the run has not gone on with
     them: record's mcp_retry). The servers are named from the CODEX_HOME ccx sees, so only when the child reads that
     same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
-    server the child's config lacks and Codex does not start."""
+    server the child's config lacks and Codex does not start. With them on after a sub-agent asked: mcp_retry `started`."""
     kw = {} if switches["codex_memories"] else {"memories": False}
     same_home = not extra.get("CODEX_HOME") and (
         bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
     if same_home and "mcp_retry" not in record and not (
             mcp if mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
         kw["mcp"] = False
+    elif same_home and "mcp_retry" in record:
+        record["mcp_retry"]["started"] = True
     return kw
 
 
