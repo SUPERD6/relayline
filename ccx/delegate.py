@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import functools
 import os
 import re
@@ -30,7 +31,7 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
 from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -464,7 +465,7 @@ def _loads_repo_settings(cfg: dict, cli: str, mode: str, perm: list[str]) -> boo
 
 class _EventLog:
     """events.<n>.log of the attempt in flight, written line by line so that the workbench can show it while the
-    sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file."""
+    sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file (its end on a full disk)."""
 
     def __init__(self, path: Path):
         self.path, self.file, self.whole = path, None, True
@@ -490,7 +491,14 @@ class _EventLog:
     def finish(self, text: str) -> None:
         self.close()
         if self.file is None or not self.whole:       # else it is complete: a reader's place in it stays valid
-            self.path.write_text(text, encoding="utf-8")
+            try:
+                self.path.write_text(text, encoding="utf-8")
+            except OSError as e:
+                if not diskroom.is_full(e):
+                    raise
+                # #1876: the end of it, where the answer is; the rest would take the room the run's record needs
+                end = text[-diskroom.ROOM // 16:]
+                self.path.write_text(end[end.find("\n") + 1:], encoding="utf-8")
 
 
 class _Heartbeat:
@@ -880,8 +888,14 @@ def _with_beat(fn):
         try:
             with beat.after:
                 return fn(req, p, beat)
+        except OSError as e:
+            if not (beat.room and diskroom.is_full(e)):
+                raise
+            return _full_disk_end(p, beat, e)
         finally:
             beat.set()
+            if beat.room:
+                beat.room.give()
     return wrapper
 
 
@@ -891,6 +905,59 @@ class _Beat(threading.Event):
     def __init__(self):
         super().__init__()
         self.after = contextlib.ExitStack()
+        self.room = self.record = self.outcome = None       # #1876: for _full_disk_end
+        self.closing = self.done = False                    # this run claimed its end; that end is written
+
+
+def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
+    """#1876: the hub's disk is full. No check, review, retry or other agent: they would meet it too, and what they find
+    could not be written down. The answer stays; one that stopped for a reason of its own (quota, a timeout) keeps it."""
+    record["disk_full"] = why
+    if oc.kind not in ("ok", "error"):
+        return oc
+    record.update(ok=False, kind="env", error=why, env_error=why)
+    if record.get("attempts"):
+        record["attempts"][-1]["kind"] = "env"
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
+
+
+def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
+    """#1876: one of ccx's own writes met a full disk where the run could not go on. What is known is written into the
+    room kept for it, and returned either way, so that the receipt has the sub-agent's answer."""
+    room, record, oc = beat.room, beat.record, beat.outcome
+    room.give()
+    if record is None:
+        raise diskroom.DiskFull(f"not started, no sub-agent ran: a disk is full ({e}). Free some space and run the same "
+                                "command again") from e
+    if beat.done:                          # its end is written; only what comes after that is missing
+        return record
+    room.mark()
+    run_id, run_dir = record["run_id"], room.dir
+    if (run_dir / "final.lock").exists() and not beat.closing:
+        return _closed_by_another(p, run_id, run_dir)
+    if beat.closing:                       # what came of it was decided, and stands: only its record is missing
+        record["disk_full"] = f"{diskroom.FULL} ({e})"
+    else:
+        oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, f"{diskroom.FULL} ({e})")
+        record.update(state="finished", ok=False, kind=oc.kind, error=oc.error, result=oc.result)
+    if record.get("mode") == "write" and not beat.closing:
+        try:                               # which files it had written, and the tree a resume goes on from
+            if ds := diffstat(run_snapshot(p, record)):
+                record["diffstat"] = ds
+            mark_run_end(run_dir, Path(record["cwd"]))
+        except Exception:  # noqa: BLE001 — on a full disk git may fail too; the record matters more
+            pass
+    record.pop("current", None)
+    try:
+        if not beat.closing and not ledger.claim_final(run_dir, "run"):
+            return _closed_by_another(p, run_id, run_dir)
+        _write_record(run_dir, record)
+        ledger.append(p, record)
+    except OSError as x:
+        record["not_saved"] = f"this receipt is all there is of the answer: it could not be written down ({x})"
+        print(f"ccx: run {run_id}: {record['not_saved']}", file=sys.stderr)
+    board_run(record, "finished")
+    return record
 
 
 RESTART_NOTE = ("(An earlier run of this task, {run_id}, ended before its sub-agent had a session (it was cut off, or it "
@@ -1197,6 +1264,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    beat.room = room = diskroom.Room(run_dir)
+    if not room.take():             # #1876: before a worktree is made or anything is sent
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
     cwd = req.cwd.resolve()
     stale_base = None
@@ -1456,6 +1526,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         note_resume(p, req.resume_run, run_id, publish=publish)
     else:
         publish()
+    beat.record = record
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
@@ -1533,11 +1604,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         look_at_git_config()
         return out
 
+    def write_on_the_way(write=lambda: _write_record(run_dir, record)) -> None:
+        """While the sub-agent works: a full disk (#1876) does not end it; the next write has it all."""
+        try:
+            write()
+        except OSError as e:
+            if not diskroom.is_full(e):
+                raise
+
     def on_session(sid: str) -> None:
         record["session_id"] = sid
-        _write_record(run_dir, record)       # crash from here on -> `ccx resume <run_id>` still works
+        write_on_the_way()                   # crash from here on -> `ccx resume <run_id>` still works
         if req.task and req.step:
-            learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid)
+            write_on_the_way(lambda: learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid))
 
     session = record["session_id"]
     seen = _codex_seen(prev)          # Codex session -> running usage total already counted
@@ -1623,7 +1702,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record[key] = start
             else:
                 record.pop(key, None)
-        _write_record(run_dir, record)
+        write_on_the_way()
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
@@ -1976,6 +2055,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except BaseException:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
+            room.give()
             try:
                 look_at_git_config()        # a resume starts from the config as it is then: said now or never
                 look_at_repo_settings()
@@ -1989,6 +2069,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        beat.outcome = oc
+        room.give()                       # #1876: what came of it is written now
         git_held = look_at_git_config()
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
@@ -2180,6 +2262,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _write_record(run_dir, record)
         if git_held:
             oc = _git_stop(oc, record)
+            _write_record(run_dir, record)
+            break
+        if not room.take():               # for the check, the review or the next attempt
+            oc = _disk_stop(oc, record, diskroom.FULL)
             _write_record(run_dir, record)
             break
         if oc.kind in ("stale_receipt", "max_usd"):
@@ -2612,6 +2698,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # record), or a check had run. The run is the person's to take back, not a success: no auto-merge, no fix
         # round. A review that did not run at all (no verdict) leaves the run as it was: ok plus stop_requested
         oc, check_passed = _mark_stopped(oc, record), None
+    room.give()                    # nothing more is started: from here on ccx writes how it ended
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
             and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
@@ -2725,6 +2812,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
         return _closed_by_another(p, run_id, run_dir)
+    beat.closing = True
     record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
     if stop_file.exists():
         # also when it came during the review (#828), and (#849) as late as possible: git_pending.finish above is the
@@ -2733,6 +2821,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, record)
+    beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
     beat.set()
@@ -2805,7 +2894,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
-        except (NoRungLeft, NotInstalled) as e:     # #1687, or today's budget: nothing started, the issues go to the lead
+        except (NoRungLeft, NotInstalled, diskroom.DiskFull) as e:
+            # #1687, today's budget, or no space (#1876): nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record

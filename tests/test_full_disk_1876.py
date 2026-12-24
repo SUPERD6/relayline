@@ -1,0 +1,222 @@
+"""#1876: the hub's disk fills up. The sub-agent's answer is not lost, the receipt names the full disk, and nothing is
+checked, retried or handed to another agent on it. A fake CLI and a made-up full disk: nothing real is filled."""
+import builtins
+import contextlib
+import errno
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+import types
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from test_ccx import Env  # noqa: E402
+
+from ccx import cli, delegate, diskroom, ledger, recover  # noqa: E402
+from ccx.config import paths  # noqa: E402
+
+ANSWER = "the answer nobody may lose"
+
+
+class Disk:
+    """The hub's disk, once `full`: a run's own room can be written only after it was given back, and not taken again.
+    `room` False: there is none in it either (another program took it at once)."""
+
+    def __init__(self, hub: Path):
+        self.hub, self.full, self.room, self.refused = str(hub.resolve()), False, True, []
+
+    def _check(self, path):
+        try:
+            f = Path(os.fspath(path))
+        except TypeError:                                     # a file descriptor
+            return
+        if not self.full or not str(f.absolute()).startswith(self.hub) or f.name == diskroom.MARK:
+            return
+        held = f.name == diskroom.FILE or any(Path(self.hub).glob(f"ccx/runs/*/{diskroom.FILE}"))
+        if held or not self.room:
+            self.refused.append(f.name)
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(f))
+
+    @contextlib.contextmanager
+    def mounted(self):
+        real, real_os = builtins.open, os.open
+
+        def opened(path, mode="r", *a, **k):
+            if set(mode) & set("wax+"):
+                self._check(path)
+            return real(path, mode, *a, **k)
+
+        def os_opened(path, flags, *a, **k):
+            if flags & (os.O_WRONLY | os.O_RDWR):
+                self._check(path)
+            return real_os(path, flags, *a, **k)
+        with mock.patch.object(builtins, "open", opened), mock.patch.object(io, "open", opened), \
+                mock.patch.object(os, "open", os_opened):
+            yield
+
+
+class TestFullDisk(Env):
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in os.environ if k not in self.env]:
+            del os.environ[k]
+        os.environ.update(self.env, FAKE_SUMMARY=ANSWER, FAKE_WRITE="b.py=y = 1\n")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "a.py"], ["commit", "-qm", "init"]):
+            subprocess.run([*g, *args], cwd=self.work, check=True)
+        self.disk = Disk(self.hub)
+
+    def ccx_here(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with redirect_stdout(out), redirect_stderr(err), self.disk.mounted():
+                rc = cli.main(list(argv))
+        finally:
+            os.chdir(here)
+        self.err = err.getvalue()
+        return rc, json.loads(out.getvalue())
+
+    def go(self, *more, fills=None, mode="write"):
+        """`ccx run`; the disk is full from the moment `fills` (a function of delegate's) is called."""
+        patch = contextlib.nullcontext()
+        if fills:
+            real = getattr(delegate, fills)
+
+            def filling(*a, **k):
+                self.disk.full = True
+                return real(*a, **k)
+            patch = mock.patch.object(delegate, fills, filling)
+        with patch:
+            return self.ccx_here("run", "--from", "user", "--to", "claude", "--mode", mode, "--review", "off", *more,
+                                 "write b.py")
+
+    def calls(self):
+        lines = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return [c for c in map(json.loads, lines) if c.get("prompt")]
+
+    def rows(self):
+        f = self.hub / "ccx" / "ledger.jsonl"
+        return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+    def leftovers(self):
+        return [f.name for f in self.hub.glob(f"ccx/runs/*/{diskroom.FILE}")]
+
+    def test_it_fills_up_while_the_sub_agent_works(self):
+        rc, out = self.go("--check", f'"{sys.executable}" -c "open(\'checked\', \'w\')"', fills="execute")
+        self.assertEqual((rc, out["kind"], out["ok"], out["summary"]), (2, "env", False, ANSWER), out)
+        self.assertIn("disk", out["needs_lead"])
+        for part in ("its own answer is in the summary", "the files it wrote are where it left them", "nothing checked it",
+                     f"ccx resume {out['run_id']} --env-fixed"):
+            self.assertIn(part, out["hint"])
+        self.assertIn("1 new untracked file", out["diffstat"])
+        self.assertTrue(self.disk.refused)                            # the record could not be written on the way
+        self.assertFalse((self.work / "checked").exists())
+        self.assertEqual((len(self.calls()), len(self.rows()), self.leftovers()), (1, 1, []))
+        rec = ledger.load_run(paths(), out["run_id"])
+        self.assertEqual((rec["state"], rec["result"]["summary"], rec["attempts"][-1]["kind"]), ("finished", ANSWER, "env"))
+        rc, seen = self.ccx_here("show", out["run_id"])
+        self.assertEqual((seen["summary"], seen["kind"]), (ANSWER, "env"))
+
+    def test_with_space_again_it_goes_on_and_is_checked(self):
+        rid = self.go(fills="execute")[1]["run_id"]
+        self.disk.full = False
+        rc, out = self.ccx_here("resume", rid, "--env-fixed", "go on")
+        self.assertEqual((rc, out["ok"]), (0, True), out)
+
+    def test_no_room_before_it_starts(self):
+        self.disk.full = True
+        rc, out = self.go()
+        self.assertEqual((rc, out["ok"]), (3, False), out)
+        self.assertIn("full", out["error"])
+        self.assertIn("run ", out["error"])
+        self.assertEqual((self.calls(), self.rows(), self.leftovers()), ([], [], []))
+        self.assertFalse((self.work / "b.py").exists())
+
+    def test_the_room_cannot_be_taken(self):
+        full = types.SimpleNamespace(urandom=mock.Mock(side_effect=OSError(errno.ENOSPC, "full")))
+        with mock.patch.object(diskroom, "os", full):
+            rc, out = self.go()
+        self.assertEqual((rc, self.calls()), (3, []))
+        self.assertIn("not started, no sub-agent ran", out["error"])
+
+    def test_even_the_room_is_gone(self):
+        """The answer is printed and said to be all there is; a later look closes the run and names the full disk."""
+        self.disk.room = False
+        rc, out = self.go(fills="execute")
+        self.assertEqual((rc, out["summary"], out["kind"]), (2, ANSWER, "env"), out)
+        self.assertIn("could not be written down", out["not_saved"])
+        self.assertIn("could not be written down", self.err)
+        self.disk.full = False
+        d = paths().runs / out["run_id"]
+        self.assertTrue(diskroom.marked(d))
+        rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        rec["ccx_pid"], rec["host"] = None, "gone"
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        for f in d.glob("final.*"):
+            f.unlink()
+        recover.sweep(paths(), now=time.time() + 10 * 86400)
+        self.assertIn("the disk was full when it ended", ledger.load_run(paths(), out["run_id"])["error"])
+
+    def test_a_stop_of_its_own_keeps_its_name(self):
+        """Out of quota on a full disk: a quota stop, and nobody else is started on that disk."""
+        os.environ["FAKE_STATUS"] = "quota"
+        rc, out = self.go(fills="execute")
+        self.assertEqual((out["kind"], len(self.calls())), ("quota", 1), out)
+        self.assertIn("free some space", out["disk_full"])
+
+    def test_only_its_last_record_is_missing(self):
+        """What came of it was decided (checked, passed): that stands."""
+        rc, out = self.go("--check", f'"{sys.executable}" -c "pass"')
+        self.assertEqual((rc, "disk_full" in out), (0, False))
+        self.disk.room, os.environ["FAKE_WRITE"] = False, "c.py=z = 1\n"
+        real = ledger.claim_final
+
+        def claimed(*a):
+            got = real(*a)
+            self.disk.full = True
+            return got
+        with mock.patch.object(ledger, "claim_final", claimed):
+            rc, out = self.go("--check", f'"{sys.executable}" -c "pass"')
+        self.assertEqual((rc, out["ok"], out["summary"]), (0, True, ANSWER), out)
+        self.assertIn("could not be written down", out["not_saved"])
+        self.assertIn("free some space", out["disk_full"])
+
+    def test_a_long_output_keeps_its_end(self):
+        log = delegate._EventLog(self.hub / "events.0.log")
+        real, seen = Path.write_text, []
+
+        def write_text(path, text, *a, **k):
+            seen.append(len(text))
+            if len(text) > diskroom.ROOM:
+                raise OSError(errno.ENOSPC, "full")
+            return real(path, text, *a, **k)
+        with mock.patch.object(Path, "write_text", write_text):
+            log.finish("".join(f"line {i}\n" for i in range(100_000)))
+        kept = (self.hub / "events.0.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual((kept[-1], kept[0].startswith("line "), len(seen)), ("line 99999", True, 2))
+
+    def test_any_other_write_error_is_not_taken_for_it(self):
+        with mock.patch.object(delegate, "_left_unchanged", side_effect=OSError(errno.EIO, "broken")):
+            with self.assertRaises(OSError):
+                self.go()
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_command_that_meets_it_elsewhere_says_so(self):
+        with mock.patch.object(cli, "_say_left_outside", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            rc, out = self.ccx_here("stats")
+        self.assertEqual(rc, 3)
+        self.assertIn("a disk is full", out["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

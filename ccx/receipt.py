@@ -199,6 +199,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["brief_warnings"] = record["brief_warnings"]
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
+    if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
+        out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("not_saved"):
+        out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
         if key in record:
             out[key] = record[key]

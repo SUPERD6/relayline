@@ -20,6 +20,7 @@ base = [
     "allowlist",
     "cmdline",
     "config",
+    "diskroom",
     "fence",
     "gitpaths",
     "gitstate",
