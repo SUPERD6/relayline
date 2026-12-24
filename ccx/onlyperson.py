@@ -184,7 +184,8 @@ def through(a, argv: list[str], run) -> int:
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok")
     who = _who() if tell and not again else "user"
-    begun = _note(p, row, who, None) if who != "user" and p else ""         # now: it may be stopped by force
+    # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
+    begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
     code = None
     try:
         code = run(a)
@@ -193,12 +194,12 @@ def through(a, argv: list[str], run) -> int:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
         if who != "user":
-            begun = begun and _ended(p, begun, code == 0)
+            told_here = begun and _add(p, {"ended": begun, "ok": code == 0})
             now = p
             with contextlib.suppress(OSError, ValueError):
                 now = paths()                               # another hub now, after `ccx init --hub`: starts read that one
-            if now and not (begun and now.state == p.state):
-                _note(now, row, who, code == 0)
+            if now and not (told_here and now.state == p.state):
+                _note(now, row, who, code == 0, begun)
     return code
 
 
@@ -307,14 +308,11 @@ def waiting(p) -> tuple[list[dict], int]:
     return out, bad
 
 
-def _note(p, row: dict, who: str, ok: bool | None) -> str:
-    """Its id for `_ended`, "" when it could not be written. `ok` None: it is about to be done."""
-    note = os.urandom(8).hex()
-    return note if _add(p, {"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"], "id": note}) else ""
-
-
-def _ended(p, note: str, ok: bool) -> bool:
-    return _add(p, {"ended": note, "ok": ok})
+def _note(p, row: dict, who: str, ok: bool | None, note: str = "") -> str:
+    """Its id, "" when it could not be written. `ok` None: it is about to be done; a line {"ended": id, "ok"} follows."""
+    note = note or os.urandom(8).hex()
+    done = _add(p, {"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"], "id": note})
+    return note if done else ""
 
 
 def _add(p, row: dict) -> bool:
@@ -340,16 +338,21 @@ def to_tell(p) -> list[dict]:
         since = _then(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError, RecursionError):
         since = 0.0
-    out, ended = [], {}
+    out, ended, seen = [], {}, set()
     for x in reversed(lines[-2 * MOST:]):                   # how one ended is a line of its own, after it
         with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
             row = json.loads(x)
             if "ended" in row:
                 ended[row["ended"]] = row["ok"] is True
-            elif _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
+                continue
+            note = row["id"] if "id" in row else None           # an older ccx wrote none
+            again = note in seen                                # how it ended could not be added at first
+            if note:
+                seen.add(note)
+            if not again and _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
                 who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
                 out.append({"at": row["at"], "line": row["line"], "who": who, "ok": ended.get(
-                    row.get("id")) if row["ok"] is None else row["ok"] is True})
+                    note) if row["ok"] is None else row["ok"] is True})
     return out[:MOST][::-1]
 
 

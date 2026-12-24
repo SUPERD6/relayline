@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -263,7 +264,7 @@ def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys):
     env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])}
     assert subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, timeout=60).returncode == 9
     assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q run --max-usd 50", None)]
-    assert "`ccx q run --max-usd 50` (claude; it has not ended yet, or was stopped by force)" in start(capsys)
+    assert "`ccx q run --max-usd 50` (claude; it has not ended yet, or was stopped by force: check how it ended)" in start(capsys)
     assert onlyperson.to_tell(paths()) == []
 
     def meanwhile(a):
@@ -278,6 +279,25 @@ def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys):
         assert [x["ok"] for x in rows] == ([] if told else [code == 0])
         if rows:
             onlyperson.told(paths(), rows)
+
+
+def test_a_line_that_cannot_be_added_for_a_moment(repo, monkeypatch):
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    monkeypatch.setattr(nested, "inside_job", lambda *a, **k: None)
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    argv, real, n = ["q", "run", "--max-usd", "50"], onlyperson._add, []
+    for fails in (1, 2):                                                    # the first line, then how it ended
+        n.clear()
+        monkeypatch.setattr(onlyperson, "_add", lambda *a: (n.append(1), len(n) != fails and real(*a))[1])
+        assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
+        rows = onlyperson.to_tell(paths())
+        assert [x["ok"] for x in rows] == [True]
+        onlyperson.told(paths(), rows)
+    monkeypatch.setattr(onlyperson, "_add", real)
+    for _ in range(onlyperson.MOST + 5):
+        onlyperson.through(cli.parse(argv), argv, lambda a: 0)
+    assert [x["ok"] for x in onlyperson.to_tell(paths())] == [True] * onlyperson.MOST
 
 
 @pytest.mark.parametrize("word", ["1", "0" * 32])
@@ -372,12 +392,17 @@ def test_a_landing_that_stops_halfway_is_told(repo, monkeypatch, capsys):
     assert "`ccx q accept q0 q1 q2 q3 q4 q5 … --into-protected` (claude; it ended with an error" in start(capsys)
 
 
-def test_a_switch_to_another_hub_is_told_where_the_next_start_looks(repo, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("left", [[True], []])
+def test_a_switch_to_another_hub_is_told_where_the_next_start_looks(repo, monkeypatch, tmp_path, capsys, left):
     monkeypatch.setenv("CCX_LEAD", "claude")
     old, new = paths(), tmp_path / "hub2"
+    if left:
+        old.state.mkdir(parents=True, exist_ok=True)
+    elif old.state.exists():
+        shutil.rmtree(old.state)
     monkeypatch.setattr("ccx.commands.install.cmd_init", lambda a: monkeypatch.setenv("CCX_HUB", str(new)) or 0)
     assert ask(capsys, "init", "--hub", str(new), "--force")[0] == 0
-    assert paths().hub != old.hub and len(onlyperson.to_tell(paths())) == len(onlyperson.to_tell(old)) == 1
+    assert paths().hub != old.hub and [[x["ok"] for x in onlyperson.to_tell(p)] for p in (paths(), old)] == [[True], left]
 
 
 def test_a_config_that_cannot_be_read_does_not_stop_the_command_that_repairs_it(repo, monkeypatch):
