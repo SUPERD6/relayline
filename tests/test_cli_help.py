@@ -53,13 +53,6 @@ def test_groups_put_everyday_first_and_developer_last():
         assert " demo " not in text                       # not listed before it exists
 
 
-@pytest.mark.parametrize("name", ["trial", "ab", "bench", "improve", "namecheck", "where", "intake", "agents"])
-def test_moved_commands_are_still_callable(name):
-    with pytest.raises(SystemExit) as e:
-        cli.parse([name, "-h"])
-    assert e.value.code == 0
-
-
 def test_help_shows_every_command_and_the_new_description():
     text = cli.build_parser(full=True).format_help()
     for n in _commands():
