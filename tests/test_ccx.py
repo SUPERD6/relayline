@@ -537,6 +537,30 @@ class TestSync(Env):
         again = sync_all(p, apply=True, parts=["skills", "memory", "hooks"])
         self.assertEqual(again.actions, [])
 
+    def test_what_codex_writes_inside_the_hook_block_is_kept(self):
+        """#1907: `codex mcp add` puts its table above the last comment of config.toml, which is the end of ccx's block."""
+        from ccx.sync import TOML_END, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        ct.write_text('model = "gpt-6-astra"\n', encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        added = '\n# mine\n[mcp_servers.mine]\ncommand = "/bin/echo"\nargs = ["hi"]\n\n[projects."/w"]\ntrust_level = "trusted"\n'
+        ct.write_text(clean.replace(TOML_END, added + TOML_END), encoding="utf-8")
+        want = tomllib.loads(ct.read_text(encoding="utf-8"))
+        sync_all(p, apply=True, parts=["hooks"])
+        after = ct.read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(after), want)
+        self.assertEqual(after, clean.rstrip("\n") + "\n" + added)                        # moved out, comment and all
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        for inside in (True, False):
+            ct.write_text(clean.replace(TOML_END, added + TOML_END) if inside else after, encoding="utf-8")
+            uninstall(p, apply=True)
+            left = ct.read_text(encoding="utf-8")
+            self.assertNotIn("ccx", left)
+            self.assertEqual(tomllib.loads(left), {k: v for k, v in want.items() if k != "hooks"}, inside)
+            sync_all(p, apply=True, parts=["hooks"])                                       # and back, between the two
+            self.assertEqual(tomllib.loads(ct.read_text(encoding="utf-8")), want, inside)
+
     def test_codex_hooks_use_the_call_operator_on_windows(self):
         """H7: Codex runs hook commands through PowerShell on Windows; a quoted path first is a string, not a call."""
         from ccx.sync import TOML_END, codex_hook_command, codex_hook_needs_call_operator, ccx_command
