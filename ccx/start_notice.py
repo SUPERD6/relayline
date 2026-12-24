@@ -33,6 +33,12 @@ def _seen(p) -> dict:
         return {}
 
 
+def has_run(p, me: str) -> bool:
+    """Whether this hook ran at the start of a conversation of `me` on this machine in the last SEEN_DAYS."""
+    since = time.time() - SEEN_DAYS * 86400
+    return any(k.startswith(f"{me}:") and isinstance(v, (int, float)) and v > since for k, v in _seen(p).items())
+
+
 def _remember(p, me: str, cid: str) -> None:
     from .takeover import _locked
     try:

@@ -5,7 +5,9 @@ worktree branch into a working branch the project allowed.
 Where the level comes from (later wins): [autonomy] level in tiers.toml (or `ccx config set autonomy.level`) ->
 the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/autonomy.json) -> the project's own
 `.ccx/autonomy.toml`, which may only lower it (a sub-agent can write into the project, so it can't raise it) ->
-`ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub.
+`ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub. A setting that is there
+but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
+for that project.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
 protected branch (main and the like), spending over a cap, research approval. ccx already refuses or stops on the
@@ -19,10 +21,11 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
-from . import ledger, projects
+from . import ledger, oslock, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
 from .jsonfile import atomic_json
@@ -50,7 +53,7 @@ def settings(cfg: dict) -> dict:
 
 
 def _norm(level) -> str:
-    v = str(level or "").strip().upper()
+    v = str("" if level is None else level).strip().upper()
     if v in ("0", "1", "2"):
         v = "L" + v
     if v not in LEVELS:
@@ -62,11 +65,57 @@ def store(p: Paths) -> Path:
     return p.state / "autonomy.json"
 
 
-def _hub(p: Paths) -> dict:
+# the `source` of a level that was set but cannot be read: the whole file, or one project's entry in it
+UNREADABLE, ODD_ENTRY = "hub autonomy.json, which cannot be read", "hub project, which cannot be read"
+
+
+def hub_levels(p: Paths) -> tuple[dict, str]:
+    """(<hub>/ccx/autonomy.json, "") or ({}, why it cannot be read). No file: nothing was set, no problem."""
+    f = store(p)
+    for i in range(10):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8-sig"))         # -sig: an editor may put a BOM there
+            break
+        except FileNotFoundError:
+            return {}, "it is a link that leads nowhere" if os.path.lexists(f) else ""
+        except PermissionError as e:             # Windows, for the moment another ccx replaces the file
+            if i == 9 or os.name != "nt":
+                return {}, type(e).__name__
+            time.sleep(0.05)
+        except (OSError, ValueError, RecursionError) as e:
+            return {}, " ".join(f"{type(e).__name__}: {e}".split())[:120]
+    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
+        return {}, "it does not hold a table of projects"
+    return data, ""
+
+
+def _mend(p: Paths, wrong: str) -> str:
+    return (f"{store(p)} cannot be read ({wrong}), so ccx does not know what was set for any project in it and takes "
+            "each as L0. Put the file right by hand. If that cannot be done, move it away and set the level of every "
+            "project again with `ccx autonomy set` (级别文件读不出：先手动修好；修不好就移走，再逐个项目重设)")
+
+
+def _hub_level(p: Paths, name: str) -> tuple[dict, str, str]:
+    """(what the hub sets for one project, "", "") or ({}, the source to give, what is wrong) when it cannot be read."""
+    data, wrong = hub_levels(p)
+    if wrong:
+        return {}, UNREADABLE, _mend(p, wrong)
+    own = (data.get("projects") or {}).get(name)
     try:
-        return json.loads(store(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        if own is None:
+            return {}, "", ""
+        return {**own, **({"level": _norm(own["level"])} if own.get("level") is not None else {})}, "", ""
+    except (TypeError, AttributeError, ValueError):
+        return {}, ODD_ENTRY, (
+            f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
+            f'`ccx autonomy set LEVEL --project "{name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+
+
+def problem(p: Paths) -> str:
+    """For `ccx doctor`: what is wrong with the levels the hub holds; "" when they can all be read."""
+    data, wrong = hub_levels(p)
+    return _mend(p, wrong) if wrong else "; ".join(
+        said for name in data.get("projects") or {} if (said := _hub_level(p, name)[2]))
 
 
 def _entry(p: Paths, project) -> dict | None:
@@ -98,9 +147,11 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     level, source = _norm(st["level"]), "config"
     e = _entry(p, project)
     name = e["name"] if e else (project if isinstance(project, str) else None)
-    own = (_hub(p).get("projects") or {}).get(name or "") or {}
-    if own.get("level"):
-        level, source = _norm(own["level"]), "hub project"
+    own, bad, said = _hub_level(p, name) if name else ({}, "", "")
+    if bad:                                    # what it said is not known, so it counts as the strictest
+        level, source = "L0", bad
+    elif own.get("level"):
+        level, source = own["level"], "hub project"
     pf = _project_file(e.get("path") if e else None)
     if pf.get("level") is not None:
         try:
@@ -111,8 +162,8 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
             level, source = lower, "project .ccx/autonomy.toml"
     if flag:
         level, source = _norm(flag), "--autonomy"
-    return {"level": level, "source": source, "auto_merge": bool(own.get("auto_merge")) and level == "L2",
-            "project": name, "means": MEANS[level]}
+    return {"level": level, "source": source, "auto_merge": own.get("auto_merge") is True and level == "L2",
+            "project": name, "means": MEANS[level], **({"problem": said} if bad else {})}
 
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
@@ -125,20 +176,28 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     e = _entry(p, project)
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them")
-    data = _hub(p)
-    row = data.setdefault("projects", {}).setdefault(e["name"], {})
-    if level:
-        row["level"] = _norm(level)
-    if auto_merge is not None:
-        row["auto_merge"] = auto_merge
-    atomic_json(store(p), data)
+    with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
+        data, wrong = hub_levels(p)
+        if wrong:                              # writing now would drop what it holds for the other projects
+            raise ValueError(f"nothing was set. {_mend(p, wrong)}")
+        rows = data.setdefault("projects", {})
+        row = rows.get(e["name"])
+        if row is not None and not isinstance(row, dict) and not level:         # dropping it would loosen the level
+            raise ValueError(f"nothing was set. {_hub_level(p, e['name'])[2]}")
+        row = rows[e["name"]] = row if isinstance(row, dict) else {}
+        if level:
+            row["level"] = _norm(level)
+        if auto_merge is not None:
+            row["auto_merge"] = auto_merge
+        atomic_json(store(p), data)
     return {"project": e["name"], **row}
 
 
 def overview(p: Paths, cfg: dict, project=None) -> dict:
+    data, wrong = hub_levels(p)
     return {**level_for(project, p, cfg), "default": _norm(settings(cfg)["level"]),
-            "projects": (_hub(p).get("projects") or {}), "always_ask": list(ALWAYS_ASK),
-            "levels": MEANS}
+            "projects": data.get("projects") or {}, **({"problem": _mend(p, wrong)} if wrong else {}),
+            "always_ask": list(ALWAYS_ASK), "levels": MEANS}
 
 
 def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
@@ -146,7 +205,9 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
     lv = info["level"]
     if approved or lv == "L2" or (lv == "L1" and mode == "read"):
         return None
-    why = ("L0: the manager only proposes" if lv == "L0"
+    why = ("L0, because the level set for this project cannot be read (级别读不出，按最严算): `ccx doctor` says what is wrong"
+           if info["source"] in (UNREADABLE, ODD_ENTRY)
+           else "L0: the manager only proposes" if lv == "L0"
            else "L1: this run may edit files, and edits wait for the person")
     return {"delegated": False, "autonomy": {k: info[k] for k in ("level", "source", "project")}, "why": why,
             "plan": plan,

@@ -83,7 +83,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
 一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
-换了一家 AI 接着做时，`moved` 写从谁换到谁；没人能接手时，`not_moved` 写为什么。
+换了一家 AI 接着做时，`moved` 写从谁换到谁；没人能接手时，`not_moved` 写为什么。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
 （`jobs`，先发生的在前，只限这个项目；用 `ccx run` 开的也算，可能晚 20 秒才出现）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。
@@ -140,6 +140,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 
 登记在 ccx 项目目录里的项目照它自己的级别来：默认 L1，会改文件的活先回答 `needs the person`，等你运行
 `ccx autonomy set L2 --project 名字`。接着做一件旧活也一样。
+存级别的文件读不出时，这些项目里的活都先等着，只读的也一样：`ccx doctor` 会指出要修好哪个文件。
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
 这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。活改了会让 git 启动程序的设置，

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import gitconfig
+from . import gitconfig, own_files
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -439,6 +439,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              "usd": round(_usd(rec), 6),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+        own_files.note(out["steps"][-1], own_files.of_run(rec))
         return rec
 
     def stopped(name: str, rec: dict) -> bool:
@@ -460,6 +461,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         status = (rec.get("result") or {}).get("status")
         if stopped(name, rec):
             pass
+        elif (rec.get("check") or {}).get("own_files_changed"):
+            out.update(state="failed", error=f"the {name} step ({rec.get('to')}): {own_files.then(rec)}")
         elif rec.get("ok") and status == "done":
             return False
         else:

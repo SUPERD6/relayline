@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, diskroom, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..tiermodels import tier_spec_safe
@@ -1198,9 +1198,10 @@ def cmd_ask(a) -> int:
     c = compact(rec)
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile",
-                                   "git_config_changed", "git_held", "git_config_not_compared", "needs_lead")
+                                   "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
+                                   "disk_full", "not_saved")
              if k in c or k in always},
-          **({"note": note} if note else {})})
+          **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
 
@@ -1819,7 +1820,8 @@ def cmd_batch(a) -> int:
     def one(r) -> dict:
         try:
             return run(r, p)
-        except holds.Held as e:          # #1656: an earlier piece's doing; the others' receipts are still given
+        except (holds.Held, diskroom.DiskFull) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
+            # others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
