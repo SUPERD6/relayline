@@ -128,9 +128,10 @@ def test_the_reviewer_is_not_made_the_doer():
 
 
 def test_a_change_of_mind_can_be_followed():
-    for text in ("修登录，Codex 写，Claude 审，让它支持手机号", "让 Codex 把首页标题改短，换个颜色"):       # "it" is the page
+    for text in ("修登录，Codex 写，Claude 审，让它支持手机号", "让 Codex 把首页标题改短，换个颜色", "让 Codex 把首页标题改短，换成别的颜色", "让 Codex 把首页改了，让别人也看得到"):       # "it" is the page
         assert not hear(text)["asks"], text
-    for text in ("让 Codex 把登录页改了，算了别用它了", "Have Codex fix the footer. Actually use another one.", "让 Codex 把登录页改了，还是换个 AI 吧", "让 Codex 把登录页改了，换个模型吧",
+    for text in ("让 Codex 把登录页改了，算了别用它了", "Have Codex fix the footer. Actually use another one.", "让 Codex 把登录页改了，还是换个 AI 吧", "让 Codex 把登录页改了，换个模型吧", "让 Codex 把登录页改了，还是换别家吧", "让 Codex 把登录页改了，换别的来做", "让 Codex 把登录页改了，换吧",
+                 "让 Codex 把登录页改了，还是换成别的 AI 吧", "让 Codex 把登录页改了，还是让别家来做吧",
                  "Have Codex fix the footer. Use a different one instead."):
         got = understand(text)
         assert got["ask"]["about"] == "changed" and choices(got["wish"], got["ask"], AGENTS) == ["0/not:codex", "0/as_said"], text
@@ -189,6 +190,11 @@ def test_a_named_reviewer_is_no_poem():
     assert hear("让 Claude 4.5 分析登录")["asks"][0]["models"] == {"claude": ["4.5"]}
 
 
+def test_one_ccx_has_not_is_ruled_out_and_told_of():
+    for text in ("不用 DeepSeek，修登录", "Don't use Kimi, fix the footer"):
+        assert hear(text) == {"wish": {"task": text}, "asks": [], "in_task": True}
+
+
 def test_two_that_are_ruled_out_at_once():
     for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "别用 Claude Code/GPT，改首页标题", "别用 CC/Codex，改首页标题", "别用Claude/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
         assert hear(text)["wish"]["not_these"] == ["claude", "codex"] and not hear(text)["asks"]
@@ -226,7 +232,7 @@ def test_every_offered_answer_leads_on():
             end = _walk(text, first=i)[1]
             to, reviewer = ((end["wish"].get(k) or {}).get("agent") for k in ("to", "reviewer"))
             assert end["ask"] is None and (to is None or to != reviewer) and not {to, reviewer} & set(end["wish"].get("not_these", [])), (text, i)
-    for key in ("do", "do:", "do:kimi", "do:claude/", "do:claude/a b", "not:", "any:claude", "split:claude,codex", "delete", ""):
+    for key in ("do", "do:", "do:claude/", "do:claude/a b", "not:", "any:claude", "split:claude,codex", "delete", ""):
         with pytest.raises(ValueError):
             pick({"task": "x"}, key)
     for picked in ("x/do:codex", "do:codex", "0/delete"):

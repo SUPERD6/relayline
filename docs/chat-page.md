@@ -21,7 +21,7 @@ ccx ui --chat --demo
   phrases (`ccx/chatdesk_hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
   or begin the text ("Have Codex fix the …"). A name or model anywhere else is asked about, one question after the other,
   unless it plainly belongs to the task ("the Codex log"); then the plan says that it was taken for that. ("Cursor", "cc", "o3" and "astra"
-  count only behind a word like "use"; what stands in quotes never does.) Nothing starts meanwhile. What is not said is left to ccx.
+  count only behind a word like "use" or in a clause of their own ("cc reviews"); in quotes only a name that stands there alone does.) Nothing starts meanwhile. What is not said is left to ccx.
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
@@ -40,8 +40,8 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 
 ## What it is not
 
-- **It does not choose or start an AI by itself.** The page and its server part (`ccx/chatdesk.py`) pass on what was
-  typed and clicked. Deleting every page of `ccx ui` leaves the command line and the job tools working
+- **It does not choose or start an AI by itself.** The page and its server part (`ccx/chatdesk.py`) make a
+  request of what was typed and clicked, and pass it on. Deleting every page of `ccx ui` leaves the command line and the job tools working
   (`tests/test_ui_taken_out.py`). One file of `ui_static` has to stay, `strings.json`: the command line's own hints
   are read from it too.
 - **It is not remote yet.** It listens on this machine only, with the same access token and request checks as the other

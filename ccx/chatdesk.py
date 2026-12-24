@@ -77,7 +77,7 @@ class Page:
             seen = self.api.call("look", {"only": ["agents"], **{k: asked[k] for k in ("lang",) if k in asked}})
             if not seen["ok"]:
                 return seen
-            say = chatdesk_hear.question(got["wish"], got["ask"], [a["agent"] for a in seen["data"]["agents"]])
+            say = chatdesk_hear.question(got["wish"], got["ask"], [a["agent"] for a in seen["data"].get("agents", []) if a.get("installed", True)])
             lang = "zh" if asked.get("lang") == "zh" else "en"
             return {**{k: seen[k] for k in ("version", "at", "made_up") if k in seen}, "ok": True, "data": {
                 "wish": got["wish"], **({"project": asked["project"]} if asked.get("project") else {}),

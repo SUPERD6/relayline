@@ -69,9 +69,9 @@ _TOPIC = _rx(rf"\s*(?:的\s*{_THING}|['’]s (?:\w+ )?(?:adapter|plugin|log|doc|
 _VERB = r"(?:use|using|with|let|have|get|ask|not|no|without|by|prefer|pick|choose|try|want|avoid|avoiding)"
 _MEANT = re.compile(rf"(?:[用让叫请由找换选别要](?:成|个|一个)?|\b{_VERB}(?: (?:the|my|our|an?))?)\s*$", re.I)
 # somebody is named, and later nobody: "算了别用它了"
-_CHANGED = re.compile(r"算了|(?:别|不|不要|别再)(?:用|让|找|叫)它|换(?:一?个)?\s*(?:人(?!物)|ai|模型|别人|别的\s*(?:ai|模型|吧|$)|来)|换一?家|换一?个(?:吧|\s*$)|(?:one|ai|model) instead|different (?:one|ai|model)|\b(?:actually|never ?mind|scratch that|on second thought|(?:don['’]?t|not) (?:use|let|have) (?:it|him|them)|someone else|another one)\b", re.I)
+_CHANGED = re.compile(r"算了|(?:别|不|不要|别再)(?:用|让|找|叫)它|换(?:成)?(?:一?个)?\s*(?:人(?!物)|ai|模型|别人|别家|别的\s*(?:ai|模型|家|人|来|吧|$)|来|吧|$)|换一?家|(?:让|叫|请|找|用|给)别(?:家|人|的\s*(?:ai|模型))\s*(?:来|做|写|改|弄|干|吧|$)|(?:one|ai|model) instead|different (?:one|ai|model)|\b(?:actually|never ?mind|scratch that|on second thought|(?:don['’]?t|not) (?:use|let|have) (?:it|him|them)|someone else|another one)\b", re.I)
 _THEIRS = _rx(rf"\0\s*(?:的|这个|模型|model|cli|\s){{1,4}}{_HELP}(?:{_DOES}|{_CHECK}){_E}")             # "Claude 模型写"
-_READS = _rx(r"审(?!批)|复核|核[对查实]|核一|查(?!询|找)|看(?!板)|把.{0,4}关|过[一几]?[遍下眼]|过目|验收", r"(?<![A-Za-z])(?:review|check|find|look at|investigate|cr(?![A-Za-z]))")         # perhaps the review that is wanted
+_READS = _rx(r"审(?!批)|复核|核[对查实]|核一|查(?!询)|看(?!板)|把.{0,4}关|过[一几]?[遍下眼]|过目|验收", r"(?<![A-Za-z])(?:review|check|find|look at|investigate|cr(?![A-Za-z]))")         # perhaps the review that is wanted
 _PAIR = re.compile(r"\0\s*(?:和|或者?|与|跟|还是|、|/|&|and\b|or\b)\s*(?=\0)", re.I)
 
 # -- the orders that name nobody
@@ -102,7 +102,7 @@ _LONGEST = 80                # an order is short; a longer clause is not looked 
 class _Heard:
     def __init__(self, text: str):
         self.text, self.cuts, self.orders = text, [], {}
-        self.does, self.reviews, self.barred, self.not_do, self.asks, self.reads, self.in_task = [], [], [], [], [], None, False
+        self.does, self.reviews, self.barred, self.not_do, self.asks, self.reads, self.in_task, self.passed = [], [], [], [], [], None, False, False
         # the same length, without what stands in quotes; a name alone in quotes is still a name
         self.plain = _QUOTED.sub(lambda m: m[0] if _NAME.fullmatch(m[0][1:-1].strip()) else "□" * len(m[0]), text)
         for m in re.finditer("/", self.plain):                           # "Claude/Codex"
@@ -154,6 +154,9 @@ class _Heard:
             if len(flat) <= _LONGEST and self.nameless(flat, now):
                 return True
         if listed or names and now and len(flat) <= _LONGEST and self.order(flat, names):
+            if self.passed:
+                self.passed, self.in_task = False, True
+                return False
             self.cuts.append((a, end))
             return True
         lead = now and self.first and names and _LEAD.fullmatch(flat[:400]) and not _WHEN.search(flat)
@@ -208,6 +211,8 @@ class _Heard:
                 self.add(getattr(self, kind), name, "do" if kind == "does" else "review")
             elif name[0]:
                 getattr(self, kind).append(name[0])
+            else:                                                        # "not Kimi": ccx has none; said, not dropped
+                self.passed = True
         return True
 
     @staticmethod
@@ -388,10 +393,11 @@ def pick(wish: dict, key: str) -> dict:
     """The wish with one answer to a question put in."""
     what, _, who = key.partition(":")
     agent, slash, model = who.partition("/")
-    if what == "not" and (out := who.split(",")) and set(out) <= NAMES.keys():
+    known = re.compile(r"[a-z][a-z0-9_-]{0,39}").fullmatch               # whether there is such an AI is for ccx to say
+    if what == "not" and (out := who.split(",")) and all(map(known, out)):
         wish = {k: v for k, v in wish.items() if k not in ("to", "reviewer") or v.get("agent") not in out}
         return {**wish, "not_these": [*[a for a in wish.get("not_these", []) if a not in out], *out]}
-    if what in ("do", "review") and agent in NAMES and bool(slash) == bool(re.fullmatch(r"[\w.-]{1,40}", model)):
+    if what in ("do", "review") and known(agent) and bool(slash) == bool(re.fullmatch(r"[\w.-]{1,40}", model)):
         left = [a for a in wish.get("not_these", []) if a != agent]
         wish = {**{k: v for k, v in wish.items() if k != "not_these"}, **({"not_these": left} if left else {})}
         if what == "do":

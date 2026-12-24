@@ -74,6 +74,18 @@ def test_one_that_is_not_on_this_computer_can_be_named_all_the_same():
     assert {"key": "0/not:codex,antigravity", "say": "Leave Codex and Antigravity out"} in ask["options"]
 
 
+def test_only_those_that_are_installed_are_offered_and_each_can_be_taken():
+    class Three(Source):
+        def call(self, name, asked):
+            super().call(name, asked)
+            return {"version": 1, "ok": True, "data": {"agents": [{"agent": "claude", "installed": True}, {"agent": "dsh", "installed": True}, {"agent": "codex", "installed": False}]} if name == "look" else {}}
+    src, ask = Three(), {"text": "让 Kimi 写，修登录"}
+    got = chatdesk.Page(src).call("plan", ask)["data"]
+    assert [o["key"] for o in got["ask"]["options"]] == ["0/do:claude", "0/do:dsh", "0/any"]
+    assert chatdesk.Page(src).call("plan", {**ask, "wish": got["wish"], "picked": "0/do:dsh"})["ok"]
+    assert src.asked[-1] == ("plan", {"wish": {"task": "修登录", "to": {"agent": "dsh"}}})
+
+
 def test_ccx_not_answering_is_passed_on():
     class Down(Source):
         def call(self, name, asked):
