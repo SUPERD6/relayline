@@ -2377,7 +2377,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
   variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
   them. Checked on made-up keys only.
-- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+- The check runs with your rights. When ccx's own settings, holds, approvals or queue records are not as they were before it
   (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
   the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
   out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
