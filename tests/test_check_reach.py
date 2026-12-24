@@ -321,6 +321,24 @@ def test_stopped_or_out_of_time_is_no_answer(repo):
     assert check["reached"] == "unknown" and "ccx stop" in check["reached_why"]
 
 
+def test_git_settings_changed_in_the_copy_end_it(repo):
+    """No answer, and no second run there: ccx gives no git command from then on (#1656)."""
+    ran = []
+
+    def runner(*args, **kwargs):
+        ran.append(args)
+        if len(ran) == 2:
+            checks[0].record["git_held"] = ["core.fsmonitor"]
+        return workspace.run_check(*args, **kwargs)
+
+    checks = []
+    real = check_reach.before
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(check_reach, "before", lambda c, *a: checks.append(c) or real(c, *a))
+        chk, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=runner)
+    assert check_reach.of(chk)[0] == "unknown" and len(ran) == 2, chk
+
+
 def test_ccx_own_files_changed_there_count_against_the_check(repo):
     def meddles(cmd, cwd, *args, **kwargs):
         return workspace.run_check(cmd, cwd, *args, **kwargs) | ({} if cwd == repo else {"own_files_changed": ["settings"]})

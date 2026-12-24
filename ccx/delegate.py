@@ -1728,9 +1728,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         return gitconfig.settle(git_config, cwd, run_id, record)
 
     def check_and_look(*args, **kwargs) -> dict:
-        out = run_check(*args, **kwargs, watch_git=False)
-        look_at_git_config()
-        return out
+        try:
+            return run_check(*args, **kwargs, watch_git=False)
+        finally:
+            look_at_git_config()
 
     def write_on_the_way(write=lambda: _write_record(run_dir, record)) -> None:
         """Something the run can do without: a full disk (#1876) does not end it. The next write has the record's news."""
