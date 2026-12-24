@@ -68,6 +68,9 @@ QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeove
      'claude:sonnet:low was at capacity'),
     (tries('claude opus claude:sonnet:low'), 'claude:sonnet:low is not available on this account'),
     (tries('claude sonnet', 'claude opus claude:sonnet:low'), 'claude:sonnet:low is not available on this account'),
+    (tries('claude haiku claude:sonnet:low', 'claude haiku claude:sonnet:low', 'claude opus'),
+     'claude:sonnet:low is not available on this account; an earlier try did not pass'),
+    (tries('claude'), None),                                                            # its model is not on record
     (tries('codex gpt', rung_why={'changes': [BUDGET]}), BUDGET),
     (tries('claude opus', rung_why={'changes': [OTHER, OWN]}), OWN),
     (tries('codex gpt', resumed_from='r0'), 'it changed in an earlier round'),
@@ -76,7 +79,7 @@ QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeove
 def test_who_did_it_instead_and_why(record, said):
     last = (record['attempts'] or [{}])[-1]
     by = last.get('agent'), last.get('model')
-    assert leadview.who_changed(record, *by) == (said and f'given to claude sonnet, done by {by[0]} {by[1]}: {said}')
+    assert leadview.who_changed(record, *by) == (said and f'given to claude sonnet, went to {by[0]} {by[1]}: {said}')
 
 
 @pytest.mark.parametrize('damaged', [
@@ -87,8 +90,8 @@ def test_a_damaged_record_is_still_shown(damaged):
 
 
 def test_who_did_it_comes_right_after_the_label():
-    receipt = {'run_id': 'r', 'ok': True, 'status': 'done', 'check': {'passed': True}, 'who_changed': 'given to a, done by b: c'}
-    assert leadview.dumps(receipt, True).startswith('{"headline":"DONE","who_changed":"given to a, done by b: c","run_id"')
+    receipt = {'run_id': 'r', 'ok': True, 'status': 'done', 'check': {'passed': True}, 'who_changed': 'given to a, went to b: c'}
+    assert leadview.dumps(receipt, True).startswith('{"headline":"DONE","who_changed":"given to a, went to b: c","run_id"')
     assert list(leadview.with_headline(receipt))[:2] == ['headline', 'who_changed']
 
 

@@ -120,11 +120,11 @@ def review_not_run(res: dict) -> bool:
 
 
 def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
-    """One line when another agent or model did the job than the one it was given to first: which, and why. `rec`: the
-    whole run record; agent, model: who did it."""
+    """One line when the job went to another agent or model than the one it was given to first: which, and why. `rec`: the
+    whole run record; agent, model: the last one it went to."""
     from .ledger import attempts_of
     first, wanted, tried = rec.get("requested_agent"), rec.get("requested_model"), attempts_of(rec)
-    if not first or not tried or not agent or agent == "unknown" or (agent == first and (model or "") == (wanted or model or "")):
+    if not first or not tried or not agent or agent == "unknown" or (agent == first and (not model or model == (wanted or model))):
         return None
 
     def entry(value) -> dict:                              # a damaged record is shown as far as it can be read
@@ -141,12 +141,12 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
         if (move := entry(rec.get(name))).get("to"):
             moves.append(f"{move.get('from')} {what}")
     why += swaps + moves
-    told = len(moves) + sum(bool(a.get("substituted_for")) for a in tried[1:])
+    told = len(moves) + sum(bool(a.get("substituted_for")) and ran[i] != ran[i + 1] for i, a in enumerate(tried[1:]))
     if sum(a != b for a, b in zip(ran, ran[1:])) > told:
         why.append("an earlier try did not pass")
     if not why:
         why = ["it changed in an earlier round" if rec.get("resumed_from") else "the reason is not on record"]
-    text = f"given to {first}{f' {wanted}' if wanted else ''}, done by {agent}{f' {model}' if model else ''}: {'; '.join(dict.fromkeys(why))}"
+    text = f"given to {first}{f' {wanted}' if wanted else ''}, went to {agent}{f' {model}' if model else ''}: {'; '.join(dict.fromkeys(why))}"
     return text if len(text) <= WHO_CHARS else text[:WHO_CHARS - 3] + "..."
 
 

@@ -205,7 +205,7 @@ class TestReceiptHonesty(Env):
         self.assertEqual(out["view"], "line")
         self.assertEqual((out["requested_agent"], out["requested_model"]), ("claude", "sonnet"))
         self.assertEqual((rec["requested_agent"], rec["requested_model"]), ("claude", "sonnet"))
-        said = f"given to claude sonnet, done by {last['agent']} {last['model']}: claude was out of quota"
+        said = f"given to claude sonnet, went to {last['agent']} {last['model']}: claude was out of quota"
         whole = json.JSONDecoder().raw_decode(self.ccx("show", out["run_id"], "--full").stdout)[0]
         for shown in (out, self.run_json("show", out["run_id"]), whole):
             self.assertEqual((list(shown)[:2], shown["who_changed"]), (["headline", "who_changed"], said))
@@ -287,7 +287,7 @@ class TestReceiptHonesty(Env):
             self.assertNotEqual(rec["model"], "gpt-6-luna")
             self.assertEqual(rec["agent"], "codex")
             self.assertEqual(out["substituted_for"], "codex:gpt-6-luna:low")
-            self.assertTrue(out["who_changed"].startswith(f"given to codex gpt-6-luna, done by codex {rec['model']}: "), out["who_changed"])
+            self.assertTrue(out["who_changed"].startswith(f"given to codex gpt-6-luna, went to codex {rec['model']}: "), out["who_changed"])
             self.assertIn("codex:gpt-6-luna:low is not available on this account", out["who_changed"])
             self.assertEqual(out["model"], f"{rec['model']}/{rec['effort']}")
             self.assertEqual(out["status"], "done")
@@ -378,7 +378,7 @@ class TestReceiptHonesty(Env):
     def test_terminal_quota_reassignment_prints_partial_and_show_instead_of_verify(self):
         output = self.terminal("run", "--from", "user", "--to", "claude", "--tier", "T2", "--review", "off",
                                "--check", "python -c pass", "implement parser", env={"FAKE_STATUS_CLAUDE": "quota"})
-        self.assertIn("Result: partial (ok?); given to claude sonnet, done by codex ", output)
+        self.assertIn("Result: partial (ok?); given to claude sonnet, went to codex ", output)
         self.assertIn(": claude was out of quota", output.partition("Result: ")[2].splitlines()[0])
         self.assertNotIn("reassigned", output.partition("Result: ")[2].splitlines()[0])
         self.assertNotIn("Next: look at the result, then record your verdict", output)
