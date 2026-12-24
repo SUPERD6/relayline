@@ -29,6 +29,7 @@ from .assessment import check_status, given_up, review_shown, review_status, rev
 from .check_baseline import _remove_tree
 from .config import Paths
 from .jsonfile import utc_now
+from .paidreview import done_for_today
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
 from .writers import Writer, implementation_writers, review_overlap
@@ -191,9 +192,11 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
         if can:
             return None
         raise NotNow(waiting[0]["why"], waiting)
-    can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:]))
+    unusable: dict[str, str] = {}
+    can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:], unusable=unusable))
     if can:
         return None
+    waiting += done_for_today(p, cfg, unusable, writers)
     third = "; ".join(x["why"] for x in waiting) or "no third company's agent is installed here"
     if len({w.vendor for w in writers}) < 2:
         raise NotNow(third, waiting)

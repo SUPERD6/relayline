@@ -44,14 +44,14 @@ from .rungs import split_rung
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, no_shell, read_guard_state,
                                   repo_settings_state, setting_sources_check)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
-                      for_antigravity_read, with_project_notes,
+                      for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
@@ -1434,6 +1434,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
+        **({"session_kept": True} if req.ephemeral and req.keep_session else {}),
         **({"pinned": True, "actual_model": None} if req.pinned else {}),
         "no_fallback": not req.fallback,       # always written: a resume may go to another vendor only when it is false
         **({"stays": req.stays} if req.stays else {}),
@@ -1824,7 +1825,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["read_repo_settings"] = "ignored"
             else:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
-        git_env_on = False
+        git_env_on = shell_off = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
@@ -1832,6 +1833,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
                 named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
+                if shell_off := "--bare" in perm:
+                    no_shell(perm, run_dir, cwd)
                 record["read_deny_write_tools"] = ("on" if not named_tools else
                                                    f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
                 if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
@@ -1855,6 +1858,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
                 if req.check:
                     kw["read_guard_allow"] = (req.check,)   # the acceptance command, allowed exactly as above
+            elif shell_off:
+                record["read_guard"] = f"{guard_state}; not needed, the run has no shell"
             elif record.get("read_guard_warned") != guard_state:
                 record["read_guard_warned"] = guard_state
                 print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output, "
@@ -1888,6 +1893,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sent = with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
         elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
             sent = for_antigravity_read(prompt)
+        elif shell_off:
+            sent = for_no_shell_read(prompt)
         if sent != prompt and prompt is first_prompt and not record["attempts"]:
             (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)

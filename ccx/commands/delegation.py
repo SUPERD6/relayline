@@ -28,9 +28,9 @@ from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
+    apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
-    provider_agents, resolve, tier_policy)
+    resolve, tier_policy)
 from ..plan import routing_mode
 from ..subagents import parse_spec as subagents_spec
 
@@ -2046,8 +2046,8 @@ def _route_pick(a) -> dict:
                                                                a.turns_left, route["tradeoff"], lead_ctx)
             route["self_vs_delegate"].update(ctx_tokens=ctx, lead_ctx_tokens=lead_ctx, ctx_source=src)
             others = ((auto_agents(cfg, installed_agents()) or auto_agents(cfg, list(DELEGATE_AGENTS)))
-                      + provider_agents(load_config(p))
-                      if a.to == "auto" else [a.to])      # three_way holds pay-per-token agents back itself
+                      + cash_ready(p, cfg, parse_quota(a.quota))         # as the pick of `ccx run --to auto`
+                      if a.to == "auto" else [a.to])
             from ..plan import auto_quota_agents, quota_candidates
             if a.to == "auto":
                 others = auto_quota_agents(cfg, others) or auto_pool(cfg)[0]  # #1199: none of the usual ones
@@ -2411,7 +2411,7 @@ def register(sub) -> None:
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "
-                        "providers such as deepseek win more often")
+                        "providers such as deepseek win more often (with routing.auto_paid on)")
     adv.add_argument("--seat", metavar="NAME", help="experimental: a named long-lived role (e.g. reviewer): its "
                    "sub-session is kept for a week and reused by the next --seat NAME task here; --new starts it over")
     r.add_argument("--check", metavar="CMD", help="acceptance command (e.g. 'python -m pytest -q tests/test_x.py'): "

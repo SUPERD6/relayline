@@ -195,13 +195,12 @@ class TestAReviewerThatCannotBeAsked(Base):
         rv = self.reviewed(40, *who, **kw)["review"]
         return rv, rv.get("passed_over") or []
 
-    def test_a_provider(self):
+    def test_a_provider_without_its_key(self):
         rv, why = self.said('by = { claude = "deepseek:deepseek-flash:medium" }')
         self.assertEqual(rv["verdict"], "pass")                # the next one reviews: a wrong pin stops nothing
         self.assertEqual(len(why), 1)
-        self.assertIn("deepseek:deepseek-flash:medium: deepseek is a provider: ccx can give it work, but it cannot "
-                      "review yet", why[0])
-        self.assertIn(", ".join(NAMES), why[0])
+        self.assertIn("deepseek:deepseek-flash:medium: ", why[0])
+        self.assertIn("DEEPSEEK_API_KEY", why[0])              # with its key it reviews: test_provider_reviews_1791.py
 
     def test_a_misspelt_name(self):
         rv, why = self.said('by = { claude = "codx:x:low" }')

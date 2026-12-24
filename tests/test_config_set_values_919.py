@@ -126,6 +126,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.default": choice("routing.default", "auto or self_first", "auto", "self_first"),
     "relay.enabled": on_off("relay.enabled"),
     "routing.require_ready": on_off("routing.require_ready"),
+    "routing.auto_paid": on_off("routing.auto_paid"),
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
     "routing.find_models": on_off("routing.find_models"),

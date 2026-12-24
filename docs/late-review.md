@@ -32,6 +32,9 @@ ccx owed              # what is not reviewed yet, why, and whom it waits for
 ccx owed --run [ID]   # make the reviews that can be made now
 ```
 
+An agent billed per token gives late reviews only where you wrote it as a reviewer in `[review]`, and within its
+`daily_usd`, like any review by it. When that is used up for today and nobody else can, the work waits for tomorrow.
+
 **What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
 stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a
 restart too.

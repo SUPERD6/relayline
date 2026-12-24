@@ -27,7 +27,7 @@ Windows 上以后的 Codex 沙箱会话里也一样（见下）。正常 skills�
 Claude 临时 `--settings` 追加 `permissions.deny`：敏感目标的 Read 规则，以及包含可识别路径写法的 Bash 规则。
 保留已有设置和 deny，不修改用户配置文件。开启后要求 settings 为内联 JSON；无法检查的设置或绕过权限的模式在启动前拒绝。
 这不是操作系统隔离：任意 Python/Node 程序、从父目录递归搜索、`cd ~ && cat .claude/.credentials.json`、
-路径别名或 MCP 仍可能绕过。Windows Bash 规则包含盘符/反斜杠、Git Bash `/c/...`、`//c/...` 写法，
+路径别名或 MCP 仍可能绕过（ccx 给 provider 只读活的搜索会避开点名的文件）。Windows Bash 规则包含盘符/反斜杠、Git Bash `/c/...`、`//c/...` 写法，
 以及整路径小写和大写变体。Bash 通配匹配**区分大小写**，任意混合大小写仍可能绕过。
 Read 使用官方说明的 `//c/...` 盘符归一化；不能据此声称所有工具匹配均不区分大小写。启动前会警告。
 需要所有进程都不可读取时，应使用外部操作系统隔离。

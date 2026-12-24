@@ -16,6 +16,7 @@ import tempfile
 from typing import TYPE_CHECKING
 
 from .fixrounds import fix_rounds
+from .paidreview import limits
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
 from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
@@ -295,11 +296,14 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
             before = {f.relative_to(tree): f.read_bytes() for f in tree.rglob("*") if f.is_file()}
 
             def ask(text, permission):
+                within, nothing_left = limits(p, cfg, agent, model, req, record, out["usd"])
+                if nothing_left:
+                    return {"not_started": nothing_left, "error": nothing_left}
                 rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode=permission,
                                         cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         pinned=bool(req.reviewer), private=record.get("shared_notes") == "left out",
-                                        share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
+                                        share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(rev)
                 out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
                 if req.max_usd is not None or req.max_tokens is not None:              # #1616: for the cap in tokens
@@ -341,7 +345,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
             if not out["independent"]:
                 return
             if not rev.get("ok"):
-                out["unknown_reasons"] = ["reviewer could not write tests"]
+                out["unknown_reasons"] = [rev.get("not_started") or "reviewer could not write tests"]
                 return
             if any(not (tree / f).is_file() or (tree / f).read_bytes() != data for f, data in before.items()):
                 out["unknown_reasons"] = ["reviewer modified implementation; test result unusable"]

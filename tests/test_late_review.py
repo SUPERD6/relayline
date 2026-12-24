@@ -19,6 +19,7 @@ from ccx.needsyou import _act
 from ccx.receipt import _spent, compact
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
+from test_third_vendor import _path_with_only_python_and_git
 
 ONE = "def one():\n    return 1\n"
 TWO = "def two():\n    return 2\n"
@@ -150,6 +151,30 @@ class TestOneCompanyWroteIt(Late):
         _, rec = self.write("--no-worktree", "--review", "off")
         self.assertFalse(owed.is_owed(rec))
         self.assertEqual(owed.ids(self.p), [])
+
+    def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
+        rung = "deepseek:deepseek-flash:high"
+        self.env["DEEPSEEK_API_KEY"] = "sk-test"
+        del self.env["CCX_CODEX_BIN"]
+        self.env["PATH"] = _path_with_only_python_and_git()
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write(f'also = ["{rung}"]\n')
+        led = self.hub / "ccx" / "ledger.jsonl"
+        led.write_text(json.dumps({"run_id": "old", "ts": time.time(), "to": "deepseek", "ae_by_agent": {"deepseek": 1.0}}) + "\n",
+                       encoding="utf-8")
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        _, rec = self.write(to="claude")
+        self.assertTrue(owed.is_owed(rec), rec["review"])                 # not one by a session of the company that wrote it
+        self.assertEqual(rec["review"]["waiting_for"], ["deepseek"])
+        self.assertIn("today's budget is used up", rec["review"]["error"])
+        self.assertEqual(self.pay()[0]["review"], "not reviewed yet")
+        self.assertIn("today's budget is used up", self.rec(rec["run_id"])["review"]["error"])
+        self.assertEqual(self.reviews(), [])
+        rows = [json.loads(x) for x in led.read_text(encoding="utf-8").splitlines()]
+        rows[0]["ts"] -= 86400                                            # the next day
+        led.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertEqual(self.rec(rec["run_id"])["review"]["by"], rung)
 
     def test_a_third_company_with_quota_reviews_at_once(self):
         self.there("gemini")
@@ -503,7 +528,7 @@ class TestOneCompanyWroteIt(Late):
         self.pay()
         self.pay()                                            # when the fix waits for its own
         fix = self.rec(it()["run"])
-        self.assertEqual((fix["review_round"], assessment.review_status(fix)), (1, "mutual"))
+        self.assertEqual((fix["review_round"], assessment.review_status(fix)), (1, "mutual"), (fix["review"], fix.get("review_skip")))
         self.assertEqual((it()["status"], self.accept_all()), ("unverified", []))
 
     def test_a_piece_two_reviewed_for_each_other_goes_in_on_the_persons_word_only(self):
