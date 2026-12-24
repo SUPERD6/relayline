@@ -817,6 +817,12 @@ def test_reopen_says_so_when_the_list_of_closed_projects_was_damaged(proj, later
     with pytest.raises(ValueError, match="damaged") as e:
         closing.reopen(root, p)
     said = str(e.value)
-    assert str(listed) in said and "was not closed" not in said and "project prune --restore" in said
+    assert str(listed) in said and "was not closed" not in said and "--restore NAME" in said
     (name,) = [x["name"] for x in tidy.packs_of(root, 5)["packs"]]
     assert tidy.bring_back(root, p.runs, name)["restored"] == [".ccx/reports/a.log"]
+    closing.close(root, p)                          # closed once more: what the first time put away is not known here
+    assert "before that too" in closing.reopen(root, p)["note"] and (root / ".ccx" / "reports" / "a.log").exists()
+    for f in p.state.glob("closed-projects.json.bad-*"):
+        f.unlink()
+    closing.close(root, p)
+    assert "note" not in closing.reopen(root, p)

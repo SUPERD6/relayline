@@ -369,8 +369,10 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     # The record of the run it was made for, whose name it has, and at that place: in a project that was moved with its
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
-    here = workspace.worktree_path(root, "x").parent         # (elsewhere when `.ccx-worktrees` is a link)
-    places += [t for t in trees if (workspace.made_by_ccx(t) or t.parent == here) and (t.name, t) not in known]
+    # (where ccx puts them, as it is spelled in `trees`: another name when one of these folders is a link)
+    spots = {workspace.canonical(d) for c in (*trees, workspace.canonical(root))
+             for d in (c.parent / workspace.SIBLING_WORKTREE_DIR, c / ".ccx" / "worktrees")}
+    places += [t for t in trees if (workspace.made_by_ccx(t) or not spots.isdisjoint(t.parents)) and (t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 
@@ -432,17 +434,25 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
             "bring_back": command(root, cwd, "project reopen")}
 
 
-def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
+def _lost(root: Path, p: Paths, cwd: Path | None) -> str:
+    """What to say when the list of closed projects was damaged, now or before; "" when it was not."""
+    bad = tailread.damaged(_marks_file(p))
+    return "" if not bad else (
+        f"the list of closed projects was damaged ({', '.join(map(str, bad))}). What was put away is still there: "
+        f"`{command(root, cwd, 'project prune')}` lists the packs, and the same with `--restore NAME` gives one back, the newest "
+        "first (with a run id: that run's output); `ccx archive --restore RUN_ID` gives a run's conversations back (run ids "
+        f"are the names of the folders in {p.runs}). Once you have everything, remove the damaged file, so that this is not said again")
+
+
+def reopen(root: Path, p: Paths, *, anyway: bool = False, cwd: Path | None = None) -> dict:
     """What `close` put away, back where it was; worktrees are not made again. When something cannot come back the
     project stays closed, so that it can be tried again; `anyway` lists it again all the same."""
     with _lock(root):
         mark = marks(p).get(_key(root))
+        lost = _lost(root, p, cwd)
         if not mark:
-            if bad := tailread.damaged(_marks_file(p)):
-                raise ValueError(f"the list of closed projects was damaged ({bad[0]}), so whether {root} was closed is not "
-                                 "known. What was put away is still there: `ccx project prune` lists its packs, "
-                                 "`ccx project prune --restore NAME` gives one back (a run id: that run's output), "
-                                 "`ccx archive --restore RUN_ID` a run's conversations")
+            if lost:
+                raise ValueError(f"whether {root} was closed is not known: {lost}")
             raise ValueError(f"{root} was not closed with `ccx project close`; `ccx project prune` lists its packs")
         errors: list[dict] = []
         out = {"files": _files_back(root, p, mark["since"], errors, anyway), "run_output": _output_back(p, mark["runs"], errors),
@@ -452,6 +462,7 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
             _set_mark(p, root, None)
     return {"schema": SCHEMA, "project": str(root), "mode": "reopened" if done else "partly", **out,
             **({"errors": errors[:_NAMED_MAX], "errors_total": len(errors)} if errors else {}),
+            **({"note": f"it may have been closed before that too: {lost}"} if lost else {}),
             **({} if done else {"next": "some of it did not come back, so the project still counts as closed: run it again, or "
                                         "add --anyway"})}
 

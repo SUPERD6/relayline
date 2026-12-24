@@ -227,7 +227,7 @@ def test_what_came_back_is_not_taken_again_when_the_list_of_it_is_damaged(proj, 
         (tidy.folder(root) / "auto.json").unlink()
         return guardrails.tidy_now(p, root, ON)
     out = next_day()
-    assert out["state"] == "failed" and str(listed) in out["error"] and "remove it" in out["error"], out
+    assert out["state"] == "failed" and str(listed) in out["error"] and "Once you remove" in out["error"], out
     assert a.exists() and b.exists() and (d / "events.0.log").exists() and text(listed) == bad
     looked = guardrails.prune_project(root, p, prune_worktrees=False)       # by hand: said, and the list is there to look at
     assert [e["name"] for e in looked["handoffs"]["errors"]] == ["restored.json"] and len(looked["reports"]["candidates"]) == 2
@@ -239,6 +239,41 @@ def test_what_came_back_is_not_taken_again_when_the_list_of_it_is_damaged(proj, 
     assert next_day()["state"] == "failed" and a.exists()
     os.utime(kept, (time.time() - 31 * DAY,) * 2)                           # all it can name came back before that
     assert next_day()["state"] == "done" and not a.exists()
+
+
+@pytest.mark.parametrize("from_call", [1, 2])
+def test_what_came_back_is_not_taken_again_while_the_list_of_it_cannot_be_read(proj, monkeypatch, from_call):  # noqa: F811
+    root, p = proj
+    a = report(root, "a.log")
+    tidy.bring_back(root, p.runs, guardrails.tidy_now(p, root, ON)["pack"])
+    (tidy.folder(root) / "auto.json").unlink()
+    listed, read, asked = tidy.folder(root) / "restored.json", type(a).read_text, []
+
+    def refuse(self, *args, **kw):              # from the start, or from the moment on that it was found good
+        if self.name == listed.name:
+            asked.append(1)
+            if len(asked) >= from_call:
+                raise PermissionError(13, "in use", str(self))
+        return read(self, *args, **kw)
+    monkeypatch.setattr(type(a), "read_text", refuse)
+    out = guardrails.tidy_now(p, root, ON)
+    assert a.exists() and len(asked) >= from_call and "remove" not in out.get("error", ""), out
+    assert from_call == 2 or out["state"] == "failed" and "cannot be read" in out["error"], out
+
+
+def test_a_restore_that_is_cut_off_has_named_the_files_already(proj, monkeypatch):  # noqa: F811
+    root, p = proj
+    a, b = report(root, "a.log"), report(root, "b.log")
+    name, back = guardrails.tidy_now(p, root, ON)["pack"], tidy.packs.restore
+
+    def cut(*args, **kw):
+        back(*args, **kw)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(tidy.packs, "restore", cut)
+    with pytest.raises(KeyboardInterrupt):
+        tidy.bring_back(root, p.runs, name)
+    (tidy.folder(root) / "auto.json").unlink()
+    assert guardrails.tidy_now(p, root, ON)["state"] == "done" and a.exists() and b.exists()
 
 
 def test_the_list_is_there_when_the_settings_cannot_be_read(proj):  # noqa: F811

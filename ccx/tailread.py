@@ -195,7 +195,7 @@ def save_json(path: Path, obj: dict, tries: int = 6) -> None:
 def damage(path: Path) -> str:
     """Why `path` is not a JSON object; '' when it is one, or is not there. OSError when it cannot be read."""
     why = ""
-    for i in range(2):                # looked at twice: an older ccx may be in the middle of writing it
+    for i in range(3):                # looked at again: an older ccx may be in the middle of writing it
         if i:
             time.sleep(0.05)
         try:
@@ -204,19 +204,18 @@ def damage(path: Path) -> str:
             why = "not a JSON object"
         except FileNotFoundError:
             return ""
+        except PermissionError:       # Windows, while another process has it open
+            if i == 2:
+                raise
         except (ValueError, RecursionError) as e:
             why = type(e).__name__
     return why
 
 
 def damaged(path: Path) -> list[Path]:
-    """`path` when it is damaged or cannot be read, and the damaged ones that `save_json` moved aside. While there is one,
-    "it is not in there" is no answer."""
-    try:
-        bad = [path] if damage(path) else []
-    except OSError:
-        bad = [path]
-    return bad + sorted(f for f in path.parent.glob(f"{path.name}.bad-*") if f.is_file())
+    """`path` when it is damaged, and the damaged ones that `save_json` moved aside. While there is one, "it is not in
+    there" is no answer. OSError when `path` cannot be read: that says nothing about what is in it."""
+    return ([path] if damage(path) else []) + sorted(f for f in path.parent.glob(f"{path.name}.bad-*") if f.is_file())
 
 
 def _keep_bad(path: Path) -> None:

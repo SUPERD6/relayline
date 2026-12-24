@@ -299,17 +299,17 @@ def restored(root: Path) -> set[str]:
 
 
 def restored_unknown(root: Path) -> str:
-    """Why it is not known what was brought back in the last 30 days, "" when it is: the list was damaged. What a list
-    names came back before the list was written, so one that is older says nothing any more."""
-    for f in tailread.damaged(_restored_file(root)):
-        try:
-            old = time.time() - f.stat().st_mtime >= RESTORED_DAYS * 86400.0
-        except OSError:
-            old = False
-        if not old:
-            return (f"the list of what was brought back lately is damaged ({f}), so `ccx project prune` cannot leave that "
-                    "alone. Nothing is put away by itself until this file is 30 days old, or you remove it")
-    return ""
+    """Why it is not known what was brought back in the last 30 days, "" when it is. What a list names came back before
+    the list was written, so a damaged one that is older says nothing any more."""
+    try:
+        bad = [f for f in tailread.damaged(_restored_file(root)) if time.time() - f.stat().st_mtime < RESTORED_DAYS * 86400.0]
+    except OSError as e:                        # it may be a good one: nothing to remove
+        return (f"the list of what was brought back lately cannot be read ({e}), so that cannot be left alone: nothing is put "
+                "away by itself until it can be read")
+    return "" if not bad else (
+        f"the list of what was brought back lately was damaged ({', '.join(map(str, bad))}), so that cannot be left alone. "
+        "Nothing is put away by itself until that is 30 days ago. Once you remove what is named here it goes on, and may put "
+        "away again what you brought back")
 
 
 def bring_back(root: Path | None, runs: Path, what: str) -> dict:
@@ -343,9 +343,10 @@ def _bring_pack_back(root: Path, f: Path) -> dict:
         shown = (made.get("about") or {}).get("shown") if isinstance(made.get("about"), dict) else None
         marks = {who: hit for who, had in (shown.items() if isinstance(shown, dict) else ())
                  if isinstance(had, list) and (hit := [n for n in had if isinstance(n, str) and n in coming])}
+        # First, and all of them: were it written after, one cut off here would leave files that look old and not named.
+        tailread.save_json(_restored_file(root), {**before, **dict.fromkeys(names, now)}, tries=30)
         with project.shown_before(root, marks):
             got = packs.restore(f, root)
-        tailread.save_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
     return {"pack": str(f), **got}
 
 

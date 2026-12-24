@@ -891,10 +891,13 @@ def prune_project(
     def look() -> tuple[dict, dict]:
         return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto, closing=closing),
                 _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, auto=auto, closing=closing))
+
+    def still() -> tuple[dict, dict]:
+        return ({"candidates": []},) * 2 if auto and tidy.restored_unknown(root_can) else look()
     handoffs, reports = look()
     if auto and 0 < (few := len(handoffs["candidates"])) < AUTO_MIN_HANDOFFS:       # not a pack a day with one in it
         handoffs.update(candidates=[], waiting_for_more=few)
-    pack = _put_away(root_can, handoffs, reports, look) if apply else {}
+    pack = _put_away(root_can, handoffs, reports, still) if apply else {}
     handoffs.pop("shown", None)
     if unknown:                                 # by hand the list is looked at first: said there, and it goes on
         handoffs["errors"].append({"name": "restored.json", "error": unknown})

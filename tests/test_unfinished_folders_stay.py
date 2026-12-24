@@ -372,22 +372,27 @@ def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way
     assert there.exists()
 
 
+@pytest.mark.parametrize("where", ["sibling", "inside"])
 @pytest.mark.parametrize("way", ["prune", "close"])
-def test_a_project_moved_with_worktrees_that_lie_behind_a_link(proj, way):  # noqa: F811
+def test_a_project_moved_with_worktrees_that_lie_behind_a_link(proj, way, where, monkeypatch):  # noqa: F811
     root, p = proj
     store = root.parent / "store"
     store.mkdir()
+    link = root / ".ccx" / "worktrees" if where == "inside" else root.parent / ".ccx-worktrees"
     try:
-        (root.parent / ".ccx-worktrees").symlink_to("store", target_is_directory=True)
+        link.symlink_to(os.path.relpath(store, link.parent), target_is_directory=True)
     except OSError:
         pytest.skip("no links here")
+    if where == "inside":
+        monkeypatch.setattr(workspace.worktree_path, "__defaults__", ("inside",))
     wt = done(root, root, p, "r-a")
-    assert wt.parent.parent == store and not workspace.made_by_ccx(wt)
+    assert store in wt.parents and not workspace.made_by_ccx(wt)
     queue.update(root, "q1", status="blocked", why="asks something")
     new = root.parent / "elsewhere"
     new.mkdir()
     for x in (root, store, root.parent / ".ccx-worktrees"):
-        x.rename(new / x.name)
+        if os.path.lexists(x):
+            x.rename(new / x.name)
     there = new / wt.relative_to(root.parent)
     git(new / root.name, "worktree", "repair", str(there))
     put_away(new / root.name, p, way)

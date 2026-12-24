@@ -68,6 +68,7 @@ ccx project reopen                   # gives it back
 - `ccx projects` leaves a closed project out (`--closed` lists those) until `ccx project reopen`, or until work goes on there:
   a run is started in it or in one of its worktrees, or the next `ccx projects scan` finds newer files.
 - ccx never deletes a pack. To be rid of them for good, delete `.ccx/archives/` yourself.
+- When the list of closed projects was damaged, `reopen` says so and how to get everything back by hand.
 - `reopen` brings back all packs made since the closing, the newest first. Something that cannot come back is named (a file whose
   place is taken by another one too: that one is not written over; packs older than one that cannot be read wait, so that no old
   copy stands in for a new one), and the project stays closed so that you can try again
@@ -82,7 +83,9 @@ ccx project reopen                   # gives it back
   others go. So does a handoff that was answered `blocked` while the pack was being written.
 - `--restore` never writes over a file, and the pack stays. What comes back is a plain file: a script loses its execute bit. A handoff or report brought back is left alone for 30 days,
   and a handoff that had been shown is not shown again as a new one. When the list of what came back (`.ccx/archives/restored.json`) is damaged,
-  `tidy.auto` puts nothing away until that file is 30 days old or you remove it, and says so in `ccx project prune`; the command itself names it under `errors` and goes on. A run id works in any folder.
+  `tidy.auto` puts nothing away until that is 30 days ago, and `ccx project prune` says so and names the file (`restored.json`, or the copy
+  `restored.json.bad-<time>` that ccx keeps of it). It goes on earlier once you remove that file, and may then put away again what you brought back.
+  A list that cannot be read is waited for in the same way. The command itself names it under `errors` and goes on. A run id works in any folder.
 - A damaged pack is refused as a whole; nothing is removed or written. The same for one that holds anything but
   handoffs and reports (or, in a run's folder, printed output): it did not come from ccx.
 - Two at the same time: the second one packs no handoff and no report and says `busy` under `errors`. Printed output has a
