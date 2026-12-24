@@ -1429,6 +1429,8 @@ def test_what_is_shown_is_what_there_would_be(begun):
     ({"depth": True}, "depth"), ({"deps": ["q7"]}, "q7"), ({"parent": "q2"}, "q2"), ({"status": "odd"}, "status"),
     ({"files": [1]}, "files"), ({"questions": ["x"]}, "questions"), ({"budget_usd": "5"}, "budget_usd"),
     ({"budget_usd": -5}, "budget_usd"), ({"cost_usd": -0.5}, "cost_usd"),
+    ({"max_usd": "0.5 dollars"}, "max_usd"), ({"max_usd": -1}, "max_usd"), ({"cap_hit": "x"}, "cap_hit"),
+    ({"cap_hit": {"said": 5}}, "cap_hit"), ({"cap_hit": {"said": "s", "usd": "x"}}, "cap_hit"),
     ({"check": 5}, "check"), ({"deps": ["q2"]}, "added after it"),
     ({"questions": [{"id": "q2.1", "question": "?"}]}, "questions"),
     ({"questions": [{"id": "q2.1", "question": "?", "options": [], "answer": 5}]}, "questions"),
@@ -1449,6 +1451,7 @@ def test_a_line_that_would_stop_the_queue_s_commands_is_not_taken_over(begun, wr
 def test_every_field_that_ccx_itself_writes_can_be_taken_over(begun):
     left = {"id": "q2", "status": "failed", "branch": None, "worktree": "/w", "run": None, "why": None, "previous": True}
     put(begun, {**FORGED[1], "deps": ["q1"], "parent": "q1", "left_branches": [left], "budget_usd": 2, "minutes": 5,
+                "max_usd": 0.5, "cap_hit": {"said": "used up", "day": False, "usd": 1.5},
                 "check": {"changed_only": ["a.py"]}, "worktree": None, "questions": [
                     {"id": "q2.1", "question": "?", "options": ["a"], "answer": "a"},
                     {"id": "q2.2", "question": "?", "options": []}]})
