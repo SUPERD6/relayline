@@ -278,8 +278,8 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
     if not e:
-        raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, `ccx projects scan` "
-                         "looks for them again. Where several have one name, give the folder")
+        raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, "
+                         "`ccx projects scan` looks for them again. Where several have one name, give the folder")
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
         if wrong:                              # writing now would drop what it holds for the other projects

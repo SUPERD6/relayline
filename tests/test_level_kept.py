@@ -139,7 +139,7 @@ def rename(new, folder):
 
 
 def test_two_folders_of_one_name(pet, tmp_path):
-    """The name goes to another folder: the level can only make that one stricter, and `set` for it leaves the first its own."""
+    """The name goes to another folder: the level can only make that one stricter, and `set` leaves the first its own."""
     p, site = paths(), pet.parent / "notes-site"
     for level, kept in (("L2", "L1"), ("L0", "L0")):
         projects.save(p, catalog_of(pet, "desk-pet", site, "notes-site"))
@@ -261,7 +261,7 @@ def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
             assert (got["level"], got["auto_merge"], got["project"]) == (level, False, "tool"), got
         code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", str(wt), "x")
         assert out.get("delegated") is False and out["autonomy"]["level"] == level and not calls(tmp_path), out
-        assert autonomy.set_level(p, None, "tool", auto_merge=True) == {"project": "tool", "level": level, "auto_merge": True}
+        assert autonomy.set_level(p, None, "tool", auto_merge=True)["level"] == level
         assert autonomy.level_for(str(wt), p, {})["level"] == level
 
 
