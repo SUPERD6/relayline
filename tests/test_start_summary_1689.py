@@ -149,7 +149,7 @@ class TestTheHook(Base):
                      mock.patch.object(needsyou, "waiting", return_value=6) as counted:
                     out = self.start(peek=True)
                 counted.assert_called_once()
-                self.assertIn("6 delegated piece(s)", out)
+                self.assertIn("6 item(s)", out)
 
     def test_a_new_run_folder_alone_is_not_counted_again(self):
         self.cache(3, time.time())
@@ -157,7 +157,7 @@ class TestTheHook(Base):
         (self.p.runs / "r998").mkdir()               # a run just started: running, not counted (#1520's key)
         with mock.patch.object(ss, "schedule", return_value=True), \
              mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
-            self.assertIn("3 delegated piece(s)", self.start())
+            self.assertIn("3 item(s)", self.start())
 
     def test_a_changed_ledger_is_counted_on_the_spot(self):
         self.cache(3, time.time())
@@ -168,7 +168,7 @@ class TestTheHook(Base):
              mock.patch.object(needsyou, "waiting", return_value=7) as counted:
             out = self.start()
         counted.assert_called_once()
-        self.assertIn("7 delegated piece(s)", out)
+        self.assertIn("7 item(s)", out)
 
     def test_the_project_count_is_read_until_the_catalog_changes(self):
         cat = self.p.state / "projects.json"
