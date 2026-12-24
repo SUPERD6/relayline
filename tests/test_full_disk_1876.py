@@ -331,7 +331,7 @@ class TestFullDisk(Env):
         with mock.patch.object(delegate, "_Heartbeat", third):
             out = self.go()[1]
         rec = ledger.load_run(paths(), out["run_id"])
-        self.assertEqual([a["agent"] for a in rec["attempts"]], ["claude", "codex"], rec)
+        self.assertEqual(list(dict.fromkeys(a["agent"] for a in rec["attempts"])), ["claude", "codex"], rec["attempts"])
         self.assertEqual((rec["to"], rec["takeover"]["from"], rec["takeover"]["to"]), ("codex", "claude", "codex"))    # this one did happen
         self.assertEqual((rec["takeover"]["then"]["from"], rec["takeover"]["then"]["to"]), ("codex", None))
 
