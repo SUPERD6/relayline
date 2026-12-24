@@ -25,6 +25,7 @@ from pathlib import Path
 
 from .memory import collect_lines, loads_line, log_lines, read_log_text
 from .config import loads_deep_safe
+from .jsonfile import atomic_json
 
 WINDOW_MIN = {"five_hour": 300, "seven_day": 10080}
 RATE_HOURS = 48
@@ -340,8 +341,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
         out += rs
     if write_cache and cf and new_cache != cache:
         try:
-            cf.parent.mkdir(parents=True, exist_ok=True)
-            cf.write_text(json.dumps(new_cache), encoding="utf-8")
+            atomic_json(cf, new_cache, cache=True)
         except OSError:
             pass
     return [r for r in out if r["ts"] >= now - days * 86400]

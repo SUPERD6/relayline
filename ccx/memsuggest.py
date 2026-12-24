@@ -8,11 +8,11 @@ import difflib
 import json
 import re
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
 
 from .config import Paths, load_config, warn_once
+from .jsonfile import atomic_json
 
 # A preference is a standing rule in the person's words ("from now on ...", "以后不要 ..."), not an instruction for the
 # task at hand: "改成"/"统一" name an edit as often as a rule, so they are not markers; "继续"/"第 N 步" are the task.
@@ -93,15 +93,7 @@ def load(p: Paths, *, now: float | None = None) -> list[dict]:
 
 
 def _save(p: Paths, items: list[dict]) -> None:
-    from .ledger import replace
-    f = _file(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-        replace(tmp, f)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_json(_file(p), items)
 
 
 def _norm(t: str) -> str:

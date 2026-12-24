@@ -20,6 +20,7 @@ import random
 import time
 
 from .config import Paths
+from .jsonfile import atomic_json
 from .readscope import once
 
 ARMS = ("self", "delegated", "native")
@@ -53,7 +54,7 @@ def start(p: Paths, days: float = 7.0, rate: float = 0.5, note: str = "") -> dic
     if prev:                               # keep the ended trial (and its void reason) before it is replaced
         with (p.state / "trials.jsonl").open("a", encoding="utf-8") as h:
             h.write(json.dumps(prev) + "\n")
-    _file(p).write_text(json.dumps(t), encoding="utf-8")
+    atomic_json(_file(p), t)
     return t
 
 
@@ -74,7 +75,7 @@ def stop(p: Paths, void: str | None = None) -> dict:
         t["stopped"] = time.time()
     if void:
         t["void"] = void
-    _file(p).write_text(json.dumps(t), encoding="utf-8")
+    atomic_json(_file(p), t)
     return t
 
 

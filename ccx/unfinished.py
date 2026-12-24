@@ -10,8 +10,9 @@ refused with the way to take the cut-off merge out first (then old and new land 
 A record goes only once its merge is settled: the queue recorded the piece as merged (`merged`, not a verdict: a piece
 given `ccx q done --ok 1` before its accept is exactly the kind that gets cut off), or the merge is out of the branch
 (taken back, reverted), or no local branch has it any more (a renamed branch still has it: the record then speaks for
-the branch that does), or the file cannot be read. Then it is dropped with a note; deleting the
-file always lets accepts through again, and the stop says where it is.
+the branch that does). Then it is dropped with a note; deleting the
+file always lets accepts through again, and the stop says where it is. One that cannot be read stays and stops the
+accepts into its branch: what it was about is not known, so neither is that its merge was checked.
 #1254: `ccx autonomy merge --apply` (so L2's auto-merge) holds the same lock and looks at the same records before it
 commits or merges anything: it stops where an accept would (automerge.merge)."""
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from . import autonomy, landing
 from .gitpaths import canonical
+from .jsonfile import atomic_json, read_json
 
 
 def _stem(top: Path) -> str:
@@ -40,9 +42,7 @@ def begin(p, top: Path, about: dict) -> Path | None:
     the queue the piece is in, #1254), and `head` when an earlier merge of this piece is under it); None when it cannot be written: the accept goes on as before."""
     f = record_file(p, top, about["ref"])
     try:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({"head": None, **about, "pid": os.getpid(), "since": time.time()}),
-                     encoding="utf-8")
+        atomic_json(f, {"head": None, **about, "pid": os.getpid(), "since": time.time()})
     except OSError:
         return None
     return f
@@ -54,7 +54,7 @@ def merged(f: Path | None, head: str) -> None:
         return
     try:
         rec = json.loads(f.read_text(encoding="utf-8"))
-        f.write_text(json.dumps({**rec, "head": head}), encoding="utf-8")
+        atomic_json(f, {**rec, "head": head})
     except (OSError, ValueError, TypeError):
         pass                      # _judge() finds the merge from `prev` and `sha` as well
 
@@ -123,7 +123,7 @@ def look(p, root: Path, top: Path, items, ref: str, clear: bool,
                 _unlink(f)
                 cleared.append(why)
         elif found["ref"] == ref:
-            cut = found
+            cut = cut if cut and not cut["id"] else found          # one that cannot be read first: this one waits behind it
         else:
             elsewhere.append(found["elsewhere"])
     return cut, "; ".join(cleared) or None, "; ".join(elsewhere) or None
@@ -133,11 +133,9 @@ def of_piece(p, root: Path, top: Path, it: dict) -> dict | None:
     """#1521: the merge of this piece that a cut-off accept left, while it still stands unchecked in a local branch.
     Such a merge is in the branch, but no verdict makes it one that was checked: only its accept does. Reads only."""
     for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
-        try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
-            mine = rec["id"] == it["id"] and (not rec.get("root") or canonical(rec["root"]) == canonical(root))
-        except (OSError, ValueError, TypeError, KeyError):
-            continue
+        rec, wrong = _record(f)                # one that cannot be read may be about this piece
+        mine = wrong or rec and rec["id"] == it["id"] and (
+            not rec.get("root") or canonical(rec["root"]) == canonical(root))
         if mine and (found := _judge(p, root, top, f, {it["id"]: it}, "")[0]):
             return found
     return None
@@ -153,6 +151,38 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
     return found is not None
 
 
+def _branches(root: Path, *which: str) -> list[str]:
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)", *which, "refs/heads/")
+    return out.splitlines() if rc == 0 else []
+
+
+def _record(f: Path) -> tuple[dict | None, str]:
+    """jsonfile.read_json of a record; one without what every record has cannot be read either."""
+    rec, wrong = read_json(f)
+    lacks = [k for k in ("id", "ref", "prev", "sha") if not rec.get(k)] if rec is not None else []
+    return (None, f"it lacks {', '.join(lacks)}") if lacks else (rec, wrong)
+
+
+def _blind(p, root: Path, top: Path, f: Path, now: str, wrong: str) -> dict:
+    """What a record that cannot be read says: that an accept was cut off, and nothing more. Its name tells which branch
+    that was into; when no branch has that name any more (renamed), it may be `now`, so it stops that one too."""
+    there = next((x for x in _branches(root) if f == record_file(p, top, x)), None)
+    here = bool(now) and there in (now, None)
+    name = autonomy.shown(there.removeprefix("refs/heads/")) if there else "a branch whose name is not found now"
+    seen = (f"look at the last merges of {name} (`git log --merges -5`)" if there else
+            "look at the last merges of every branch (`git log --branches --source --merges -50`, further back when a branch "
+            "is not among them), as it is not known which one it was "
+            "(不知道是哪个分支：改过名、删了，或 git 没答上来，所以每个分支都要看)")
+    why = (f"an accept into {name} was cut off and its record {f} cannot be read ({wrong}): whether it left a merge there "
+           "that nobody checked is not known, so nothing is merged on top (上一次验收中断了，它的记录又读不出：不知道有没有"
+           "留下没检查过的合并，所以不往上叠)")
+    return {"id": None, "ref": now if here else None, "into": name, "record": str(f), "why": why,
+            "next": f"{seen}: when {'the newest' if there else 'the newest on each'} is checked and right, or taken back, "
+                    f"delete {f} and accept again (看过{'' if there else '每个分支'}最近的合并，没问题或撤回之后，删掉这个文件再验收)",
+            "elsewhere": f"the record {f} of an accept into {name} that was cut off cannot be read ({wrong}): "
+                         "an accept into that branch stops and says what to do (另一个分支上中断过的验收，记录读不出)"}
+
+
 def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
            own: Path | None = None) -> tuple[dict | None, str]:
     """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
@@ -163,13 +193,10 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     def gone(why: str) -> tuple[None, str]:
         return None, (f"an older accept of {who} had been cut off, but {why}: its record was dropped "
                       "(之前有一次验收中途断了，但它的记录已经对不上，已删掉)")
-    try:
-        rec = json.loads(f.read_text(encoding="utf-8"))
-        i, ref, prev, sha = (str(rec[k]) for k in ("id", "ref", "prev", "sha"))
-    except FileNotFoundError:
-        return None, ""
-    except (OSError, ValueError, TypeError, KeyError):
-        return gone(f"its record {f} cannot be read")
+    rec, wrong = _record(f)
+    if not rec:
+        return (_blind(p, root, top, f, now, wrong) if wrong else None), ""
+    i, ref, prev, sha = (str(rec[k]) for k in ("id", "ref", "prev", "sha"))
     who = i
     it = (items(rec) if callable(items) else items).get(i)
     if not it:
@@ -179,9 +206,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     branch = ref.removeprefix("refs/heads/")
     rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
     if rc != 0 or not tip:                     # renamed (`git branch -m`)? whichever branch has the merge now
-        rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)", "--contains",
-                                str(rec.get("head") or sha), "refs/heads/")
-        holders = out.splitlines() if rc == 0 else []
+        holders = _branches(root, "--contains", str(rec.get("head") or sha))
         if not holders:
             return gone(f"the branch {autonomy.shown(branch)} is not there any more, and no branch has its merge")
         ref = now if now in holders else holders[0]

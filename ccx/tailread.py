@@ -10,6 +10,7 @@ What the record cannot see: a rewrite that keeps the file's size, its inode, its
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -18,6 +19,9 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+from . import jsonfile
+from .jsonfile import atomic_json
 
 CHUNK = 8 << 20                  # bytes handled between two budget checks / saves
 HEAD = 4096                      # the first bytes fingerprinted (fewer when the file was shorter then)
@@ -130,17 +134,21 @@ def region_start(path, size: int, since: float, chunk: int = 1 << 20) -> int:
 
 def _sweep(path: Path, keep_s: float | None = None) -> None:
     """Remove `<name>.<pid>.tmp` files whose writer is dead (a hook killed while writing leaves one behind); with
-    `keep_s`, also those older than that whatever their pid says (a writer that gives up sooner, its pid reused)."""
+    `keep_s`, also those older than that whatever their pid says (a writer that gives up sooner, its pid reused). One of
+    jsonfile's names no process: it goes when it is older than any write takes."""
     from .osproc import pid_alive
     for old in path.parent.glob(f"{path.name}.*.tmp"):
         try:
             pid = int(old.name[len(path.name) + 1:-4])
         except ValueError:
-            continue
+            pid = None
         if pid == os.getpid():
             continue
         try:
-            if not pid_alive(pid) or (keep_s is not None and time.time() - old.stat().st_mtime > keep_s):
+            if pid is None:
+                if time.time() - old.stat().st_mtime > jsonfile.LEFT_S:
+                    old.unlink()
+            elif not pid_alive(pid) or (keep_s is not None and time.time() - old.stat().st_mtime > keep_s):
                 old.unlink()
         except OSError:
             pass
@@ -169,27 +177,19 @@ def read_json(path: Path) -> dict:
 def save_json(path: Path, obj: dict, tries: int = 6) -> None:
     """Replace `path` in one step (under the caller's lock); a damaged file there is first moved to
     `<name>.bad-<time>`. Unlike `write_json` this is for a file worth keeping: OSError when it could not be done, and
-    the old file is then as it was. Windows does not replace a file while someone reads it: `tries` times, 0.1 s apart.
-    The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    the old file is then as it was. Windows does not replace a file while someone reads it: asked again for `tries`
+    tenths of a second. The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
     _sweep(path)
-    try:
-        for i in range(tries):
-            try:
-                _keep_bad(path)
-                tmp.write_text(json.dumps(obj), encoding="utf-8")
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if i == tries - 1:
-                    raise
-                time.sleep(0.1)
-    finally:
+    until = time.monotonic() + 0.1 * (tries - 1)
+    while True:
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass                      # the next save sweeps it
+            _keep_bad(path)
+            break
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+    atomic_json(path, obj, until)
 
 
 def damage(path: Path) -> str:
@@ -234,17 +234,9 @@ def _keep_bad(path: Path) -> None:
     hooktimeout.note("Damaged", f"{path.name} kept aside")       # a hook's stderr is rarely seen; `ccx doctor` is
 
 
-def write_json(path: Path, obj) -> None:
+def write_json(path: Path, obj, cache: bool = True) -> None:
     """Replace `path` in one step, so a reader (or a second hook running at the same time) never sees half a file.
-    A folder that cannot be written is not an error: the next turn just reads more."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    A folder that cannot be written is not an error: the next turn just reads more. `cache`: as jsonfile.atomic_json."""
+    with contextlib.suppress(OSError):
         _sweep(path)
-        tmp.write_text(json.dumps(obj), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        atomic_json(path, obj, time.monotonic(), cache=cache)
