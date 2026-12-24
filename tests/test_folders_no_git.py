@@ -12,7 +12,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import cli, diskroom, folders, grant_actions, holds, keptgit, snapshots as sn, ui, workspace as ws  # noqa: E402
+from ccx import cli, delegate, diskroom, folders, grant_actions, holds, keptgit, plan, snapshots as sn, ui, workspace as ws  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import FAKES, Env  # noqa: E402
 
@@ -334,6 +334,21 @@ def test_the_persons_edit_after_the_run_is_theirs(home):
     two, r = home.run_it("open('a.py','w').write('agent again')")
     home.undo(two["run_id"])
     assert (home.work / "a.py").read_bytes() == b"mine, later\n"
+
+
+def test_a_follow_up_that_was_turned_down_changes_nothing_of_the_undo(home, monkeypatch):
+    one, _ = home.run_it("open('a.py','w').write('agent'); open('c.py','w').write('agent')")
+    for k, v in home.env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(delegate, "first_plan", mock.Mock(side_effect=plan.DayUsedUp("no money left today")))
+    with pytest.raises(plan.DayUsedUp):                             # its copy is made by then
+        delegate.run(delegate.Request(brief="more", to="codex", mode="write", cwd=home.work, resume_run=one["run_id"]), Paths(home.hub))
+    assert len(list(home.runs.iterdir())) == 2
+    home.put({"a.py": b"mine", "d.py": b"mine"})
+    said = home.undo(one["run_id"])
+    assert "also reverts" not in said, said
+    now = everything(home.work)
+    assert "c.py" not in now and now["a.py"] == now["d.py"] == b"mine", said
 
 
 def test_the_check_the_pages_and_an_approval_see_the_run(home):

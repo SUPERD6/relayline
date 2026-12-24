@@ -1934,7 +1934,7 @@ def cmd_batch(a) -> int:
                 no_net.append(rec["run_id"])
             return rec
         except (holds.Held, diskroom.NotStarted, DayUsedUp) as e:      # #1656: an earlier piece's doing, no space (#1876),
-            # no money left today: the others' receipts are still given
+            # no copy, no money left today: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
@@ -1957,7 +1957,7 @@ def _absent(skipped: list[dict]) -> bool:
 
 def _why(e: Exception) -> str:
     """For a receipt; what a person has to do, about held git settings (#1656) or a run that did not start, is not cut off."""
-    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted)) else f"{type(e).__name__}: {e}"[:300]
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, DayUsedUp)) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

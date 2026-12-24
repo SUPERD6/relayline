@@ -32,6 +32,7 @@ OTHERS = {
     "hooktimeout.py::note": "a line of a log, which starts anew when it is full",
     "ledger.py::_claim": "a lock: the file is made or it is not (O_EXCL)",
     "modeltable.py::_change": "the person's picks, written as the settings are (settings._write_settings): in one step, a link stays a link",
+    "packs.py::pack": "the list inside a zip, which is made under a name of its own, read back and then put in place",
     "practice_ai.py::main": "the stand-in AI of `ccx practice`, in its throwaway folder",
     "readsearch.py::write_config": "a server list for one run",
     "relay.py::_launch": "a lock: the file is made or it is not (O_EXCL)",

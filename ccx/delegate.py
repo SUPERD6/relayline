@@ -1536,6 +1536,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, req.resume_run if prev and not cont and not req.side_message else None)
+    beat.after.callback(folders.not_begun, run_dir)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
