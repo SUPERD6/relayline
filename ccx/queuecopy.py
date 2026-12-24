@@ -482,20 +482,20 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
 
 
 def with_a_queue(p):
-    """One after the other, some twice: the folders whose queue ccx has a copy of (None for a copy that is refused at the
-    moment) and the projects in the catalog that have a queue file. Reads only."""
+    """One after the other, some twice, each with the file of ccx's copy: the folders whose queue ccx has a copy of (None for
+    a copy that is refused at the moment) and the projects in the catalog that have a queue file. Reads only."""
     for f in folder(p).glob("*.jsonl"):
         if re.fullmatch("[0-9a-f]{64}", f.stem):
             try:
                 head = _first(f, 0)[0]
             except OSError:
-                yield None
+                yield None, f
                 continue
             if head.get("ev") == "queue" and isinstance(head.get("root"), str):
-                yield Path(head["root"])
+                yield Path(head["root"]), f
     catalog = projects.load(p)
     if isinstance(catalog, dict) and isinstance(catalog.get("projects"), list):
-        yield from (Path(x) for x in projects.by_folder(catalog) if os.path.isfile(in_project(Path(x))))
+        yield from ((r, file_for(p, r)) for r in map(Path, projects.by_folder(catalog)) if os.path.isfile(in_project(r)))
 
 
 def changed(root: Path) -> float | None:

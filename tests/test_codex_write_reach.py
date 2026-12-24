@@ -76,6 +76,7 @@ def test_every_attempt_of_a_run_gets_it():
 def test_ccx_knows_its_own_arguments():
     shipped = tomllib.loads((Path(codex.__file__).parents[2] / "config" / "tiers.toml").read_text(encoding="utf-8"))
     assert not codex.own_write_args(shipped) and not codex.own_write_args(shipped, ["-c", 'model_provider="x"'])
+    assert not codex.own_write_args({"defaults": {}})
     for more in (["-c", "sandbox_workspace_write.network_access=true"], ["-s", "danger-full-access"], ["--add-dir", "/x"],
                  ["--full-auto"], ["-pwide"], ['--config=approval_policy="on-request"']):
         assert codex.own_write_args(shipped, more) == "the provider's args"
