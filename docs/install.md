@@ -23,7 +23,8 @@ You should see 3.11 or higher. If `python` is not found, try `python3 --version`
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
 **1. Install the program.**
-Is it already here under its old name, `relayline` (`pipx list` or `uv tool list` names it)? Then do
+Is it already here under its old name, `relayline`? `pipx list` or `uv tool list` names it. Installed with pip, neither does: then
+`ccx --version` already answers before this step, or there is a folder such as `~/.relayline`. If so, do
 [Installed it as relayline?](#from-relayline) instead of steps 1 to 5: installed next to it, the old one would go on running.
 
 ```bash
@@ -250,7 +251,7 @@ tag of the version you want. Drop it to follow the default branch (unreleased co
 <a id="from-relayline"></a>
 **Installed it as relayline?** The project was called `relayline` before the rename
 ([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
-stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below. When
+stay as they are, and nothing has to be done at once. A ccx later than 0.8.2 also says so in `ccx doctor`; 0.8.2 itself does not. When
 you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know the plugin under its new name and adds its own
 hooks next to the plugin's.
 
