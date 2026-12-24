@@ -23,7 +23,7 @@ import re
 import socket
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ledger, nod, oslock, owed, recover, runners
@@ -327,6 +327,15 @@ def _no_more_yes(rec: dict) -> None:
         nod.stopped(Path(rec["root"]))
 
 
+def _ask_queue(p: Paths, rec: dict) -> None:
+    """Ask the runner to end, and say so on its list at once: the runner may be long about it, and a fix after a late review
+    is not its doing."""
+    queue_request(p, rec["run_id"]).touch()
+    with suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):       # it is noted again once the runner is gone
+        if rec["host"] == socket.gethostname():
+            nod.halt(Path(rec["root"]))
+
+
 def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     """Never kill a queue by PID. Its workers own their records and the runner stops refilling."""
     rid, pid = rec["run_id"], rec["pid"]
@@ -381,7 +390,7 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                     if _runner_gone(rec) and root != rid:
                         continue  # a crashed runner may have left its registration behind
                     if root in (None, rid) and rid not in protected:
-                        queue_request(p, rid).touch()
+                        _ask_queue(p, rec)
                     queues[rid] = rec
                 elif rec.get("state") == "running" or recover.left_running(rec, entry):
                     running.add(rid)
@@ -411,7 +420,7 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
     if root:
         for rid in selected:
             if rid in queues and rid != root:
-                queue_request(p, rid).touch()
+                _ask_queue(p, queues[rid])
     return [rid for rid in reversed(selected) if rid in active], queues
 
 

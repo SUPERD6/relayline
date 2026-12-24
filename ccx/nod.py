@@ -143,6 +143,7 @@ def give(root: Path) -> dict:
             raise ValueError("there is no open piece to say yes to: `ccx q ls` shows how each stands")
         return {"at": time.time(), "pieces": pieces}
     q, rec = wq.set_meta(root, "nod", make)
+    given_out(root)
     rest = {i: it["status"] for i in q["order"] if (it := q["items"][i])["status"] not in (*OPEN, "done", "split")}
     return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), "budget_usd": q["budget_usd"]}
 
@@ -157,8 +158,22 @@ def stopped(root: Path) -> None:
     def make(q):
         rec = _record(q)
         return {**rec, "pieces": {}, "stopped": True} if rec and not rec.get("stopped") else None
+    halt(root)
     if make(wq.load(root)):                                 # nothing to write: no lock to wait for
         wq.set_meta(root, "nod", make)
+
+
+def halt(root: Path) -> None:
+    """The person has asked for a stop of the list, with a yes to it or without: what begins on its own begins no more."""
+    if not wq.load(root)["meta"].get("stopped"):
+        wq.set_meta(root, "stopped", lambda q: True)
+
+
+def given_out(root: Path) -> None:
+    """The list goes on by the person's word, unless a yes to it was stopped: that waits for a new one."""
+    q = wq.load(root)
+    if q["meta"].get("stopped") and not (_record(q) or {}).get("stopped"):
+        wq.set_meta(root, "stopped", lambda q: False)
 
 
 # ---------------------------------------------------------------- a try that came to nothing

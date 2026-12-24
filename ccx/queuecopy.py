@@ -45,7 +45,7 @@ from .project import find_root
 from .runroot import project_root
 
 FMT = 1
-OWN = {"nod", "confirmed"}         # what only ccx itself notes about a queue: from elsewhere such a line is nothing
+OWN = {"nod", "confirmed", "stopped"}         # what only ccx itself notes about a queue: from elsewhere such a line is nothing
 
 
 def in_project(root: Path) -> Path:

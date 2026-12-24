@@ -1755,6 +1755,7 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     try:
+        nod.given_out(root)                 # before a stop can be asked for
         with queue_runner(paths(), a.queue_run, root) as a.stop_request:
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)
