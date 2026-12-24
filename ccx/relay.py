@@ -258,6 +258,9 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")
     out["writer_check"] = writer_check
+    from .available import why_not_paid
+    if why := why_not_paid(paths(), cfg, target):       # as `ccx run` asks before a start
+        raise ValueError(why)
     from . import repofiles
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
         raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)

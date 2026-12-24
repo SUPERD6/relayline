@@ -17,6 +17,7 @@ from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
+from ..plan import NoRungLeft
 from ..learn import SkillError, _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
@@ -581,9 +582,10 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
-def _not_here(it: dict, why: str) -> dict:
-    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+def _not_here(it: dict, why: str, refused: str = "not_installed") -> dict:
+    """The answer for a piece whose AI has no program on this machine, or may not be used now: it stays as it was, the
+    other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
 def _none_here(a, p, root: Path) -> str | None:
@@ -802,7 +804,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, diskroom.DiskFull)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -817,6 +819,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why), **left}
+            if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
+                return {**_not_here(it, why, "no_quota"), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}

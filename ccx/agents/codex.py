@@ -406,7 +406,7 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
     limits = _app_server(argv, env, "account/rateLimits/read").get("rateLimits")
     if not isinstance(limits, dict):
         raise ValueError("no quota in its answer")
-    out = []
+    out, paid = [], codex_log.paid_overflow(limits)
     for name in ("primary", "secondary"):
         w = limits.get(name)
         if w is None:
@@ -414,7 +414,7 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
         if not isinstance(w, dict) or type(w.get("usedPercent")) not in (int, float):
             raise ValueError("a quota window it does not give the use of")
         out.append({"window": name, "used": w["usedPercent"] / 100, "resets_at": w.get("resetsAt"),
-                    "window_minutes": w.get("windowDurationMins")})
+                    "window_minutes": w.get("windowDurationMins"), **({} if paid is None else {"paid": paid})})
     return out
 
 
@@ -446,7 +446,7 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
-    ask_quota=ask_quota, ask_models=ask_models,
+    ask_quota=ask_quota, ask_models=ask_models, paid_where="chatgpt.com/codex/settings/usage",
     live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
     turn_hook=False, model_args=MODEL_ARGS,
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,

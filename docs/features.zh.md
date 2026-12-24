@@ -1080,6 +1080,30 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
 `routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
+#### 用完套餐接着付费
+
+有的订阅用完套餐不会停：Claude 的 extra usage、Codex 的 credits、Antigravity 的 AI credits 会接着扣真钱，也不报错。
+所以某家的这个开关开着、或者不知道开没开时，只要它的型号用的那份额度有一个窗口超过 `quota.avoid_above`
+（0.8，就是剩不到两成），ccx 就不再派新活给它。`--to auto`、换人接手和审查会换一家；点名派给它的活、`discuss`、`relay`、`send` 不开工并说明原因
+（一批或队列里的那一件跳过，其余照做）。`--force` 和 `quota.routing = "off"` 都打不开这一条。开关是关着的，照旧用到完。
+一份额度读数都没有的不拦：没有依据说它快用完了。
+
+| 哪家 | ccx 从哪里读（不碰密钥和登录文件） |
+|---|---|
+| Claude Code | 它自己跑活时输出的 `rate_limit_event` 里的 `overageStatus` 和 `overageDisabledReason`。真运行里只见过其中一种值，其余照 Agent SDK 的类型定义（0.3.353） |
+| Codex | 会话文件和 `codex app-server` 的额度快照里的 `credits`（照 codex-cli 0.180.0 的类型定义）。Codex 有 credits 就会自己用，所以有就算开着 |
+| Antigravity | `~/.gemini/antigravity-cli/settings.json` 里的 `useG1Credits`；没有这一项就是关，这是它的默认；没有这个文件算不知道。桌面应用另有一个开关。派活前会先问它的额度（`agy usage`，不调模型） |
+
+ccx 读不到的，在你看过之前都当它开着。`ccx setup` 会说是哪几家、去哪里看，`ccx agents --now` 显示每家现在的状态。看过以后一条命令说完：
+
+```bash
+ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
+```
+
+`off` / `on`：你看过开关。两边不一致时按严的算：你说 `on` 就算开着；ccx 读到开着，你说 `off` 也不算。`ok`：一直可以接着花真钱。写日期：到那天结束为止可以；
+拒绝派活时给的就是这种写法，日期填重置那天。这个同意只该由你来给，ccx 认不出命令是谁打的。正在做的活不会在过线时掐断：
+结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。只用假命令行试过。
+
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
 没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
@@ -1132,7 +1156,8 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
   不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。ccx 派的活和你自己的对话各撞到一种限额时，按较晚重置的那个算（两边的重置时间都知道时）。
   被拒的说法 ccx 认不出时算 `unknown`；这种和「因登录被拒」只有那个对话里在它之前最近一次回答来自 Claude 型号时才算数，因为 Claude Code 背后也可能接着别家的型号。
-  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
+  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。`paid_overflow`：
+  用完套餐会不会接着扣真钱（[见上](#用完套餐接着付费)）；会或不知道的，过了这条线就是 `no`。
 - 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的

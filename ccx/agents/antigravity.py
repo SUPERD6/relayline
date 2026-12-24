@@ -181,7 +181,7 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
 
 
 def antigravity_home() -> Path:
-    return Path.home() / ".gemini" / "antigravity-cli"
+    return Path(os.environ.get("CCX_AGY_HOME") or Path.home() / ".gemini") / "antigravity-cli"
 
 
 # ---------------------------------------------------------------- its own answers, without a model
@@ -212,6 +212,19 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
         return out
     except (KeyError, TypeError, AttributeError, ValueError) as e:
         raise ValueError("no quota in the answer of `agy usage`") from e
+
+
+def paid_overflow() -> bool | None:
+    """`useG1Credits` in the CLI's settings.json ("Use AI Credits"): with it on, the account's AI credits pay for
+    requests once the plan's quota is used up, without an error. Off by default, and the CLI saves only what differs
+    from its default (antigravity.google/docs/cli/settings and /credits, read 2026-12-24; the app has a switch of its
+    own). Only this one key is looked at. None: no such file, or not readable."""
+    try:
+        got = loads_deep_safe((antigravity_home() / "settings.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    on = got.get("useG1Credits", False) if isinstance(got, dict) else None
+    return on if type(on) is bool else None
 
 
 def quota_group(model: str) -> str:
@@ -249,6 +262,7 @@ ADAPTER = Adapter(
                 "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
+    paid_overflow=paid_overflow, paid_where='/settings in agy, "Use AI Credits"',
     live_cost=False, usage_live="stream", ended=ends_with("result", "acp.result"),
     turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,

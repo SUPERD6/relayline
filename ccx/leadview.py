@@ -158,6 +158,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"{x['from']} stopped midway; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    if res.get("paid_overflow"):
+        notes.append(res["paid_overflow"])
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -317,7 +319,8 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
+              "paid_overflow"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

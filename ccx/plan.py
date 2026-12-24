@@ -38,7 +38,7 @@ def auto_quota_agents(cfg: dict, agents: list[str]) -> list[str]:
 def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None = None) -> dict:
     """Stable partition: tight subscriptions last; unknown readings remain eligible, explicitly labelled.
     Filtering the first group before the cost pick prevents a cheap but exhausted subscription winning again."""
-    from . import quota
+    from . import available, quota
     from .agents import readiness, require_ready
     agents = list(dict.fromkeys(agents))
     states = readiness(p, cfg, agents) if require_ready(cfg) else {}
@@ -66,9 +66,12 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     eligible_agents = ready_agents or agents
     agents = eligible_agents + [ag for ag in agents if ag not in eligible_agents]
     opts = cfg.get("quota") or {}
+    # nearly used up, and then for real money: never picked, whatever quota.routing says, unless the person agreed
+    over = {ag: got for ag in agents if (got := available.over_plan(p, cfg, ag))}
+    held = {ag for ag, (paid, _, _) in over.items() if not paid["agreed"]}
     if not quota_routing(cfg):
-        return {"candidates": agents, "eligible": eligible_agents, "tight": {}, "all_tight": False,
-                **readiness_info}
+        return {"candidates": agents, "eligible": [ag for ag in eligible_agents if ag not in held] or eligible_agents,
+                "tight": {}, "all_tight": False, **readiness_info}
     pr = quota.pressure(p, given)
     tight = {}
     for ag in agents:
@@ -81,21 +84,24 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),
                          "resets_at": max((w.get("resets_at") or 0 for w in hit), default=0) or None}
-    available = [ag for ag in eligible_agents if ag not in tight]
-    if not available:
+    for ag, (_, _, w) in over.items():         # also of a tool whose quota only its own program says
+        tight.setdefault(ag, {"used": w["used"], "projected_at_reset": w["projected"], "resets_at": w["resets_at"]})
+    room = [ag for ag in eligible_agents if ag not in tight]
+    if not room:
         # No ready subscription has room: missing login evidence must not discard a healthy fallback.
-        available = [ag for ag in agents if ag not in tight]
-        if available and readiness_info:
+        room = [ag for ag in agents if ag not in tight]
+        if room and readiness_info:
             readiness_info["why"] += "; " + "; ".join(
-                f"no login evidence for {ag}, trying anyway" for ag in available if ag in unready)
+                f"no login evidence for {ag}, trying anyway" for ag in room if ag in unready)
+    room = room or [ag for ag in eligible_agents if ag in over and ag not in held]     # the person said it may go on
     out = {"candidates": sorted(agents, key=lambda ag: (bool(ready_agents) and ag not in ready_agents, ag in tight)),
-           "eligible": available, "tight": tight, "all_tight": bool(eligible_agents) and not available,
+           "eligible": room, "tight": tight, "all_tight": bool(eligible_agents) and not room,
            **readiness_info}
     if tight:
         why = "; ".join(f"{ag} quota {w['used']:.0%}, projected {w['projected_at_reset']:.0%}"
                         for ag, w in tight.items())
-        if available:
-            out["message"] = f"{why}; prefer {', '.join(available)}"
+        if room:
+            out["message"] = f"{why}; prefer {', '.join(room)}"
         else:
             resets = [w["resets_at"] for w in tight.values() if w["resets_at"]]
             reset = min(resets) if resets else None
@@ -129,12 +135,20 @@ class NoRungLeft(ValueError):
 
 def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     """Drop pay-per-token rungs once today's spend reached the agent's daily_usd cap, and rungs whose model has
-    no price: ccx could not count what they spend, so the cap could not hold."""
-    keep, why = [], ""
+    no price: ccx could not count what they spend, so the cap could not hold. And the rungs of a subscription that
+    is nearly used up and would then go on for money (available.why_not_paid)."""
+    from . import available
+    keep, why, past = [], "", {}
     for spec in plan:
         ag, cap = spec["agent"], daily_cap(cfg, spec["agent"])
         if cap is None:
-            keep.append(spec)
+            if (key := (ag, spec["model"])) not in past:
+                past[key] = available.why_not_paid(p, cfg, *key)
+            why = why or past[key]
+            if past[key]:
+                spec["past_plan"] = True           # for plan_changes
+            else:
+                keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
                           f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
@@ -496,7 +510,8 @@ def _role_where(source) -> str:
 def plan_changes(planned: str, plan: list[dict], cheap: bool, routed: dict | None = None,
                  before_budget: list[dict] | None = None) -> list[str]:
     """What moved the first rung between routing's pick and the start (#379): the strict floor, cheap-first dispatch,
-    a model this account lacks, the daily budget (before_budget: the rungs before that check). Text only."""
+    a model this account lacks, the daily budget or a plan that is nearly used up (before_budget: the rungs before that
+    check). Text only."""
     out = []
     routed = routed or {}
     pre = (before_budget or plan or [{}])[0]
@@ -511,7 +526,7 @@ def plan_changes(planned: str, plan: list[dict], cheap: bool, routed: dict | Non
         out.append(f"a review or critical work, never an effort whose ability is only guessed: {pre['careful_from']} "
                    f"-> {pre['rung']}")
     if first.get("rung") and pre.get("rung") and first["rung"] != pre["rung"]:
-        out.append(f"daily budget: {pre['rung']} skipped, starts on {first['rung']}")
+        out.append(f"{'paid use past the plan' if pre.get('past_plan') else 'daily budget'}: {pre['rung']} skipped, starts on {first['rung']}")
     return out
 
 
@@ -557,7 +572,9 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: 
     it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: "crash" (or
     True) = the agents defaults.crash_fallback names; "quota" = those and the two that quota pressure may switch between;
     empty = only these two. `why` gets, for each agent that could work but has no model fit to go on, the reason."""
-    fb = _fallback_target(req, p, cfg, failed, exclude, takeover, why)
+    from . import quota
+    with quota.fresh_readings():         # the run may have begun hours ago
+        fb = _fallback_target(req, p, cfg, failed, exclude, takeover, why)
     if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
         return None
     return fb
@@ -755,16 +772,27 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
 
 def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
     """A tool whose models are on several quotas can work while one of them is used up, only not with the models on that one
-    (#1675); the same for a model at a limit of its own (#1665). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
-    one quota, when the person switched such checks off and when nothing can be read; `allow` with the models left out that cannot run now)."""
-    from . import available
+    (#1675); the same for a model at a limit of its own (#1665). (function (agent, model) -> what `ccx agents --now` would say
+    of it with that model alone; None for a tool with one quota, when the person switched such checks off and when nothing
+    can be read; `allow` with the models left out that cannot run now). Whatever is switched off: not one that would go on
+    for money past its plan (available.paid_hold)."""
+    from . import available, overflow
     from .agents import own_model, require_ready
     several = {ag for ag in tools if available.by_model(p, cfg, ag)}
-    if not several or not quota_routing(cfg) or not require_ready(cfg):
+    if not quota_routing(cfg) or not require_ready(cfg):
+        several = set()
+    money = {ag for ag in tools if (st := available.paid_state(p, cfg, ag)) and overflow.held(st)}
+    if not several and not money:
         return (lambda agent, model: None), allow
     seen: dict = {}
 
     def own(agent: str, model: str) -> dict | None:
+        if agent in money:
+            if (agent, model, "money") not in seen:
+                held = available.paid_hold(p, cfg, agent, model)
+                seen[agent, model, "money"] = {"usable": "no", "why": available.paid_why(held)} if held else None
+            if seen[agent, model, "money"]:
+                return seen[agent, model, "money"]
         if agent not in several:
             return None
         if model == (own_model(agent) or {}).get("model"):

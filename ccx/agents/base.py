@@ -120,6 +120,10 @@ class Adapter:
                                       # models it was for ("opus") when only those are used up (#1665), else None
     ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model
                                       # asked: a list, or {name: False for one it can run but does not show}
+    paid_overflow: Callable | None = None  # () -> is its "go on for money once the plan is used up" switch on, from its
+                                      # own settings: True, False or None (cannot tell). Without it the readings may
+                                      # say so (`paid` on a row, ccx/overflow.py)
+    paid_where: str = ""              # where the person sees that switch
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
                                       # unreadable version is not asked (agents.can_ask); () = every version
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still

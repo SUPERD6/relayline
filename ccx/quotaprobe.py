@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import allowlist, childenv, learn, quota, runners, tiermodels
+from . import allowlist, childenv, learn, overflow, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
 from .config import load_config, loads_deep_safe, models_in_use
@@ -163,6 +163,13 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
     return out
 
 
+def _costs_money(p, cfg: dict, agent: str, windows: dict) -> bool:
+    """A window is used up until a reset still to come, and past it the tool goes on for money, or may: a request would
+    cost some and could not say more."""
+    return (any((w.get("used") or 0) >= 1 and (w.get("resets_at") or 0) > time.time() for w in windows.values())
+            and overflow.held(overflow.state(cfg, agent, quota._readings(p, agent))))
+
+
 def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | None = None) -> dict:
     """Refresh only an existing reading older than the interval; unknown subscriptions need --refresh.
     0/false disables automatic refresh; explicit --refresh still works."""
@@ -179,6 +186,8 @@ def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | N
             continue                         # retain the existing opt-out
         age = pr["freshness"].get(ag)
         stale = age is not None and age > float(minutes)
+        if stale and _costs_money(p, cfg, ag, pr["pace"].get(ag) or {}):
+            continue
         if stale and time.time() - (state.get(ag) or {}).get("ts", 0) >= float(minutes) * 60:
             due.append(ag)
     return refresh(p, due, max_age_min=float(minutes)) if due else {}

@@ -37,7 +37,7 @@ from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, 
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, subagent_switches)
+                     codex_home, codex_repo_settings_off, daily_cap, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -800,8 +800,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     req.rungs_not_installed = [x["rung"] for x in gone]
     plan = [x for x in plan if x not in gone]
     if not plan:
-        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
-                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget "
+                           f"or quota, or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     return plan, requested, cheap_dispatch, pv_env, before_budget
@@ -828,14 +828,40 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
-        # first_plan writes into the route, which a resume shares with the run's record
-        route = {"route": dict(req.route)} if req.route is not None else {}
-        first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
+        _try_plan(req, p, cfg)
     except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError as e:
         if req.before_start or req.reviewed_by and isinstance(e, NoRungLeft):
             raise
+
+
+def check_left(req: Request, p: Paths, cfg: dict) -> None:
+    """Raise NoRungLeft when no agent of `req` has budget or quota left to start with, going by a fresh reading. For a
+    caller that spends a yes or makes a folder before run()."""
+    from . import available, quotaprobe
+    from .agents import own_model
+    to = req.provider or req.to
+    quotaprobe.maybe_refresh(p, cfg, [to], (req.route or {}).get("quota"))
+    if daily_cap(cfg, to) is not None or available.paid_hold(p, cfg, to, (own_model(to) or {}).get("model")):
+        _try_plan(req, p, cfg)
+
+
+def note_paid(p: Paths, cfg: dict, record: dict) -> None:
+    """Say on the record when the run went, or may have gone, on for real money past a plan."""
+    from .available import paid_note
+    try:
+        if note := paid_note(p, cfg, record["attempts"]):
+            record["paid_overflow"] = note
+    except Exception:  # noqa: BLE001 — a note, never a reason to lose the result
+        pass
+
+
+def _try_plan(req: Request, p: Paths, cfg: dict) -> None:
+    """Raise what first_plan would, and change nothing."""
+    # first_plan writes into the route, which a resume shares with the run's record
+    route = {"route": dict(req.route)} if req.route is not None else {}
+    first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
 
 
 class NotInstalled(FileNotFoundError):
@@ -1299,6 +1325,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     carried = ((req.route or {}).get("carried_on") or {}).get("session")
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
+    check_left(req, p, cfg)      # nor for one that has no budget or quota left
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
@@ -1470,8 +1497,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
-    from . import quota, quotaprobe
-    quotaprobe.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
         from .roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
@@ -2215,7 +2240,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             timeout_detail = timeout_context(cli, so, run_snapshot(p, record))
         if cli == "claude" and not foreign and "rate_limit_event" in so:
             try:                       # Claude's quota windows only show up here: keep them for pacing
-                from . import quota
                 quota.save_claude(p, quota.rate_limit_events(so))
             except Exception:  # noqa: BLE001
                 pass
@@ -2348,7 +2372,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
-                from . import quota
                 evidence = quota.stop_evidence(cli, so, se, oc.error)
                 record["attempts"][-1]["quota_stop"] = evidence
                 record["quota_stop"] = {"agent": to, "resets_at": oc.retry_after, **evidence}
@@ -2707,6 +2730,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stalled"] = True
     if stop_file.exists():
         record["stop_requested"] = True
+    note_paid(p, cfg, record)
     check_passed = None
     # a write run that says done/partial but left the tree as it found it (no edit, no new file, no commit of its
     # own): measured before ccx's check runs on this attempt (the in-loop check's own measure when it ran there),

@@ -1836,6 +1836,33 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
+#### Paid use past the plan
+
+Some subscriptions do not stop when the plan is used up: Claude's extra usage, Codex's credits and Antigravity's AI
+credits go on for real money, without an error. So a tool whose switch is on, or not known, gets no new work once a window of
+the quota its model uses is over `quota.avoid_above` (0.8: less than a fifth left). `--to auto`, a take-over and a review go to
+another tool; a run, `discuss` turn, `relay` or `send` that names the tool starts nothing and says why (a piece of a batch or the
+queue is left out, the others run). `--force` and `quota.routing = "off"` do not open this. With the switch off, the tool is used as
+before, to the end. A tool without any quota reading is not stopped: nothing says that little is left.
+
+| tool | where ccx reads it (never a key or a login file) |
+|---|---|
+| Claude Code | `overageStatus` and `overageDisabledReason` in the `rate_limit_event` of its own runs. One value was seen on a real run, the others are from the Agent SDK's types (0.3.353) |
+| Codex | `credits` in the quota snapshot of its session files and of `codex app-server` (types of codex-cli 0.180.0). Codex uses credits by itself, so having some counts as on |
+| Antigravity | `useG1Credits` in `~/.gemini/antigravity-cli/settings.json`; no such key = off, the CLI's default; no such file = not known. The desktop app has a switch of its own. Its quota is asked for (`agy usage`, no model) before it gets work |
+
+What ccx cannot read counts as on until you looked. `ccx setup` names those tools and where to look, and `ccx agents --now`
+shows the state of each. Then say it, all tools in one command:
+
+```bash
+ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
+```
+
+`off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
+A day: until the end of that day; the refusal prints this form with the day of the reset. Only you should agree to it; ccx
+cannot check who typed the command. A run under way is not cut off at the line: when it ends over it, the receipt's
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. Tested with fake CLIs only.
+
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
@@ -1913,7 +1940,8 @@ when, and at the end who can take work, with a reason. A share is always what is
   limit and your own conversation the other, the one that ends later counts, as far as both
   resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
   count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
-  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
+  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last. `paid_overflow`:
+  does it go on for real money past the plan ([above](#paid-use-past-the-plan))? If so, or not known, over that line is `no`.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
   login means logged out, after

@@ -54,6 +54,13 @@ def fresh_readings():
         _READINGS.reset(token)
 
 
+def read_again(p, agent: str) -> None:
+    """Read this tool's quota from the disk again the next time: it has just worked, or hours went by since."""
+    cache = _READINGS.get()
+    if cache is not None:
+        cache.pop((p.state, agent), None)
+
+
 @dataclass
 class _Source:
     bad_lines: int = 0
@@ -104,7 +111,7 @@ def window_minutes(value):
     return value if _finite(value) and value > 0 else None
 
 
-def _valid_reading(r) -> bool:
+def valid_reading(r) -> bool:
     return (isinstance(r, dict) and isinstance(r.get("window"), str)
             and _unix_seconds(r.get("ts")) and _finite(r.get("used")) and r["used"] >= 0
             and (r.get("resets_at") is None or _unix_seconds(r["resets_at"])))
@@ -139,6 +146,18 @@ def rate_limit_events(text: str) -> list[dict]:
     return out
 
 
+def _claude_rows(info, ts: float) -> list[dict]:
+    """One reading per window of a rate_limit_event; `paid`: whether it would go on for money past the plan, if it says."""
+    from .agents.claude import paid_overflow
+    wins = info.get("unifiedWindows") if isinstance(info, dict) else None
+    if not isinstance(wins, dict):                                              # (#1109)
+        return []
+    paid = paid_overflow(info)
+    return [{"ts": ts, "agent": "claude", "window": win, "used": used, "resets_at": w.get("resetsAt"),
+             "window_minutes": WINDOW_MIN.get(win), **({} if paid is None else {"paid": paid})}
+            for win, w in wins.items() if (used := _utilization(w)) is not None]
+
+
 def save_claude(p, events: list[dict]) -> int:
     """Keep the Claude windows from a run's stream events (rate_limit_event). Returns how many were kept."""
     out = []
@@ -146,12 +165,7 @@ def save_claude(p, events: list[dict]) -> int:
         if not isinstance(ev, dict):        # a line that is JSON but not an event (#1109)
             continue
         info = (ev.get("rate_limit_info") or {}) if ev.get("type") == "rate_limit_event" else {}
-        wins = info.get("unifiedWindows") if isinstance(info, dict) else None
-        for win, w in (wins.items() if isinstance(wins, dict) else ()):
-            used = _utilization(w)
-            if used is not None:
-                out.append({"ts": time.time(), "agent": "claude", "window": win, "used": used,
-                            "resets_at": w.get("resetsAt"), "window_minutes": WINDOW_MIN.get(win)})
+        out += _claude_rows(info, time.time())
     if out:
         f = _file(p)
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +187,7 @@ def claude_readings(p, days: float = 8, *, _source: _Source | None = None) -> li
     out = []
 
     def collect(r):
-        if not _valid_reading(r):
+        if not valid_reading(r):
             return False
         if r["ts"] >= since:
             if "window_minutes" in r:
@@ -248,14 +262,14 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
         return False
     if not _unix_seconds(t):
         return False
-    valid = True
+    valid, paid = True, codex_log.paid_overflow(payload)
     for win, used, minutes, resets in windows:         # a plan may have only one window, or none
         if (not _finite(used) or used < 0              # over 100 is real: the plan is overdrawn
                 or (resets is not None and not _unix_seconds(resets))):
             valid = False
             continue
         out.append({"ts": t, "agent": "codex", "window": win, "used": used / 100, "resets_at": resets,
-                    "window_minutes": window_minutes(minutes)})
+                    "window_minutes": window_minutes(minutes), **({} if paid is None else {"paid": paid})})
     return valid
 
 
@@ -320,11 +334,11 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
                 break
             extra += 1                     # nothing recent says anything: look a little further back
         hit = cache.get(str(f))
-        # Re-read old cache entries once: they predate validation and have no damaged-line count.
-        if (isinstance(hit, list) and len(hit) == 4 and hit[0] == mtime and hit[1] == size
-                and isinstance(hit[2], list) and all(map(_valid_reading, hit[2]))
+        # Re-read old cache entries once: they have no damaged-line count, or do not say whether credits are there.
+        if (isinstance(hit, list) and len(hit) == 5 and hit[0] == mtime and hit[1] == size
+                and isinstance(hit[2], list) and all(map(valid_reading, hit[2]))
                 and type(hit[3]) is int and hit[3] >= 0):
-            rs, bad = hit[2:]
+            rs, bad = hit[2:4]
         else:
             sample = _Source()
             try:
@@ -336,7 +350,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
                 continue
             bad = sample.bad_lines
         source.bad_lines += bad
-        new_cache[str(f)] = [mtime, size, rs, bad]
+        new_cache[str(f)] = [mtime, size, rs, bad, "paid"]
         out += rs
     if write_cache and cf and new_cache != cache:
         try:
@@ -351,7 +365,7 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
     """window -> {used, projected, resets_at, hours_left, per_day, note}."""
     now = now or time.time()
     out = {}
-    readings = [r for r in readings if _valid_reading(r)]
+    readings = [r for r in readings if valid_reading(r)]
     for win in sorted({r["window"] for r in readings}):
         rs = sorted((r for r in readings if r["window"] == win), key=lambda r: r["ts"])
         last = rs[-1]
@@ -397,7 +411,7 @@ def windows(readings: list[dict]) -> dict:
     `ccx agents --now` and the page alike."""
     last = {}
     for r in readings:                   # in no order: Codex's come file by file, newest file first
-        if _valid_reading(r) and (r["window"] not in last or r["ts"] >= last[r["window"]]["ts"]):
+        if valid_reading(r) and (r["window"] not in last or r["ts"] >= last[r["window"]]["ts"]):
             last[r["window"]] = r
     return {win: {**w, "at": last[win]["ts"], "minutes": last[win].get("window_minutes")}
             for win, w in pace(readings).items()}
@@ -455,16 +469,10 @@ def backfill(p) -> int:
             if not _unix_seconds(ts):
                 continue
             for ev in evs:
-                info = ev.get("rate_limit_info") or {}
-                wins = info.get("unifiedWindows") if isinstance(info, dict) else None
-                for win, w in (wins.items() if isinstance(wins, dict) else ()):     # (#1109)
-                    used = _utilization(w)
-                    if used is not None:
-                        with open(_file(p), "a", encoding="utf-8") as fh:
-                            fh.write(json.dumps({"ts": ts, "agent": "claude", "window": win,
-                                                 "used": used, "resets_at": w.get("resetsAt"),
-                                                 "window_minutes": WINDOW_MIN.get(win)}) + "\n")
-                        n += 1
+                for row in _claude_rows(ev.get("rate_limit_info"), ts):
+                    with open(_file(p), "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(row) + "\n")
+                    n += 1
     return n
 
 

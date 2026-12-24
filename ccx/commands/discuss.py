@@ -42,6 +42,7 @@ def cmd_discuss(a) -> int:
         require_installed(cfg, name)
     tiers, why = discuss.tiers(p, names, a.tier)
     discuss.check_listed(cfg, names, tiers)       # #1059: before the estimate, the dry run and every turn
+    discuss.check_quota(p, cfg, names, tiers)     # the same, for a plan that is nearly used up and goes on for money
     est = discuss.estimate(p, names, a.rounds, tier=tiers, cfg=cfg, question=question, context=context)
     if why:
         est["tier_why"] = why
