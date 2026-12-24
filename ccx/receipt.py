@@ -200,6 +200,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["brief_warnings"] = record["brief_warnings"]
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
+    if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
+        out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("not_saved"):
+        out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
         if key in record:
             out[key] = record[key]
@@ -307,7 +311,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             if not record.get("git_held"):           # that one is said below, by gitconfig.note
                 out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
                                      "could not start a process here") + "; tell the person, and only after they "
-                                     f"fixed it `ccx resume {record['run_id']} --env-fixed`")
+                                     "fixed it " + (f"`ccx resume {record['run_id']} --env-fixed`" if not
+                                                    record.get("ephemeral") else "ask again"))
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
