@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import handoff_store, holds, projects, review_tests, viewdata
-from .agents import NAMES, find_bin
+from .agents import NAMES, find_bin, has_any_model
 from .apijobs import kept, line, worker
 from .apiread import Caller, Reads, Refused
 from .lang import current, say
@@ -95,9 +95,7 @@ class Plans:
         self.reads, self.p, self.checks, self.starts = reads, reads.p, dict(checks or {}), {}
 
     def _db(self):
-        db = self.reads.seen._db()
-        db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)")
-        return db
+        return self.reads.seen._db("plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)")
 
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
@@ -234,7 +232,13 @@ class Plans:
         if barred:
             a["flags"].append("--no-fallback")             # else one of them could take over
         free = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]
-        out = jobs.dry(a)
+        try:
+            out = jobs.dry(a)
+        except Refused as exc:
+            who = wish.get("reviewer") if a.get("reviewer") else None      # to do the job it can use its account's own model, not to review
+            if who and not who.get("model") and who["agent"] in NAMES and not has_any_model(who["agent"], cfg):
+                raise Refused(exc.code, f"{who['agent']}: " + say("api_fix_model", self.p, lang=lang, file=str(self.p.user_tiers))) from None
+            raise
         judge = wish["reviewer"]["agent"] if a.get("reviewer") and not wish.get("to") else None          # it does not judge its own work
         if out["to"] in (*barred, judge):
             others = [x for x in free if x != judge]
@@ -252,8 +256,10 @@ class Plans:
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         usd = (out.get("route") or {}).get("expected_usd")
         cost = {"usd": round(usd, 4)} if isinstance(usd, (int, float)) and 0 <= usd < float("inf") else {}
+        # it can also have no model, or nobody is signed in
+        out_of_quota = row.get("usable") == "no" and not row.get("fix") and row.get("signed_in") != "no"
         undo = "yes" if mode == "read" or project.get("git") else "no"
-        for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", row.get("usable") == "no"),
+        for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", out_of_quota),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not cost)):
             if applies:
                 notes.append(name)

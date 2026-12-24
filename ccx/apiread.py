@@ -70,13 +70,17 @@ class Seen:
         except sqlite3.DatabaseError:
             return True
 
-    def _db(self):
+    def _db(self, *more: str):
+        """A connection, with its own tables and those the caller names."""
         self.file.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.file, timeout=self.patience, isolation_level=None)
-        db.execute("CREATE TABLE IF NOT EXISTS store (id TEXT)")
-        db.execute("CREATE TABLE IF NOT EXISTS went_on (run TEXT PRIMARY KEY, after TEXT)")
-        db.execute("CREATE TABLE IF NOT EXISTS came (job TEXT, call TEXT, at REAL, came TEXT)")
-        db.execute("CREATE TABLE IF NOT EXISTS seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))")
+        try:
+            for table in ("store (id TEXT)", "went_on (run TEXT PRIMARY KEY, after TEXT)", "came (job TEXT, call TEXT, at REAL, came TEXT)",
+                          "seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))", *more):
+                db.execute(f"CREATE TABLE IF NOT EXISTS {table}")
+        except BaseException:                              # left open, Windows would let nobody move or delete the file
+            db.close()
+            raise
         return db
 
     def note(self, parts: list[tuple[str, dict[str, tuple[str | None, object]], bool]], since: str | None = None) -> tuple[dict, str, list | None]:

@@ -9,7 +9,7 @@ from unittest import mock
 from ccx import apispec, ledger, projects
 from ccx.api import Caller
 from ccx.config import Paths
-from test_adapters import AdapterEnv
+from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
 
 SPEC = apispec.load()
@@ -80,6 +80,21 @@ class TestPlan(Calls):
         self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
         read = self.ask("plan", wish={"task": "what does list.py do?"})["plan"]
         self.assertEqual((read["mode"], read["why"], read["why_review"], "reviewer" in read), ("read", "read", "read", False))
+
+    def test_a_tool_without_a_model_is_not_called_out_of_quota(self):
+        task = "fix the pager in list.py"
+        bin_ = mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")})
+        bin_.start()
+        self.addCleanup(bin_.stop)
+        for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # none, or not for every tier
+            self.p.user_tiers.write_text(more, encoding="utf-8")
+            self.api = Api(self.p)
+            plan = self.ask("plan", wish={"task": task, "to": {"agent": "antigravity"}})["plan"]
+            self.assertEqual((plan["by"]["agent"], "quota_out" in plan["notes"]), ("antigravity", False))
+        self.p.user_tiers.write_text("", encoding="utf-8")
+        self.api = Api(self.p)
+        said = self.no("cannot", "plan", wish={"task": task, "to": {"agent": "codex"}, "reviewer": {"agent": "antigravity"}}, lang="zh")
+        self.assertRegex(said, "antigravity: 在 .*tiers.toml 里给它选一个型号")
 
     def test_who_is_left_out_takes_no_part(self):
         first = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
