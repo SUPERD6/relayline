@@ -57,6 +57,8 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 - **It does not check who you are yet.** The page shows where such a check stands (yours to click, being asked, refused); on
   the made-up data it only pretends. The check itself belongs to the computer, never to the page. While
   `ui.agent_friendly` is on (an AI may be clicking here), Start, Accept and Undo are refused: use the command line.
+  A page that an AI ccx started has opened counts as that AI, not as you: it shows that AI's project only, and Start, Undo and
+  answering are refused.
 
 ## Behind it
 

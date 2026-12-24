@@ -34,6 +34,8 @@ def _window(url: str) -> bool:
 
 
 def _icon() -> int:
+    if find_spec("ccx.chatdesk_window") is None:
+        return _not_here()
     from ..chatdesk_window import make_icon
     try:
         made = make_icon()
@@ -45,11 +47,15 @@ def _icon() -> int:
     return 0
 
 
+def _not_here() -> int:
+    """The pages can be taken out; every other command goes on without them."""
+    print("ccx ui: the pages are not in this copy of ccx. Every other command works without them: ccx -h", file=sys.stderr)
+    return 2
+
+
 def _serve(p, project, days: float, a) -> int:
-    if find_spec("ccx.ui") is None:       # the pages can be taken out; every other command goes on without them
-        print("ccx ui: the pages are not in this copy of ccx. Every other command works without them: ccx -h",
-              file=sys.stderr)
-        return 2
+    if find_spec("ccx.ui") is None:
+        return _not_here()
     from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
     if workbench and a.export:

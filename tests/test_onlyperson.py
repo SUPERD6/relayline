@@ -22,7 +22,7 @@ MAY = {
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
-        q hold | q ls | q tree | ab done | notify | now | ui | demo | peek | turn | say | reply
+        q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
@@ -86,7 +86,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
-       ("settings", "init --external-sync x"), ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
+       ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
+       ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
 
 
 @pytest.mark.parametrize("what,line", BIG)
@@ -110,7 +111,7 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "repair", "uninstall",
-                                  "init", "undo r1", "skills install"])
+                                  "init", "undo r1", "skills install", "ui --chat"])
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
 

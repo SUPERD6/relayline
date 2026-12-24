@@ -1,13 +1,14 @@
 """`ccx ui --chat` on real records (docs/chat-page.md): a sentence typed in a browser becomes a job of a fake AI, and what is
 clicked there is done. What the page itself does with odd answers: tests/test_chat_page.py."""
 import os
+import subprocess
 import threading
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import ui
+from ccx import ledger, ui
 from ccx.commands.ui import _chat
 from test_chat_page import KEY
 from test_api_writes import HANGS, Writes, writes
@@ -157,6 +158,68 @@ class TestFromASentenceToAResult(Writes):
             b.wait_for(f"({item}).includes('正在停') && ({panel}).includes('正在停')")
             self.shot(b, "stopping")
             b.wait_for(f"({panel}).includes('停下了')")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_an_ai_that_asks_is_answered_on_the_page(self):
+        rid = self.made()["id"]
+        rec = ledger.load_run(self.p, rid)
+        asks = {**rec, "ok": False, "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}}
+        ledger.write_record(self.p.runs / rid, asks)
+        b = self.page()
+        b.wait_for("!!document.querySelector('.needs .item')")
+        b.evaluate("document.querySelector('.needs .item').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=own]')")
+        self.shot(b, "asks")
+        self.assertIn("Which zone?", b.evaluate("document.getElementById('job').innerText"))
+        self.assertFalse(b.evaluate("!!document.querySelector('#job .primary[data-f=accept]')"))         # its question comes first
+        b.evaluate("document.querySelector('#job [data-f=own]').click()")
+        b.wait_for("document.activeElement.id==='words'")
+        with writes("a.py=x = 9"):
+            b.evaluate("(()=>{const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
+            b.wait_for(FREE)
+            b.evaluate("document.querySelector('[data-f=sendform]').click()")
+            b.wait_for("!document.querySelector('.needs') && !!document.querySelector('#job .primary[data-f=accept]')")
+        self.assertEqual((len(self.rounds()), (self.work / "a.py").read_text()), (2, "x = 9"))
+        # out of quota: nothing said here would be an answer
+        rec = self.rounds()[-1]
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "kind": "quota", "ok": False})
+        b.evaluate("window.before=1")
+        b.call("Page.reload", {})
+        b.wait_for("!window.before && !!document.querySelector('.needs .item')")
+        b.evaluate("document.querySelector('.needs .item').click()")
+        b.wait_for("!!document.querySelector('#job .card.ask')")
+        self.assertFalse(b.evaluate("!!document.querySelector('#job [data-f=own]')"))
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_what_was_undone_and_what_can_be_brought_back_is_said_as_it_is(self):
+        def said(row):
+            b.evaluate("window.before=1")
+            b.call("Page.reload", {})
+            b.wait_for("!window.before && !!document.querySelector('.item')")
+            b.evaluate(f"document.querySelector('[data-f=\"{row['id']}\"]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=raw]')")
+            return b.evaluate("document.getElementById('job').innerText")
+
+        def undo(row, rid):
+            row = self.ask("job", id=row["id"])["job"]
+            token = self.ask("undo", job=row["id"], seen=row["rev"], request_id=rid)["done"]["confirm"]["token"]
+            return self.ask("confirm", token=token)["done"]["job"]
+        b, row = self.page(), self.made("new.py=n = 1")
+        done = undo(row, "u1")
+        self.assertIn("找回来", said(row))
+        back = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="b")["done"]["job"]
+        self.assertEqual(self.ccx("undo", back["id"], "--apply").returncode, 0)                 # that keeps nothing the page can bring back
+        text = said(row)
+        self.assertTrue("撤回了" in text and "找回来" not in text, text)
+        row = self.made("a.py=x = 2")                          # the person commits, another AI goes on, and that is taken back
+        for git in (["add", "a.py"], ["commit", "-qm", "the person"]):
+            subprocess.run(["git", *git], cwd=self.work, check=True, capture_output=True)
+        with writes("b.py=y = 1"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id="g")
+            self.ended(row["id"])
+        undo(row, "u2")
+        self.assertIn("只撤了最后那一段", said(row))
+        self.shot(b, "undone-in-part")
 
     def shot(self, b, name):
         if folder := os.environ.get("CHAT_SHOTS"):

@@ -13,7 +13,7 @@ import pytest
 from test_mcp_jobs import Client
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_hear.py", "chatdesk_sample.py", "workbench_actions.py", "workbench_stream.py")
+PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_files.py", "chatdesk_hear.py", "chatdesk_sample.py", "chatdesk_window.py", "workbench_actions.py", "workbench_stream.py")
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_every_command_still_loads_and_only_the_page_says_it_is_not_there(bare):
     for argv in (["-h"], ["ui", "-h"], ["now"], ["q", "ls"], ["ui", "--changes"], ["run", "-h"], ["stop", "-h"], ["undo", "-h"]):
         r = ccx(*argv)
         assert r.returncode == 0 and "Traceback" not in r.stderr, (argv, r.stderr)
-    for argv in (["ui", "--no-open"], ["ui", "--chat", "--demo", "--no-open"]):
+    for argv in (["ui", "--no-open"], ["ui", "--chat", "--demo", "--no-open"], ["ui", "--chat", "--icon"]):
         r = ccx(*argv)
         assert r.returncode == 2 and "not in this copy" in r.stderr and "Traceback" not in r.stderr, r.stderr
 
