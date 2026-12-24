@@ -267,6 +267,7 @@ shells = [
     "console.panels",
     "console.panels.quota",
     "demo",
+    "demo_story",
     "discuss",
     "doctor",
     "grant_actions",

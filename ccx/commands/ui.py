@@ -99,10 +99,33 @@ def cmd_ui(a) -> int:
     return _serve(p, project, a.days, a)
 
 
+def _story() -> None:
+    """The short run `ccx demo` begins with (demo_story.py), in a process and a folder of its own."""
+    import subprocess
+    import tempfile
+    from .. import demo
+    from ..runners import which
+    if not which("git"):
+        print("ccx demo: no git here, so the short run of two pretend AIs is left out", file=sys.stderr, flush=True)
+        return
+    folder = tempfile.mkdtemp(prefix="ccx-story-")
+    try:
+        with subprocess.Popen([sys.executable, str(Path(__file__).parents[1] / "demo_story.py"), folder], text=True, encoding="utf-8",
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as play:
+            for line in play.stdout:
+                print(line, end="", file=sys.stderr, flush=True)
+        if play.returncode:
+            print("ccx demo: the short run broke off here; the page follows", file=sys.stderr, flush=True)
+    finally:
+        demo.remove(Path(folder), owned=True)
+
+
 def cmd_demo(a) -> int:
     """U6: build the demo (made-up data in the temporary folder), point this process at it, serve the page. The
     real hub and the tools' own folders are never read or written; nothing is started but the page's server."""
     from .. import demo
+    if not a.export and not getattr(a, "page_only", True):
+        _story()
     given = getattr(a, "dir", None)
     base = Path(given).resolve() if given else demo.new_base()
     try:
@@ -176,14 +199,17 @@ def register(sub) -> None:
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)
-    d = sub.add_parser("demo", help="see ccx ui in 30 seconds, no account needed: made-up projects, runs, costs "
-                       "and conversations in a temporary folder, shown on the same page; works offline",
-                       description="Build made-up projects, runs, costs and agent conversations in a temporary "
+    d = sub.add_parser("demo", help="see ccx in 30 seconds, no account needed: a pretend AI runs out of quota and another "
+                       "finishes its job, then ccx ui with made-up projects, runs, costs and conversations; works offline",
+                       description="First a short run in the terminal: two pretend AIs, the real ccx; one runs out of quota "
+                       "half way, the other finishes, ccx runs the check (needs git; --page-only leaves it out). Then "
+                       "build made-up projects, runs, costs and agent conversations in a temporary "
                        "folder and open them in ccx ui, the same page your own work shows on. Nothing needs an "
                        "account or the network; your hub and your tools' settings are not read or written. Buttons "
                        "that would start an agent only show their command; the rest (a verdict, undo, a handoff) "
                        "act on the demo data. The folder is deleted when the page closes (--keep or --dir keep it).")
     d.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
+    d.add_argument("--page-only", action="store_true", help="only the page, without the short run before it")
     d.add_argument("--workbench", action="store_true", help="experimental: the workbench on the demo data, with "
                    "pieces to reply to, accept and return (written to the demo folder only)")
     d.add_argument("--port", type=int, default=0, help="default: a random free port")
