@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import cli, decisions, queue
 
@@ -36,7 +37,7 @@ def refused(times=FOREVER, error=PermissionError(13, "in use")):
     def sleep(s):
         seen.waited += s
     with mock.patch.object(Path, "read_bytes", read_bytes), mock.patch("builtins.open", open_), \
-            mock.patch("ccx.queuecopy.time.sleep", sleep):
+            mock.patch("ccx.queuecopy.time.sleep", own_sleep(sleep)):
         yield seen
 
 
