@@ -25,7 +25,7 @@ class NodEnv(QEnv):
         super().setUp()
         self.env.pop("CCX_PARENT_RUN", None)
         self.plan_file = self.work.parent / "fake-plan.json"
-        self.env["FAKE_PLAN"] = str(self.plan_file)
+        self.env["FAKE_LIST"] = str(self.plan_file)
         # one call a try, by the tool that was asked: climbing and other tools have tests of their own
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text(
