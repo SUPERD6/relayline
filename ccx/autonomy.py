@@ -226,7 +226,7 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
 
 def _next_step(wt: Path, run_id: str) -> str:
     return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself. `ccx resume {run_id} "
-            "\"<follow-up>\" --review on` runs the check and a review again, but after an edit or a commit made outside a "
+            "--brief-file FILE --review on` runs the check and a review again, but after an edit or a commit made outside a "
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
 

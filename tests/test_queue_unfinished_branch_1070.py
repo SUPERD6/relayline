@@ -37,7 +37,7 @@ class TestUnfinishedBranch(UnfinishedEnv):
         self.assertTrue(line.startswith(f"{a} failed "), line)
         self.assertNotIn("unmerged", line)
         self.assertIn(f"branch {it['branch']}", line)
-        self.assertIn(f'ccx resume {it["run"]} "what is left"', line)
+        self.assertIn(f'ccx resume {it["run"]} --brief-file FILE', line)
         self.assertNotIn("ccx q accept", line)
         self.assertEqual(line.count("\n"), 0)
         wt = it["worktree"]

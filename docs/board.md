@@ -35,7 +35,8 @@ the whole history.
 
 ## Commands
 
-- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message.
+- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message. `--file FILE` instead of the text, also on `ccx reply`: for more
+  than a line, or words someone else wrote.
 - `ccx reply <id> "..."` — answer one message (to its sender, in its thread).
 - `ccx board [--as X] [--thread T] [--all]` — unread messages for me and move my cursor; `--thread` shows one
   thread whole; `--peek` does not move the cursor.

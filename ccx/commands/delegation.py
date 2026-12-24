@@ -1301,7 +1301,7 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
                   "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
-              "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",
+              "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} --brief-file FILE",
               "brief": brief})
         return 0
     last = runs[-1]
@@ -1949,7 +1949,7 @@ def _route_summary(out: dict) -> list[str]:
             lines.append(f"Advice: {out['advice']}")
         if do_self:
             return lines + ["Next: do it yourself"]
-        return lines + [f"Next: ccx run --to {out['rung'].split(':')[0]} \"<the task>\" with the same flags"]
+        return lines + [f"Next: ccx run --to {out['rung'].split(':')[0]} --brief-file FILE with the same flags"]
     tier, label = out.get("tier"), out.get("label")
     why = ", ".join(out.get("reasons") or [])
     if do_self:
@@ -1961,7 +1961,7 @@ def _route_summary(out: dict) -> list[str]:
         nxt = ("do it yourself (a lead's `ccx run` refuses it; from your terminal, `ccx run --to <agent>` still "
                "delegates it, on the cheapest rung)")
     else:
-        nxt = f"ccx run --tier {tier} \"<the task>\""
+        nxt = f"ccx run --tier {tier} --brief-file FILE"
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
                                                                          else [])
             + ([out["unrated"]] if out.get("unrated") and out.get("source") == "tier" else []) + [f"Next: {nxt}"])
@@ -2277,7 +2277,7 @@ def cmd_propose(a) -> int:
             # the delegated part picks its model like save; the proposal row keeps the tier
             out["next"] = (f"tier {tp['tier']} pre-authorises this: ccx run --tradeoff save "
                            + ("--review off " if mode == "direct" else "")
-                           + f"--proposal {row['proposal']} --minutes ... --files ... [--check \"CMD\"] \"<brief>\""
+                           + f"--proposal {row['proposal']} --minutes ... --files ... [--check \"CMD\"] --brief-file FILE"
                            + (", then take its --check result as it is (no review, no acceptance by you) and tell "
                               "the person the result may be wrong. Run through you, your own turns are still paid: "
                               "only a script or CI calling ccx run itself skips the lead's cost"
