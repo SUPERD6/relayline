@@ -238,6 +238,22 @@ def piece_of(record: dict) -> dict:
     return {}
 
 
+def why_no_more(record: dict) -> str | None:
+    """Why nothing further is begun for the piece this run was started for, though it is not finished: its list was
+    stopped, or what may be spent on the list or the piece is spent."""
+    for root, item_id in _verdict_queues(record):
+        q = wq.load(root)
+        it = q["items"].get(item_id, {})
+        if it.get("run") != record.get("run_id"):
+            continue
+        if (q["meta"].get("nod") or {}).get("stopped"):
+            return "its list was stopped (`ccx stop`)"
+        for whose, most, used in (("list", q["budget_usd"], wq.spent(q)), ("piece", it.get("budget_usd"), it.get("cost_usd"))):
+            if most is not None and float(used or 0) >= float(most):
+                return f"the budget of its {whose} is used up"
+    return None
+
+
 def late_review(record: dict) -> None:
     """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
     companies reviewed for each other goes on waiting for the person."""

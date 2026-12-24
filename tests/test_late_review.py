@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota,
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview, quota,
                  review, stop, ui, workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -988,6 +988,53 @@ class TestOneCompanyWroteIt(Late):
         fix = self.rec(it()["run"])
         self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
         return i, it, fix
+
+    def test_one_yes_to_a_list_is_no_review(self):
+        """`ccx q nod`: a piece nobody has reviewed yet is not done, and what waits on it does not start."""
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        q = ("q", "--cwd", str(self.repo))
+        one = self.j(*q, "add", "one", "--brief", "write one.py and two.py", "--mode", "write", "--to", "codex", "--check", "python -c 1")["id"]
+        two = self.j(*q, "add", "two", "--brief", "look", "--mode", "read", "--to", "claude", "--dep", one)["id"]
+        self.ccx(*q, "nod")
+
+        def look():
+            items = wq.load(self.repo)["items"]
+            return items[one]["status"], items[two]["status"], nod.due(self.p, self.repo, load_config(self.p))
+        self.ccx(*q, "run")
+        self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertTrue(owed.is_owed(self.rec(wq.load(self.repo)["items"][one]["run"])))
+        self.assertNotEqual(look()[2]["next"], "now")
+        self.ccx(*q, "nod")                                   # said once more: still no review
+        self.ccx(*q, "run")
+        self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
+
+    def test_no_fix_where_the_person_said_no_more(self):
+        """Its list was stopped, or a budget is used up: the problems go to the person."""
+        def stopped(root):
+            self.j("q", "--cwd", str(root), "add", "later", "--brief", "look", "--mode", "read")
+            self.j("q", "--cwd", str(root), "nod")
+            nod.stopped(root)
+        for say, now, more in (("list was stopped", stopped, ()), ("budget of its piece", lambda root: None, ("--budget", "0.0001")),
+                               ("budget of its list", lambda root: self.ccx("q", "--cwd", str(root), "budget", "0.000001"), ())):
+            with self.subTest(say=say):
+                self.tearDown()
+                self.setUp()
+                self.steps("codex", {"quota": True})
+                self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": "fixed = 1\n"}})
+                _, it = self.queued(*more)
+                first = it()["run"]
+                now(self.repo)
+                self.quota("codex", 0.1)
+                self.says("codex", "issues", "pass")
+                self.assertIn(say, self.pay()[0]["fix"])
+                if now is stopped:
+                    self.assertEqual(nod.due(self.p, self.repo, load_config(self.p))["why"], "look")       # not "done": one piece is not
+                self.assertEqual(((self.repo / "two.py").read_text(encoding="utf-8"), it()["run"], it()["status"]), (TWO, first, "unverified"))
 
     def two_places(self):
         """With two pieces at once each has its worktree."""
