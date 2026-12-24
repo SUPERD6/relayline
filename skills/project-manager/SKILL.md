@@ -242,7 +242,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
   says: it would merge the failed run's partial work over yours. Given up: `ccx q done <id> --ok 0`.
 - A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
   vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
-  hits a quota retries once on the other vendor by itself.
+  hits a quota goes on with the other vendors by itself, each once.
 - The person changes their mind: `ccx q budget 0` (no new piece starts), `ccx stop <run_id>` for each live one,
   `ccx q done <id> --ok 0 --note "cancelled"` for each piece no longer wanted (the queue has no delete; on a run
   that already finished this also records it as wrong for routing: say so to the person). A worktree

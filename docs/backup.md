@@ -19,7 +19,10 @@ never pack; they leave it to the next ordinary command, so a hook of the new ver
 - the folders of the runs (`ccx/runs/`): large, and a new version does not rewrite them;
 - **any file that seems to hold a key or a password.** The whole file stays out and is named; logins are not in the hub in
   the first place;
-- what you had allowed (grants, a project's level): an old backup must not bring back a yes you took back;
+- what you had allowed (grants, a project's level, how a page is started for `ccx walk`): an old backup must not bring back
+  a yes you took back;
+- what belongs to folders on this computer: which projects are closed, and ccx's own copy of each work queue. On another
+  computer a project that has a queue asks you once whether the queue is yours (`ccx q confirm`);
 - links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
   they are over 20 MB together.
 

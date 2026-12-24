@@ -35,8 +35,8 @@ hook_file = ""  # default: hub/ccx/notify-hooks.jsonl
 # [providers.*] in this file name models of their own. Your overrides: <hub>/ccx/tiers.toml.
 
 # Opt-in assignments: [roles] build = "codex:gpt-6.1-sol:auto". Empty keeps existing behaviour.
-# 可选角色表，默认空；项目 .ccx/roles.toml 优先。参考表见 docs/features.md。
-# [roles.defaults.<role>] 可配 / optional keys (no implicit defaults):
+# 可选角色表，默认空；项目 .ccx/roles.toml 优先，但它的默认值只能更严。参考表见 docs/features.md。
+# [roles.defaults.<role>] 可配 / optional keys (no implicit defaults; a project's own file can only be stricter):
 # mode = "read" | "write" (worker permission); worktree = true | false (isolate writes)
 # review = "auto" | "on" | "off" (independent review)
 # check = "command" (host-shell check; only global defaults or explicit --check are adopted)
@@ -73,11 +73,11 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 [defaults]
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
-capacity_fallback = true  # Skip models at capacity; at most two switches / 容量不足时换模型，最多两次
-# The agent's program ended without a result: another vendor goes on, once. Names = only between those (the ones it was
+capacity_fallback = true  # Skip models at capacity; at most two switches of its own, then another vendor / 容量不足时换模型，自家最多换两次，再换别家
+# The agent's program ended without a result: another vendor goes on, each once a job. Names = only between those (the ones it was
 # tried with for real), true = every agent, false = none. After a quota stop those named are asked as well as Claude and
 # Codex. Antigravity goes on only once a model for it stands below, at the job's tier or above.
-# 突然断掉时换一家接着做，最多一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
+# 突然断掉时换一家接着做，一件活每家只轮一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
 # Claude、Codex，也问写了名字的。Antigravity 要先在下面填上型号（和这件活同一档或更高），才接得了。
 crash_fallback = ["claude", "antigravity"]
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
@@ -200,6 +200,7 @@ auto_paid = false         # true: --to auto may also pick an agent billed per to
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家
 find_models = false       # experimental: once a day ask the tools' own programs for new models; ccx models / 实验性：每天问一次官方工具有没有新型号
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
@@ -391,7 +392,9 @@ read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着�
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
 [codex_subagent]
+mcp = false              # experimental（只用假模型核对过）。false = 你 ~/.codex/config.toml 里的 MCP 服务器这次不启动（每个加 -c mcp_servers.<名>.enabled=false），提示里写明关了哪些、真需要就在 open_questions 里说（没做完又点了其中一个名字时，ccx 开着它们接着做一次（有会话就在同一会话里），回执写 mcp_retry，续跑时照旧开着）；需要 MCP 时设 true 或 ccx run --mcp（接着用旧会话的运行沿用那个会话的 --mcp，含不加 --new 的新任务；Claude 也一样；子进程读的 Codex 家目录和 ccx 不同时不关）。名字不是纯字母、数字、_、- 的服务器照旧开着。仓库自己 .codex/ 里的服务器照旧按你信没信任那个文件夹。lean 档位、CCX_CODEX_ISOLATE=1 和参数里带 --ignore-user-config 的本来就不读你的 config.toml，不受影响（codex-cli 0.177.3 加假模型实测，2026-12-24）
 read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
+write_reach = "project"   # write 模式的 Codex 够得到哪里。"project"（默认）= 只能改任务所在的文件夹（和临时文件夹），命令不能联网，不管你的 ~/.codex/config.toml 给自己放开了什么；"network" = 同样只改这里，但能联网（要装依赖、下载东西的活）；"config" = 照你的 config.toml，和以前一样。都读得到别处的文件；[permissions.codex] write 或 provider 的 args 里自己写的参数优先。每次运行记在 run.json 的 codex_write_reach（codex-cli 0.180.0 加假模型实测）
 
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
@@ -451,11 +454,15 @@ slim = false
 # write 保留它（"add() 返回什么？"也可能被读成改动）。实验性：没在真实子智能体上测过。false = 恢复原来的文字。
 slim = true
 [run]
-# 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一件活（升级重试、审查、修复轮、换家接着做都算进来）用掉的 token 按官方 API 价折算到这么多美元就停下问你；0 = 不限（默认）。包月订阅不会因此另外扣钱。
+# 不管从哪条路派都守它：run、resume、batch、q run、way、task resume、discuss；经 MCP 派的，连接里没写 --max-usd 时也用它。单次用 --max-usd 覆盖；
+# ccx way --preset 管整条流水线，每段开始前看。两步之间检查，
 # 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 真花钱的：所有按量付费的（dsh、[providers.*]）合起来每天最多花这么多美元，到了就停，改过的文件留着；0 = 不设总数（默认）。
+# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。
+paid_daily_usd = 0
 # 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
 max_tokens = 0
@@ -463,6 +470,12 @@ max_tokens = 0
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
 stall_minutes = 0
+# Experimental: an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool.
+# 实验性：断了连接、各家 AI 的服务一家都连不上时，停下并留着已做的，不换别家（换了也一样）。网好了用 ccx resume 接着做。
+offline_stop = true
+# Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
+# 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
+min_free_mb = 100
 # Experimental: stop before any agent starts when a file the brief or --check names is missing; false = only warn (default).
 # 实验性：brief 或 --check 点名的文件不存在就在启动子 agent 之前停下（退出码 2）；false = 只警告（默认）。--no-preflight-files 单次跳过。
 preflight_files = false
@@ -477,6 +490,11 @@ trust_socket = true
 [handoff]
 # 跨客户端交接定向唤醒默认关闭（#1499，ccx/handoff_receipt.py）：true 仅在目标端有钩子支持且非广播/非自唤醒/非回执时写入下一轮定向唤醒提示，不启常驻守护
 auto_wake = false
+
+[tidy]
+# 自动收旧文件（docs/tidy.zh.md）：true = 打开 AI 开工后，后台每个项目一天最多一次，把旧交接、旧报告和旧运行打印的东西收进压缩包。
+# 界限和手动收一样：最新 50 份交接、30 天内的报告和打印的东西不收。只收不删，`ccx project prune` 看清单，`--restore` 取回。默认关。
+auto = false
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
@@ -638,7 +656,7 @@ cache_ttl = ""
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
 # 只认 ccx 能叫来审查的工具：codex、claude、gemini、dsh、antigravity，和 [providers.*] 里的（如 deepseek:deepseek-flash:high），写全“工具:型号:强度”。
-# 按量付费的（dsh、[providers.*]）只在你写进 by 或 also 时才叫：写在 also 里排在还能审的订阅后面；每次最多花到它当天 daily_usd 剩下的数，
+# 按量付费的（dsh、[providers.*]）只在你写进 by 或 also 时才叫：写在 also 里排在还能审的订阅后面；每次最多花它当天 daily_usd 剩下的一半，
 # 密钥没放、没写 daily_usd、当天额度花完就跳过并说明；mode = "tests" 时 [providers.*] 不参加。
 # 写错的、没装的、和干活的同一家的不会去叫，照样换下一个审，并在回执的 review.passed_over 和一行提醒里说明（下面 also 里自己写的也一样，#1791）。
 by = {}
@@ -674,12 +692,14 @@ read  = []
 write = []
 
 [pay_per_token.dsh]
-daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最多花这么多美元
+daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最多花这么多美元，和下面用同一把密钥的几家合起来算
 
 # 模型来源（provider）：同一个 CLI 换一个 API，当作一个单独的智能体（自己的档位、价格和学习）。
 # 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）。出厂只在点名、或写进 [review] 时用；ccx config set routing.auto_paid true 之后自动选模型时也可以选它：它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
 # 值以 $ 开头的从你的环境变量读取，ccx 不保存任何密钥；没设这个变量的 provider 不参与任何选择（ccx agents 里 ready = false）。
-# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它）。模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
+# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下）。密钥的变量名或地址相同的算一个账号，合起来封顶
+# （deepseek、deepseek-codex、dsh）；要另外指定就写 account = "名字"。没单独写 --max-usd 的活，一件最多用当天剩下的一半。
+# 模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
 # 价格写在 priors 的 [model_prices]，或这里的 prices."<模型>" = { input = .., cached = .., output = .. }（美元 / 百万 token）。
 # routing.auto_paid 打开后，也只有 deepseek 能进自动选择（有标定和价格）；其余几家要 --provider/--to 显式指定，标定之前不参与自动选择。
 # 经 Claude Code 的都加 --bare：只认 ANTHROPIC_API_KEY（x-api-key），不读你的 Claude 登录。

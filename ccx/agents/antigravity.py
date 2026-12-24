@@ -56,7 +56,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, converse, usage_dict
+from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, login_refused, converse, usage_dict
 from ..osproc import which
 from . import acp
 from . import bin_argv
@@ -177,6 +177,8 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
         if "authentication required" in said:   # the headless page's wording; no classify() hint matches it
             out.kind = "auth"
         out.auth_problem = out.kind == "auth"
+        if login_refused(error) or not stdout.strip() and any(map(login_refused, stderr.splitlines())):
+            out.logged_out()
     return out
 
 
@@ -259,5 +261,6 @@ ADAPTER = Adapter(
     repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
                      for n in ("hooks.json", "mcp_config.json", "plugins")),
     long_wait={"timeoutSeconds": 660},      # 180 without it (docs, 2026-12-23)
+    services=("https://cloudcode-pa.googleapis.com",),
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
 )

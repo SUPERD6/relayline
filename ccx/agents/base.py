@@ -82,6 +82,8 @@ class Adapter:
                                       # itself and that can start programs (ccx/repofiles.py); () = none known
     repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
+    services: tuple = ()              # addresses its model is reached at, asked whether anybody is there when an attempt
+                                      # lost its connection (ccx/netlook.py)
     login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
                                       # () = the login state is Unknown unless login_env or doctor says otherwise
     login_env: tuple = ()             # read only when login_files is (): a variable set here means logged in
@@ -122,6 +124,8 @@ class Adapter:
                                       # asked: a list, or {name: False for one it can run but does not show}
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
                                       # unreadable version is not asked (agents.can_ask); () = every version
+    stand_in: str | None = None       # "module:NAME" of its standin.StandIn: how a self-check after an update
+                                      # (ccx/selfcheck.py) runs it against a pretend service; None = it is not checked
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 

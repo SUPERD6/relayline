@@ -130,7 +130,7 @@ def lead_transcript(task: dict, now: float) -> list[dict]:
 def env_for(out: Path) -> dict:
     env = lead_env()
     env.update({"CCX_HUB": str(out / "hub"), "CLAUDE_CONFIG_DIR": str(out / "claude-home"),
-                "CCX_CONFIG": str(out / "user-config.toml"), "CCX_AB_RATE": "0"})
+                "CCX_CONFIG": str(out / "user-config.toml"), "CCX_AB_RATE": "0", "CCX_NO_SELF_CHECK": "1"})
     return env
 
 

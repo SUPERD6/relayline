@@ -447,13 +447,10 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
 
 def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
     """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
-    import os
     from . import backup
     from .config import load_config
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
-    if int(os.environ.get("CCX_DEPTH", "0") or 0) > 0:
-        raise ValueError("a sub-agent does not replace ccx's data: ask a person to run this")
     p, path = paths(), Path(pack).expanduser().resolve()
     w = Wizard(yes, sys.stdin.isatty())
     gives = backup.brings(p, path)
@@ -489,7 +486,8 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
              f"ccx more than this computer does now: `ccx config set {key} ...` if you want it" for key, was in got["yes_not_taken"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
              "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
-    todo += ["grants and the levels of your projects are not in a backup: say it again where it is asked for",
+    todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
+             "where it is asked for",
              "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
     w.say("  Left for you:")
     for i, t in enumerate(todo, 1):

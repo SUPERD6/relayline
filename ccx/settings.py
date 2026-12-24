@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from .agents import NAMES, acp
-from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, Paths, check_names, worktree_fetch_timeout
+from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
 from .rungs import parse_list
 
 
@@ -152,6 +152,9 @@ SETTINGS = {
                                       "separated by ';' (replaces the whole list; a provider run never gets a Claude "
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
+    "codex_subagent.write_reach": Setting(str, "project | network | config: what a write-mode Codex run may reach: its own "
+                                          "folder without network (default), with network (to install or download), "
+                                          "or all that your own Codex config.toml opens", choices=WRITE_REACHES),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
@@ -225,6 +228,9 @@ SETTINGS = {
     "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "
                                    "which models the account has (no model is asked); a new one is said once and shown "
                                    "by `ccx models`, never used by itself (default false)"),
+    "routing.self_check": (_bool, "true | false: experimental: after Claude Code or Codex was updated, run it against a pretend "
+                                  "service on this computer (no login, no quota), in the background; one that ccx can no "
+                                  "longer work with gets no new work until it passes (default true)"),
     "routing.cold_start": (_bool, "true | false: experimental: with no learned outcome yet for the candidate "
                                   "vendors, task-routing's first rung takes its tier from the [cold_start] table "
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
@@ -245,12 +251,12 @@ SETTINGS = {
                                         "tasks are delegated as before"),
     "defaults.ab_self_rate": (float, "share of routed tasks the lead does itself to measure savings (0 = off)"),
     "defaults.max_escalations": (int, "stronger rungs to try after a verified failure"),
-    "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity, at most two switches (default true)"),
+    "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity: at most two switches of its own, then another vendor (default true)"),
     "defaults.crash_fallback": (_takeover, "true | false | agents separated by ';': when an agent's program ends without a "
                                            "result and it has no rung of its own left, another vendor's agent goes on from its "
-                                           "files, once; also when a review's fix round stops, on its quota too. With names, only "
-                                           "from and to those after a sudden stop, and a fix round moves only when its writer is "
-                                           "named; after a quota stop those named are asked as well as claude and codex (default "
+                                           "files, each of them once a job; also when a review's fix round stops, on its quota too. With "
+                                           "names, only from and to those after a sudden stop; after a quota stop those named are "
+                                           "asked as well as claude and codex (default "
                                            "claude;antigravity). An agent needs a model in tiers.toml to go on"),
     "defaults.focused_retry": (_bool, "true | false: when ccx's --check fails after the sub-agent said done, the next "
                                       "attempt on the same agent continues its session with the failing command and "
@@ -298,11 +304,20 @@ SETTINGS = {
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
                                  "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
-    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
-                                  "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
-                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "
-                                  "overrides; batch, q run, way without --preset and task resume do not read it)",
+    "run.offline_stop": (_bool, "true | false: experimental: when an attempt lost its connection and ccx can reach no AI "
+                                "tool's service, stop and keep the work instead of trying another tool, which would fail "
+                                "the same way (default true)"),
+    "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
+                               "the project or the temp folder (default 100; 0 = do not look)"),
+    "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "
+                                  "rounds, whoever goes on with it) once its tokens come to this many $ at API prices, which a "
+                                  "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
+                                  "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
+    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh) may cost together "
+                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "each account's own daily_usd holds as well)",
+                                  before=partial(_not_negative, float, "0 (no total) or a positive amount")),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
                                    "writes, cache reads and output), so it also holds for a model without a price (0 = no "
                                    "limit, the default; ccx way, batch, q run and task resume do not read it)",
@@ -316,6 +331,8 @@ SETTINGS = {
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),
     "handoff.auto_wake": (_bool, "true | false: opt-in directed next-turn hook wake on `ccx handoff` "
                                  "(default false; never wakes broadcast `--to any`, sender's own session, or receipts)"),
+    "tidy.auto": (_bool, "true | false: once a day, in the background after a session start, put old handoffs, reports and "
+                         "printed output of the project into packs (default false; nothing is deleted, docs/tidy.md)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
                                 "or the whole result as before (`ccx show <id>` always gives the whole one)",
@@ -367,13 +384,13 @@ SETTINGS = {
 }
 
 
-def _toml_value(v) -> str:
+def toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
         return repr(v)
     if isinstance(v, list):
-        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
     return json.dumps(str(v), ensure_ascii=False)
 
 
@@ -446,5 +463,5 @@ def write_value(path: Path, key: str, val) -> None:
     lines = ["# written by `ccx config set`; edit with that command"]
     for s, vals in cur.items():
         lines.append(f"\n[{s}]")
-        lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+        lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
     _write_settings(path, "\n".join(lines) + "\n")

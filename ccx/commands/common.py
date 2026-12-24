@@ -10,7 +10,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router
+from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -226,8 +226,7 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        cap = (cfg["providers"][ag] or {}).get("daily_usd")
-        if ag in cash.get("agents", []) and (cap is None or ledger.spent_today(p, ag) < float(cap)):
+        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
             out.append(ag)
     return out
 

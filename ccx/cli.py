@@ -8,7 +8,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, diskroom, hooktimeout
+from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -26,7 +26,7 @@ GROUPS = (
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -252,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         if "--hook" not in argv and (said := backup.before_upgrade(paths())):
             print(f"ccx: {said}", file=sys.stderr, flush=True)
         _say_left_outside(a)
-        return a.fn(a)
+        return onlyperson.through(a, argv, a.fn)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}

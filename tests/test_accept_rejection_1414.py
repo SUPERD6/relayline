@@ -340,7 +340,7 @@ class TestConcurrentDecision(RejectEnv):
         def manual_no():
             # Stop q done between the real verdict write and its queue append.
             args = mock.Mock(q_cmd="done", id=[i], ok=0, grant=None, note=[])
-            with (mock.patch.object(workqueue, "_root", return_value=self.work),
+            with (mock.patch.object(workqueue, "root_of", return_value=self.work),
                   mock.patch.object(workqueue, "paths", return_value=self.p),
                   mock.patch.object(wq, "_append_many", side_effect=RuntimeError("queue append paused"))):
                 with self.assertRaisesRegex(RuntimeError, "queue append paused"):
@@ -485,7 +485,8 @@ class TestConcurrentDecision(RejectEnv):
                 raise PermissionError("repair busy")
             return read(path)
 
-        with mock.patch.object(ledger, "read_record", once):
+        with mock.patch.object(ledger, "read_record", once), \
+                mock.patch("ccx.nested.inside_job", return_value=None):       # it reads the records too, and before
             code = self.done(i, 1)
         self.assertEqual(missed, [fixed])
         self.assertEqual(self.rec(rejected), no)

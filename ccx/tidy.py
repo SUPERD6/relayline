@@ -3,6 +3,7 @@ anything: a pack is read back whole before an original goes (ccx/packs.py), and 
 (ccx/guardrails.py)."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -19,6 +20,7 @@ _RAW = re.compile(r"(?:events|stderr)\.\d{1,6}\.log")       # not bg.log: that i
 _OVER = ("finished", "stopped", "interrupted", "abandoned")     # any other, and a new one: left alone
 RAW_MIN_BYTES = 64 * 1024                   # below this a pack saves nothing worth a step to bring it back
 RAW_MIN_QUIET_DAYS = 2.0                    # over the size limit too: a run just done is still looked at
+AUTO_EVERY_S = 86400.0
 RESTORED_DAYS = 30.0                        # what was brought back is left alone this long
 _OURS = re.compile(r"\.ccx/(?:handoffs/[^/]+|reports/.+)")    # nothing else goes into a pack or comes out of one
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -226,12 +228,19 @@ def _checked(made: dict, ours: re.Pattern) -> dict:
 
 
 # ------------------------------------------------------------------ bringing back
+def made_order(f: Path) -> tuple[int, str, int]:
+    """Sorts packs by when they were made. Two of one second are `tidy-<date>-<time>` and `...-2`, which their names alone
+    do not sort."""
+    parts = f.stem.split("-")
+    return f.stat().st_mtime_ns, "-".join(parts[:3]), int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 1
+
+
 def packs_of(root: Path, limit: int) -> dict:
     """{"packs": the newest `limit` of a project (name, bytes, when, how many files), "packs_total"}. One that cannot be
     read says so."""
     out: list[dict] = []
     d = folder(root)
-    found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), reverse=True) \
+    found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), key=made_order, reverse=True) \
         if gitpaths.path_stays_inside(d, root) and d.is_dir() else []
     for f in found[:limit]:
         try:
@@ -243,6 +252,35 @@ def packs_of(root: Path, limit: int) -> dict:
     return {"packs": out, "packs_total": len(found)}
 
 
+def _auto_file(root: Path) -> Path:
+    return folder(root) / "auto.json"
+
+
+def auto_last(root: Path) -> dict | None:
+    """What the last run by itself did, or None."""
+    try:
+        return tailread.read_json(_auto_file(root)) or None
+    except (OSError, ValueError):
+        return None
+
+
+def auto_due(root: Path) -> bool:
+    at = (auto_last(root) or {}).get("at")
+    return not (ledger._is_finite_num(at) and 0 <= time.time() - at < AUTO_EVERY_S)     # (a date to come is a wrong one)
+
+
+def auto_lock(root: Path):
+    return oslock.hold(_ready(root) / "auto.os.lock", 0.0, "tidying this project by itself")
+
+
+def note_auto(root: Path, what: dict) -> dict:
+    _ready(root)
+    # a file name that is no UTF-8 may stand in an error: shown with a `?`, so that the note can be written
+    out = json.loads(json.dumps({"at": time.time(), **what}, ensure_ascii=False).encode("utf-8", "replace"))
+    jsonfile.atomic_json(_auto_file(root), out)
+    return out
+
+
 def _restored_file(root: Path) -> Path:
     return folder(root) / "restored.json"
 
@@ -252,12 +290,20 @@ def _recent(root: Path, now: float) -> dict[str, float]:
     return {n: ts for n, ts in got.items() if ledger._is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
 
 
-def restored(root: Path) -> set[str]:
-    """Names (under `root`) brought back in the last 30 days: not put away again at once."""
+def restored(root: Path) -> tuple[set[str], str]:
+    """(names under `root` that were brought back in the last 30 days, not to be put away again at once; why that may not be
+    all of them, or ""). No name in a list is later than the list itself, so a damaged one older than that hides nothing."""
     try:
-        return set(_recent(root, time.time()))
-    except (OSError, ValueError):
-        return set()
+        now = time.time()
+        names = set(_recent(root, now))
+        bad = [f for f in tailread.damaged(_restored_file(root)) if now - f.stat().st_mtime < RESTORED_DAYS * 86400.0]
+    except OSError as e:                        # it may be a good one: nothing to remove
+        return set(), (f"the list of what was brought back lately cannot be read ({e}), so that cannot be left alone: nothing "
+                       "is put away by itself until it can be read")
+    return names, "" if not bad else (
+        f"the list of what was brought back lately was damaged ({', '.join(map(str, bad))}), so that cannot be left alone. "
+        "Nothing is put away by itself until that is 30 days ago. Once you remove what is named here it goes on, and may put "
+        "away again what you brought back")
 
 
 def bring_back(root: Path | None, runs: Path, what: str) -> dict:
@@ -291,9 +337,10 @@ def _bring_pack_back(root: Path, f: Path) -> dict:
         shown = (made.get("about") or {}).get("shown") if isinstance(made.get("about"), dict) else None
         marks = {who: hit for who, had in (shown.items() if isinstance(shown, dict) else ())
                  if isinstance(had, list) and (hit := [n for n in had if isinstance(n, str) and n in coming])}
+        # First, and all of them: were it written after, one cut off here would leave files that look old and not named.
+        tailread.save_json(_restored_file(root), {**before, **dict.fromkeys(names, now)}, tries=30)
         with project.shown_before(root, marks):
             got = packs.restore(f, root)
-        jsonfile.atomic_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
     return {"pack": str(f), **got}
 
 

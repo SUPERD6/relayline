@@ -168,7 +168,13 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
         c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
-        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+        self.assertEqual(out["moved"], "claude -> codex", out)
+        for said in ("claude: out of quota", "codex: out of quota", "no other tool is set up and allowed"):
+            self.assertIn(said, out["not_moved"])
+        c = self.client("read", FAKE_STATUS_CODEX="auth", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="codex")["id"])
+        self.assertEqual((out["state"], out["moved"]), ("done", "codex -> claude"), out)
+        self.assertEqual(out["needs_login"], ["codex looks logged out: log in once with `codex login`"])
 
     def test_a_record_with_a_damaged_list_of_moves_is_still_shown(self):
         jobs = self._jobs()
@@ -519,6 +525,15 @@ class TestJobs(JobsEnv):
     def test_an_ai_that_is_not_installed_is_refused_at_once(self):
         c = self.client(CCX_GEMINI_BIN="none")
         self.assertIn("gemini is not installed", c.call("run", True, task="look", to="gemini", mode="read")["error"])
+        self.assertEqual(self.runs(), [])
+
+    def test_too_little_disk_is_said_before_a_person_is_asked(self):
+        own = Paths(self.hub).user_tiers
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("[run]\nmin_free_mb = 1e12\n", encoding="utf-8")
+        self._waits_for_the_person()
+        c = self.client()
+        self.assertIn("MB more must be free", c.call("run", True, task="add half.py", to="codex")["error"])
         self.assertEqual(self.runs(), [])
 
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):

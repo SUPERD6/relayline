@@ -103,7 +103,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT  # noqa: E402  (puts ROOT on sys.path)
 import daily_home as DH  # noqa: E402  (no import of this module: no cycle)
 
-from ccx.agents.codex import CODEX_KEEP, codex_invocation  # noqa: E402
+from ccx.agents.codex import CODEX_KEEP, codex_invocation, reach_args  # noqa: E402
 from ccx.envfail import ENV_MARKERS  # noqa: E402
 from ccx.agents import find_bin  # noqa: E402
 
@@ -1884,7 +1884,7 @@ def codex_canary(work: Path, u_kw: dict, timeout: int = 240) -> dict:
     env = prepare(u)
     tiers = tomllib.loads(TIERS_FILE.read_text(encoding="utf-8"))
     t1 = tiers["tiers"]["T1"]["codex"]
-    perm = list(tiers["permissions"]["codex"]["write"])
+    perm = [*reach_args("project"), *tiers["permissions"]["codex"]["write"]]
     run_dir = u.x / "codex-canary"
     run_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("tmp_canary.py"), repo / "ccx_tmp_canary.py")

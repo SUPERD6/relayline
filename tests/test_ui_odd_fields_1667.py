@@ -47,7 +47,7 @@ def test_the_page_as_it_is(hub):
                                    {"worktree": ["x"]}, {"worktree": 5}], ids=str)
 def test_a_queue_line(hub, field):
     append(wq.journal(hub[1]), ev="update", id="q1", **field)
-    assert page(hub) == (0.5, ["One"], {"queue.jsonl": 1})
+    assert page(hub) == (0.5, ["One"], {wq.journal(hub[1]).name: 1})
 
 
 @pytest.mark.parametrize("run_id", [[RID], {"a": 1}, 5], ids=str)

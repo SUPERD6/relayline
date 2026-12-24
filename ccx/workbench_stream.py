@@ -10,7 +10,7 @@ import re
 import socket
 from pathlib import Path
 
-from . import gitpaths, guardrails, ledger, tidy
+from . import closing, gitpaths, guardrails, ledger, tidy
 from .agents.codex_log import TURN_DONE
 from .config import Paths, loads_deep_safe
 from .runners import ccx_alive
@@ -321,7 +321,7 @@ def _read_receipts_summary(root: Path) -> dict:
 
 def project_health(root: Path, p: Paths) -> dict:
     """Read-only dry-run snapshot of `#1500` storage guardrails and `#1499` handoff receipt status."""
-    pruned = guardrails.prune_project(root, p, apply=False, prune_worktrees=True)
+    pruned = guardrails.prune_project(root, p, apply=False, prune_worktrees=True, leave=closing.needed(root, p)[0])
     h = pruned["handoffs"]
     r = pruned["reports"]
     runs = pruned["runs"]

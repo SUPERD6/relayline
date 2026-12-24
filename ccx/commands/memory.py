@@ -675,7 +675,24 @@ def cmd_mem(a) -> int:
                     newmodels.told(p)     # only once it is in the saved output
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
+        try:                           # routing.self_check: a tool that ccx can no longer work with, said once
+            hints(parts, a.as_)
+            from .. import agents
+            from ..config import load_config
+            from ..lang import say
+            bad = []
+            if agents.self_check_on(cfg := cfg or load_config(p)):
+                from .. import selfcheck
+                bad = selfcheck.to_tell(p, cfg)
+            if bad:
+                parts.append(say("hint_cli_broken", p, tools="; ".join(bad)))
+                hints(parts, a.as_)
+                if not a.peek:
+                    selfcheck.told(p)
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "self-check of the AI tools")
         hints(parts, a.as_)
+        _done_for_the_person(p, a, parts, hints)
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say
             why = None
@@ -783,6 +800,23 @@ def cmd_mem(a) -> int:
     return 0
 
 
+def _done_for_the_person(p, a, parts: list, hints) -> None:
+    """One line when a leading AI typed what only the person decides (ccx/onlyperson.py) since the last start."""
+    from .. import onlyperson
+    from ..lang import say
+    try:
+        if rows := onlyperson.to_tell(p):
+            part = say("hint_only_person_part", p)
+            shown = [f"`{x['line']}` ({x['who']}{'' if x['ok'] else part})" for x in rows[-PRESETS_SHOWN:]]
+            more = say("hint_presets_more", p, n=len(rows) - PRESETS_SHOWN) if len(rows) > PRESETS_SHOWN else ""
+            parts.append(say("hint_only_person", p, what=", ".join(shown) + more))
+            hints(parts, a.as_)
+            if not a.peek:
+                onlyperson.told(p, rows)                    # only once it is in the saved output
+    except Exception as e:  # noqa: BLE001 — never break session start
+        hooktimeout.note(e, "what only the person decides")
+
+
 def _unfinished_tasks(git=None) -> str:
     """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent). `git`: the
     start's `project.git_dirs` answer; the script then takes its root from it instead of asking git again (#1678),
@@ -818,10 +852,14 @@ def _unfinished_tasks(git=None) -> str:
 
 
 def cmd_project(a) -> int:
-    from .. import project
+    from .. import project, workspace
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
+    if a.project_cmd in ("prune", "close", "reopen"):
+        # git sets these for a hook: every question would be answered for the repository they name, not for this folder
+        for k in workspace._REPO_VARS:
+            os.environ.pop(k, None)
     start = Path(a.cwd) if a.cwd is not None else Path.cwd()
     # A missing child or file would otherwise lead find_root back to its parent project.
     if a.cwd is not None and (not a.cwd or not start.is_dir()):
@@ -842,14 +880,28 @@ def cmd_project(a) -> int:
         _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
+    elif a.project_cmd == "close":
+        from .. import closing
+        if not a.apply:
+            _out(closing.preview(root, paths(), worktrees=not a.no_worktrees, cwd=Path.cwd()))
+            return 0
+        out = closing.close(root, paths(), anyway=a.anyway, worktrees=not a.no_worktrees, cwd=Path.cwd())
+        _out(out)
+        return 1 if out["mode"] == "refused" else 0
+    elif a.project_cmd == "reopen":
+        from .. import closing
+        out = closing.reopen(root, paths(), anyway=a.anyway, cwd=Path.cwd())
+        _out(out)
+        return 1 if out["mode"] == "partly" else 0
     elif a.project_cmd == "prune":
-        from .. import guardrails, tidy
+        from .. import closing, guardrails, tidy
         if back is not None:
             if a.apply or a.run_output:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
-        _out(guardrails.prune_project(
+        leave, unread, _ = (frozenset(), [], []) if a.no_worktrees else closing.needed(root, paths())
+        out = guardrails.prune_project(
             root,
             paths(),
             apply=bool(a.apply),
@@ -861,7 +913,19 @@ def cmd_project(a) -> int:
             keep_output_days=a.keep_output_days,
             max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
-        ))
+            leave=leave,
+        )
+        out["worktrees"]["errors"] += unread
+        if "pack" in out:
+            out["pack"] = closing.with_way_back(out["pack"], root, Path.cwd())
+        try:
+            auto = {"on": guardrails.auto_on(load_config())}
+        except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
+            auto = {"on": False, "error": str(e)}
+        last = tidy.auto_last(root)
+        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, Path.cwd(), leave):
+            out["worktrees_you_decide"] = guardrails.summed_up(theirs)
+        _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0
 
 
@@ -1018,7 +1082,7 @@ def register(sub) -> None:
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune, close, reopen")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
@@ -1035,6 +1099,15 @@ def register(sub) -> None:
     pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
     pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
     pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    cl = pjs.add_parser("close", help="a project that is over: list what is unfinished and what would be put away; --apply does it (nothing "
+                        "but merged worktrees is deleted, `ccx project reopen` gives the rest back)")
+    cl.add_argument("--apply", action="store_true", help="put handoffs, reports, printed output and ccx's conversations away, clear merged worktrees")
+    cl.add_argument("--anyway", action="store_true", help="with --apply: although something is unfinished (it stays where it is)")
+    cl.add_argument("--no-worktrees", action="store_true", help="leave the worktrees: their runs can still be undone")
+    cl.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    ro = pjs.add_parser("reopen", help="give back what `ccx project close` put away (worktrees are not made again)")
+    ro.add_argument("--anyway", action="store_true", help="list the project again although something could not come back")
+    ro.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
     hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "

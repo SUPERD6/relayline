@@ -691,7 +691,7 @@ def test_data_of_a_newer_ccx_is_refused(hub, capsys):
 def test_a_sub_agent_does_not_replace_the_data(hub, monkeypatch, capsys):
     pack = backup.make(hub, "test")["pack"]
     monkeypatch.setenv("CCX_DEPTH", "1")
-    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3 and "sub-agent" in capsys.readouterr().out
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 2 and "only the person" in capsys.readouterr().out
 
 
 # what is below <hub>/ccx and not in a pack: at work, a reading or cache, made again by itself, or what a person allowed
@@ -702,7 +702,9 @@ LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock aut
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
     hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
-    start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json""".split())
+    start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
+    cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock
+    day-money.lock only-person queues queues.lock walk- walk.json""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():
