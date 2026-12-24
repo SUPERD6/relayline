@@ -815,6 +815,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                  + spec["brief"]
                  + ("" if resume else handdown.before(p, wq.load(root), it, root))      # its session has it
                  + decisions.answers(questions))
+        if not resume and it.get("run"):
+            kw["route"] = {**(kw.get("route") or {}), "again_of": it["run"]}       # begun anew, the same work: review_task.first_commit
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:

@@ -418,7 +418,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict],
            "run_id": said[-1]["run_id"],
            "issues": [x for r in said for x in r.get("issues") or []],
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
-           "notes": [x for r in said for x in r.get("notes") or []],
+           "notes": list(dict.fromkeys(x for r in said for x in r.get("notes") or [])),
            "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
            "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):

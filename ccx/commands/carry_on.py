@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import folderhold, printed, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
+from ..review_task import first_commit
 from ..testrules import edited_before, is_test_settings
 from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
 
@@ -71,7 +72,7 @@ def check(a) -> None:
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
     Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
-    changed here, "tests": the test files changed there, "began": the commit it all began at}; None without --carry-on."""
+    changed here, "tests": the test files changed there, "began": the last commit before that work}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -103,14 +104,17 @@ def begin(p, a, held) -> dict | None:
     return {"from": tool, "session": session, "words": words,
             "before": _before(p, session, cwd) if a.mode == "write" else None,
             "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else [],
-            "began": _began(p, session, cwd) if a.mode == "write" else None}
+            "began": _began(p, session, cwd)}
 
 
 def _began(p, session: str, cwd: Path) -> str | None:
-    """The commit before the first run of ccx's in this conversation that could write here."""
+    """The last commit before the work began that ccx's newest run in this conversation was part of; also for a run that
+    only reads: one that may write can go on from it."""
     top = folderhold.tree(cwd)[0]
-    return next((str(snap["head"]) for r in _chain(p, session) if r.get("mode") == "write"
-                 for snap in (_snapshot(p, r),) if _same_tree(r.get("cwd"), snap, top) and (snap or {}).get("head")), None)
+    for r in reversed(_chain(p, session)):
+        if _same_tree(r.get("cwd"), _snapshot(p, r), top) and (commit := first_commit(p, r)):
+            return commit
+    return None
 
 
 def _before(p, session: str, cwd: Path) -> dict | None:

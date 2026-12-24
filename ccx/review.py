@@ -1341,6 +1341,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
+        name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
         if not cands and unlisted:

@@ -1770,7 +1770,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_snapshot(run_dir, snap := rules_from(snap, record))
+            keep_snapshot(run_dir, snap := rules_from(p, snap, record))
             if prev and not cont:
                 try:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
