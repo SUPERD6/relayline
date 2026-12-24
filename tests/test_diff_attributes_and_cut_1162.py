@@ -140,7 +140,8 @@ def test_a_long_new_file_says_it_is_shown_in_part(tmp_path):
 def test_a_diff_over_the_limit_says_so_at_its_end():
     diff = "diff --git a/a.py b/a.py\n" + "+x = 1\n" * 900
     text = review.brief("r1", "t", "s", diff, 5000)
-    assert note(5000, len(diff)) in text.split("<<<ccx-ref ")[1].split("\nccx-ref ")[0].splitlines()[-2:], text
+    change = text.split("## The change (git diff", 1)[1]
+    assert note(5000, len(diff)) in change.split("<<<ccx-ref ")[1].split("\nccx-ref ")[0].splitlines()[-2:], text
     assert "\\ ccx" not in review.brief("r1", "t", "s", diff, len(diff))
     focus = review._focus_brief("r1", "t", "s", diff, 5000, None, None, "", {"issues": ["x"], "delta": diff * 2})
     assert note(5000, 2 * len(diff)) in focus

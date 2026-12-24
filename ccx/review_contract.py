@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from .printed import file_name
+
 
 def outline(text: str) -> str:
     """Keep signatures, bases, decorators, docstrings and literal defaults; no function bodies."""
@@ -53,7 +55,7 @@ def before_change(p, record: dict, cwd: Path, limit: int = 24000) -> str:
                 or Path(name).name == "conftest.py"):
             continue
         source = _git(root, "show", f"{base}:{name}")
-        item = f"### {name} (before change)\n```python\n{outline(source)}\n```\n"
+        item = f"### {file_name(name)} (before change)\n```python\n{outline(source)}\n```\n"
         if used + len(item) > limit:
             parts.append("Unknown: remaining pre-change interfaces omitted by context limit")
             break

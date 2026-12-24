@@ -353,16 +353,16 @@ Its **Measured & where tokens go** page (read only) has three parts. (1) The pub
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
 installed). The button runs `ccx handoff --to <other> --by <current> --cwd <project>` through the same second click,
 adding `--from-transcript <current> --no-model` when the current lead's conversation file for that folder exists (by
-code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
-(Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
+code, never a model); the answer is the handoff file and one line for the other tool. A new
+conversation of Claude Code or Codex there is shown the handoff at its start, so saying "go on" is enough; DeepSeek is not, and needs the line, which tells it to read the file.
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
 first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
 Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
 addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
 Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
-conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
-Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
-to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek
+and Gemini CLI have no start hook, nor has Antigravity while `hooks.antigravity_start` is off: they are not shown these, and
+never mark one as shown, so one written to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -621,6 +621,21 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `stopped: false` and exit 2. Follow `hint` to check the run and PID on the host. A run's own ccx may
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
+
+     On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
+     it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
+     whose parent has already exited, and ccx waits up to 5 seconds until they are gone, so that nothing keeps the
+     folder's files open. That includes a background service it started and a delegation it began with `ccx run --bg`.
+     `ccx stop` on the parent closes that one's record as `stopped`; after any other stop the next
+     `ccx show <run_id> --wait` or session start closes it as `interrupted`, and `ccx resume` goes on with it. One that
+     was still preparing is closed only after 10 minutes, and until then `ccx stop` says `stop_unknown` (exit 2) for it;
+     one that had no record yet stays without one. A sub-agent that ends by itself leaves what it started running. If such a service still holds the sub-agent's output, though,
+     ccx waits for it until the time limit, as before, and then ends it. The job lets no process leave it: a program that
+     asks to break away (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run
+     whose own ccx has died (the job is gone with it, the process tree is still ended), a program another service starts
+     for the sub-agent, and one that left the process tree in the moment before the job held it. If the job cannot be made
+     or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
+     (not after Ctrl-C, which leaves no such note).
 
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
      to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
@@ -1522,8 +1537,9 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
 (default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
-a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
-calibration and prices), the others need `--provider` / `--to` until they are calibrated.
+a quota fallback or as a reviewer on their own; automatic routing leaves them out
+as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
+and prices); the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
@@ -1802,7 +1818,7 @@ yourself or wait for the earliest known usable reset (Unknown if unavailable). E
 as requested; `--quota` readings override disk values. This ordering does not remove the existing quota
 shadow pricing in the cost model.
 Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `--to dsh`. Only the existing
-Claude/Codex candidates and already eligible configured providers can be picked automatically. Keyword routing
+Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
@@ -1838,7 +1854,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
+  the agents in `[providers.*]` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
@@ -2000,7 +2017,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
     The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
     `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
-    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. It has to be the same file,
+    too, or the one in the same place of its own working tree: a link in place of a hook, or of a hooks folder, counts
+    although the text there is the same, and so does a link that leads elsewhere now. A folder that became one is named
+    `hooks`; for a folder among the project's own files, the hooks in it are named instead. A link both have, to what a new
+    working tree has not installed yet, does not. husky's hooks only call the
     scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
     diff (another working tree's: with `git status` there). Where the hooks are files of the
     project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks
@@ -2217,7 +2238,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
-  tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+  tests may otherwise skip silently.
+- The acceptance command (`--check`) gets no AI login at all, the sub-agent's own neither: it runs code the sub-agent
+  wrote. Addresses, `GH_TOKEN` and everything else not on the list stay. When a check fails and its output is about a
+  login, or passes and names one of these variables, the receipt says so and how to pass one (`check.login_hint`), so
+  that it is not taken for a fault in the code; the check's record names what was taken out (`env_withheld`), and
+  output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
+  variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
+  them. Checked on made-up keys only.
+- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+  (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
+  the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
+  out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
+  have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile

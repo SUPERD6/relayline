@@ -554,9 +554,10 @@ def git_guard_env(base: Mapping[str, str], scratch: Path) -> dict[str, str]:
     return out
 
 
-def hook_settings(allow: tuple[str, ...] = ()) -> dict:
-    """The `hooks` block ccx merges into a read-mode Claude sub-agent's --settings."""
-    args = ["-I", str(Path(__file__).resolve())]
+def hook_settings(allow: tuple[str, ...] = (), seen: Path | None = None) -> dict:
+    """The `hooks` block ccx merges into a read-mode Claude sub-agent's --settings. `seen`: a file that gets one byte
+    each time the check is called, so that what ccx records is what happened (claude_start.settle_read_guard)."""
+    args = ["-I", str(Path(__file__).resolve()), *(("--seen", str(seen)) if seen else ())]
     for a in allow:
         args += ["--allow", a]
     return {"PreToolUse": [{"matcher": "Bash", "hooks": [{
@@ -568,6 +569,13 @@ def main(argv: list[str] | None = None) -> int:
     """Hook entry: the tool call as JSON on stdin; exit 2 with the reason on stderr refuses it, exit 0 lets the
     normal permission rules decide. Anything missing or unreadable is refused."""
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--seen"]:                      # ahead of the --allow pairs, whose values may be anything
+        try:
+            with open(argv[1], "ab") as f:
+                f.write(b".")
+        except (OSError, IndexError):
+            pass                                     # the run is then recorded as not confirmed; the judging goes on
+        argv = argv[2:]
     allow = tuple(argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--allow")
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))

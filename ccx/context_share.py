@@ -254,7 +254,7 @@ def events_dsh(lines: list[str]) -> list[dict]:
 _DECODE_JS = " ".join(x.strip() for x in r"""
 const z=require('zlib'),fs=require('fs');
 if(typeof z.zstdDecompressSync==='function'){}else process.exit(3);
-const b=fs.readFileSync(process.argv[1]);
+const b=fs.readFileSync(process.env.CCX_DSH_FILE);
 function end(s){
   if(s+4>b.length)return -1;
   const m=b.readUInt32LE(s);
@@ -313,8 +313,9 @@ def dsh_lines(path: Path) -> list[str] | None:
         return None
     argv, env = node
     try:
-        r = subprocess.run([*argv, "-e", _DECODE_JS, str(path)], capture_output=True, timeout=30,
-                           stdin=subprocess.DEVNULL, env={**os.environ, **env}, cwd=str(Path.home()))
+        r = subprocess.run([*argv, "-e", _DECODE_JS], capture_output=True, timeout=30,
+                           stdin=subprocess.DEVNULL, cwd=str(Path.home()),       # the path not as an argument: node can be a .cmd
+                           env={**os.environ, **env, "CCX_DSH_FILE": str(path)})
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:

@@ -613,6 +613,24 @@ def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
     assert got == ["claude"]
 
 
+def test_nobody_paid_per_token_is_named_to_go_on_and_none_of_them_gets_a_command(tmp_path, monkeypatch):
+    """Not even in the command a person is given (`everyone`): real money is spent only where it was asked for."""
+    from types import SimpleNamespace
+
+    from ccx import agents, plan
+    from ccx.request import Request
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setattr(agents, "find_bin", lambda name: name)
+    p = Paths(tmp_path)
+    cfg = takeover_run.everyone(load_config(p))
+    cfg["routing"] = {**cfg["routing"], "require_ready": False, "auto_paid": True}
+    _, got, _ = plan._switch_candidates(p, cfg, "codex", ("codex",), "crash")
+    assert "claude" in got and not {"dsh", *cfg["providers"]} & set(got)
+    out = takeover_run.by_hand(Request(to="deepseek", brief="x"), {"attempts": [{"agent": "deepseek"}], "cwd": str(tmp_path),
+                               "mode": "write"}, SimpleNamespace(exit_code=9), "s-1", lambda: "claude")
+    assert "command" not in out and "deepseek" in out["why"]
+
+
 def row(agent, usable="yes", tight=False, used=0.2, old=0):
     return {"agent": agent, "installed": {"ok": True}, "usable": usable, "models": {"list": []},
             "quota": [{"used": used, "at": time.time() - old}], "why": f"{agent} {usable}",

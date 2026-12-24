@@ -57,7 +57,8 @@ def test_brief_without_a_plan_is_unchanged(task_chars):
     got = _t(review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100))
     assert got == review.BRIEF.format(
         mark=review.MARK, run_id="r1", task="x" * min(task_chars, 2000) + (        # #933: a cut task says so
-            review._task_cut_note(task_chars) if task_chars > 2000 else ""), summary="did it", diff="<<<ccx-ref T\n+x\nccx-ref T>>>", cut="",
+            review._task_cut_note(task_chars) if task_chars > 2000 else ""),
+        summary=f"{review.SAID_NOTE}\n<<<ccx-ref T\ndid it\nccx-ref T>>>", diff="<<<ccx-ref T\n+x\nccx-ref T>>>", cut="",
         check="No acceptance command was given; nobody ran the tests for you.", edited="", context="",
         coverage=review.COVERAGE_RUBRIC)
     assert _t(review.brief("r1", "  " + "x" * task_chars + "\n", "did it", "+x", 100, plan="")) == got

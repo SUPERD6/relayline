@@ -345,7 +345,7 @@ def check_view(c: dict | None) -> dict | None:
             "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
             "weak": c.get("weak") or task_program(c) or None, "unchanged_tree": bool(c.get("unchanged_tree")),
             "reason": c.get("reason") or None,
-            **{k: c[k] for k in ("stopped", "started") if k in c}}
+            **{k: c[k] for k in ("stopped", "started", "login_hint") if k in c}}
 
 
 def _humans(rd: Reader, root: Path) -> dict:

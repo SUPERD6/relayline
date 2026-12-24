@@ -35,7 +35,8 @@ the whole history.
 
 ## Commands
 
-- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message.
+- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message. `--file FILE` instead of the text, also on `ccx reply`: for more
+  than a line, or words someone else wrote.
 - `ccx reply <id> "..."` — answer one message (to its sender, in its thread).
 - `ccx board [--as X] [--thread T] [--all]` — unread messages for me and move my cursor; `--thread` shows one
   thread whole; `--peek` does not move the cursor.
@@ -47,8 +48,9 @@ Claude Code and Codex both run a `UserPromptSubmit` hook before every turn (Clau
 trusted once in `/hooks`). ccx puts one command there, `ccx turn --as <tool>`, which prints at most ~300 tokens:
 
 1. board messages for this reader that are new (short ones whole, long ones as a first line + `ccx board`);
-2. what changed in `.ccx/context.md` since this reader last looked (changed lines only, never the whole file) and
-   the project journal lines the others added;
+2. the project journal lines the others added (first, when one of them is a handoff to this reader: which file to read if
+   the person wants it to go on with that work), and what changed in `.ccx/context.md` since this reader last looked
+   (changed lines only, never the whole file);
 3. the existing H10 one-line hint when the conversation gets long.
 
 Nothing new → prints nothing → costs nothing. `dsh` has no start or per-turn hook (0.2.1-rc.3, checked

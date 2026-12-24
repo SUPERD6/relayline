@@ -244,6 +244,8 @@ def test_hook_settings_shape():
     # exec form (no shell between Claude Code and the guard) and a failing guard blocks the call
     assert h["type"] == "command" and h["command"] == sys.executable and h["onFailure"] == "block"
     assert h["args"] == ["-I", str(GUARD)] and h["timeout"] > 0
+    seen = readguard.hook_settings(("git status",), Path("x.seen"))["PreToolUse"][0]["hooks"][0]["args"]
+    assert seen == ["-I", str(GUARD), "--seen", "x.seen", "--allow", "git status"]
 
 
 def _capture_settings(mode: str, **kw) -> tuple[dict, dict]:
@@ -255,7 +257,7 @@ def test_read_run_gets_the_hook_and_keeps_the_deny():
     got, s = _capture_settings("read")
     hook = s["hooks"]["PreToolUse"][0]
     assert hook["matcher"] == "Bash" and hook["hooks"][0]["onFailure"] == "block"
-    assert hook["hooks"][0]["args"][-1].endswith("ccx/readguard.py")
+    assert hook["hooks"][0]["args"][1].endswith("ccx/readguard.py")
     deny = got["argv"][got["argv"].index("--disallowed-tools") + 1]
     assert "Bash(git *--out*)" in deny                                   # the #672 deny stays as a second line
 
@@ -286,7 +288,7 @@ def test_hook_merges_with_extra_settings_hooks(tmp_path):
 
 def test_state_says_when_the_guard_cannot_run(tmp_path, monkeypatch):
     from ccx.agents import claude_start
-    from ccx.delegate import read_guard_state
+    from ccx.agents.claude_start import read_guard_state
     for var in [k for k in os.environ if k.startswith("CCX_")]:
         monkeypatch.delenv(var)
     monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.316 (Claude Code)")

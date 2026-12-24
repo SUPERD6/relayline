@@ -10,7 +10,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
+    queue as wq, resources, verdicts
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -322,17 +323,33 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
     stopped: somebody ended the run (stop.asked). Unless it was done all the same, that is no failure of the piece, and
     nothing but its name starts it again (queue.is_stopped). A split it had proposed is not carried out either."""
     status, why = _how_it_ended(rec)
-    if stopped and (status == "failed" or status == "blocked" and wq.parse_split(rec.get("result"))):
+    if stopped and (status == "failed" or _no_result(rec) or status == "blocked" and wq.parse_split(rec.get("result"))):
         return "blocked", wq.STOPPED
     return status, why
+
+
+def _no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def _look_first(it: dict, rec: dict) -> dict:
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
+    out: dict = {}
+    own_files.note(out, own_files.of_run(rec))
+    if _no_result(rec):
+        out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
+                       f"`ccx q done {it['id']} --ok 1`" + (
+                           f", then `ccx q accept {it['id']}`" if it.get("worktree") else ""))
+    return out
 
 
 def _how_it_ended(rec: dict) -> tuple[str, str | None]:
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed":
-        return "blocked", None
+    if rec.get("kind") == "check_baseline_failed" or _no_result(rec):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None
@@ -404,12 +421,12 @@ def _unfinished_next(u: dict) -> str:
         return (f'unfinished: {where}; next q run retries when ready. Before taking over manually, '
                 f'park it with `ccx q done {u["id"]} --ok 0`')
     return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
-            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or if you do not need its changes: '
+            f'`ccx resume {u.get("run") or "<run>"} --brief-file FILE` (what is left), or if you do not need its changes: '
             f'`git worktree remove "{wt}"` (the branch stays)')
 
 
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
-    return (f'only part of it was done: go on with `ccx resume {run_id} "what is left"` or finish it yourself, then '
+    return (f'only part of it was done: go on with `ccx resume {run_id} --brief-file FILE` (what is left) or finish it yourself, then '
             f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
@@ -522,6 +539,10 @@ def _until_in_reach(step):
         except OUT_OF_REACH:
             if time.monotonic() > end:
                 raise
+        except OSError as e:
+            if not diskroom.is_full(e):
+                raise
+            raise wq.QueueUnreadable(f"the disk the queue is on is full ({e})") from e       # #1876
         time.sleep(2)
 
 
@@ -685,15 +706,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
-        if rec.get("git_held") and not rec.get("attempts") and not rec.get("review_of"):
-            # #1681: held just before its first attempt: like a piece refused before it started (Held, below). Not so a
+        if (rec.get("git_held") or rec.get("disk_full")) and not rec.get("attempts") and not rec.get("review_of"):
+            # #1681: held (or #1876: out of space) just before its first attempt: like a piece refused before it started (Held, below). Not so a
             # held fix round (review_of): the work before it was done and paid for
             why = str(rec.get("error") or gitconfig.said_held(rec["git_held"]))
+            stop = "held" if rec.get("git_held") else "disk full"
             if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                        **earlier)):
                 return stale()
             if got is not None:
-                got["stop"] = {"stopped": "held", "ask": why}
+                got["stop"] = {"stopped": stop, "ask": why}
             return {"id": it["id"], "skipped": why, "run": rec["run_id"]}
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
@@ -739,11 +761,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if login := (rec.get("check") or {}).get("login_hint"):
+            out["login_hint"] = login
         if res.get("for_the_person"):
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+        if seen := _look_first({**it, **fields}, rec):
+            seen["needs_lead"] = "; ".join(x["needs_lead"] for x in (out, seen) if x.get("needs_lead"))
+            out.update(seen)
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
@@ -774,10 +801,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
-                     or isinstance(e, NotInstalled) and not (Path(p.runs) / live / "run.json").exists())):
+                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
             # #1656: a person has to look at the repository first (#1663: or install a program). The piece never
             # started: no failure of it
             why, left = str(e), {}
@@ -790,7 +817,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why), **left}
             if got is not None:
-                got["stop"] = {"stopped": "held", "ask": why}
+                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
@@ -1479,7 +1506,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 stopped = asked(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
-                        or last and stopped):
+                        or last and stopped or last.get("state") == "finished" and _no_result(last)):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
@@ -1492,8 +1519,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **({"why": why} if why else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if why else "finished", **unk, "assessment": assess(last),
-                           **_retry_hint(fields, cfg)}
+                           "restored": "decide" if why or _no_result(last) else "finished", **unk, "assessment": assess(last),
+                           **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if why:
                         row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
