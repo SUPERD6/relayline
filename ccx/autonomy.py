@@ -7,7 +7,8 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 `.ccx/autonomy.toml`, which may only lower it (a sub-agent can write into the project, so it can't raise it) ->
 `ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub. A setting that is there
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
-for that project.
+for that project. The hub sets levels by project name, and the catalog says which folder that is. So `ccx autonomy set`
+also writes down the folders, and without the catalog a level with no folder beside it counts for every folder.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
 protected branch (main and the like), spending over a cap, research approval. ccx already refuses or stops on the
@@ -67,6 +68,7 @@ def store(p: Paths) -> Path:
 
 # the `source` of a level that was set but cannot be read: the whole file, or one project's entry in it
 UNREADABLE, ODD_ENTRY = "hub autonomy.json, which cannot be read", "hub project, which cannot be read"
+LOST = "hub project, and the catalog does not say which folder that is"        # the strictest that could be meant
 
 
 def hub_levels(p: Paths) -> tuple[dict, str]:
@@ -100,7 +102,10 @@ def _hub_level(p: Paths, name: str) -> tuple[dict, str, str]:
     data, wrong = hub_levels(p)
     if wrong:
         return {}, UNREADABLE, _mend(p, wrong)
-    own = (data.get("projects") or {}).get(name)
+    return _row(p, name, (data.get("projects") or {}).get(name))
+
+
+def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
     try:
         if own is None:
             return {}, "", ""
@@ -111,11 +116,63 @@ def _hub_level(p: Paths, name: str) -> tuple[dict, str, str]:
             f'`ccx autonomy set LEVEL --project "{name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
 
 
+def _place(path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _folders(own) -> list[str] | None:
+    """The folders written down beside a project's level; None when none were (set by an older ccx, or by hand)."""
+    at = own.get("folders") if isinstance(own, dict) else None
+    return at if isinstance(at, list) and all(isinstance(x, str) for x in at) else None
+
+
+def lost(p: Paths, names: list[str] | None = None) -> str:
+    """Why the catalog cannot say which folder is which project, and what to do; "" when it can, or when there never was
+    one as far as can be told: no file, and no level set for a project. `names`: whose levels count for that reason."""
+    wrong, (data, unread) = projects.read(p)[1], hub_levels(p)
+    if not wrong or not (os.path.lexists(projects.store(p)) or data.get("projects") or unread):
+        return ""
+    of = ", ".join(shown(n) for n in (names or [])[:5]) + (" ..." if len(names or []) > 5 else "")
+    return (f"{projects.store(p)} cannot be used ({wrong}), so ccx does not know which folder is which project"
+            f"{f', and the strictest level set for {of} counts here' if of else ''}. `ccx projects scan` finds them again; if "
+            "it says there are no roots, add `--root DIR`, the folder your projects are in "
+            "(项目清单读不出或不见了，分不清哪个文件夹是哪个项目，先按最严的算；运行 ccx projects scan 重建清单就恢复)")
+
+
+def _elsewhere(p: Paths, name: str | None, path: str | None) -> list[tuple[str, str, str]]:
+    """What the hub set that may be about this folder although the catalog does not call it so (now `name`; None: it does
+    not have it): (level, source, what is wrong) of each. They only ever lower the level."""
+    data, wrong = hub_levels(p)
+    rows = {n: own for n, own in (data.get("projects") or {}).items() if n != name}
+    if not path or not (rows or wrong):
+        return []
+    here, called = _place(path), Path(path).name.casefold()
+    mine = [n for n, own in rows.items() if here in (_folders(own) or [])]
+    nowhere = [n for n, own in rows.items() if _folders(own) is None]
+    odd = ""
+    if nowhere or wrong:
+        cat, odd = projects.read(p)
+        if wrong:
+            return [("L0", UNREADABLE, _mend(p, wrong))] if odd and not name else []
+        if not odd:                            # its name is gone from the catalog: this folder, when it is called so
+            listed = {e["name"] for e in cat["projects"]}
+            mine += [n for n in nowhere if n not in listed and n.rpartition("/")[2].casefold() == called]
+    out = [(own.get("level"), "hub project", said) if not bad else ("L0", bad, said)
+           for own, bad, said in (_row(p, n, rows[n]) for n in mine)]
+    if odd and not name:
+        found = {n: "L0" if bad else own.get("level") for n in nowhere for own, bad, _ in [_row(p, n, rows[n])]}
+        names = [n for n, lv in found.items() if lv]
+        out += [(min(found[n] for n in names), LOST, lost(p, names))] if names else []
+    return [x for x in out if x[0]]
+
+
 def problem(p: Paths) -> str:
     """For `ccx doctor`: what is wrong with the levels the hub holds; "" when they can all be read."""
     data, wrong = hub_levels(p)
-    return _mend(p, wrong) if wrong else "; ".join(
-        said for name in data.get("projects") or {} if (said := _hub_level(p, name)[2]))
+    if wrong:
+        return _mend(p, wrong)
+    said = [_row(p, n, own)[2] for n, own in (data.get("projects") or {}).items()]
+    return "; ".join(x for x in [*said, lost(p)] if x)
 
 
 def _entry(p: Paths, project) -> dict | None:
@@ -152,6 +209,9 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
         level, source = "L0", bad
     elif own.get("level"):
         level, source = own["level"], "hub project"
+    for lower, src, why in _elsewhere(p, name, e.get("path") if e else None):
+        if LEVELS.index(lower) < LEVELS.index(level):
+            level, source, bad, said = lower, src, why and src, why
     pf = _project_file(e.get("path") if e else None)
     if pf.get("level") is not None:
         try:
@@ -176,6 +236,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     e = _entry(p, project)
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them")
+    here = list(dict.fromkeys(_place(x) for x in (e["path"], e.get("worktree_of"), *(e.get("also_at") or [])) if x))
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
         if wrong:                              # writing now would drop what it holds for the other projects
@@ -189,8 +250,12 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
             row["level"] = _norm(level)
         if auto_merge is not None:
             row["auto_merge"] = auto_merge
+        for name, other in rows.items():       # a folder has one name: what was set under an older one ends here
+            if other is not row and (at := _folders(other)):
+                other["folders"] = [x for x in at if x not in here]
+        row["folders"] = here
         atomic_json(store(p), data)
-    return {"project": e["name"], **row}
+    return {"project": e["name"], **{k: v for k, v in row.items() if k != "folders"}}
 
 
 def overview(p: Paths, cfg: dict, project=None) -> dict:
@@ -207,6 +272,7 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
         return None
     why = ("L0, because the level set for this project cannot be read (级别读不出，按最严算): `ccx doctor` says what is wrong"
            if info["source"] in (UNREADABLE, ODD_ENTRY)
+           else f"L0, because {info['problem']}" if lv == "L0" and info["source"] == LOST
            else "L0: the manager only proposes" if lv == "L0"
            else "L1: this run may edit files, and edits wait for the person")
     return {"delegated": False, "autonomy": {k: info[k] for k in ("level", "source", "project")}, "why": why,

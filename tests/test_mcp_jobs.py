@@ -904,6 +904,21 @@ class TestJobs(JobsEnv):
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_the_list_of_projects_is_needed_once_there_is_one(self):
+        self._waits_for_the_person()
+        listed = Paths(self.hub).state / "projects.json"
+        good, c = listed.read_text(encoding="utf-8"), self.client()
+        listed.write_text(good[:40], encoding="utf-8")
+        for task, mode in (("add half.py", "write"), ("Compare how the three parsers treat broken input and list each one", "read")):
+            out = c.call("run", task=task, to="codex", mode=mode)
+            self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", "run: ccx projects scan"), out)
+            self.assertIn("projects.json cannot be used", out["why"])
+        self.assertEqual(self.runs(), [])
+        listed.write_text(good, encoding="utf-8")
+        self.assertIn("ccx autonomy set L2", c.call("run", task="add half.py", to="codex")["only_the_person"])
+        listed.unlink()                                                    # as where there never was one
+        self.assertEqual(c.call("run", task="add half.py", to="codex")["state"], "running")
+
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)      # level L1: edits wait

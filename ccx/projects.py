@@ -59,13 +59,40 @@ def _configured(cfg: dict, key: str) -> list[str]:
 
 
 def load(p) -> dict:
+    return read(p)[0]
+
+
+def read(p) -> tuple[dict, str]:
+    """(the catalog, "") or (what can be used of it, why it does not say where every project is)."""
     f = store(p)
-    if not f.exists():
-        return {}
+    for i in range(10):
+        try:
+            cat = json.loads(f.read_text(encoding="utf-8"))
+            break
+        except FileNotFoundError:
+            return {}, "it is not there"
+        except PermissionError as e:             # Windows, for the moment another ccx replaces the file
+            if i == 9 or os.name != "nt":
+                return {}, type(e).__name__
+            time.sleep(0.05)
+        except (OSError, ValueError, RecursionError) as e:
+            return {}, " ".join(f"{type(e).__name__}: {e}".split())[:120]
+    if not isinstance(cat, dict):
+        return {}, "it does not hold a list of projects"
+    listed = cat.get("projects")
+    good = [e for e in listed if _sound(e)] if isinstance(listed, list) else []
+    if good != listed:
+        return {**cat, "projects": good} if good else {}, "it does not hold a list of projects, each with its name and folder"
+    return cat, ""
+
+
+def _sound(e) -> bool:
+    """Has this entry the names and folders that every look at the catalog goes by?"""
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        return all(isinstance(v, str) for x in (e, *(e.get("worktrees") or []))
+                   for v in (x["name"], x["path"], *(x.get("aliases") or []), *(x.get("also_at") or [])))
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def save(p, cat: dict) -> Path:

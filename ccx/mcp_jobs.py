@@ -419,6 +419,8 @@ class Jobs:
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
             entry, bound = listed(place), listed(self.project)
+            if not entry and (why := autonomy.lost(self.p)):       # it may be one, with rules and a level of its own
+                return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
             rules = projects.approval_rules(entry) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
@@ -839,7 +841,7 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import UNREADABLE
+        from .autonomy import LOST, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
@@ -847,6 +849,7 @@ class Jobs:
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
                         "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        else "run: ccx projects scan" if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"

@@ -495,11 +495,7 @@ def plain_l0(p, cfg, cwd) -> dict | None:
             cands.append(c)
     entry = None
     for c in cands:
-        try:
-            entry = autonomy._entry(p, str(c))
-        except Exception:
-            entry = None
-        if entry:
+        if entry := autonomy._entry(p, str(c)):
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
