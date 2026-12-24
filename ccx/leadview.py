@@ -369,6 +369,8 @@ def compact_commit_state(cs) -> tuple[dict, int]:
     more = more if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
     total = len(files) + more
     out = {k: cs[k] for k in ("state", "next") if isinstance(cs.get(k), str) and cs[k]}
+    if isinstance(cs.get("left_out"), dict):
+        out["left_out"] = cs["left_out"]        # files that look like keys, which ccx does not commit: always named
     note = cs.get("note")
     if isinstance(note, str) and note:
         out["note"] = note if len(note) <= NOTE_CHARS else note[: NOTE_CHARS - 3] + "..."

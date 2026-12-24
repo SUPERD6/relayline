@@ -1,0 +1,36 @@
+"""What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_PLAN names a JSON file {word: [answer, ...]}. A
+prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
+An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "quota" (the limit is back
+in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+
+def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
+    plan = os.environ.get("FAKE_PLAN")
+    if not plan or "[ccx review" in prompt:
+        return None
+    for word, answers in json.loads(Path(plan).read_text(encoding="utf-8")).items():
+        if word not in prompt:
+            continue
+        with open(f"{plan}.{re.sub('[^A-Za-z0-9]', '', word)}", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"sid": sid, "resuming": resuming, "prompt": prompt}) + "\n")
+        n = len(Path(f.name).read_text(encoding="utf-8").splitlines()) - 1
+        got = dict(answers[min(n, len(answers) - 1)])
+        for path, text in got.pop("write", {}).items():
+            Path(path).write_text(text, encoding="utf-8", newline="")
+        time.sleep(got.pop("hang", 0))
+        if got.pop("vanish", False):
+            sys.exit(1)
+        if "quota" in got:
+            back = {"resetsAt": int(time.time() + got["quota"])} if got["quota"] else {}
+            print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": {"status": "rejected", **back}}))
+            print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "session_id": sid, "result":
+                              "Claude usage limit reached.", "usage": {"input_tokens": 5, "output_tokens": 0}, "total_cost_usd": 0.0}))
+            sys.exit(1)
+        return got
+    return None

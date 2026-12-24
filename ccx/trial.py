@@ -159,7 +159,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     from . import ledger
     now = now or time.time()
     rows = ledger.rows(p)
-    subs = {s for r in rows if not r.get("type") for s in r.get("sessions", [])}
+    subs = ledger.run_sessions(rows)
     verdicts = {r["run_id"]: r for r in rows if r.get("type") == "verify"}        # the last one wins
     out = []
     # Every run's window looks at the same session files: read and parse each once (#844). What counts of them is held

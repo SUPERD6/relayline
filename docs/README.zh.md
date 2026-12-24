@@ -11,6 +11,7 @@
 |---|---|
 | [install](install.zh.md) | 安装、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
 | [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
+| [settings](settings.zh.md) | 日常用的设置，一个一行；以及实测后不推荐的开关 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
 | [pipeline](pipeline.zh.md) | 一句话流水线（`ccx way --preset`，实验性）：配自己的阵容、先预览、停和续、花费上限、撤回 |
@@ -44,6 +45,7 @@
 | [relay](relay.zh.md) | 实验性的额度接力：一边用完额度，换另一边接着做 |
 | [relay-demo](relay-demo.zh.md) | 手动触发的接力演示（不是真的撞到额度） |
 | [quota-event-log](quota-event-log.zh.md) | 记录一次真实额度事件的模板和步骤 |
+| [demo-script](assets/demo-script.zh.md) | 自己录一段真实派活用的 60 秒录屏脚本 |
 
 ## 三、内部记录和历史
 

@@ -114,6 +114,13 @@ def _work(entries, reader=None):
         yield dict(out, group=group)
 
 
+def _asked(asks):
+    """What waits for the person and is no run or piece (ccx/waiting.py)."""
+    for x in asks:
+        yield {"source": "ask", "status": "only you" if x["kind"] == "big" else x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
+               "do": x["do"], "at": x["at"]}
+
+
 def _checkpoints(root, items, reader):
     """Use the bundled checkpoint reader, with an explicit project (no Git or hub skill invocation)."""
     base = root / ".ccx" / "tasks"
@@ -176,7 +183,11 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     index, entries = workbench.collect(reader, root, days=None)
     for row in reader.ledger_rows():
         reader._exclude(row)
-    items = list(_work(entries, reader))
+    told = {x["id"] for x in index["asks"] if x["told"]}      # the run that a stop is about: the stop says what to do
+    items = [*_asked(index["asks"]), *_work(entries, reader)]
+    for i in items:
+        if i["source"] == "run" and i["run_id"] in told:
+            i["told"] = True                                  # still in the data, for the AI that asked for the run
     project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
@@ -242,6 +253,8 @@ def _line(row):
         edit = row["facts"]["edit_call"]
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
+    if row["source"] == "ask":     # what to type is not cut: half a line is of no use (ccx/waiting.py made it one line)
+        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {row['do']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):
@@ -294,7 +307,7 @@ def render(card, show_all=False) -> str:
     if card.get("github") in now_github.INCOMPLETE:
         status += f" · GitHub {card['github']}"
     lines = [f"ccx now · {_short(card['project'])} · {card['computed_at']} · {status}"]
-    items = card["items"]
+    items = [r for r in card["items"] if not r.get("told")]
     if not show_all:
         items = [r for r in items if r["group"] != "merged"]
         prs = [r for r in items if r["source"] == "github"]
@@ -326,6 +339,10 @@ def _render(lines, items, show_all, *, try_full=False):
         if not show_all and len("\n".join([*lines, *extra, *tail, NOTICE])) >= LIMIT:
             if try_full:
                 return None
+            if not i:                                         # a card says at least what the first one is
+                ref = row.get("ask") or row.get("queue_id") or row.get("run_id") or row.get("task") or ""
+                lines.extend([HEADINGS[row["group"]], f"- {row['status']} {_short(ref, 64)} · too long for this card"])
+                more = f"{len(items) + len(sessions)} in all · ccx now --all"
             return "\n".join([*lines, more, NOTICE])
         lines.extend(extra)
         group = row["group"]

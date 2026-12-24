@@ -306,12 +306,14 @@ def cmd_stats(a) -> int:
         counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
         if counts:
             result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
+        if n := s.get("ledger_rows_left_out", 0) + s.get("ledger_lines_damaged", 0):
+            result |= {"ledger_lines_left_out": n, "ledger_note": ledger.left_out_note(p, n)}
         _out(result)
         return 0
     p = paths()
-    rows = ledger.stats(p)
+    rows, left = ledger.stats(p), ledger.left_out(p)
     if not rows:
-        print("no runs yet")
+        print("no runs yet" if not left else ledger.left_out_note(p, left))
         return 0
     cols = ["agent", "tier", "runs", "done_rate", "escalated", "avg_input", "avg_cached",
             "avg_output", "avg_seconds", "cost_usd"]
@@ -327,6 +329,8 @@ def cmd_stats(a) -> int:
     print("  ".join(labels.get(c, c).ljust(w[c]) for c in cols))
     for r in rows:
         print("  ".join(str(r[c]).ljust(w[c]) for c in cols))
+    if left:
+        print(ledger.left_out_note(p, left))
     return 0
 
 
@@ -341,7 +345,7 @@ def cmd_lead(a) -> int:
         from .. import leadcost, ledger
         from ..transcript import find_session
         agent = a.as_ or ("codex" if lead_session_id("codex") and not lead_session_id("claude") else "claude")
-        exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+        exclude = ledger.run_sessions(ledger.rows(p))
         from .. import sessions
         if sessions.of(agent) is None:      # not read at all: said so, not "not found" (#1199)
             _out({"error": f"{sessions.not_read(agent)} (give --as with another tool)"})

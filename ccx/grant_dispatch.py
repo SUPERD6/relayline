@@ -32,7 +32,7 @@ def operation(p, a, files=None) -> dict:
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
     if a.cmd == "q":
-        root = queuerules._root(a)
+        root = queuerules.root_of(a)
     else:
         if files is None:
             files = {}
@@ -228,6 +228,9 @@ def prepare(p, a):
 
 class Batch:
     """The same approved work for both schedulers. Only recovery can set a new session to resume."""
+    ask_budget = "approve a new batch with a sufficient budget"
+    ask_more = "approve a new batch for {ids}"
+
     def __init__(self, snapshot, retry):
         self.pieces = snapshot["pieces"]
         self.limit = snapshot["budget_usd"]
@@ -243,6 +246,9 @@ class Batch:
     def allows(self, item):
         pin = self.pieces.get(item["id"])
         return pin is not None and pin["work"] == fingerprint(item)
+
+    def over(self, q):
+        """A yes used once is not taken back (nod.Nod.over)."""
 
     def budget(self, q):
         current = q["budget_usd"]

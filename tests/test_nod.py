@@ -1,0 +1,488 @@
+"""One yes for a whole list (`ccx q nod`, ccx/nod.py): what goes on without the person, what stops for them, and that a
+restart in the middle changes nothing. Fake AI tools only."""
+import json
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+import pytest
+
+from _own_procs import end_own
+from ccx import ledger, nod, queue as wq
+from ccx.config import load_config, paths
+from test_ccx import ROOT
+from test_queue_pipeline import QEnv
+from test_stop import wait_for
+
+DONE = {"status": "done", "summary": "Read it: load() has three callers, all in api.py."}
+
+
+class NodEnv(QEnv):
+    def setUp(self):
+        super().setUp()
+        self.env.pop("CCX_PARENT_RUN", None)
+        self.plan_file = self.work.parent / "fake-plan.json"
+        self.env["FAKE_PLAN"] = str(self.plan_file)
+        # one call a try, by the tool that was asked: climbing and other tools have tests of their own
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nauto_escalate = false\ncapacity_fallback = false\ncrash_fallback = []\n",
+            encoding="utf-8")
+
+    def answers(self, **plan):
+        self.plan_file.write_text(json.dumps({f"<{k}>": v for k, v in plan.items()}), encoding="utf-8", newline="")
+
+    def add(self, word, *args, mode="read"):
+        return self.q("add", word, "--brief", f"look at <{word}>", "--to", "claude", "--mode", mode, *args)["id"]
+
+    def nobody_else(self):
+        """The other tool has reached its limit too: else the piece goes on there, and nothing has to wait."""
+        self.env["FAKE_STATUS_CODEX"] = "quota"
+
+    def asked(self, word):
+        """What the fake AI got for this piece, one row a call."""
+        f = self.plan_file.with_name(f"{self.plan_file.name}.{word}")
+        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+    def item(self, i):
+        return wq.load(self.work)["items"][i]
+
+    def due(self):
+        return nod.due(paths(), self.work, load_config(paths()))
+
+    def run_list(self, code=0, *args):
+        return self.q("run", "--from", "claude", *args, code=code)
+
+
+class TestTheWholeList(NodEnv):
+    def test_seven_pieces_two_that_cannot_be_one_that_asks_and_a_restart(self):
+        self.answers(
+            good=[DONE], flaky=[{"status": "failed", "summary": "the network was gone"}, DONE],
+            hopeless=[{"status": "failed", "summary": f"reason {x}"} for x in "abcdef"],
+            stubborn=[{"status": "failed", "summary": "no such table: orders (0.12s)"},
+                      {"status": "failed", "summary": "no such table: orders (3.4s)"}, DONE],
+            asks=[{"status": "blocked", "summary": "stuck", "open_questions": ["Which currency do the prices have?"]}, DONE],
+            after=[DONE], slow=[{**DONE, "hang": 60}, DONE])
+        ids = {w: self.add(w) for w in ("good", "flaky", "hopeless", "stubborn", "asks")}
+        ids["after"] = self.add("after", "--dep", ids["flaky"])
+        ids["slow"] = self.add("slow")
+        said = self.q("nod")
+        self.assertEqual(said["nod"], list(ids.values()))
+        self.assertEqual(self.q("ls", "--long")["nod"], list(ids.values()))
+        self.assertEqual(self.due()["next"], "now")
+
+        # the computer goes down while `slow` is at work
+        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude", "--max", "2"], cwd=self.work,
+                               env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        rec = None
+        try:
+            def begun():
+                live = self.item(ids["slow"]).get("live")
+                rec = ledger.look_record(paths().runs / str(live) / "run.json")[0] or {}
+                return self.asked("slow") and rec.get("session_id") and rec.get("pid") and rec
+            rec = wait_for(begun, 90)
+            self.assertTrue(rec, "slow never got to work")
+            self.assertEqual(self.due()["why"], "running")
+        finally:
+            run.kill()
+            run.wait(timeout=30)
+            if rec:
+                end_own(rec["pid"], rec.get("pid_start"))
+        self.assertEqual({k: v for k, v in self.due().items() if k != "ids"}, {"next": "now", "why": "cut off"})
+
+        out = self.run_list()                       # nobody says yes again
+        state = {w: self.item(i)["status"] for w, i in ids.items()}
+        self.assertEqual(state, {"good": "done", "flaky": "done", "hopeless": "failed", "stubborn": "failed",
+                                 "asks": "todo", "after": "done", "slow": "done"})
+        self.assertEqual([len(self.asked(w)) for w in ("good", "flaky", "hopeless", "stubborn", "asks", "after", "slow")],
+                         [1, 2, 3, 2, 1, 1, 2])
+        self.assertTrue(self.asked("slow")[1]["resuming"])           # the same conversation went on
+        self.assertEqual(out["given_up"][ids["stubborn"]], {"tries": 2, "why": "no such table: orders (3.4s)"})
+        self.assertEqual(out["given_up"][ids["hopeless"]]["tries"], 3)
+        self.assertEqual(out["held"][ids["asks"]]["question"], "Which currency do the prices have?")
+        self.assertEqual(out["list"], {"next": "no", "why": "question", "ids": [ids["asks"]]})
+        self.assertEqual(self.due(), out["list"])
+        tries = self.asked("hopeless")[2]["prompt"]
+        self.assertIn("reason a", tries)
+        self.assertIn("reason b", tries)
+
+        # nothing more happens until the answer is there, and then it goes on in the same conversation
+        self.assertEqual(self.run_list()["results"], [])
+        answered = self.q("decide", out["held"][ids["asks"]]["id"], "--answer", "euro")
+        self.assertIn("ccx q run", answered["next"])
+        out = self.run_list()
+        self.assertEqual(self.item(ids["asks"])["status"], "done")
+        first, second = self.asked("asks")
+        self.assertEqual((second["resuming"], second["sid"]), (True, first["sid"]))
+        self.assertIn("euro", second["prompt"])
+        self.assertNotIn("ccx was stopped", second["prompt"])
+        self.assertEqual(out["list"]["why"], "look")                # the two that cannot be are the person's now
+        self.assertEqual(sorted(out["list"]["ids"]), sorted([ids["hopeless"], ids["stubborn"]]))
+
+
+class TestWhatTheYesCovers(NodEnv):
+    def test_a_piece_added_later_waits_and_a_part_of_one_does_not(self):
+        parts = json.dumps([{"title": "p1", "brief": "look at <p1>"}, {"title": "p2", "brief": "look at <p2>"}])
+        self.answers(big=[{"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}], p1=[DONE], p2=[DONE], late=[DONE])
+        big = self.add("big")
+        self.q("nod")
+        late = self.add("late")
+        typed = self.q("add", "typed", "--brief", "look at <late>", "--parent", big, "--to", "claude", "--mode", "read")["id"]
+        out = self.run_list()
+        self.assertEqual((len(self.asked("p1")), len(self.asked("p2")), self.asked("late")), (1, 1, []))
+        self.assertEqual(out["needs_approval"], [late, typed])
+        self.assertIn("ccx q nod", out["next"])
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.item(late)["status"], "done")
+
+    def test_l0_needs_no_second_yes(self):
+        self.answers(one=[{"status": "failed", "summary": "x"}, DONE])
+        i = self.add("one")
+        (self.work / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+        self.assertFalse(self.run_list()["delegated"])
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.item(i)["status"], "done")
+
+    def test_taken_back(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        self.assertEqual(self.q("nod", "--off"), {"nod_off": False})
+        self.q("nod")
+        self.assertEqual(self.q("nod", "--off"), {"nod_off": True})
+        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
+
+    def test_nothing_open(self):
+        r = self.ccx("q", "nod")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no open piece", r.stdout + r.stderr)
+
+    def test_not_from_inside_a_job(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        r = self.ccx("q", "nod", env={"CCX_PARENT_RUN": "20261224-000000-0000", "CCX_DEPTH": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIsNone(wq.load(self.work)["meta"].get("nod"))
+
+    def test_without_a_yes_all_is_as_before(self):
+        self.answers(one=[{"status": "failed", "summary": "x"}], asks=[{"status": "blocked", "open_questions": ["which?"]}])
+        one, asks = self.add("one"), self.add("asks")
+        out = self.run_list()
+        self.assertEqual((len(self.asked("one")), self.item(one)["failures"]), (1, 1))
+        self.assertEqual(self.item(asks)["status"], "blocked")
+        self.assertNotIn("list", out)
+        self.assertNotIn(nod.ASK_HINT.strip(), self.asked("asks")[0]["prompt"])
+
+
+class TestWhenItGoesOn(NodEnv):
+    def test_a_usage_limit_is_no_try(self):
+        self.answers(one=[{"quota": 3600}, DONE])
+        self.nobody_else()
+        i = self.add("one")
+        self.q("nod")
+        before = time.time()
+        out = self.run_list(2, "--max", "1")
+        self.assertEqual((out["stopped"], out["kind"]), ("backpressure", "quota"))
+        self.assertEqual((out["list"]["next"], out["list"]["why"], out["list"]["ids"]), ("at", "limit", [i]))
+        # the fake codex does not say when it is back, so not only when claude is (TestTheNextStart)
+        self.assertAlmostEqual(out["list"]["at"] - before, nod.WAIT_S, delta=60)
+        self.assertEqual((self.item(i)["status"], self.item(i)["failures"]), ("todo", 0))
+        stopped = self.item(i)["run"]
+        self.env.pop("FAKE_STATUS_CODEX")
+        self.run_list()
+        self.assertEqual(self.item(i)["status"], "done")
+        rec = ledger.read_record(paths().runs / self.item(i)["run"] / "run.json")
+        self.assertEqual(rec["resumed_from"], stopped)              # in the conversation it was cut off in
+
+    def test_a_limit_that_names_no_end_is_tried_ever_more_rarely(self):
+        self.answers(one=[{"quota": None}])
+        self.nobody_else()
+        self.add("one")
+        self.q("nod")
+        waits = []
+        for _ in range(nod.IN_VAIN + 1):
+            due = self.run_list(2)["list"]
+            waits.append(due["at"] - time.time() if due["next"] == "at" else due["why"])
+        self.assertEqual(waits.pop(), "look")
+        self.assertEqual([round(w / nod.WAIT_S) for w in waits], [1, 2, 4, 8, 16, 32])
+
+    def test_a_reached_budget(self):
+        self.answers(one=[{"status": "failed", "summary": "x"}, DONE])
+        i = self.add("one")
+        self.q("budget", "0.0001")
+        self.q("nod")
+        out = self.run_list(2)
+        self.assertEqual(out["list"], {"next": "no", "why": "budget", "ids": [i]})
+        self.q("budget", "5")
+        self.assertEqual(self.due()["next"], "now")
+
+    def test_what_cannot_be_started_is_not_started_again_and_again(self):
+        self.answers(one=[DONE])
+        i = self.add("one")
+        self.q("nod")
+        self.env["PATH"], before = str(self.work), self.env["PATH"]
+        for k in [k for k in self.env if k.startswith("CCX_CLAUDE")]:
+            self.env.pop(k)
+        out = json.loads(self.ccx("q", "run", "--from", "claude").stdout)
+        self.assertEqual(self.item(i)["status"], "todo", out)
+        self.assertEqual((out["list"]["next"], out["list"]["why"]), ("at", "held up"), out)
+        self.assertTrue(out["list"]["say"])
+        self.env["PATH"] = before
+
+    def test_part_done_goes_on_with_the_rest(self):
+        self.answers(one=[{"status": "partial", "summary": "half", "next_step": "the other half"}, DONE])
+        i = self.add("one")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.item(i)["status"], "done")
+        self.assertTrue(self.asked("one")[1]["resuming"])
+        self.assertIn("Do the rest now", self.asked("one")[1]["prompt"])
+
+    def test_the_same_part_twice_stays_part_done(self):
+        self.answers(one=[{"status": "partial", "summary": "half", "next_step": "the other half"}])
+        i = self.add("one")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual((self.item(i)["status"], self.item(i)["why"], len(self.asked("one"))), ("blocked", "partial", 2))
+
+    def test_lanes_go_on_too(self):
+        self.answers(one=[{"status": "failed", "summary": "x"}, DONE], two=[{"status": "failed", "summary": "y"}])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+        self.run_list(0, "--lanes", "1")
+        self.assertEqual((self.item(one)["status"], self.item(two)["status"]), ("done", "failed"))
+        self.assertEqual(len(self.asked("two")), 2)
+
+    def test_a_piece_that_takes_ccx_down_each_time_is_given_up(self):
+        i = self.add("one")
+        self.answers(one=[DONE])
+        self.q("nod")
+        for n in range(1, 4):
+            wq.update(self.work, i, status="doing", live=None, cuts=n - 1)
+            self.assertEqual(self.due()["next"], "now")
+            if n < 3:
+                self.assertEqual(nod.cut(nod.standing(wq.load(self.work)), self.item(i), load_config(paths())), {"cuts": n})
+        out = self.run_list()
+        self.assertEqual(self.item(i)["status"], "failed")
+        self.assertIn("gone 3 times", out["given_up"][i]["why"])
+        self.assertEqual(self.asked("one"), [])
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("FAILED t.py::x - 1 failed in 0.12s", "FAILED t.py::x - 1 failed in 13.4s", True),
+    ("open /tmp/w/run-1/a.py: no such file", "open /tmp/w/run-2/a.py: no such file", True),
+    ("3 failed, 2 passed in 1s", "1 failed, 4 passed in 1s", False),              # it got further: another try is worth it
+    ("assert 3 == 5", "assert 4 == 5", False)])
+def test_what_is_the_same_error(a, b, same):
+    rec = {"kind": "check_failed", "check": {"passed": False}}
+    one, two = (nod._try({}, {**rec, "check": {"passed": False, "tail": x}})["same"] for x in (a, b))
+    assert (one == two) is same
+
+
+def test_a_secret_and_a_line_break_do_not_get_into_what_is_kept():
+    row = nod._try({}, {"error": "first\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"})
+    assert "\n" not in row["why"] and "abcdefghijklmnop" not in row["why"]
+
+
+class TestItNeverStallsOrSpins(NodEnv):
+    """`due` says "now" only when a `q run` can bring something on, and then always."""
+    def test_an_answer_given_while_the_list_is_at_work(self):
+        self.answers(asks=[{"status": "blocked", "open_questions": ["Which currency?"]}, DONE], slow=[{**DONE, "hang": 6}])
+        asks, _ = self.add("asks"), self.add("slow")
+        self.q("nod")
+        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude", "--max", "2"], cwd=self.work,
+                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_for(lambda: self.item(asks).get("questions"), 60))
+            self.q("decide", f"{asks}.1", "--answer", "euro")
+            out = json.loads(run.communicate(timeout=60)[0])
+        finally:
+            if run.poll() is None:
+                run.kill()
+                run.wait(timeout=30)
+        self.assertEqual((out["list"]["next"], out["list"]["ids"]), ("now", [asks]))
+        self.run_list()
+        self.assertEqual(self.item(asks)["status"], "done")
+
+    def test_once_and_a_gate(self):
+        self.answers(one=[DONE], two=[DONE])
+        one = self.add("one")
+        two = self.add("two", "--dep", one)
+        self.q("nod")
+        self.assertEqual(self.run_list(0, "--once", "--gate")["list"]["next"], "no")       # the verdict on `one` first
+        self.q("done", one, "--ok", "1")
+        self.assertEqual(self.due(), {"next": "now", "why": "ready", "ids": [two]})
+        three = self.add("three", "--dep", two)
+        self.answers(two=[DONE], three=[DONE])
+        self.q("nod")                                                                      # a new yes, without the gate
+        self.assertEqual(self.run_list(0, "--once")["list"], {"next": "now", "why": "ready", "ids": [three]})
+
+    def test_refused_before_it_began(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        self.q("nod")
+        cfg = self.hub / "ccx" / "tiers.toml"
+        before = cfg.read_text(encoding="utf-8")
+        cfg.write_text(before + "[routing]\nmode = \"off\"\n", encoding="utf-8")
+        self.ccx("q", "run", "--from", "claude")
+        due = self.due()
+        self.assertEqual((due["next"], due["why"]), ("at", "held up"))
+        self.assertTrue(due["say"])
+        cfg.write_text(before, encoding="utf-8")
+        self.assertEqual(self.run_list()["list"]["why"], "done")
+
+    def test_a_limit_that_is_over_at_once_is_not_asked_again_at_once(self):
+        self.answers(one=[{"quota": -10}])
+        self.add("one")
+        self.q("nod")
+        self.nobody_else()
+        out = self.run_list(2)
+        self.assertGreater(out["list"]["at"], time.time() + nod.WAIT_S - 60)
+
+    def test_the_limit_of_one_tool_does_not_end_the_list(self):
+        self.answers(one=[{"quota": None}], two=[{"quota": None}])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+        self.run_list(0, "--max", "1")                                      # the other tool does both
+        self.assertEqual([self.item(i)["status"] for i in (one, two)], ["done", "done"])
+
+    def without_a_login(self, *args):
+        self.answers(mine=[DONE], more=[DONE])
+        self.env["FAKE_STATUS_CODEX"] = "auth"
+        out = [self.q("add", f"c{n}", "--brief", "look", "--to", "codex", "--mode", "read")["id"] for n in range(3)]
+        mine, more = self.add("mine"), self.add("more")
+        self.q("nod")
+        for _ in range(2):
+            got = json.loads(self.ccx("q", "run", "--from", "claude", *args).stdout)
+            self.assertEqual([self.item(i)["status"] for i in (*out, mine, more)], ["todo"] * 3 + ["done"] * 2)
+        self.assertEqual((got["list"]["next"], got["list"]["why"], got["list"]["ids"]), ("at", "held up", out))
+
+    def test_a_tool_without_a_login_holds_up_only_its_own_pieces(self):
+        self.without_a_login("--max", "1")
+
+    def test_a_piece_that_names_no_tool_holds_up_no_other(self):
+        self.answers(z1=[DONE], z2=[DONE])
+        self.env["FAKE_STATUS_CODEX"] = "auth"
+        for w in ("c1", "z1", "z2"):                    # the first goes to codex, the others to claude
+            self.q("add", w, "--brief", f"look at <{w}>", "--mode", "read", *(["--minutes", "5"] if w != "c1" else []))
+        self.q("nod")
+        for args in (["--max", "1", "--once"], ["--max", "1", "--lanes", "1"]):
+            self.ccx("q", "run", "--from", "claude", *args)
+        self.assertEqual((len(self.asked("z1")), len(self.asked("z2"))), (1, 1))
+
+    def test_the_same_in_lanes(self):
+        self.without_a_login("--max", "2", "--lanes", "2")
+
+    def test_a_split_that_was_not_written_back_is_no_question(self):
+        parts = json.dumps([{"title": "p1", "brief": "look at <p1>"}, {"title": "p2", "brief": "look at <p2>"}])
+        self.answers(big=[{"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}], p1=[DONE], p2=[DONE])
+        big = self.add("big")
+        self.q("nod")
+        self.run_list(0, "--once")
+        rec = next(r for f in sorted(paths().runs.glob("*/run.json")) if (r := ledger.read_record(f))["label"] == f"q:{big}")
+        other = self.add("other")                       # stands for `big` as it was before its parts were written
+        wq.update(self.work, other, status="doing", live=rec["run_id"])
+        self.q("nod")
+        self.run_list()
+        self.assertFalse(self.item(other).get("questions"))
+
+    def test_finished_but_not_written_back(self):
+        """ccx was gone between the end of a run and the queue: its question and its failure count as they are."""
+        self.answers(asks=[{"status": "blocked", "open_questions": ["Which currency?"]}, DONE],
+                     bad=[{"status": "failed", "summary": "no such table"}, DONE])
+        asks, bad = self.add("asks"), self.add("bad")
+        self.q("nod")
+        self.run_list(0, "--once", "--max", "2")
+        for i in (asks, bad):
+            it = self.item(i)
+            run = (it.get("tries") or [{"run": it["run"]}])[0]["run"]
+            wq.update(self.work, i, status="doing", live=run, run=None, questions=[], tries=[], failures=0, resume=False)
+        for w in ("asks", "bad"):
+            self.plan_file.with_name(f"{self.plan_file.name}.{w}").write_text("{}\n", encoding="utf-8")
+        self.run_list()
+        self.assertEqual((len(self.item(asks)["questions"]), len(self.asked("asks"))), (1, 1))
+        self.assertEqual([t["why"] for t in self.item(bad)["tries"]], ["no such table"])
+
+
+class TestTheNextStart(NodEnv):
+    """A waker that starts the list whenever `due` says so, and every start is in vain."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers(one=[DONE])
+        self.add("one")
+        self.q("nod")
+        self.now = self.start = time.time()
+        clock = mock.patch.object(nod.time, "time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def starts(self, stop, asks=True, most=30, **k):
+        """Hours from the first start to each later one, until it wants a person. asks=False: somebody starts it at once again."""
+        cfg, at = load_config(paths()), []
+        for _ in range(most):
+            before = nod.begins(paths(), self.work, cfg, False)
+            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "backpressure", **stop(self.now)}, **k)
+            if got["next"] != "at":
+                self.assertEqual((got["next"], got["why"]), ("no", "look"))
+                return at
+            at.append(round((got["at"] - self.start) / 3600, 1))
+            self.now = got["at"] if asks else self.now + 1
+        self.fail(f"it never ends: {at}")
+
+    def test_one_tool_named_its_end_and_another_did_not(self):
+        for hours in (72, 12):
+            for later in ({"kind": "quota", "resets_at": self.start + hours * 3600}, {"kind": "auth"}):      # the first is met again, or not
+                with self.subTest(hours=hours, later=later["kind"]):
+                    self.now = self.start
+                    self.q("nod")
+                    first = {"kind": "quota", "resets_at": self.start + hours * 3600}
+                    at = self.starts(lambda now: first if now == self.start else later, dated=False)
+                    self.assertEqual(at, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, hours])
+
+    def test_a_start_that_was_refused_does_not_wait_for_a_limit(self):
+        first = {"kind": "quota", "resets_at": self.start + 72 * 3600}
+        self.assertEqual(self.starts(lambda now: first if now == self.start else {}, dated=True)[:3], [72.0, 72.3, 73.0])
+        self.now = self.start
+        self.q("nod")
+        cfg = load_config(paths())
+        for stop, dated, wait in ((first, False, 1), ({}, True, 2)):
+            before = nod.begins(paths(), self.work, cfg, False)
+            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "refused", **stop}, dated=dated)
+            self.assertAlmostEqual(got["at"] - self.now, wait * nod.WAIT_S, delta=5)
+
+    def test_an_end_that_is_named_anew_each_time_does_not_go_on_for_ever(self):
+        for seconds in (5, 6 * 3600):
+            with self.subTest(seconds=seconds):
+                self.q("nod")
+                self.assertEqual(len(self.starts(lambda now: {"kind": "quota", "resets_at": now + seconds})), nod.IN_VAIN)
+
+    def test_starts_by_hand_do_not_use_up_a_named_end(self):
+        end = self.start + 5 * 3600
+        with self.assertRaisesRegex(AssertionError, "never ends"):
+            self.starts(lambda now: {"kind": "quota", "resets_at": end}, asks=False)
+
+
+class TestWhatATryLeaves(unittest.TestCase):
+    def after(self, rec, status="failed", it=None, **k):
+        yes = nod.Nod({"meta": {"nod": {"at": 1, "pieces": {}}}, "order": [], "items": {}})
+        return nod.after(yes, {"id": "q1", **(it or {})}, {"run_id": "r1", "to": "codex", "session_id": "s", **rec}, status, None,
+                         load_config(paths()), **k)
+
+    def test_the_words_of_a_failed_check_are_kept_and_a_password_is_not(self):
+        got = self.after({"kind": "check_failed", "check": {"passed": False, "tail": "AssertionError: price is 3, not 5"}})
+        self.assertEqual(got["tries"][0]["why"], "its check did not pass: AssertionError: price is 3, not 5")
+        got = self.after({"kind": "check_failed", "check": {"passed": False, "tail": "login failed, password: hunter2hunter2"}})
+        self.assertNotIn("hunter2", got["tries"][0]["why"])
+
+    def test_one_question_as_a_plain_text(self):
+        got = self.after({"result": {"status": "blocked", "open_questions": "Which currency?"}}, "blocked")
+        self.assertEqual(got["questions"][0]["question"], "Which currency?")
+
+    def test_a_writer_is_told_of_what_the_last_try_left(self):
+        it = {"mode": "write", "failures": 1, "tries": [{"to": "codex", "why": "x"}]}
+        self.assertIn("may still be in the folder", nod.tried(it))
+        self.assertNotIn("may still be in the folder", nod.tried({**it, "mode": "read"}))

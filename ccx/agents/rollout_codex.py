@@ -17,6 +17,13 @@ def _ts(s: str | None) -> float | None:
         return None
 
 
+def codex_headless(meta: dict) -> bool:
+    """A `codex exec` run (ccx's own sub-agents among them), not a person's session. The header says
+    `originator: codex_exec`, unless the run was started from inside the Codex desktop app: it inherits the app's
+    originator ("Codex Desktop") and only `source: exec` tells it apart (#1537)."""
+    return meta.get("originator") == "codex_exec" or meta.get("source") == "exec"
+
+
 def codex_parent(meta: dict) -> str | None:
     """The thread that spawned this Codex session as a sub-agent (multi_agent), else None."""
     src = meta.get("source")

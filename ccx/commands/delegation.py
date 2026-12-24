@@ -67,7 +67,7 @@ def cmd_ab(a) -> int:
     if not f.exists():
         raise FileNotFoundError(f"no open A/B sample {a.ab_id}")
     s = json.loads(f.read_text(encoding="utf-8"))
-    subs = {x for r in ledger.rows(p) if not r.get("type") for x in r.get("sessions", [])}
+    subs = ledger.run_sessions(ledger.rows(p))
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
     ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)

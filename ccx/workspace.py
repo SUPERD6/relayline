@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, ledger, own_files, printed, waitlist
+from . import childenv, diskroom, holds, ledger, own_files, printed, staging, waitlist
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -1588,7 +1588,8 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
     """How a `--worktree` write run left its worktree's commits (#334): the files still uncommitted, which the lead
     commits (ccx never asks a sub-agent to: a Codex workspace-write sandbox cannot write the worktree's git directory,
     which lives under the main repository's .git), and whether the sub-agent committed anyway (HEAD moved).
-    None outside a ccx worktree or when git cannot answer."""
+    None outside a ccx worktree or when git cannot answer. `left_out`: those of the files that look like they hold a key,
+    which ccx itself does not commit (ccx/staging.py)."""
     if worktree_repo(cwd) is None:
         return None
     rc, out = _git(cwd, "status", "--porcelain", "--untracked-files=all")
@@ -1604,7 +1605,9 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
     _, head = _git(cwd, "rev-parse", "HEAD")
     _, root = _git(cwd, "rev-parse", "--show-toplevel")    # porcelain paths are relative to it, not to cwd
     before = (snap or {}).get("head")
-    return {"uncommitted": files, "committed": bool(before and head and head != before), "root": root or str(cwd)}
+    out = staging.left_out(cwd)
+    return {"uncommitted": files, "committed": bool(before and head and head != before), "root": root or str(cwd),
+            **({"left_out": out} if out else {})}
 
 
 def _local_submodule(repo: Path, name: str) -> bool:
