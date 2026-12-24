@@ -150,3 +150,8 @@ def _refreshes(p, due: bool) -> None:
             _prune_now_readers(p)
         except Exception as e:
             hooktimeout.note(e, "now reader cleanup")
+        try:
+            from .statefiles import clear_left
+            clear_left(p)
+        except Exception as e:
+            hooktimeout.note(e, "cleanup of unfinished writes")
