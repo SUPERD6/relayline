@@ -1,0 +1,41 @@
+# Not for main: a one-time run on Windows for batch/stop-orphans-win (#1885).
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-stop-orphans"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: before the fix, os: windows-latest, undo: "yes", files: "tests/test_stop_agent_orphans_1885.py"}
+          - {name: after the fix, os: windows-latest, undo: "no", files: "tests/test_stop_agent_orphans_1885.py"}
+          - {name: related, os: windows-latest, undo: "no", files: "tests/test_stop.py tests/test_stop_all_1353.py tests/test_stop_during_check.py tests/test_stop_fix_round_847.py tests/test_stop_kills_check.py tests/test_stop_live_holder_1136.py tests/test_stop_no_record_1049.py tests/test_stop_preparing_1046.py tests/test_stop_preparing_1046_delegate.py tests/test_stop_proof_1340.py tests/test_stopped_subagents_1734.py tests/test_stall.py tests/test_stalled_display.py tests/test_live_cap_1616.py tests/test_live_cap_tokens_1616.py tests/test_max_usd.py tests/test_resume_safety_1213.py tests/test_run_names_its_process.py tests/test_run_tree_output_963.py tests/test_pid_reuse_1045.py tests/test_recover.py tests/test_recovery_drills.py tests/test_relay.py tests/test_mcp_jobs.py tests/test_adapter_contract.py tests/test_acp.py tests/test_cmd_shim_agent_run_713.py tests/test_long_settings_585.py tests/test_long_integer_line_1087.py tests/test_output_encoding.py tests/test_stream_live_1505.py tests/test_timing_fields.py tests/test_bg_wait.py tests/test_carry_on.py tests/test_takeover_run.py tests/test_ccx.py tests/test_capacity.py tests/test_deepseek.py tests/test_winproc.py tests/test_run_record_readers_1566.py tests/test_layers.py tests/test_vendor_literals.py tests/test_encoding.py tests/test_sqlite_home_isolation_1187.py tests/test_which_no_cwd_727.py tests/test_check_timeout_571.py tests/test_check_leftovers_959.py tests/test_resources_1259.py tests/test_continue_busy.py tests/test_cut_off_runs.py"}
+          - {name: related on linux, os: ubuntu-latest, undo: "no", files: "tests/test_stop_agent_orphans_1885.py tests/test_stop.py tests/test_stop_all_1353.py tests/test_stop_during_check.py tests/test_stop_fix_round_847.py tests/test_stop_kills_check.py tests/test_stop_live_holder_1136.py tests/test_stop_no_record_1049.py tests/test_stop_preparing_1046.py tests/test_stop_preparing_1046_delegate.py tests/test_stop_proof_1340.py tests/test_stopped_subagents_1734.py tests/test_stall.py tests/test_stalled_display.py tests/test_live_cap_1616.py tests/test_live_cap_tokens_1616.py tests/test_max_usd.py tests/test_resume_safety_1213.py tests/test_run_names_its_process.py tests/test_run_tree_output_963.py tests/test_pid_reuse_1045.py tests/test_recover.py tests/test_recovery_drills.py tests/test_relay.py tests/test_mcp_jobs.py tests/test_adapter_contract.py tests/test_acp.py tests/test_cmd_shim_agent_run_713.py tests/test_long_settings_585.py tests/test_long_integer_line_1087.py tests/test_output_encoding.py tests/test_stream_live_1505.py tests/test_timing_fields.py tests/test_bg_wait.py tests/test_carry_on.py tests/test_takeover_run.py tests/test_ccx.py tests/test_capacity.py tests/test_deepseek.py tests/test_winproc.py tests/test_run_record_readers_1566.py tests/test_layers.py tests/test_vendor_literals.py tests/test_encoding.py tests/test_sqlite_home_isolation_1187.py tests/test_which_no_cwd_727.py tests/test_check_timeout_571.py tests/test_check_leftovers_959.py tests/test_resources_1259.py tests/test_continue_busy.py tests/test_cut_off_runs.py"}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - name: Undo the fix (the job is never made, nothing else differs)
+        if: matrix.undo == 'yes'
+        shell: python
+        run: |
+          p = "ccx/runners.py"
+          s = open(p, encoding="utf-8").read()
+          a = 'self.job, self.why = _tree_job_new() if os.name == "nt" else (None, "")'
+          assert s.count(a) == 1
+          open(p, "w", encoding="utf-8", newline="").write(s.replace(a, 'self.job, self.why = None, ""'))
+      - run: python -m pytest -q -rs -n auto -o faulthandler_timeout=600 ${{ matrix.files }}
