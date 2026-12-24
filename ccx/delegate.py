@@ -1636,7 +1636,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
-        "requested_agent": requested["agent"], "requested_model": requested["model"], **standby.came(),
+        "requested_agent": requested["agent"], "requested_model": requested["model"], **standby.came(), **standby.limits(req),
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         **({"not_read_only": req.not_read_only} if req.not_read_only else {}),

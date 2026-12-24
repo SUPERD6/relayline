@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -162,6 +163,52 @@ class GoesOn(Env):
         self.assertIn("started by itself at ", self.ccx("show", new["run_id"])[1]["went_on"])
         self.assertTrue(self.windows.none(), "nothing is left behind")
         self.assertFalse((self.p.state / "go-on.json").exists())
+
+    def test_what_the_person_held_it_to_stays(self):
+        """Through every time it goes on by itself."""
+        held = {"allow_subagents": False, "subagents": "off", "budget_usd": 1.5, "escalate": False, "share_context": "off"}
+        self.stopped("--no-subagents", "--budget", "1.5", "--no-escalate", "--context", "off", "--mcp")
+        for status in ("quota", "done"):
+            self.rings(status)
+            new = self.last()
+            self.assertEqual((new.get("held_to"), new["mcp_asked"], new["no_fallback"]), (held, True, True))
+        self.assertEqual(new["went_on"]["n"], 2)
+
+    def test_what_it_was_held_to_stays_when_it_starts_over(self):
+        """The computer went down before it had a conversation: only then would it be given the lead's work to read."""
+        held = {"subagents": "2", "share_context": "off"}
+        self.cut(session_id=None, held_to=held)
+        with self.boots():
+            go_on.main(str(self.hub))
+        new = self.last()
+        self.assertEqual((new["held_to"], new["went_on"]["n"]), (held, 1))
+        self.assertFalse((self.p.runs / new["run_id"] / "shared-context.md").exists())
+
+    def test_what_nobody_asked_for_is_not_given(self):
+        self.stopped()
+        self.rings()
+        self.assertEqual((self.last()["went_on"]["n"], self.last()["mcp_asked"], self.last().get("held_to")), (1, False, None))
+
+    def test_a_tool_that_meanwhile_no_longer_keeps_to_reading_does_not_go_on(self):
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
+            got = self.ccx("run", "--from", "codex", "--to", "claude", "--mode", "read", "--no-fallback", "--force",
+                           "look at a.py")[1]
+        with mock.patch("ccx.agents.found_broken", lambda row, agent: "readonly"):
+            self.assertIn(got["run_id"], self.waits())
+            self.rings()
+        self.assertEqual((self.last()["run_id"], self.waits(), self.windows.none()), (got["run_id"], {}, True))
+        self.assertEqual(len(self.resumed), 1)
+        self.assertIn("was refused", self.rec(got["run_id"])["go_on"]["why"])
+
+    def test_with_too_little_room_it_waits(self):
+        rid, _ = self.stopped()
+        temp = Path(tempfile.gettempdir())
+        with mock.patch("ccx.diskroom.free_mb", lambda folder: 1.0 if folder == temp else None):    # the last it looks at
+            self.rings()
+        self.assertEqual((self.resumed, self.last()["run_id"]), ([], rid))
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.rings()
+        self.assertEqual(self.last()["resumed_from"], rid)
 
     def test_the_list_of_what_waits_for_the_person(self):
         rid, _ = self.stopped()
@@ -766,7 +813,7 @@ class GoesOn(Env):
 
     def test_one_folder_one_run_at_a_time(self):
         self.cut()
-        with self.boots(), mock.patch.object(go_on, "_not_now", lambda p, rec: "somebody is at work there"):
+        with self.boots(), mock.patch.object(go_on, "_not_now", lambda *_: "somebody is at work there"):
             go_on.main(str(self.hub))
         self.assertEqual((self.resumed, len(self.waits())), ([], 1))
         self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
