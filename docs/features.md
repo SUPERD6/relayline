@@ -801,7 +801,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
-     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it: a later `ccx q run --max-usd` can
+     lower the share of a part, only `--retry` with that part's ID raises it).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
