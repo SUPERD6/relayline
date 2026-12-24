@@ -169,6 +169,8 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
+    if res.get("mcp_off"):                          # not left to the sub-agent to say
+        notes.append("started without MCP servers: " + ", ".join(res["mcp_off"]) + " (--mcp keeps them)")
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)

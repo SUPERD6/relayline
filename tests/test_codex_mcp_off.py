@@ -96,15 +96,19 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.env["CODEX_SQLITE_HOME"] = str(home)
 
     def test_off_by_default_on_with_mcp(self):
-        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
+        first = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
         c = self.calls()[-1]
         self.assertEqual(len(_off(c["argv"])), 2)
         self.assertIn("[ccx note: tools]", c["prompt"])
+        self.assertEqual(first.get("mcp_off"), ["node_repl", "research-literature"])   # ccx says it, not the sub-agent
+        self.assertIn("started without MCP servers: node_repl, research-literature",
+                      self.ccx("show", first["run_id"]).stdout)
         out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--mcp",
                      "look up the papers this cites")
         c = self.calls()[-1]
         self.assertEqual(_off(c["argv"]), [])
         self.assertNotIn("[ccx note: tools]", c["prompt"])
+        self.assertNotIn("mcp_off", out)
         self.j("resume", out["run_id"], "and the fourth one")             # the session keeps its MCP tools
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])
         lead = {"CCX_LEAD_SESSION": "lead-1"}                           # a new task that continues that session too
