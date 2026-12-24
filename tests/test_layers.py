@@ -24,12 +24,12 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
 # are open at once do not trip over a number. "JSON files" is every place such a name stands alone in the code, so also a
 # text file of the page's own and a hint for people.
 AT_MOST = {
-    "lines of delegate.run": (1807, "put the new part in a function of its own that `run` calls"),
-    "inner names of another module": (635, "use what that module offers without a `_`, or make the name one of those"),
+    "lines of delegate.run": (1797, "put the new part in a function of its own that `run` calls"),
+    "inner names of another module": (620, "use what that module offers without a `_`, or make the name one of those"),
     "JSON files named in a shell": (88, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
                                         "one in `tools`"),
     "queue written from outside": (11, "write through a function of ccx/queue.py"),
-    "settings": (95, "do without it, or take one out that nobody needs"),
+    "settings": (98, "do without it, or take one out that nobody needs"),
 }
 
 

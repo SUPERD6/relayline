@@ -2069,7 +2069,7 @@ def role_chat_argv(want: dict, root: Path, rd: Reader) -> list[str]:
 
 def _role_mode(role: dict, task: str) -> dict:
     from .modes import resolve_mode
-    configured = (role.get("effective_defaults") or role.get("defaults") or {}).get("mode")
+    configured = role.get("effective_defaults", role.get("defaults") or {}).get("mode")
     if configured:
         return {"mode": configured, "source": "role", "why": "role default", "evidence": ""}
     inferred = resolve_mode(None, task)
@@ -3174,6 +3174,8 @@ class UI:
         selected = argv[argv.index("--mode") + 1]
         if selected != hint["mode"]:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
+        given = {k: argv[argv.index("--" + k) + 1] for k in ("mode", "review") if "--" + k in argv[:argv.index("--")]}
+        role["notice"] = roles.notice(role, {**role["effective_defaults"], **given})
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
     def _bind_folders(self, argv):
