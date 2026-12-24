@@ -280,6 +280,22 @@ class TestCap(Job):
         self.go("resume", one, "--max-usd", "5", "go on")
         self.assertEqual(self.rec(self.go("resume", one, "go on")["run_id"])["max_usd_cap"], 5)
 
+    def test_runs_begun_in_one_second_keep_their_order(self):
+        """Their ids say nothing about which was first: what follows the second in an id is random."""
+        ids = [f"20260101-120000-{x}" for x in ("ffff", "8888", "0000")]
+        for n, rid in enumerate(ids):
+            (self.p.runs / rid).mkdir(parents=True)
+            rec = {"run_id": rid, "ts": 1000.0 + n / 10, "attempts": [], "sessions": ["s"], "caps_named": ["max_usd"],
+                   "max_usd_cap": n + 1, **({"resumed_from": ids[n - 1], "resume_chain": n} if n else {})}
+            (self.p.runs / rid / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+            with self.p.ledger.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+        last = self.rec(ids[2])
+        self.assertEqual({jobcost.root(self.p, self.rec(rid)) for rid in ids}, {ids[0]})
+        self.assertEqual(jobcost.named_last(jobcost.runs(self.p, last)[0], "max_usd")["max_usd_cap"], 3)
+        self.assertEqual(jobcost.last_in(self.p, "s")["run_id"], ids[2])
+        self.assertEqual(jobcost.last_in(self.p, "s", last)["run_id"], ids[1])
+
     def test_a_leg_that_carried_the_conversation_on_counts(self):
         """Seen from the first run and from the leg: the ledger row of a run that has ended says which conversation it took over."""
         one, two = self.first("--review", "off"), self.first("--review", "off", to="codex", write="other.py=y = 1")
