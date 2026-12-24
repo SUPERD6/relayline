@@ -1,13 +1,14 @@
 """What ccx puts into a commit it makes for somebody (a piece's work, the automatic merge, `ccx q accept`): everything in
 the worktree that git does not ignore, except new files that look like they hold a key (ccx/keyfiles.py). Those stay on
-disk, uncommitted, and every answer names them. A file git has already is committed as before, also one that was only moved."""
+disk, uncommitted, and every answer names them. A file git has already is committed as before, also one that was only moved.
+And which files of that kind the commits of a branch bring that ccx did not make itself (`committed`)."""
 from __future__ import annotations
 
 import hashlib
 import os
 import subprocess
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from .gitpaths import z_names
 from .keyfiles import is_key
@@ -57,6 +58,12 @@ def _on_disk(top: Path, names: list[str], env: dict | None) -> dict[str, str]:
     return {k: v for n in ask for k, v in _on_disk(top, [n], env).items()}      # one that cannot be read ends them all
 
 
+def _full(blobs: Iterable[str]) -> list[str]:
+    """Without the empty file: being the same as that one says nothing."""
+    empty = {hashlib.new(kind, b"blob 0\0").hexdigest() for kind in ("sha1", "sha256")}
+    return [x for x in blobs if x not in empty]
+
+
 def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = False) -> set[str] | None:
     """Those that git does not have. It has a path that is in the worktree's last commit or in the commit being merged
     into it, and a file of this kind that was only moved: the very content of one that is gone now, one new place for
@@ -80,8 +87,7 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
     gone = [have[n] for n in _names(wt, env, "diff", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z",
                                     "HEAD") or () if n in have and is_key(n)
             and (n.casefold() in here or not os.path.lexists(top / n))]
-    empty = {hashlib.new(kind, b"blob 0\0").hexdigest() for kind in ("sha1", "sha256")}
-    gone = [x for x in gone if x not in empty]
+    gone = _full(gone)
     if not gone:
         return names
     ask = sorted(names)
@@ -91,6 +97,63 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
             gone.remove(now[n])
             names = names - {n}
     return names
+
+
+def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
+    """The files that look like keys and that merging `sha` into `tip` would bring in new, in any commit that `tip` does
+    not have yet: one that a later commit took out again comes along in the history. As in `_new_to_git`, one that git
+    had wherever these commits began is not new, whatever they do to it, nor is one that was only moved. One that `tip`
+    got since is new when it had other content here. None: git cannot say."""
+    r = subprocess.run([git_exe(repo), "rev-list", "--boundary", "--parents", sha, f"^{tip}", "--"], cwd=repo,
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(None))
+    if r.returncode != 0:
+        return None
+    lines = [x.split() for x in r.stdout.decode("ascii", "replace").splitlines()]
+    here, began = [x for x in lines if not x[0].startswith("-")], [x[0][1:] for x in lines if x[0].startswith("-")]
+    r = subprocess.run([git_exe(repo), "diff-tree", "--stdin", "-r", "-c", "--root", "--raw", "--no-abbrev", "-z",
+                        "--no-renames", "--no-relative", "--no-commit-id"], cwd=repo, capture_output=True,
+                       input="".join(x[0] + "\n" for x in here).encode(), env=real_objects(None))
+    if r.returncode != 0:
+        return None
+    rows = z_names(r.stdout)
+    added, had = set(), {}                      # `had`: every content each of them has in these commits
+    for about, name in zip(rows[::2], rows[1::2]):
+        if is_key(name):
+            *_, blob, how = about.split()
+            if set(how) == {"A"}:               # of a merge: in none of its parents
+                added.add(name)
+            if set(blob) != {"0"}:
+                had.setdefault(name, set()).add(blob)
+    if not added:
+        return []
+    trees = [_blobs(repo, None, "ls-tree", "-r", "-z", "--full-tree", x) for x in (sha, tip, *began)]
+    if None in trees:
+        return None
+    after, before, *starts = trees
+    if any(len(x) == 1 for x in here):          # a first commit: nothing was there before it
+        starts.append({})
+    there = {}                                  # what the project's history has: path -> its contents
+    for tree in (before, *starts):
+        for n in filter(is_key, tree):
+            there.setdefault(n, set()).update(_full([tree[n]]))
+    known, gone, out = set().union(*there.values()), [x for n, x in there.items() if n not in after], []
+    for n in sorted(added):
+        if n in before and (all(n in x for x in starts) or had[n] == {before[n]}):
+            continue
+        if had[n] <= known:
+            if n not in after:
+                continue
+            if old := next((x for x in gone if after[n] in x), None):
+                gone.remove(old)
+                continue
+        out.append(n)
+    return out
+
+
+def changed(repo: Path, a: str, b: str) -> set[str] | None:
+    """The files that both commits have, with other content. None: git cannot say."""
+    names = _names(repo, None, "diff-tree", "-r", "--no-renames", "--no-relative", "--diff-filter=MT", "--name-only", "-z", a, b)
+    return None if names is None else set(names)
 
 
 def left_out(wt: Path, env: dict | None = None) -> list[str] | None:
@@ -161,4 +224,4 @@ def said(out: list[str] | None) -> dict | None:
     return {"files": out[:SHOWN], **({"more": len(out) - SHOWN} if len(out) > SHOWN else {}),
             "why": "new, and by the name it may hold a key: not committed, still in the worktree, where the run "
                    "and its check could use it (像密钥的新文件，没有提交，还在工作文件夹里，检查时它也在). If it belongs in the "
-                   "project, commit it yourself"}
+                   "project, add it there yourself (该进项目的，自己加进项目里)"}
