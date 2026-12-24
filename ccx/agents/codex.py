@@ -79,6 +79,35 @@ def _project_folders(cwd: Path) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+# #1880: codex-cli 0.177.3 offers its sub-agent tools (collaboration: spawn_agent ...; list_agent_models; the
+# <multi_agent_role> message) whatever --disable multi_agent / multi_agent_v2 say: the model's catalog entry turns
+# them on ("multi_agent_version": "v2"). A catalog without that key and the two --disable flags leave none
+# (stand-in model, 2026-12-24); the key's absence and "none" behaved alike.
+SUBAGENT_CATALOG_KEYS = ("multi_agent_version", "multi_agent_reasoning_effort")
+SUBAGENT_CATALOG_FILE = "model_catalog.json"
+
+
+def no_subagent_catalog(model: str, run_dir: Path) -> list[str]:
+    """`-c model_catalog_json=<file>` for a run that must not start agents of its own: the catalog Codex keeps in
+    CODEX_HOME/models_cache.json, every entry without SUBAGENT_CATALOG_KEYS, written into the run folder. [] when that
+    cache cannot be read, or does not list `model` (a provider's model: its own catalog is not replaced), or the
+    home is a relative path (the child would read it from another folder)."""
+    home = codex_home()
+    if not home.is_absolute():
+        return []
+    try:
+        cache = json.loads((home / "models_cache.json").read_text(encoding="utf-8-sig"))
+        models = cache["models"]
+        if not any(isinstance(m, dict) and m.get("slug") == model for m in models):
+            return []
+        out = [{k: v for k, v in m.items() if k not in SUBAGENT_CATALOG_KEYS} for m in models if isinstance(m, dict)]
+        f = run_dir / SUBAGENT_CATALOG_FILE
+        f.write_text(json.dumps({"models": out}, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return ["-c", f"model_catalog_json={json.dumps(str(f))}"]
+
+
 def has_repo_settings(cwd: Path) -> bool:
     """A `.codex` in `cwd`, in a folder above it up to the repository's top, or in the main worktree."""
     return any(os.path.lexists(os.path.join(d, ".codex")) for d in _project_folders(cwd))
