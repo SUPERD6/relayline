@@ -350,7 +350,7 @@ def _taken(url: str) -> bool:
 
 
 class _Off(threading.Event):
-    """What _run_tree looks at to know when to end: as a file would be, without a disk that may be full."""
+    """What run_tree looks at to know when to end: as a file would be, without a disk that may be full."""
     exists = threading.Event.is_set
 
 
@@ -364,13 +364,13 @@ class _Page:
         self.thread.start()
 
     def _run(self, cmd: str, cwd: Path, env: dict) -> None:
-        from .workspace import _run_tree, _Stopped
+        from .workspace import Stopped, run_tree
         out, err = "", ""
         try:
-            r = _run_tree(cmd, shell=True, cwd=cwd, text=True, encoding="utf-8", errors="replace", env=env,
+            r = run_tree(cmd, shell=True, cwd=cwd, text=True, encoding="utf-8", errors="replace", env=env,
                           stdin=subprocess.DEVNULL, timeout=START_S + WALK_S + 60, stop_file=self.off)
             out, err, self.said = r.stdout, r.stderr, f"the start command ended by itself (exit {r.returncode})"
-        except _Stopped as e:
+        except Stopped as e:
             out, err = e.stdout or "", e.stderr or ""
             self.left = bool(getattr(e, "gave_up", False) or (getattr(e, "tree_left", None) or (0,))[0])
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -405,16 +405,16 @@ class _Page:
 
 def _drive(job: dict, to: Path, env: dict, timeout: float, stop: Path) -> tuple[dict, str]:
     """(what walk_drive.py wrote, "" or how it ended early)."""
-    from .workspace import _run_tree, _Stopped
+    from .workspace import Stopped, run_tree
     f, out, why = to / "job.json", to / "went.json", ""
     out.unlink(missing_ok=True)
     f.write_text(json.dumps({**job, "out": str(out), "shots": str(to)}), encoding="utf-8")
     try:
-        r = _run_tree([sys.executable, "-P", str(Path(__file__).with_name("walk_drive.py")), str(f)], cwd=to, text=True,
+        r = run_tree([sys.executable, "-P", str(Path(__file__).with_name("walk_drive.py")), str(f)], cwd=to, text=True,
                       encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout, stop_file=stop)
         if r.returncode:
             why = f"broke_off: {((r.stderr or '').strip().splitlines() or ['no words'])[-1][:200]}"
-    except _Stopped:
+    except Stopped:
         why = "stopped"
     except subprocess.TimeoutExpired:
         why = f"broke_off: not done after {timeout:.0f} s"
@@ -429,9 +429,9 @@ def _drive(job: dict, to: Path, env: dict, timeout: float, stop: Path) -> tuple[
 def _env(cfg: dict) -> dict:
     """The environment of an acceptance command: no login, and on Windows no bare program name from the task's folder."""
     from .runners import without_launcher_vars
-    from .workspace import _no_cwd_exe_env
+    from .workspace import no_cwd_exe_env
     env = childenv.for_check(without_launcher_vars(os.environ), cfg)[0]
-    return _no_cwd_exe_env(env) if os.name == "nt" else env
+    return no_cwd_exe_env(env) if os.name == "nt" else env
 
 
 def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: str, stop: Path, known: bool = True) -> dict:

@@ -6,7 +6,7 @@ from pathlib import Path
 from .. import ledger, walk
 from ..config import paths
 from .common import _out
-from .held import _a_person
+from .held import a_person
 
 
 EXAMPLE = '--start "npm run dev -- --port {port}" --url "http://localhost:{port}/"'
@@ -28,7 +28,7 @@ def cmd_walk(a) -> int:
     if a.what in ("set", "off"):
         if not folder.is_dir():
             raise ValueError(f"no such folder: {folder}")
-        if not _a_person():
+        if not a_person():
             raise ValueError(f"only a person at a terminal can say how the page is started: ask them to type `ccx walk {a.what}`")
         if a.what == "off":
             _out({"project": str(walk.home(folder)), "was_on": walk.forget(p, folder)})

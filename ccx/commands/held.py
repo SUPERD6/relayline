@@ -12,7 +12,7 @@ from ..lang import LANGS, current, say
 from .common import _out, lead_identity
 
 
-def _a_person() -> bool:
+def a_person() -> bool:
     """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
     env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
     return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
@@ -64,7 +64,7 @@ def cmd_held(a) -> int:
                                          "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "
                                          "repository)"} if found else {"next": "nothing is held there"} if a.ok else {})})
         return 0
-    if not _a_person():
+    if not a_person():
         raise ValueError("only a person at a terminal can say they looked: ask them to type `ccx held --ok`")
     now = [(holds.content(h), _content(h, a)) for h in found]
     lang = a.lang or current()

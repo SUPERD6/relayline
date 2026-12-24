@@ -123,11 +123,11 @@ def test_only_a_person_at_a_terminal_sets_it(shop, monkeypatch, capsys):
     args = ["walk", "set", str(shop.work), "--start", SERVE, "--url", URL]
     assert cli.main(args) != 0 and walk.load(shop.p) == {}
     assert "only a person" in capsys.readouterr().out
-    monkeypatch.setattr(walk_cmd, "_a_person", lambda: True)
+    monkeypatch.setattr(walk_cmd, "a_person", lambda: True)
     assert cli.main(args) == 0
     assert walk.set_up(shop.p, shop.work) == {"start": SERVE, "url": URL}
     assert cli.main(["walk", "off", str(shop.work)]) == 0 and walk.set_up(shop.p, shop.work) is None
-    assert held_cmd._a_person() is False
+    assert held_cmd.a_person() is False
 
 
 def test_a_worktree_is_the_same_project_and_another_folder_is_not(shop, tmp_path):
