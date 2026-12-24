@@ -41,7 +41,6 @@
      "started_at": 1798085100,
      "ended_at": 1798086600,
      "moved": {
-      "job": "20261224-040500-e5f2",
       "from": {
        "agent": "antigravity",
        "model": "gemini-pro"

@@ -8,6 +8,13 @@
    "agent": "codex",
    "effort": "high"
   },
+  "reviewer": {
+   "agent": "claude",
+   "model": "sonnet",
+   "effort": "medium"
+  },
+  "mode": "write",
+  "check": "shop-tests",
   "request_id": "w-1004"
  },
  "answer": {

@@ -10,18 +10,13 @@
   "ok": true,
   "data": {
    "stopped": [
+    "20261224-051500-c3d9",
     "20261224-053000-a1f0"
    ],
    "stopping": [
     "20261224-044100-b2c7"
    ],
-   "failed": [
-    {
-     "job": "20261224-051500-c3d9",
-     "why": "it was started on another computer",
-     "yourself": "Run `ccx stop` on that computer."
-    }
-   ]
+   "failed": []
   },
   "made_up": true
  }

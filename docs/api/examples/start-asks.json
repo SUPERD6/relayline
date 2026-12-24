@@ -1,0 +1,26 @@
+{
+ "call": "start",
+ "asked": {
+  "plan": "plan-9c1e",
+  "request_id": "w-1001"
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": false,
+    "say": "This is more than you allow for one job, so the computer has to know that it is you.",
+    "confirm": {
+     "token": "c-51d0",
+     "kind": "person",
+     "state": "yours",
+     "say": "Start \"Refactor sign-in and payment\" with up to $3.00, more than your $2.00 for one job.",
+     "until": 1798092300
+    }
+   }
+  },
+  "made_up": true
+ }
+}

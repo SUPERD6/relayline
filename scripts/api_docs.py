@@ -87,7 +87,7 @@ def against(base: str) -> str | None:
         return None
     old = git("show", f"{at}:{SPEC}")
     old.check_returncode()
-    return apispec.verdict(json.loads(old.stdout), apispec.load())
+    return apispec.verdict(json.loads(old.stdout), apispec.load(), __version__)
 
 
 def main() -> int:

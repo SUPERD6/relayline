@@ -125,7 +125,7 @@ def _changed(change, version=1, old=None, was=None):
     was = was or _settled()
     new = {**copy.deepcopy(was), "version": version, "old": old or {}}
     change(new)
-    return apispec.verdict(was, new)
+    return apispec.verdict(was, new, "0.9.0")
 
 
 NEW = {"type": "text", "optional": True, "en": "x", "zh": "x"}
@@ -175,6 +175,14 @@ def test_a_call_on_trial_may_change(name):
     for c in trial["calls"].values():
         c["stage"] = "trial"
     assert _changed(BREAKS[name], was=trial) is None
+
+
+@pytest.mark.parametrize("old, why", [({}, "was promised"), ({"1": {"until": "0.9.5"}}, "was promised"),
+                                      ({"1": {"until": "0.10.0rc1"}}, None), ({"1": {"until": "0.11.0"}}, None)])
+def test_a_translation_is_not_taken_away_early(old, why):
+    was = {**_settled(), "version": 2, "old": {"1": {"until": "0.10.0"}}}
+    assert (why in _changed(ADDS["nothing"], 2, old, was)) if why else _changed(ADDS["nothing"], 2, old, was) is None
+    assert apispec.verdict(was, {**was, "old": {}}, "0.10.0") is None
 
 
 def test_only_what_a_settled_call_uses_is_held():

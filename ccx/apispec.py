@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 FILE = Path(__file__).resolve().parent / "data" / "api.json"
@@ -131,8 +132,8 @@ def breaks(old: dict, new: dict) -> list[str]:
     return out
 
 
-def verdict(old: dict, new: dict) -> str | None:
-    """Why `new` may not take the place of `old`; None when it may."""
+def verdict(old: dict, new: dict, release: str) -> str | None:
+    """Why `new` may not take the place of `old` in ccx `release`; None when it may."""
     was, now = old["version"], new["version"]
     if now < was:
         return f"the version went back from {was} to {now}"
@@ -142,11 +143,15 @@ def verdict(old: dict, new: dict) -> str | None:
         return f"settled calls changed and the version is still {was}: " + "; ".join(bad)
     if now > was and str(was) not in new["old"]:
         return f"version {was} is still in use: say in `old` until which ccx release it is translated"
+    for v, o in old["old"].items() if now == was else ():
+        until = _release(o["until"])
+        if until > _release(release) and (v not in new["old"] or _release(new["old"][v]["until"]) < until):
+            return f"version {v} was promised to be translated until ccx {o['until']}"
     return None
 
 
 def _release(text: str) -> tuple[int, ...]:
-    return tuple(int(n) for n in text.split("."))
+    return tuple(int(n) for n in re.findall(r"\d+", text)[:3])
 
 
 def overdue(spec: dict, release: str) -> list[str]:

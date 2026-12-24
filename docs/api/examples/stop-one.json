@@ -1,0 +1,24 @@
+{
+ "call": "stop",
+ "asked": {
+  "job": "20261224-012000-aa01",
+  "request_id": "w-1009"
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "ok": true,
+  "data": {
+   "stopped": [],
+   "stopping": [],
+   "failed": [
+    {
+     "job": "20261224-012000-aa01",
+     "why": "it is still at work on another computer",
+     "yourself": "Run `ccx stop` on that computer."
+    }
+   ]
+  },
+  "made_up": true
+ }
+}

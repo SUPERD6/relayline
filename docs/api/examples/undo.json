@@ -12,7 +12,7 @@
   "data": {
    "done": {
     "did": false,
-    "say": "The computer has to know that it is you.",
+    "say": "Two files would go back.",
     "job": {
      "id": "20261224-031000-d4e1",
      "rev": "r742",
@@ -52,10 +52,10 @@
      ]
     },
     "confirm": {
-     "token": "c-51d0",
-     "kind": "person",
+     "token": "c-51d1",
+     "kind": "tap",
      "state": "yours",
-     "say": "Undo \"Refuse orders without an address\": 2 files in shop-api go back to how they were at 03:10. A copy is kept.",
+     "say": "Undo \"Refuse orders without an address\": app/orders.py and tests/test_orders.py go back to how they were at 03:10. A copy is kept.",
      "until": 1798092300
     }
    }
