@@ -1,0 +1,23 @@
+# Not for main: a one-time run of the tidy and close tests on Windows.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-close-2"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs -n auto tests/test_unfinished_folders_stay.py tests/test_project_close.py tests/test_tidy.py tests/test_tidy_auto.py tests/test_packs.py tests/test_guardrails_1500.py tests/test_workbench_stream.py tests/test_config_set_values_919.py tests/test_layers.py tests/test_onlyperson.py tests/test_journal_readers_1567.py tests/test_words_in_a_file.py
