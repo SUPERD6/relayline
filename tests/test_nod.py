@@ -344,9 +344,25 @@ class TestItNeverStallsOrSpins(NodEnv):
         self.answers(one=[{"quota": None}], two=[{"quota": None}])
         one, two = self.add("one"), self.add("two")
         self.q("nod")
-        self.assertEqual(self.run_list(2, "--max", "1")["list"]["next"], "now")      # the other tool did `one`
-        self.run_list()
+        self.run_list(0, "--max", "1")                                      # the other tool does both
         self.assertEqual([self.item(i)["status"] for i in (one, two)], ["done", "done"])
+
+    def without_a_login(self, *args):
+        self.answers(mine=[DONE], more=[DONE])
+        self.env["FAKE_STATUS_CODEX"] = "auth"
+        out = [self.q("add", f"c{n}", "--brief", "look", "--to", "codex", "--mode", "read")["id"] for n in range(3)]
+        mine, more = self.add("mine"), self.add("more")
+        self.q("nod")
+        for _ in range(2):
+            got = json.loads(self.ccx("q", "run", "--from", "claude", *args).stdout)
+            self.assertEqual([self.item(i)["status"] for i in (*out, mine, more)], ["todo"] * 3 + ["done"] * 2)
+        self.assertEqual((got["list"]["next"], got["list"]["why"], got["list"]["ids"]), ("at", "held up", out))
+
+    def test_a_tool_without_a_login_holds_up_only_its_own_pieces(self):
+        self.without_a_login("--max", "1")
+
+    def test_the_same_in_lanes(self):
+        self.without_a_login("--max", "2", "--lanes", "2")
 
     def test_a_split_that_was_not_written_back_is_no_question(self):
         parts = json.dumps([{"title": "p1", "brief": "look at <p1>"}, {"title": "p2", "brief": "look at <p2>"}])

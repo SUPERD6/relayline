@@ -49,6 +49,7 @@ class Nod:
 
     def __init__(self, q: dict):
         self.at, self.gate, self.pieces = None, False, {}
+        self.shut, self.stops = set(), []   # the tools at their limit, by what a piece says it goes to
         self._take(q["meta"]["nod"])
         for i in q["order"]:                # a parent comes before its parts
             self.allows(q["items"][i])
@@ -62,6 +63,20 @@ class Nod:
         if i not in self.pieces and it.get("part") and it.get("parent") in self.pieces:
             self.pieces[i] = _hash(it)
         return self.pieces.get(i) == _hash(it)
+
+    def limited(self, it: dict, stop: dict, itself: bool) -> None:
+        """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list.
+        `itself`: no other tool did the piece."""
+        self.stops.append(stop)
+        if itself:
+            self.shut.add(it.get("to"))
+
+    def closed(self, it: dict) -> bool:
+        return it.get("to") in self.shut
+
+    def stop(self) -> dict | None:
+        """What to tell of them at the end: the one that is over first."""
+        return min(self.stops, key=lambda s: s.get("resets_at") or float("inf"), default=None)
 
     def line(self) -> str:
         """For `ccx q ls`."""
@@ -124,7 +139,7 @@ def _result(rec: dict) -> dict:
 
 
 def _safe(text) -> str:
-    return redact(str(text)[:4000], *COMMAND_SECRETS)       # far more than is kept; `_same` is slow on a long one
+    return redact(str(text), *COMMAND_SECRETS)
 
 
 def _reason(rec: dict, error: str | None) -> str:
@@ -132,7 +147,7 @@ def _reason(rec: dict, error: str | None) -> str:
     check, result = rec.get("check") or {}, _result(rec)
     review = rec.get("review") or {}
     if rec.get("kind") in ("check_failed", "check_broken") or check.get("passed") is False:
-        said = str(check.get("broken") or check.get("tail") or f"exit {check.get('exit')}")[-4000:]
+        said = str(check.get("broken") or check.get("tail") or f"exit {check.get('exit')}")
         return "its check did not pass: " + _safe(" | ".join([x for x in said.splitlines() if x.strip()][-2:]))
     if rec.get("kind") == "review_issues":
         return "the review found: " + _safe("; ".join(map(str, review.get("issues_full") or review.get("issues") or [])))
@@ -145,7 +160,7 @@ def _reason(rec: dict, error: str | None) -> str:
 
 def _same(text: str) -> str:
     """Without what differs between two runs of the same thing: times, addresses, and the folder a file is in."""
-    text = re.sub(r"\S*[\\/](?=\S)", "", text.lower())
+    text = re.sub(r"\S*[\\/](?=\S)", "", text[:4000].lower())      # slow on a long one
     text = re.sub(r"0x[0-9a-f]+|\d{4}-\d\d-\d\d[t ]?|\d+:\d\d(:\d\d)?|\d+(\.\d+)?\s*(ms|s|sec|seconds?)\b", "#", text)
     return " ".join(text.split())
 
@@ -284,7 +299,7 @@ def begins(p, root: Path, cfg: dict, gate: bool) -> str:
 
 def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
-    waits: for the time a usage limit names, else longer each time, and in the end for a person."""
+    waits: longer each time and not before a usage limit is over, and in the end for a person."""
     now = due(p, root, cfg, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
     if now["next"] != "now" or stands != before:
@@ -297,10 +312,8 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
             return None
         last = rec.get("wait") or {}
         n = last.get("n", 0) + 1 if last.get("seen") == stands else 1
-        until = time.time() + WAIT_S * 2 ** (n - 1) if n <= IN_VAIN else None
         named = stop.get("resets_at") if stop.get("kind") == "quota" else None
-        if named and named > time.time():
-            n, until = 0, named
+        until = max(time.time() + WAIT_S * 2 ** (n - 1), named or 0) if n <= IN_VAIN else None
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "why": "limit" if stop.get("kind") == "quota" else "held up",
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)

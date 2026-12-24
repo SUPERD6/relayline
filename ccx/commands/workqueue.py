@@ -1091,6 +1091,18 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
                    "started; run `ccx q run --max 1` when it has reset"}
 
 
+def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | None:
+    """The stop when this run met a usage limit, a missing login or a broken machine. Under a yes to the whole list only a
+    held repository stops all; anything else is noted there, and the pieces for other tools go on."""
+    if not (kind := _pressure(rec)):
+        return None
+    stop = _backpressure(kind, rec)
+    if not standing or rec.get("git_held"):
+        return stop
+    standing.limited(it, stop, rec.get("kind") in PRESSURE_KINDS)
+    return None
+
+
 def _writer(it: dict) -> bool:
     return _mode(it)["mode"] == "write"
 
@@ -1184,6 +1196,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     refused: set[str] = set()                   # not started in this round: too dear for what was left of the budget
     hit: dict = {}
     approved = getattr(a, "approved_batch", None)
+    standing = approved if isinstance(approved, nod.Nod) else None
     report = report or resources.Report("ccx q run")
     holds = _holds(p, approved)
     while True:
@@ -1193,7 +1206,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             return stop
         q = wq.judged(p, wq.load(root))
         _note_queue_waits(report, q, root)
-        batch = [it for it in _ready(a, q, gate) if it["id"] not in started]
+        batch = [it for it in _ready(a, q, gate) if it["id"] not in started and not (standing and standing.closed(it))]
         claims: dict[str, str | None] = {}
         held: dict = {}
         if any(it.get("uses") for it in batch):
@@ -1209,7 +1222,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 if report.pause():
                     continue
                 report.give_up(held)
-            return _too_dear(holds, approved)
+            return standing and standing.stop() or _too_dear(holds, approved)
         started.update(it["id"] for it in batch)
         refused.clear()
         more: set[str] = set()             # under a yes to the whole list: came to nothing, and is tried again
@@ -1240,6 +1253,9 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                     return {"id": it["id"], "skipped": hit["stop"].get("ask", "ccx stop")}, None
                 return {"id": it["id"], "skipped": "backpressure: a run hit a quota/auth limit or an environment "
                         "problem"}, None
+            if standing and standing.closed(it):
+                resources.release(p, claims.get(it["id"]))
+                return {"id": it["id"], "skipped": "its tool has reached a limit or needs a login"}, None
             got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None), "batch": approved}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
             if getattr(a, "_user_force", False):
@@ -1247,9 +1263,8 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
             if got.get("stop"):
                 hit.setdefault("stop", got["stop"])
-            kind = _pressure(got.get("rec"))
-            if kind:
-                hit.setdefault("stop", _backpressure(kind, got.get("rec")))
+            if limit := _limited(standing, it, got.get("rec")):
+                hit.setdefault("stop", limit)
             if got.get("again"):
                 more.add(it["id"])
             return {**res, **({} if got.get("warm") else {"warm": False})}, got.get("rec")
@@ -1282,6 +1297,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     stop: dict | None = None
     first = True
     approved = getattr(a, "approved_batch", None)
+    standing = approved if isinstance(approved, nod.Nod) else None
     report = report or resources.Report("ccx q run")
     holds = _holds(p, approved)
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
@@ -1303,7 +1319,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     for it in ready:
                         if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
                             break
-                        if it["id"] in started or (a.once and not first and it["id"] not in later):
+                        if it["id"] in started or (a.once and not first and it["id"] not in later) or (
+                                standing and standing.closed(it)):
                             continue
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
@@ -1344,7 +1361,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     if report.pause():
                         continue
                     report.give_up(held)
-                return stop or (_too_dear(holds, approved) if short else None)
+                return stop or standing and standing.stop() or (_too_dear(holds, approved) if short else None)
             # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
             # seconds, not only when one of ours ends
             t0 = time.monotonic()
@@ -1362,9 +1379,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 stop = stop or got.get("stop")
                 if got.get("again"):
                     started.discard(it["id"])
-                kind = _pressure(got.get("rec"))
-                if kind and stop is None:
-                    stop = _backpressure(kind, got.get("rec"))
+                limit = _limited(standing, it, got.get("rec"))
+                stop = stop or limit
             wq.close_parents(root)
 
 
