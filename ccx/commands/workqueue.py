@@ -8,10 +8,9 @@ import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import suppress
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, listwake, nod, oslock, own_files, \
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, listwake, nod, own_files, \
     plan_check, printed, queue as wq, resources, standby, verdicts, waitcount, waitlist
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
@@ -32,6 +31,13 @@ from ..gitconfig import said_held
 
 
 def cmd_q(a) -> int:
+    try:
+        return _cmd_q(a)
+    finally:
+        listwake.tidy(paths(), lambda: root_of(a))
+
+
+def _cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
@@ -71,7 +77,7 @@ def cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root))
-        on = listwake.words(waitlist.lists(paths()).get(str(root), {}))
+        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}))
         strange = [*_strange(root), *([yes.line()] if yes else []), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
@@ -200,7 +206,8 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     a.before = nod.begins(p, root, load_config(p), a.gate)
     lead = _caller(a.caller)
     how = [x for k, v in (("--from", lead), ("--max", a.max), ("--lanes", a.lanes)) if v is not None for x in (k, str(v))]
-    a.watch = listwake.Watch(p, root, {"args": how, "cwd": os.getcwd(), "session": lead_session_id(lead)}, came)
+    a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
+    a.watch = listwake.Watch(p, root, {"args": how, "cwd": os.getcwd(), "session": a.lead_session}, came, bool(a.once))
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
@@ -218,8 +225,6 @@ def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
     if a.off:
         _out({"nod_off": nod.end(root, "taken back")})
-        with suppress(OSError, ValueError, oslock.Busy):    # when the alarm rings, nothing starts without the yes
-            waitlist.clear(paths(), str(root))
         return 0
     from ..nested import inside_job
     if why := inside_job(paths()):
@@ -1459,7 +1464,7 @@ def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = No
     from .. import wake
     try:
         p, lead = paths(), _caller(a.caller)
-        wake.queue_ended(p, load_config(p), out, lead, lead_session_id(lead), os.getcwd(), crash=crash,
+        wake.queue_ended(p, load_config(p), out, lead, getattr(a, "lead_session", None) or lead_session_id(lead), os.getcwd(), crash=crash,
                          record=wq.qdir(root) / "last-wake.json")
     except Exception:  # noqa: BLE001 — the notice never changes the batch's own outcome
         pass
@@ -1657,7 +1662,7 @@ def _run(a, root: Path) -> int:
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated)
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated, once=a.once)
                 out |= alone({"went_on": a.came})
                 if on := a.watch.end(out["list"]):
                     out["go_on"] = on

@@ -299,13 +299,14 @@ def begins(p, root: Path, cfg: dict, gate: bool) -> str:
     return _stands(_view(p, wq.load(root), cfg))
 
 
-def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None, dated: bool = True) -> dict:
+def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None, dated: bool = True,
+         once: bool = False) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
     waits: longer each time, not before a usage limit is over, and in the end for a person. `dated`: every tool that is
-    at a limit named its end; else another may be back sooner."""
+    at a limit named its end; else another may be back sooner. `once`: it did not come to all it could have done."""
     now = due(p, root, cfg, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
-    if now["next"] != "now" or stands != before and not stop.get("kind"):       # it got further before a limit: that holds
+    if now["next"] != "now" or stands != before and (once or not stop.get("kind")):      # further, and then a limit: that holds
         return now
     say = say or stop.get("ask") or stop.get("stopped") or next(
         (r["skipped"] for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]), None)

@@ -50,11 +50,10 @@ def _start_list(p, one: dict):
     if not (got := listwake.starts(p, one)):
         return None
     e, came = got
-    env = {BG: "1", "CCX_HUB": str(p.hub), standby.WENT_ON: json.dumps(came),
-           **({"CCX_LEAD_SESSION": e["session"]} if e.get("session") else {})}
+    env = {BG: "1", "CCX_HUB": str(p.hub), standby.WENT_ON: json.dumps(came)}
     log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
-    here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else one["key"]
-    return str(log), detach(["q", "run", "--cwd", one["key"], *e.get("args", [])], log, env, cwd=here)
+    here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
+    return str(log), detach(["q", "run", "--cwd", e["root"], *e.get("args", [])], log, env, cwd=here)
 
 
 def _not_now(p, tool: str, cwd: Path) -> str | None:
@@ -102,21 +101,21 @@ def go(p) -> None:
                 waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
             elif listwake.refused(p, rid):
-                standby.settle(p, [rid])
+                standby.stumbled(p, time.time() + AGAIN_S, [rid])
         if not looked or time.monotonic() - looked >= LOOK_S:
             looked, cfg = time.monotonic(), load_config(p)
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
             go_now, never = standby.due(p, cfg, failed)
-            lists, over = listwake.due(p, cfg, failed)
+            lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S)
             later = []
             for one in go_now + lists:
                 rec, rid = one.get("rec"), one["key"]
                 if rid in works:
                     continue
                 with failed(rid):
-                    cwd = Path(rec["cwd"] if rec else rid)
+                    cwd = Path(rec["cwd"]) if rec else one["root"]
                     here = folderhold.tree(cwd)
                     if rec and (no := _never(p, cfg, rec)):
                         never[rid] = no
@@ -134,8 +133,8 @@ def go(p) -> None:
             for rid, why in never.items():
                 if why:
                     waitlist.tell(p, rid, why)
-            if never or over:
-                standby.settle(p, [*never, *over])
+            if never:
+                standby.settle(p, never)
         if not works and looked:
             standby.settle(p, later=later, again=time.time() + AGAIN_S)
             return

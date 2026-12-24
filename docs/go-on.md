@@ -60,8 +60,8 @@ can still send it to sleep, and nothing is changed in the system's settings.
 - Linux: nothing. macOS: only `run.keep_awake`.
 - The entries start ccx with the variables of your Windows account. One set only in the terminal you gave the work from (a proxy, say) is missing.
 - A computer that is switched off is not switched on, and after a restart nothing goes on before you sign in.
-- A window closed on a run, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
-  looks like a run the computer's going down ended, and goes on.
+- A window closed on a run or a queue, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
+  looks like one the computer's going down ended, and goes on.
 - A run that a power cut ended could not write down how it left its files; there ccx goes by the times of the files.
 
 Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code

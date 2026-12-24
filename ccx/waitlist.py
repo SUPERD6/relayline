@@ -3,12 +3,13 @@ is there while something is on the list, none otherwise. It only says where to l
 at it, or null while it works, "idle": tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when
 it went down under this run, "new": the run that was started to go on with it, "errors": how often ccx itself failed at its
 time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to wake
-the computer for, "why": what it waits for, "args", "cwd" and "session": how its `ccx q run` was started, "n": how often it went
-on by itself}, "set": the alarms as registered}. Whether one may go on is told from its own record, at that moment: nothing in
+the computer for, "since": when it began to wait, "why": for what, "root": the folder as written, "args", "cwd" and "session": how its
+`ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as registered}. Whether one may go on is told from its own record, at that moment: nothing in
 this file makes ccx start something."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -27,6 +28,11 @@ def _file(p) -> Path:
 
 def lock(p, wait: float = 10.0):
     return oslock.hold(p.state / "go-on.lock", wait, "the list of work that goes on by itself")
+
+
+def beat(p, key: str) -> Path:
+    """The sign of life of the `ccx q run` that works on that queue."""
+    return p.state / f"list-{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:16]}.beat"
 
 
 def read(p) -> dict:
@@ -54,6 +60,10 @@ def write(p, got: dict) -> None:
         atomic_json(_file(p), {"fmt": FMT, **got})
     else:
         _patiently(_file(p).unlink, missing_ok=True)
+    at_work = {beat(p, k) for k, e in got["lists"].items() if e.get("at") is None}
+    with contextlib.suppress(OSError):
+        for f in {*p.state.glob("list-*.beat")} - at_work:
+            f.unlink(missing_ok=True)
 
 
 def entries(got: dict) -> list[dict]:

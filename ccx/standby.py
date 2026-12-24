@@ -5,7 +5,6 @@ ccx/waitlist.py."""
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import socket
@@ -48,7 +47,7 @@ def _may(p) -> bool:
     return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not _trial_hub(p)
 
 
-def _look(p, got: dict) -> None:
+def look(p, got: dict) -> None:
     """Those of the list that ended without their ccx (its window was closed, say), which could not write down here what
     became of them: one that waits for its limit gets its time, one that went down with the computer stays."""
     for rid, e in list(got["runs"].items()):
@@ -66,7 +65,7 @@ def _look(p, got: dict) -> None:
         if e["at"] is None and not (rec and _cut(p, rid, e)):
             del got["runs"][rid]
     for key, e in list(got["lists"].items()):
-        if e.get("at") is None and not e.get("new") and not runner(Path(key)) and not list_cut(p, key, e):
+        if list_gone(p, key, e):
             del got["lists"][key]
 
 
@@ -192,7 +191,7 @@ class Watch:
                 at, why = None, f"it went on by itself {idle} times in a row and got nowhere"
             if at:
                 got["runs"][rec["run_id"]] = {"at": at, "idle": idle}
-            _look(self.p, got)
+            look(self.p, got)
             try:
                 waitlist.arm(self.p, got)
             except OSError as e:
@@ -328,14 +327,15 @@ def cut_at(run_dir: Path) -> float | None:
     return _went_down(_mtime(run_dir / "beat"), _ended(run_dir))
 
 
-def list_beat(p, key: str) -> Path:
-    """The sign of life of the `ccx q run` that works on the queue of that folder (ccx/listwake.py)."""
-    return p.state / f"list-{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:16]}.beat"
-
-
 def list_cut(p, key: str, e: dict) -> float | None:
     """As `_cut`, for a queue: nobody closes one that ended without its ccx."""
-    return e.get("cut") or _went_down(_mtime(list_beat(p, key)), time.time())
+    return e.get("cut") or _went_down(_mtime(waitlist.beat(p, key)), time.time())
+
+
+def list_gone(p, key: str, e: dict) -> bool:
+    """Is its `ccx q run` over without a word, and the computer did not go down under it (its window was closed, say)? One that
+    go_on.py starts at this moment ("new") is not."""
+    return e.get("at") is None and not e.get("new") and not runner(Path(e["root"])) and not list_cut(p, key, e)
 
 
 def _went_down(alive: float, closed: float) -> float | None:
@@ -463,13 +463,16 @@ def stumbled(p, again: float, only: list[str] | None = None) -> None:
                 if rec.get("state") == "running":
                     continue
                 e["errors"] = e.get("errors", 0) + 1
-                at = e.get("at") or back_at(rec)[0] or (now if rec else None)       # none: `_look` finds out
+                at = e.get("at") or back_at(rec)[0] or (now if rec else None)       # none: `look` finds out
                 e.update({"at": again, "quiet": True} if at and at <= now else {"at": at})
                 if e["errors"] >= TRIES:
                     given_up.append(rid)
                     del got["runs"][rid]
         for key, e in list(got["lists"].items()):
-            if (key in only if only is not None else (e.get("at") or 0) <= now) and not runner(Path(key)):
+            if (key in only if only is not None else (e.get("at") or 0) <= now) and not runner(Path(e["root"])):
+                if list_gone(p, key, e):
+                    del got["lists"][key]
+                    continue
                 e.pop("new", None)
                 e.update(at=again, quiet=True, errors=e.get("errors", 0) + 1)
                 if e["errors"] >= TRIES:
@@ -481,7 +484,7 @@ def stumbled(p, again: float, only: list[str] | None = None) -> None:
 
 def _set_anew(p, got: dict) -> None:
     got["set"] = {"left": True}                         # the one that rang is spent
-    _look(p, got)
+    look(p, got)
     try:
         waitlist.arm(p, got)
     finally:

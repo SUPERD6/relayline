@@ -1,5 +1,6 @@
 """A queue with the person's yes (`ccx q nod`) that goes on by itself (ccx/listwake.py): after a usage limit, a restart, a power
 cut. Fake CLIs and the made-up Task Scheduler of test_go_on.py."""
+import contextlib
 import json
 import os
 import sys
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import doctor, folderhold, listwake, netlook, nod, queue as wq, queueruns, standby, waitlist  # noqa: E402
+from ccx import doctor, folderhold, gitpaths, listwake, netlook, nod, queue as wq, queueruns, standby, waitlist  # noqa: E402
 from ccx.commands import go_on, workqueue  # noqa: E402
 from ccx.config import load_config  # noqa: E402
 
@@ -31,7 +32,7 @@ class TheList(Alarmed):
         self.dated = mock.patch.object(nod.Nod, "limited", lambda nod, it, stop, itself, dated: real(nod, it, stop, itself, True))
         self.dated.start()                                  # as if the one tool were all there is
         self.addCleanup(mock.patch.stopall)
-        self.key = str(self.work)
+        self.key = listwake.key(self.work)
 
     def answers(self, **plan):
         for f in self.plan.parent.glob(self.plan.name + ".*"):
@@ -50,6 +51,13 @@ class TheList(Alarmed):
 
     def lists(self):
         return waitlist.lists(self.p)
+
+    def hours_later(self, hours=6):
+        """What the clock says from now on, for the alarm and the queue."""
+        real = time.time
+        patch = mock.patch.object(time, "time", lambda: real() + hours * HOUR)
+        patch.start()
+        return patch
 
     def change(self, **fields):
         f = self.p.state / "go-on.json"
@@ -91,7 +99,7 @@ class TheList(Alarmed):
         self.limit_is_back()
         self.alarm()
         self.assertEqual((self.status(two), self.asked("one"), self.asked("two")), ("done", 1, 2))
-        self.assertEqual(self.resumed, [["q", "run", "--cwd", self.key, "--from", "codex", "--max", "1"]])
+        self.assertEqual(self.resumed, [["q", "run", "--cwd", str(gitpaths.canonical(self.work)), "--from", "codex", "--max", "1"]])
         self.assertIn("a usage limit was back", self.ccx("q", "ls", "--long")[1]["last_run"]["went_on"])
         self.assertTrue(self.windows.none(), "nothing is left behind")
         self.assertEqual([f.name for f in self.p.state.glob("list-*")] + list(self.lists()), [])
@@ -228,7 +236,7 @@ class TheList(Alarmed):
         self.waiting(one=[LIMIT, DONE])
         self.change(at=time.time() - 60)
         f = self.p.state / "go-on.json"
-        f.write_text(f.read_text(encoding="utf-8").replace(json.dumps(self.key), json.dumps(self.key + "-gone")), encoding="utf-8")
+        f.write_text(f.read_text(encoding="utf-8").replace(json.dumps(str(gitpaths.canonical(self.work))), json.dumps(self.key + "-gone")), encoding="utf-8")
         self.alarm()
         self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
 
@@ -258,7 +266,7 @@ class TheList(Alarmed):
         watch._still()
         lock = wq.qdir(self.work) / queueruns.RUNNER
         lock.write_text(json.dumps({**json.loads(lock.read_text(encoding="utf-8")), "pid": 2 ** 22 + 1}), encoding="utf-8")
-        self.old(standby.list_beat(self.p, self.key))
+        self.old(waitlist.beat(self.p, self.key))
         self.assertIsNotNone(self.windows.entry, "at sign-in")
         return one
 
@@ -289,8 +297,8 @@ class TheList(Alarmed):
 
     def test_one_at_work_is_left_alone(self):
         self.cut()
-        with self.boots(), mock.patch.object(listwake, "runner", lambda root: {"pid": 1}), \
-                mock.patch.object(standby, "runner", lambda root: {"pid": 1}):
+        a, b = self.somebody()
+        with self.boots(), a, b:
             self.alarm()
         self.assertEqual((self.resumed, len(self.lists())), ([], 1))
 
@@ -305,14 +313,170 @@ class TheList(Alarmed):
     def test_a_second_run_that_is_refused_leaves_the_alarm_of_the_first(self):
         self.cut()
         entry = self.lists()[self.key]
-        with mock.patch.object(listwake, "runner", lambda root: {"pid": 1}), \
-                mock.patch.object(workqueue, "_start", side_effect=RuntimeError("refused")), self.assertRaises(RuntimeError):
+        a, b = self.somebody()
+        with a, b, mock.patch.object(workqueue, "_start", side_effect=RuntimeError("refused")), self.assertRaises(RuntimeError):
             workqueue.cmd_q(cli_args("q", "run", "--cwd", self.key))
         self.assertEqual(self.lists()[self.key], entry)
 
-    def test_the_list_says_when_it_can_go_on_as_before(self):
+    # ------------------------------------------------------------ order, and what is left
+    @staticmethod
+    def somebody():
+        """Another `q run` works on it."""
+        return mock.patch.multiple(listwake, runner=lambda root: {"pid": 1}), mock.patch.multiple(standby, runner=lambda root: {"pid": 1})
+
+    def test_near_its_end_a_limit_is_waited_for_once(self):
+        """The tool is back in two minutes, and the queue tries again after ten: one alarm, not one a minute until then."""
+        (one,), got = self.waiting(one=[{"quota": 120}, DONE])
+        self.assertEqual(self.windows.waker["at"], got["list"]["at"])
+        self.assertGreater(got["list"]["at"], got["list"]["named"] + standby.MARGIN_S)
+        for hours, goes in ((0.05, []), (0.18, [self.key])):
+            clock = self.hours_later(hours)
+            due = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, time.time() + 60)
+            clock.stop()
+            self.assertEqual([one["key"] for one in due], goes)
+        self.assertEqual(self.lists()[self.key]["at"], got["list"]["at"])
+
+    def test_a_run_of_the_persons_own_at_work_when_the_alarm_rings(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.change(at=time.time() - 60)
+        a, b = self.somebody()
+        with a, b:
+            self.alarm()
+        self.assertEqual(self.resumed, [])
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.assertIsNone(self.windows.waker)
+
+    def test_a_person_starts_one_while_ccx_waits_for_the_network(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        a, b = self.somebody()
+
+        def meanwhile(*_):
+            a.start(), b.start()
+            listwake.Watch(self.p, self.work, {"args": []}, None).begin()
+        with mock.patch.object(netlook, "offline", meanwhile):
+            self.alarm()
+        self.assertEqual((self.resumed, self.lists()[self.key]["at"], "new" in self.lists()[self.key]), ([], None, False))
+        self.assertIsNotNone(self.windows.entry)
+
+    def test_the_list_it_has_just_started_is_not_forgotten_when_it_looks_again(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        seen, real = [], self.detach
+
+        class Slow:                                         # its process has not taken the queue yet
+            n = 0
+
+            def poll(slow):
+                slow.n += 1
+                if slow.n < 3:
+                    seen.append(self.lists().get(self.key, {}).get("new"))
+                    return None
+                if slow.n == 3:
+                    real(*slow.args)
+                return 0
+        with mock.patch.object(go_on, "LOOK_S", 0.0), mock.patch("ccx.commands.common.detach", self.keeps(Slow)):
+            self.alarm()
+        self.assertEqual((seen, len(self.resumed), self.lists(), self.windows.none()), ([True, True], 1, {}, True))
+
+    @staticmethod
+    def keeps(what):
+        def start(args, log, env, cwd=None):
+            got = what()
+            got.args = args, log, env, cwd
+            return got
+        return start
+
+    def test_one_that_failed_before_it_could_say_anything_is_tried_again_but_not_for_ever(self):
+        self.waiting(one=[LIMIT, DONE])
+        for _ in range(standby.TRIES):
+            self.assertEqual(len(self.lists()), 1)
+            self.limit_is_back()
+            with mock.patch("ccx.commands.common.detach", self.keeps(lambda: mock.Mock(poll=lambda: 1))):
+                self.alarm()
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_once_is_once(self):
+        got = self.waiting("--once", one=[LIMIT, DONE])[1]
+        self.assertEqual((got["list"]["next"], "go_on" in got, self.lists(), self.windows.none()), ("at", False, {}, True))
+
+    def test_once_leaves_what_it_did_not_come_to_for_now(self):
+        before = nod._stands
+        for once, says in ((True, "now"), (False, "at")):
+            self.answers(one=[DONE], two=[LIMIT])
+            self.add("one"), self.add("two")
+            self.ccx("q", "nod")
+            with mock.patch.object(nod, "_stands", before):
+                got = nod.ends(self.p, self.work, load_config(self.p), "otherwise", {"kind": "quota"}, once=once)
+            self.assertEqual(got["next"], says)
+
+    def test_while_dispatch_is_stopped_no_alarm_is_set(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        self.ccx("q", "nod")
+        self.ccx("stop", "--all")
+        got = self.ccx("q", "run", "--from", "codex")[1]
+        self.assertEqual((got.get("go_on"), self.lists(), self.windows.none()), (None, {}, True))
+
+    def test_the_rest_settled_by_a_person_needs_no_alarm(self):
+        (one,), _ = self.waiting(one=[LIMIT, DONE])
+        self.ccx("q", "done", one, "--ok", "1")
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_a_closed_window_is_noticed_by_the_next_queue_command(self):
         self.cut()
-        self.assertEqual(nod.due(self.p, self.work, load_config(self.p))["next"], "now")
+        with self.boots(up=30 * HOUR):
+            self.ccx("q", "ls")
+        self.assertEqual((self.lists(), self.windows.none(), list(self.p.state.glob("list-*"))), ({}, True, []))
+
+    def test_a_folder_is_the_same_however_it_is_written(self):
+        self.answers(one=[LIMIT, DONE])
+        self.add("one")
+        self.ccx("q", "nod")
+        here = os.getcwd()
+        os.chdir(self.work.parent)
+        try:
+            workqueue.cmd_q(cli_args("q", "run", "--from", "codex", "--cwd", self.work.name))
+        finally:
+            os.chdir(here)
+        self.assertEqual(list(self.lists()), [self.key])
+        self.assertTrue(Path(self.lists()[self.key]["root"]).is_absolute())
+        self.assertIn("goes on by itself at", self.ccx("q", "ls")[1])
+        self.ccx("q", "nod", "--off")
+        self.assertTrue(self.windows.none())
+
+    def test_a_drive_that_stays_away_is_not_waited_for_for_ever(self):
+        self.waiting(one=[LIMIT, DONE])
+        there, exists, root = Path.is_dir, os.path.exists, gitpaths.canonical(self.work)
+        gone = (mock.patch.object(Path, "is_dir", lambda f: f != root and there(f)),
+                mock.patch.object(os.path, "exists", lambda f: str(f) != root.anchor and exists(f)))
+        self.change(at=time.time() - 60)
+        with gone[0], mock.patch.object(go_on, "_not_now", lambda *a: "there is no E:"), gone[1]:
+            go_on.go(self.p)
+            self.assertEqual(len(self.lists()), 1)
+            self.change(at=time.time() - 60, since=time.time() - standby.KEEP_S - 60)
+            go_on.go(self.p)
+        self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_a_piece_that_may_write_is_not_reviewed_for_money(self):
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write('\n[review]\nalso = ["dsh:x:high"]\n')
+        self.answers(one=[LIMIT, DONE])
+        self.ccx("q", "add", "fix it", "--brief", "fix the bug in <one>", "--to", "claude")
+        self.ccx("q", "nod")
+        got = self.ccx("q", "run", "--from", "codex")[1]
+        self.assertIn("dsh", got["go_on"])
+        self.assertEqual(self.lists(), {})
+
+    def test_the_conversation_that_is_told_is_not_handed_to_the_sub_agents(self):
+        with mock.patch.dict(os.environ, CCX_LEAD_SESSION="s-1"):
+            self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        real, envs, told = self.detach, [], []
+        with mock.patch("ccx.commands.common.detach", lambda a, l, env, cwd=None: envs.append(env) or real(a, l, env, cwd)), \
+                mock.patch("ccx.wake.queue_ended", lambda p, cfg, out, lead, session, *a, **k: told.append(session)):
+            self.alarm()
+        self.assertEqual((told, "CCX_LEAD_SESSION" in envs[0]), (["s-1"], False))
 
 
 def standby_start(shift):
