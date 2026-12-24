@@ -18,7 +18,7 @@ from pathlib import Path
 from . import __version__, gitpaths, inplace, keyfiles, oslock
 from .config import Paths, load_config
 from .jsonfile import atomic_json
-from .logfile import loads_line, log_lines, read_log_text, write_log_text
+from .logfile import loads_line
 
 KIND = "ccx-data"
 # below <hub>/ccx: what a person set, decided or would miss. Runs, queues at work, locks, readings and caches are not
@@ -38,13 +38,15 @@ UNHEARD = "CCX_UNHEARD"         # set for what ccx starts by itself with no outp
 MARK = "under-way.json"         # in `folder`: a restore has begun to replace files
 # a name that says its value is a key: one of its words (`OPENAI_KEY_PROD`, `apiKey`, `MYSQL_PWD`), or how it ends
 _PASS = r"pass|passw(?:or)?d|passphrase|pwd|secret"
-_NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|token|pat|credentials?|authorization|cookie|{_PASS})\d*(?![A-Za-z])"
-                    r"|(?:token|secret|password|passwd)[_-]?\d*$", re.I)
-_PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|password$", re.I)       # what is in digits there is one too
+_KEY = "token|credentials?|authorization|cookie"
+_NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|{_KEY}|{_PASS})\d*(?![A-Za-z])"
+                    rf"|(?:(?<!mon)(?<!hot)(?<!tur)(?<!don)key|{_KEY}|(?<!by)(?<!com)(?:{_PASS}))[_-]?\d*$", re.I)
+_ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
+_PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?:password|passwd|pwd)$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
 # "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "C:\\keys\\x.json": where the key is, not the key
 _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
-                     r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$")
+                     r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
 
 
@@ -121,7 +123,9 @@ def fresh(p: Paths) -> str | None:
     this ccx may not write here (a sandboxed lead): the next command that may does it."""
     now = this_version()
     try:
-        tempfile.TemporaryFile(dir=p.state).close()     # else the lock says at every command that it cannot be had
+        probe = p.state / f"backup-{os.getpid()}-{os.urandom(4).hex()}.tmp"     # else the lock says at every command that it
+        os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))          # cannot be had. `tempfile` tries for ages there
+        probe.unlink()
     except OSError:
         return None
     with oslock.hold(p.state / "backup.lock", 60.0, "the backup of ccx's data"):
@@ -265,11 +269,11 @@ def _in(x, name: str = "") -> bool:
         return any(_in(v, str(k)) for k, v in x.items())
     if isinstance(x, list):
         return any(_in(v, name) for v in x) or _said_in(" " + " ".join(v for v in x if isinstance(v, str)))      # arguments
-    if isinstance(x, int) and not isinstance(x, bool) and _PASSWORD.search(name):
-        x = str(x)
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", "_", name)                   # apiKey -> api_Key
+    if isinstance(x, int) and not isinstance(x, bool) and _PASSWORD.search(words):
+        x = str(x)
     return isinstance(x, str) and (
-        bool(_NAMED.search(words)) and _is_one(x, bool(_PASSWORD.search(words))) or _said_in(x)
+        bool(_NAMED.search(words)) and not _ABOUT.search(words) and _is_one(x, bool(_PASSWORD.search(words))) or _said_in(x)
         or len(x) >= 20 and re.fullmatch(r"[\w+=-]+", x, re.A) is not None and any(_RUN.fullmatch(r) for r in re.split("[-_]", x)))
 
 
@@ -358,7 +362,8 @@ def _own_places(p: Paths, into: Path) -> list[tuple[str, str]]:
         tomllib.loads(at.read_text(encoding="utf-8"))   # `layout` reads a damaged one as none
         its = Paths(into).layout
         for k in PLACES:
-            a = str(its[k])
+            if not isinstance(a := its[k], str):
+                raise ValueError(f"layout.{k} is no text")
             if a != p.layout[k] and (not packs.packable(a) or a.startswith(".") or a.casefold().partition("/")[0] == "ccx"):
                 settings.write_value(at, f"layout.{k}", p.layout[k])
                 out.append((f"layout.{k}", a))
@@ -460,41 +465,54 @@ def restore(p: Paths, path: Path) -> dict:
                 if os.path.lexists(p.hub / n):
                     old.append(n)
                     _copy(p.hub / n, aside / n)
+                    if (kept := (p.hub / n).with_name(Path(n).name + inplace.KEPT)).exists():       # another rewrite was cut off
+                        _copy(kept, _later(aside) / (n + inplace.KEPT))
             notes = [n for n in old if n.startswith("memory/") and not _same(p.hub / n, comes / n)]
             atomic_json(mark, {"names": names, "old": old, "aside": aside.name, "comes": comes.name})
         except BaseException:                           # nothing was replaced yet: both hold copies only
             shutil.rmtree(comes, ignore_errors=True)
             shutil.rmtree(aside, ignore_errors=True)
+            shutil.rmtree(_later(aside), ignore_errors=True)
             raise
-        _go_through(p, mark)
+        _go_through(p, mark, again=False)
     return {"restored": len(names), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
             "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
-            "yes_not_taken": held, "elsewhere": made["elsewhere"], "fill_in": made["about"].get("left_out") or []}
+            "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held,
+            "elsewhere": made["elsewhere"], "fill_in": made["about"].get("left_out") or []}
 
 
 def go_through(p: Paths) -> str | None:
     """A restore that was cut off, finished by the next command. What to tell the person."""
+    said = "`ccx setup --restore` was cut off before"
     try:
         with _alone(p, 0.0):
-            if (mark := folder(p) / MARK).exists():
-                back, aside = _go_through(p, mark)
-                since = _since(aside)
-                return ("`ccx setup --restore` was cut off before; "
-                        + ("it had failed, and all is as it was before it" if back else f"it is finished now. What was there: {aside}")
-                        + (f". What was written after the cut is in {since}" if since.exists() else ""))
+            if not (mark := folder(p) / MARK).exists():
+                return None
+            aside = _places(p, mark)[1]
+            try:
+                said += ("; it had failed, and all is as it was before it" if _go_through(p, mark) else
+                         f"; it is finished now. What was there: {aside}")
+            except (OSError, ValueError, RuntimeError) as e:
+                said += f", and could not be finished: {e}"
+            return said + (f". Copies of what had changed since: {_later(aside)}" if _later(aside).exists() else "")
     except oslock.Busy:
-        pass                                            # it is at it
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
-        return f"`ccx setup --restore` was cut off before, and could not be finished: {e}"
-    return None
+        return None                                     # it is at it
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return f"{said}, and could not be finished: {e}"
 
 
-def _go_through(p: Paths, mark: Path) -> tuple[bool, Path]:
-    """Give every file what the pack has or, once that failed, what was there. Both begin at the first file again and take
-    nothing away from `comes` and `aside`, so it does not matter where one was cut off. -> (what was there, where that is)."""
+def _places(p: Paths, mark: Path) -> tuple[dict, Path, Path]:
     job = json.loads(mark.read_text(encoding="utf-8"))
-    aside, comes = folder(p) / Path(job["aside"]).name, folder(p) / Path(job["comes"]).name
-    if not job.get("back"):
+    return job, folder(p) / Path(job["aside"]).name, folder(p) / Path(job["comes"]).name
+
+
+def _go_through(p: Paths, mark: Path, again: bool = True) -> bool:
+    """Give every file what the pack has or, once that failed, what was there. Both begin at the first file again and take
+    nothing away from `comes` and `aside`, so it does not matter where one was cut off. -> it put back what was there."""
+    job, aside, comes = _places(p, mark)
+    if again:
+        _keep_later(p, job, aside, comes)
+    if not (back := bool(job.get("back"))):
         try:
             for n in job["names"]:
                 _put(p, n, comes, aside, comes)
@@ -507,7 +525,7 @@ def _go_through(p: Paths, mark: Path) -> tuple[bool, Path]:
         _put_back(p, mark, job, aside, comes, None)
     mark.unlink(missing_ok=True)
     shutil.rmtree(comes, ignore_errors=True)
-    return bool(job.get("back")), aside
+    return back
 
 
 def _put_back(p: Paths, mark: Path, job: dict, aside: Path, comes: Path, why: BaseException | None) -> None:
@@ -524,6 +542,28 @@ def _put_back(p: Paths, mark: Path, job: dict, aside: Path, comes: Path, why: Ba
                            f"{', '.join(lost)}") from why
 
 
+def _keep_later(p: Paths, job: dict, aside: Path, comes: Path) -> None:
+    """What was written after the copies were made, by a hook or by hand while a restore was cut off: rows of the ledger go
+    into both copies of it, so they are there whichever way it goes; of anything else there is a copy beside `aside`."""
+    for n in job["names"]:
+        at, was, new = p.hub / n, aside / n, comes / n
+        if (kept := at.with_name(at.name + inplace.KEPT)).exists():     # of a rewrite cut off: this one's, or an earlier one's
+            if not _same(kept, was) and not _same(kept, new):
+                _keep(kept, _later(aside) / (n + inplace.KEPT))
+            kept.unlink()
+        if n == LEDGER and at.exists() and was.exists():
+            known = {_row(x) for x in [*_rows(was), *_rows(new)]}
+            later = [x for x in _rows(at) if _row(x) not in known]
+            cut = {_row(x) for x in later if _reads(x) is None}
+            if good := [x for x in later if _row(x) not in cut]:
+                _write(was, [*_rows(was), *good])       # first: the next line would make them known
+            _join(at, new, cut)
+            if not cut:
+                continue
+        if at.exists() and not _same(at, was) and not _same(at, new):
+            _keep(at, _later(aside) / n)
+
+
 def _same(a: Path, b: Path) -> bool:
     return a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes()
 
@@ -537,7 +577,7 @@ def _copy(at: Path, to: Path) -> None:
     shutil.copystat(at, to)
 
 
-def _since(aside: Path) -> Path:
+def _later(aside: Path) -> Path:
     return aside.with_name(aside.name + "-later")
 
 
@@ -549,70 +589,81 @@ def _keep(at: Path, to: Path) -> None:
 
 
 def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
-    """`n` of the hub becomes what it is in `of` (None: it was not there). What somebody wrote since the copies were made is
-    kept too: rows of the ledger in the ledger, anything else beside `aside`. A file that has a second name (a hard link, by
+    """`n` of the hub becomes what it is in `of` (None: it was not there). A file that has a second name (a hard link, by
     which another tool may read it) is written in place."""
     at, was, new = p.hub / n, aside / n, of and of / n
-    kept = at.with_name(at.name + inplace.KEPT)
-    if at.exists() and not _same(at, was) and not _same(at, comes / n):
-        if n == LEDGER and new:
-            _join(at, new)
-        elif not _same(kept, was):                      # else it is this rewrite itself, cut off in the middle
-            _keep(at, _since(aside) / n)
     if new is None:
         return at.unlink(missing_ok=True)
     if _same(at, new):
-        return kept.unlink(missing_ok=True) if _same(kept, was) else None
+        return None
     at.parent.mkdir(parents=True, exist_ok=True)
     mode = (was if was.exists() else new).stat().st_mode & 0o777
-    if at.exists() and (os.name == "nt" or at.stat().st_nlink > 1):
-        os.chmod(at, mode | 0o200)                      # a read-only file cannot be written, nor replaced on Windows
-        if at.stat().st_nlink > 1:
-            if kept.exists():
-                if not _same(kept, was):
-                    _keep(kept, _since(aside) / (n + inplace.KEPT))
-                kept.unlink()
-            inplace.rewrite(at, new.read_bytes(), inplace.read(at))
-            return os.chmod(at, mode)
     tmp = comes.with_name(comes.name + ".tmp")
     try:
+        if at.exists() and (os.name == "nt" or at.stat().st_nlink > 1):
+            os.chmod(at, mode | 0o200)                  # a read-only file cannot be written, nor replaced on Windows
+            if at.stat().st_nlink > 1:
+                at.with_name(at.name + inplace.KEPT).unlink(missing_ok=True)    # of this very restore: _keep_later
+                return inplace.rewrite(at, new.read_bytes(), inplace.read(at))
+        _gone(tmp)
         _copy(new, tmp)
+        os.chmod(tmp, mode)
         for again in range(20):
             try:
-                os.replace(tmp, at)
-                break
+                return os.replace(tmp, at)
             except PermissionError:                     # Windows refuses what another program has open for a moment
                 if os.name != "nt" or again == 19:
                     raise
                 time.sleep(0.05)
-        os.chmod(at, mode)
     finally:
-        tmp.unlink(missing_ok=True)
+        _gone(tmp)
+        with suppress(OSError):
+            os.chmod(at, mode)
 
 
-def _join(now: Path, comes: Path) -> int:
+def _gone(f: Path) -> None:
+    with suppress(FileNotFoundError):
+        os.chmod(f, 0o600)                              # Windows does not delete a read-only file
+        f.unlink()
+
+
+def _rows(f: Path) -> list[bytes]:
+    return [x for x in re.findall(rb"[^\n]*\n|[^\n]+$", f.read_bytes()) if x.strip()] if f.exists() else []
+
+
+def _write(f: Path, rows: list[bytes]) -> None:
+    """`f` stays whole: a cut-off restore begins from it again."""
+    tmp = f.with_name("ledger.tmp")
+    tmp.write_bytes(b"".join(x if x.endswith(b"\n") else x + b"\n" for x in rows))
+    os.replace(tmp, f)
+
+
+def _join(now: Path, comes: Path, but=()) -> int:
     """The ledger that takes the place of `now`: its own rows, as they are (`ccx repair` may have put a cost right since),
     after those only the pack has. What was spent stays counted, once. How many of its own the pack did not have."""
     if not now.exists() or not comes.exists():
         return 0
-    was, own = ([x for x in log_lines(read_log_text(f)) if x.strip()] for f in (comes, now))
+    was, own = _rows(comes), [x for x in _rows(now) if _row(x) not in but]
     have, had = {_row(x) for x in own}, {_row(x) for x in was}
-    tmp = comes.with_name("ledger.tmp")                 # `comes` stays whole: a cut-off restore begins from it again
-    write_log_text(tmp, "".join(x + "\n" for x in [*(x for x in was if _row(x) not in have), *own]))
-    os.replace(tmp, comes)
+    _write(comes, [*(x for x in was if _row(x) not in have), *own])
     return sum(_row(x) not in had for x in own)
 
 
-def _row(line: str) -> str:
-    try:
-        row = loads_line(line)
-    except ValueError:                                  # damaged: it stays, as everywhere
-        return line
+def _row(line: bytes) -> str | bytes:
+    """Which row it is; one that is damaged, or has no number of its own, is what it says."""
+    row = _reads(line)
     if isinstance(row, dict):
         for key in ("side_id", *(() if row.get("type") else ("run_id",))):
             if isinstance(row.get(key), str):
                 return f"{key} {row[key]}"
-    return line
+    return line.strip()
+
+
+def _reads(line: bytes):
+    try:
+        return loads_line(line.decode("utf-8", "surrogateescape"))
+    except ValueError:                                  # damaged: it stays, as everywhere
+        return None
 
 
 def _no_yes_from_before(p: Paths, comes: Path) -> list[tuple[str, object]]:

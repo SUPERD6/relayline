@@ -154,6 +154,9 @@ A = "abcd1234efgh"
     ({"env": {"PASSWORD": "hunter"}}, True), ({"env": {"X": "aB3" * 8}}, True),
     ({"env": {"MYSQL_PASS": "hunter2hunter2"}}, True), ({"env": {"PGPWD": "x", "DB_PWD": "hunter2"}}, True), ({"apiKey": "abcdefgh"}, True),
     ({"env": {"OPENAI_KEY_PROD": A}}, True), ({"env": {"GITLAB_PAT": A}}, True), ({"env": {"PASSWORD": "20241234"}}, True),
+    ({"env": {"SECRETKEY": A, "x": "y"}}, True), ({"env": {"OPENAIKEY": A}}, True), ({"env": {"DBPASS": A}}, True), ({"dbPwd": 20241234}, True),
+    ({"credential_dirs": ["private"], "token_url": "https://host/oauth/token", "USE_TOKEN": "false", "CACHE_KEY_PREFIX": "myapp",
+      "hotkey": "ctrl+shift+k"}, False),
     ({"password": 20241234}, True), ({"max_tokens": 200000, "key": 12345678, "path": "/usr/bin/python", "PATH_SEP": "abcdef"}, False),
     ({"model": "Qwen3-Coder-480B-A35B-Instruct", "other": "Kimi-K2-Instruct-0905-preview"}, False),
     ({"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/me/gcp.json", "SSH_KEY": "~/.ssh/id_rsa", "KEY_FILE": "C:\\keys\\a.pem"}}, False),
@@ -209,9 +212,18 @@ def test_a_wrong_setting_or_note_stops_no_command(hub, damage, capsys):
 
 
 def test_where_ccx_may_not_write_it_makes_no_pack_and_says_nothing(hub, monkeypatch, capsys):
-    monkeypatch.setattr(backup, "atomic_json", lambda *a, **k: (_ for _ in ()).throw(PermissionError("read-only")))
-    for _ in range(3):
-        assert backup.before_upgrade(hub) is None
+    tried, real = [], os.open
+
+    def refused(at, *more, **kw):
+        if str(hub.state) in str(at):
+            tried.append(at)
+            raise PermissionError("read-only")
+        return real(at, *more, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(backup.os, "open", refused)
+        for _ in range(3):
+            assert backup.before_upgrade(hub) is None
+    assert len(tried) == 3 and capsys.readouterr().err == ""
     assert not found(hub) and "could not write" in backup.status(hub)[1]
 
 
@@ -287,7 +299,10 @@ def in_use(monkeypatch, which):
 @pytest.fixture
 def packed(hub):
     """A pack, and a hub that went on since."""
+    now = hub.ledger.read_bytes()
+    ledger.append_event(hub, {"type": "test", "note": "only in the pack"})
     pack = Path(backup.make(hub, "test")["pack"])
+    hub.ledger.write_bytes(now)
     hub.settings.write_text("[defaults]\ntradeoff = \"save\"\n", encoding="utf-8")
     (hub.skills / "mine" / "SKILL.md").unlink()                          # comes back as a new file
     memory.add(hub, "written later", "codex")
@@ -336,14 +351,22 @@ backup.restore(paths(), Path(sys.argv[1]))
 def test_a_restore_cut_off_is_finished_by_the_next_command(hub, packed, capsys, at):
     with zipfile.ZipFile(packed) as z:
         want = {n: z.read("files/" + n) for n in names(packed)}
-    want["ccx/ledger.jsonl"], new = hub.ledger.read_bytes(), "skills/mine/SKILL.md"
+    new = "skills/mine/SKILL.md"
+    want.pop("ccx/ledger.jsonl")
     assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(at), "0"], cwd=ROOT).returncode == 9
     assert (backup.folder(hub) / backup.MARK).exists() and backup.status(hub)[0] == "WARN"
     assert {n for n in want if not (hub.hub / n).exists()} <= {new}, "no file is ever away"
     assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
     got = capsys.readouterr()
     assert "finished now" in got.err and "fast" in got.out
-    assert data(hub) == want and not (backup.folder(hub) / backup.MARK).exists()
+    now = data(hub)
+    now.pop("ccx/ledger.jsonl")
+    assert now == want and not (backup.folder(hub) / backup.MARK).exists()
+    assert notes(hub) == [None, "only in the pack", "written later"]
+
+
+def notes(p):
+    return sorted((r.get("note") for r in ledger.rows(p)), key=str)
 
 
 @pytest.mark.parametrize("fails, at", [(2, 3), (3, 4), (3, 5), (4, 5), (4, 7)])
@@ -364,7 +387,34 @@ def test_what_is_written_after_the_cut_is_kept(hub, packed, capsys):
     later, = backup.folder(hub).glob("replaced-*-later")
     assert str(later) in capsys.readouterr().err
     assert "by hand" in (later / "ccx" / "settings.toml").read_text(encoding="utf-8") and "fast" in hub.settings.read_text(encoding="utf-8")
-    assert [r.get("note") for r in ledger.rows(hub)] == [None, "written later", "by a hook"]
+    assert notes(hub) == [None, "by a hook", "only in the pack", "written later"]
+
+
+@pytest.mark.parametrize("after", ["nothing", "the first copy", "a file", "two files"])
+@pytest.mark.parametrize("cut", range(1, 6))
+def test_a_row_written_after_the_cut_is_kept_when_it_fails_then(hub, packed, monkeypatch, cut, after):
+    """Cut off, a hook writes, and the next command cannot go on, or is cut off itself: the row is in the ledger."""
+    was = data(hub)
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(cut), "0"], cwd=ROOT).returncode == 9
+    ledger.append_event(hub, {"type": "test", "note": "by a hook"})
+    if after == "the first copy":
+        real = backup._join
+        monkeypatch.setattr(backup, "_join", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            backup.go_through(hub)
+        monkeypatch.setattr(backup, "_join", real)
+    left = {"a file": 1, "two files": 2}.get(after, 0)
+    back = in_use(monkeypatch, lambda n: n == left)
+    said = backup.go_through(hub)
+    back()
+    got = data(hub)
+    mine = [None, "by a hook", "written later"]
+    if "could not be finished" in said:
+        assert left and notes(hub) == mine
+        assert {n: x for n, x in got.items() if n != backup.LEDGER} == {n: x for n, x in was.items() if n != backup.LEDGER}
+    else:
+        assert notes(hub) == sorted([*mine, "only in the pack"], key=str)
+    assert not (backup.folder(hub) / backup.MARK).exists()
 
 
 def test_a_read_only_file_with_a_second_name(hub, packed, tmp_path):
@@ -379,6 +429,33 @@ def test_a_read_only_file_with_a_second_name(hub, packed, tmp_path):
     aside = Path(backup.restore(hub, packed)["aside"])
     assert "fast" in other.read_text(encoding="utf-8") and not other.stat().st_mode & 0o200 and not kept.exists()
     assert "another rewrite" in (aside.with_name(aside.name + "-later") / "ccx" / kept.name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_file_cut_off_while_it_is_written_in_place(hub, packed, tmp_path, back, whole):
+    other = tmp_path / "read-by-another-tool.toml"
+    try:
+        os.link(hub.settings, other)
+    except OSError:
+        pytest.skip("no hard links here")
+    was, kept = hub.settings.read_bytes(), hub.settings.with_name(hub.settings.name + ".ccx-before")
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), "1", "0"], cwd=ROOT).returncode == 9
+    mark = backup.folder(hub) / backup.MARK
+    job = json.loads(mark.read_text(encoding="utf-8"))
+    new = (backup.folder(hub) / job["comes"] / "ccx/settings.toml").read_bytes()
+    kept.write_bytes(new if back else was)
+    hub.settings.write_bytes((was if back else new) if whole else b"[defa")
+    mark.write_text(json.dumps({**job, "back": back}), encoding="utf-8")
+    assert backup.go_through(hub) and not kept.exists() and os.path.samefile(other, hub.settings)
+    assert (hub.settings.read_bytes() == was) == back and load_config(hub)["defaults"]["tradeoff"] == ("save" if back else "fast")
+
+
+def test_a_read_only_copy_left_by_a_cut_is_in_nobodys_way(hub, packed):
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), "2", "0"], cwd=ROOT).returncode == 9
+    comes, = backup.folder(hub).glob("incoming-*.tmp")
+    comes.chmod(0o444)
+    assert "finished now" in backup.go_through(hub) and not list(backup.folder(hub).glob("incoming-*"))
 
 
 def test_a_damaged_or_double_row_stays_and_stops_nothing(hub):
@@ -514,7 +591,7 @@ def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
 
 @pytest.mark.parametrize("files, why", [
     ({"ccx/layout.toml": '[layout]\nskills = "."\n', "hooks/x.py": ""}, "do not belong"),
-    ({"ccx/settings.toml": "autonomy = true"}, "cannot read"),
+    ({"ccx/settings.toml": "autonomy = true"}, "cannot read"), ({"ccx/layout.toml": "[layout]\nskills = 3\n"}, "cannot read"),
     ({"ccx/layout.toml": '[layout]\nskills = ".claude"\n', ".claude/settings.json": ""}, "do not belong"),
     ({"ccx/settings.toml": "damaged ["}, "cannot read"), ({"memory/big.md": "x" * 99}, "too big")])
 def test_a_pack_that_would_do_harm_is_refused_whole(hub, tmp_path, monkeypatch, files, why):
@@ -559,7 +636,7 @@ LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock aut
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
     hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
-    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- desk-seen.json memory.lock memory.os.lock notify resources
+    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json""".split())
 
 
