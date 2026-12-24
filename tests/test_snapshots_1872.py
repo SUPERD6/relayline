@@ -773,4 +773,7 @@ def test_a_git_that_is_given_up_is_ended_with_all_it_started(repo, tmp_path, mon
         g.run("-c", slow, "slow")
     if os.name != "nt":
         with pytest.raises(ProcessLookupError):
-            os.kill(int(pid.read_text()), 0)
+            until = time.monotonic() + 10               # dead at once, but init may take a moment to collect it
+            while time.monotonic() < until:
+                os.kill(int(pid.read_text()), 0)
+                time.sleep(0.05)
