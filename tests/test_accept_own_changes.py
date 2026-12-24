@@ -722,7 +722,7 @@ class TestSwitchBack(OwnEnv):
                 q, why = self.off(name, noted=True)
                 self.assertNotIn("switch", why)
                 self.assertNotIn("a;b", why)
-                self.assertIn(f"merge it by hand and `ccx q done {q} --ok 1`", why)
+                self.assertIn(f"merge it by hand and `ccx q done {q} --ok 1`; look first that its commits", why)
                 self.tearDown()
                 self.setUp()
 
