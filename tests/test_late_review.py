@@ -414,6 +414,13 @@ class TestOneCompanyWroteIt(Late):
         with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(latereview.NotNow) as no:
             latereview._plan(self.p, cfg, {**rec, "reviewer": rung})
         self.assertEqual([x["who"] for x in no.exception.waiting], ["deepseek"])       # a later look says so too
+        led.unlink()
+        for name in (rung, "deepseek:deepseek-flash", "deepseek"):                     # the key may be there in another terminal
+            with mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if k != "DEEPSEEK_API_KEY"}, clear=True), \
+                    self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, cfg, {**rec, "reviewer": name})
+            self.assertEqual((no.exception.waiting, no.exception.by_hand), ([], ""), no.exception)
+            self.assertIn("DEEPSEEK_API_KEY", str(no.exception))
 
     def test_it_says_when_it_is_left_to_the_person(self):
         _, rec = self.one_vendor()

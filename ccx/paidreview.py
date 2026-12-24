@@ -65,11 +65,11 @@ def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, nam
 
 def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> bool:
     """Is one of `unusable` barred only by its key or its money, which may be there in another terminal or tomorrow?"""
-    from .rungs import split_rung
+    from .rungs import split_spec                           # one named for a run may be the agent alone
     from .writers import writer_vendor
     for rung in unusable:
         try:
-            agent, model, _ = split_rung(rung)
+            agent, model, _ = split_spec(rung)
             if writer_vendor(agent, writers, cfg) is False and not_payable(cfg, agent, model, p):
                 return True
         except (TypeError, ValueError):
