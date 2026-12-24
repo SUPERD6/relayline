@@ -496,12 +496,11 @@ def plain_l0(p, cfg, cwd) -> dict | None:
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
-    name = entry["name"] if entry else None
     for c in cands:
-        info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
+        info = autonomy.level_for(autonomy.in_folder(entry, c), p, cfg)
         if info["level"] == "L0":
             return info
-    return _l0_around(p, cfg, [start, *tops], seen, name, own=found is not None,
+    return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
                       beside=dirs.common.parent if dirs.common else None)
 
 
@@ -523,12 +522,12 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     return out
 
 
-def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own: bool,
+def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, own: bool,
                beside: Path | None) -> dict | None:
     """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
     default level is no such setting (level_for gets an empty config for them), except for the project around a folder
     that is none itself (not `own`): runs here went by that one's level before #1425, and no fewer are asked about now.
-    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `name`: this folder's own entry,
+    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `mine`: this folder's own entry,
     whose level counts where the outer project has none."""
     from .. import autonomy, projects
 
@@ -544,8 +543,7 @@ def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own
     projects_around = [] if own else [d for d in (*inside[0].parents, *([beside] if beside else []))
                                       if (d / ".ccx" / "context.md").exists()]
     for d in {*projects_around[:1], *(x for x in projects_around if x == beside)}:
-        entry = autonomy._entry(p, str(d))
-        info = autonomy.level_for({"name": entry["name"] if entry else name, "path": str(d)}, p, cfg)
+        info = autonomy.level_for(autonomy.in_folder(autonomy._entry(p, str(d)) or mine, d), p, cfg)
         if info["level"] == "L0":
             return info
     for k, d in around.items():

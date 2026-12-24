@@ -288,7 +288,7 @@ def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
     older(wt={"level": "L0", "folder": os.path.realpath(wt)})   # listed by itself once; the list does not have it now
     projects.save(p, {"projects": [tool]})
     got = seen(wt)
-    assert (got["level"], got["project"]) == ("L0", "wt")
+    assert (got["level"], got["project"]) == ("L0", "tool")
     autonomy.set_level(p, "L1", got["project"])
     assert seen(wt) is None
 
@@ -331,6 +331,30 @@ def test_an_entry_on_another_name_only_makes_it_stricter(pet, tmp_path):
         projects.save(p, {**cat, "projects": [*cat["projects"], entry]})
         assert autonomy.level_for("copy", p, {})["level"] == level
         autonomy.store(p).unlink()
+
+
+def test_leave_for_a_project_holds_in_all_of_it(tmp_path):
+    """L0 for everything else: the project's own L2 counts in its folders, its linked worktree and a repository inside it."""
+    from ccx.commands.delegation import plain_l0
+    from test_autonomy_plain_run import repo
+    import subprocess
+    p, main, wt = paths(), repo(tmp_path / "tool"), tmp_path / "copies" / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
+    (main / "src").mkdir(exist_ok=True)
+    (main / ".ccx").mkdir(exist_ok=True)
+    (main / ".ccx" / "context.md").write_text("x", encoding="utf-8")
+    inner = repo(main / "inner")
+    projects.save(p, catalog_of(main, "tool"))
+    cfg = {"autonomy": {"level": "L0"}}
+    everywhere = (main, main / "src", wt, inner)
+    before = [plain_l0(p, cfg, f) for f in everywhere]
+    assert all(before)
+    older(tool={"level": "L2"})
+    old = [bool(plain_l0(p, cfg, f)) for f in everywhere]
+    autonomy.set_level(p, "L2", "tool")
+    assert [bool(plain_l0(p, cfg, f)) for f in everywhere] == old and not any(old[:3])
+    autonomy.set_level(p, "L0", "tool")
+    assert all(plain_l0(p, {"autonomy": {"level": "L2"}}, f) for f in everywhere)
 
 
 def test_the_nearest_folder_counts(tmp_path):

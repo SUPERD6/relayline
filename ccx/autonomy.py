@@ -9,7 +9,7 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
 for that project. A level belongs to a folder: `ccx autonomy set` writes it down. One without a folder (set by an older
 ccx) goes by the name in the catalog, and without the catalog it counts for every folder. An entry on another name than
-the project's may only make the level stricter, and setting a level never changes what was set for another folder.
+the project's may only make the level stricter, and setting one never changes what was set for another folder that is there.
 A folder that a readable catalog does not have goes by the default while autonomy.json itself cannot be read.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
@@ -105,9 +105,11 @@ def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
             return {}, "", ""
         return {**own, **({"level": _norm(own["level"])} if own.get("level") is not None else {})}, "", ""
     except (TypeError, AttributeError, ValueError):
+        at = _folder(own)
+        at = at if at and _entry(p, at) else name                           # what `set` takes
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
-            f'`ccx autonomy set LEVEL --project "{_folder(own) or name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+            f'`ccx autonomy set LEVEL --project "{at}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
 
 
 def _place(path) -> str:
@@ -161,11 +163,11 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
         return _strictest(p, rows, [name] if name in rows else [])
     at = {n: _folder(own) for n, own in rows.items()}
     here = [n for n, f in at.items() if f and _place(f) in places]
-    if here and not name:
+    if guessed := bool(here and not name):
         name = (projects.by_folder(projects.load(p)).get(places[0]) or {}).get("name")
     own = _strictest(p, rows, [name] if name in here or name in rows and not at[name] else [])
     if name in here and own["level"]:
-        return own
+        return {**own, "lowers": True} if guessed else own      # the caller could not tell the name: no leave comes of it
     less = _strictest(p, rows, [n for n in rows if n in here and n != name or n == name and n not in here and at[n]])
     if not own.get("level") and not less.get("level"):
         cat, odd = projects.read(p)
