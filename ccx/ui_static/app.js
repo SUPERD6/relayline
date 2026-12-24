@@ -268,7 +268,7 @@
       return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
         + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
         + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
-        + `${a.kind === "job" && a.need !== "job_other" ? " " + t("ask_again", p) : ""}</span></div>`;
+        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}</span></div>`;
     }).join("");
   }
   /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */

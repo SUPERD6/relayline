@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
+from . import board, decisions as queue_decisions, desk_seen, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import waiting, workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
@@ -494,7 +494,8 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     asks, unread = waiting.asks(rd.p, scope, scratch)
     incomplete += unread
-    asks = [{**x, "project": _project(group(Path(x["path"]))) if x["path"] else None}
+    stopped = {e.row["run_id"] for e in entries.values() if e.record and e.row["status"] in ATTENTION and needsyou.git_stop(e.record)}
+    asks = [{"project": _project(group(root)) if (root := x.pop("root")) else None, "told": waiting.told(x, stopped), **x}
             for x in asks if scope or demo or not x["test"]]
     return {"version": 1, "generated": now, "demo": demo, "lang": viewdata.ui_lang(cfg), "days": days,
             "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,

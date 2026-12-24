@@ -95,7 +95,7 @@ def _line(row):
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"{label} · {edits} · {row['status']}"     # "not linked", or "not linked, busy" for Antigravity
     if row["source"] == "ask":
-        return f"{label} · {_short(row['title'])} · the person: {_short(row['do'], 500)}"
+        return f"{label} · {_short(row['title'])} · the person: {row['do']}"
     label += f" · {_short(row['title'])} · {row['status']}"
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
@@ -173,6 +173,8 @@ def _render(card, rows, removed, start, slim):
             # The first change is cut to fit rather than folded away, so a turn always says what changed first.
             room = limit - len(os.linesep.join([*lines, "", *tail, NOTICE, ""]))
             if len(lines) == 1 and room >= 40:
+                if i < len(rows) and rows[i]["source"] == "ask":           # half a command is worse than none
+                    line = f"{_ref(rows[i])} waits for the person: `ccx now` says what to do"
                 lines.append(_short(line, room))
                 if left:
                     lines.append(f"{left} more · ccx now --all")

@@ -1,8 +1,10 @@
 """What waits for the person and is no run or piece (ccx/waiting.py): `ccx now`, both pages and the session-start count tell
 the same list."""
 import json
+import os
 import sqlite3
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from ccx import handoff_store, holds, needsyou, now, now_hook, putoff, ui, viewr
 from ccx.config import paths
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
-NEEDS = {"job_level", "job_rules", "job_held", "job_other", "held", "held_unwritten", "issue"}
+NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue"}
 
 
 @pytest.fixture
@@ -116,14 +118,14 @@ def test_a_job_that_no_longer_waits_is_not_told_and_its_file_goes(repo, state, s
     assert [f.stem for f in (paths().state / putoff.FOLDER).iterdir()] == ["20261224-090000-cd34"]
 
 
-def test_a_database_that_is_gone_or_a_week_old_settles_it_and_one_that_cannot_be_read_does_not(repo, state, monkeypatch):
+def test_a_database_that_is_gone_or_a_job_three_days_old_settles_it_and_one_that_cannot_be_read_does_not(repo, state, monkeypatch):
     put_off(state, repo)
     f = state / "receipts.sqlite3"
     whole = f.read_bytes()
     f.write_bytes(b"no database" * 100)
     assert len(asks()) == 1
     f.write_bytes(whole)
-    late = time.time() + 8 * 86400
+    late = time.time() + 4 * 86400
     with monkeypatch.context() as m:
         m.setattr(putoff.time, "time", lambda: late)
         assert asks() == []
@@ -163,21 +165,100 @@ def test_what_the_person_does_in_each_case(repo, state):
             "job_level": LEVEL}
     for n, refusal in enumerate(said.values()):
         put_off(state, repo, f"20261224-08000{n}-ab12", refusal)
-    rows = {x["need"]: x for x in asks()}
+    hold(repo)
+    rows = {x["need"]: x for x in asks() if x["kind"] == "job"}
     assert set(rows) == set(said)
     assert rows["job_level"]["cmd"] == 'ccx autonomy set L2 --project "example"'
     assert "ccx held" in rows["job_held"]["do"] and "held:" not in rows["job_held"]["why"]
     assert "connect that project (inner) by itself" in rows["job_other"]["do"]
+    for h in holds.holds():
+        h["file"].unlink()                                       # `ccx held --ok`: the entry it named is gone
+    [again] = [x for x in asks() if x["need"] == "job_again"]
+    assert (again["do"], again["title"]) == ("tell codex to send the job again", rows["job_held"]["title"])
 
 
 def test_a_stop_a_run_on_the_page_already_tells_is_told_once_there(repo):
     from test_ui import put_run
     put_run(paths().hub, "r1", repo, ok=False, kind="env", git_held=["core.pager"])
     hold(repo)
+    assert waitcount.recount(paths())[0] == 1
     hold(repo, "codex")
-    data = ui.collect(paths(), repo)
-    assert [x["of"] for x in data["asks"]] == ["codex"]
-    assert len([x for x in asks(repo) if x["kind"] == "held"]) == 2
+    assert [x["of"] for x in ui.collect(paths(), repo)["asks"]] == ["codex"]
+    assert waitcount.recount(paths())[0] == 2
+    index, _ = workbench.collect(viewreader.Reader(paths()), repo, 30)
+    assert {x["of"]: x["told"] for x in index["asks"]} == {"git": True, "codex": False}
+    rows = now.collect(paths(), repo, offline=True)["items"]                # here the stop is what says what to do
+    assert sorted((i["source"], i["status"]) for i in rows) == [("ask", "held")] * 2
+
+
+def test_a_stop_of_a_run_nobody_shows_is_still_told(repo, monkeypatch):
+    from test_ui import put_run
+    put_run(paths().hub, "r1", repo, ok=False, kind="env", git_held=["core.pager"], label="eval:one")
+    hold(repo)
+    monkeypatch.setattr("ccx.ui.is_test", lambda *a, **k: True)
+    assert [x["of"] for x in ui.collect(paths(), repo)["asks"]] == ["git"]
+
+
+def test_a_stop_in_a_folder_of_the_repository_is_its_projects(repo, state):
+    inner = repo / "packages" / "app"
+    inner.mkdir(parents=True)
+    hold(inner, "codex")
+    put_off(state, inner)
+    index, _ = workbench.collect(viewreader.Reader(paths()), repo, 30)
+    hold(repo, run_id="r2")
+    [top] = {x["project"] for x in workbench.collect(viewreader.Reader(paths()), repo, 30)[0]["asks"]}
+    assert len(index["asks"]) == 2 and {x["project"] for x in index["asks"]} == {top}
+    assert {x["project"] for x in ui.collect(paths(), repo)["asks"]} == {repo.name}
+
+
+def test_odd_names_and_values_stop_no_page_and_hide_nothing(repo, state):
+    odd = "half \ud800 \u202e turned\nline"
+    rid = put_off(state, repo, title=odd)
+    for n in range(4):
+        put_off(state, repo, f"20261224-08100{n}-ab12")
+    folder = paths().state / putoff.FOLDER
+    for f, change in zip(sorted(folder.glob("20261224-08100*")), (
+            {"project": "nul\0name"}, {"at": 10 ** 400}, {"at": "today"}, {"state": "nul\0name"})):
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+    hold(repo / "no\udcffname", "codex")
+    f = paths().state / "intake.json"
+    f.write_text(json.dumps({"issues": {"me/t#1": 5, "me/t#2": {"status": "waiting", "question": odd}}}), encoding="utf-8")
+    rows, bad = waiting.asks(paths())
+    assert {(x["kind"], x["id"]) for x in rows} == {("job", rid), ("held", "r1"), ("issue", "me/t#2")} and bad == 4
+    json.dumps(workbench.collect(viewreader.Reader(paths()), None, 30)[0])
+    json.dumps(ui.collect(paths(), None), ensure_ascii=False).encode("utf-8")         # as /api/data sends it
+    assert all(c.isprintable() for x in rows for k in ("title", "why", "do") for c in x[k])
+    now.render(now.collect(paths(), repo, offline=True), True).encode("utf-8")
+    waitcount.recount(paths())
+
+
+def test_a_long_command_is_never_cut(repo, state):
+    level = {"why": "w", "only_the_person": "run: ccx autonomy set L2 --project " + "x" * 700 + " --end"}
+    put_off(state, repo, refusal=level)
+    card = now.collect(paths(), repo, offline=True)
+    assert "--end, then tell codex" in now.render(card, True)
+    rows = [i for i in card["items"] if i["source"] == "ask"]
+    turn = now_hook._render(card, rows, [], False, False)
+    assert "`ccx now` says what to do" in turn and "autonomy" not in turn and len(turn) <= 300
+
+
+def test_the_count_is_taken_again_when_something_comes_or_goes(repo, state):
+    assert waitcount.waiting_count(paths())[0] == 0
+    put_off(state, repo)
+    assert waitcount.waiting_count(paths())[0] == 1
+    hold(repo)
+    assert waitcount.waiting_count(paths())[0] == 2
+    issue()
+    assert waitcount.waiting_count(paths())[0] == 3
+
+
+def test_a_disk_that_is_away_does_not_lose_the_job(repo, state):
+    rid = put_off(state, repo)
+    state.rename(state.with_name("away"))
+    assert asks() == []
+    putoff.keep(paths(), state, "one", "20261224-090000-cd34", repo, "codex", "Another", LEVEL)
+    state.with_name("away").rename(state)
+    assert rid in [x["id"] for x in asks()]
 
 
 def test_an_open_or_answered_issue_waits_for_no_one(repo):
@@ -190,7 +271,7 @@ def test_the_sessions_card_says_it_is_for_the_person(repo, state):
     rid = put_off(state, repo)
     parts = []
     now_hook.append(parts, paths(), "claude", {"cwd": str(repo), "session_id": "s"}, start=True)
-    assert f"waiting · job {rid} · Add a parser · the person: run: ccx autonomy set L2" in parts[0]
+    assert f"waiting · job {rid} · Add a parser · the person: if you have not yet, run: ccx autonomy set L2" in parts[0]
 
 
 def test_reading_starts_no_program_and_writes_nothing(repo, state, monkeypatch):
@@ -203,6 +284,9 @@ def test_reading_starts_no_program_and_writes_nothing(repo, state, monkeypatch):
     before = seen()
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail(f"started {a}"))
     assert len(asks(repo)) == 3
+    ui.collect(paths(), repo)
+    workbench.collect(viewreader.Reader(paths()), repo, 30)
+    now.collect(paths(), repo, offline=True)
     assert seen() == before
 
 
@@ -219,3 +303,37 @@ def test_a_hub_that_cannot_be_written_to_does_not_stop_the_answer(repo, state):
     (paths().state / putoff.FOLDER).write_text("a file where the folder should be", encoding="utf-8")
     put_off(state, repo)
     assert asks() == []
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang):
+    from ccx import settings
+    from test_ui_runs import HeadlessBrowser
+    monkeypatch.setattr("ccx.viewdata.scratch_roots", lambda p: [])
+    settings.set_setting(paths(), "ui.lang", lang)
+    put_off(state, repo, title="<b>Add</b> a parser")
+    hold(repo)
+    issue()
+    words = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))[lang]
+    for page in (False, True):
+        srv = ui.UI(paths(), workbench=page)
+        thread = threading.Thread(target=srv.serve)
+        thread.start()
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / f"profile{page}")
+        try:
+            browser.call("Page.navigate", {"url": srv.url})
+            row = ".task.ask" if page else ".askrow"
+            if not page:
+                browser.wait_for("!!document.querySelector('a[href=\"#/all\"]')")
+                browser.evaluate("location.hash = '#/all'")
+            browser.wait_for(f"document.querySelectorAll('{row}').length === 3")
+            text = browser.evaluate(f"[...document.querySelectorAll('{row}')].map(x => x.innerText).join('\\n')")
+            assert "<b>Add</b> a parser" in text and 'ccx autonomy set L2 --project "example"' in text
+            assert "--kind git --ok" in text and "Which format?" in text and words["ask_job_level"] in text
+            count = "#filters button:nth-child(2) strong" if page else "#nav .badge"
+            assert browser.evaluate(f"document.querySelector('{count}').textContent") == "3"
+        finally:
+            browser.close()
+            srv.stop()
+            thread.join()

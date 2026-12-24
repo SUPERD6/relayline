@@ -1343,12 +1343,12 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                                     linked.get(pr["id"], [])))
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
-    from . import memsuggest, waiting as asked
+    from . import holds, memsuggest, waiting as asked
     asks, unread = asked.asks(p, proj, scratch)               # jobs, stops and questions that are no run or piece
     at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
-              if str((pc.get("act") or {}).get("what")).startswith("a_git_held")}
-    asks = [{**x, "project": top_of(root_of({"cwd": x["path"]})).name if x["path"] else ""}
-            for x in asks if not (x["of"] == "git" and x["id"] in at_run)]        # told once, where the run is
+              if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
+    asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}
+            for x in asks if not asked.told(x, at_run)]       # the run's own row has its button
     try:                                                      # H5: notes that wait for the person's yes or no
         ranked = memsuggest.ranked(p)              # the first few only: the rules sift, the person judges
         sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]

@@ -400,13 +400,15 @@
     }
     renderHealthBar();
   }
-  const asksHere = () => (data.asks || []).filter(a => !project || !a.project || a.project === project);
+  const asksHere = () => (data.asks || []).filter(a => !a.told).filter(a => !project || !a.project || a.project === project);
   // What waits for the person and is no task (ccx/waiting.py): shown above the list, with what to do or type.
   function askBox(a) {
     const box = dom("div","task ask"), who = name(a.who), say = {
       job_level:t("同意的话，在终端输入：","If you agree, type in a terminal:"),
       job_rules:t("这个项目写了自己的审批规矩。同意的话，给 "+who+" 的这条连接加上 --rules-ok，再重启它。",
         "This project has its own rules on approval. If you agree, add --rules-ok to "+who+"'s connection and restart it."),
+      job_again:t("ccx 之前停在这个仓库，现在已经放行了。只差让 "+who+" 把同一件活再发一次。",
+        "ccx had stopped in this repository; that is settled. Have "+who+" send the same job again."),
       job_held:t("先处理写着「ccx 停在这里」的那一条。","First settle the entry that says ccx stopped here."),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
@@ -417,7 +419,8 @@
     box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
       dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
-    if (a.kind === "job" && say[a.need]) box.append(dom("p","small",t("做完后，让 "+who+" 把同一件活再发一次。","Then have "+who+" send the same job again.")));
+    if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
+      "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
     return box;
   }
   function renderList() {

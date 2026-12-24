@@ -73,8 +73,9 @@ A job that needs you has an id from then on. It is in the list of `ccx_show`, `c
 nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
 does not start by itself. The AI that asked tells you, and `ccx now` in that project and both pages of `ccx ui` list it
 under what waits for you, with what to do or the line to type; you say yes there, not on the page, and then have the
-same AI send the job again. It leaves the lists when it started, was withdrawn or refused, when that AI's connection
-sees that nothing is in its way any more, or after seven days. One put off by an older ccx is not listed.
+same AI send the job again. It leaves the lists when it started, was withdrawn (that AI does it, `ccx_decide` with `stop`) or refused, when that AI's
+connection sees that nothing is in its way any more, or after three days, as long as the connection itself follows it. When that
+AI is gone the entry stays until then: ccx cannot see from outside that you did your part. One put off by an older ccx is not listed.
 
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,

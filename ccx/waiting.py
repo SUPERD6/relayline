@@ -3,38 +3,54 @@ over MCP that needs their yes, a repository or an AI tool ccx stopped until they
 issue. One list, read by `ccx now` (through the workbench's index), both web pages and the line a session starts with; what
 a finished run or a piece asks is told by needsyou.py and workbench.py, and a message to the person by board.py.
 
-Reads only: no git, no other program, no network."""
+Reads only: no git, no other program, no network. The words come from AIs, repositories and issues: what leaves here has no
+line breaks, terminal codes or half characters, so a terminal, a page and a session's start can show it."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from . import holds, intake, putoff, viewdata
+from . import holds, intake, printed, putoff, runroot, viewdata
 from .gitpaths import _group
 
 AGAIN = "then tell {who} to send the job again"
+ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError)
 
 
-def asks(p, root: Path | None = None, scratch=()) -> tuple[list[dict], int]:
+def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
     """(what waits, newest first; how many records of it could not be read).
     Each: kind (job | held | issue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
-    sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI whose settings changed), url, who (the AI that asked), path
-    (the folder it is about; None: not known, so it is told everywhere), at, test (it is about a temporary folder).
-    `root`: only what is about its repository."""
+    sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI
+    whose settings changed), url, who (the AI that asked), at, path, root (the project it is about, a Path; None: not known, so it
+    is told everywhere), test (that is a temporary folder). `project`: only what is about its repository."""
     out, bad = [], 0
+    home, here = _group(project.resolve()) if project else None, set()
+    if project:                                              # also a hold on a repository around it
+        here = {h["file"] for h in holds.held_all(project)}
     for of in (_jobs, _held, _issues):
         try:
-            rows, unread = of(p, root)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            rows, unread = [], 1
-        out += rows
+            found, unread = of(p)
+        except ODD:
+            found, unread = [], 1
         bad += unread
-    if root is not None:
-        home = _group(root.resolve())
-        out = [x for x in out if x["path"] is None or x.pop("here", False) or _about(Path(x["path"]), home)]
-    for x in out:
-        x.pop("here", None)
-        x["test"] = bool(x["path"]) and viewdata.is_scratch(x["path"], scratch)
+        for make in found:
+            try:
+                x, path, file = make()
+                if home and path and file not in here and not _about(Path(path), home):
+                    continue
+                x["root"] = runroot.project_root(path) if path else None
+                x["path"] = holds.plain(str(path)) if path else None             # to show; `root` is the one to compare
+                x["test"] = bool(path) and viewdata.is_scratch(path, scratch)
+            except ODD:
+                bad += 1
+            else:
+                out.append(x)
     return sorted(out, key=lambda x: -(x["at"] or 0)), bad
+
+
+def told(x: dict, stopped) -> bool:
+    """Is this a stop that one of the runs `stopped` (ids: needsyou.git_stop) is about? The two are one thing to do, and a
+    list that shows and counts that run does not tell it again."""
+    return x["kind"] == "held" and x["of"] == "git" and x["id"] in stopped
 
 
 def _about(path: Path, home: Path) -> bool:
@@ -42,46 +58,56 @@ def _about(path: Path, home: Path) -> bool:
     return any(_group(x) == home for x in (path, *path.parents))
 
 
-def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, **more) -> dict:
-    return {"kind": kind, "id": rid, "title": title, "why": viewdata._clip(why, 300), "do": do, "need": need, "cmd": None,
-            "look_at": None, "of": None, "url": None, "who": None, "path": None, "at": None, **more}
+def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
+    row = {"id": rid, "title": printed.one_line(title, 300), "why": printed.one_line(why, 300), "do": do, "cmd": None,
+           "look_at": None, "of": None, "url": None, "who": None, **more}
+    return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
 
 
-def _jobs(p, root):
+def _jobs(p):
     rows, bad = putoff.waiting(p)
-    out = []
-    for r in rows:
-        why, do, who = str(r.get("why") or ""), str(r.get("only_the_person") or ""), r["who"]
-        cmd = do.removeprefix("run: ") if do.startswith("run: ") else None
+    return [lambda r=r: _job(r) for r in rows], bad
+
+
+def _job(r):
+    why, do, who = str(r.get("why") or ""), str(r.get("only_the_person") or ""), r["who"]
+    cmd = do.removeprefix("run: ") if do.startswith("run: ") else None
+    if why.startswith("held: ") and not holds.held(r["project"], "git"):
+        need, why, do = "job_again", "ccx had stopped in this repository; that is settled", f"tell {who} to send the job again"
+    else:
         if why.startswith("held: "):                         # the hold is a row of its own, with what to type
             need, why, do = "job_held", "ccx starts nothing in this repository until you have looked", "settle what `ccx held` lists"
         else:
             need = ("job_level" if cmd else "job_other" if not r.get("rules") else
                     "job_rules" if do.startswith("add --rules-ok") else "job_other")
-        out.append(_row("job", r["id"], r["title"], why, f"{do}, {AGAIN.format(who=who)}", need,
-                        cmd=cmd, who=who, path=r["project"], at=r["at"]))
-    return out, bad
+            do = f"if you have not yet, {do}"
+        do = f"{do}, {AGAIN.format(who=who)}"
+    return _row("job", r["id"], r["title"], why, do, need, r["at"], cmd=cmd, who=who), r["project"], None
 
 
-def _held(p, root):
-    out, here = [], [h["file"] for h in holds.held_all(root)] if root else []       # also one on a repository around it
-    for h in holds.holds():
-        cmd = holds.to_type(h)
-        names = f" ({holds.listed(h['names'])})" if h["names"] else ""
-        look = holds.plain(h["look_at"])
-        do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else
-                                                                      "start ccx again")
-        out.append(_row("held", h.get("run_id") or h["file"].stem[:16], holds.plain(h["why"]) + names, holds.plain(h["why"]), do,
-                        "held" if cmd else "held_unwritten", of=h["kind"], cmd=cmd, look_at=look, path=h["cwd"], at=_time(h["file"]),
-                        here=h["file"] in here))
-    return out, 0
+def _held(p):
+    return [lambda h=h: _hold(h) for h in holds.holds()], 0
 
 
-def _issues(p, root):
-    return [_row("issue", key, str(e.get("question") or e.get("title") or ""), str(e.get("title") or ""),
-                 f"answer in the issue {e.get('url') or key}; `ccx intake pull` brings it back", "issue",
-                 url=url if (url := str(e.get("url") or "")).startswith("https://") else None, at=None)
-            for key, e in intake.load(p)["issues"].items() if e.get("status") == "waiting"], 0
+def _hold(h):
+    cmd = holds.to_type(h)
+    names = f" ({holds.listed(h['names'])})" if h["names"] else ""
+    look = holds.plain(h["look_at"])
+    do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else "start ccx again")
+    return (_row("held", h.get("run_id") or h["file"].stem[:16], h["why"] + names, h["why"], do, "held" if cmd else "held_unwritten",
+                 _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
+
+
+def _issues(p):
+    return [lambda k=k, e=e: _issue(k, e) for k, e in intake.load(p)["issues"].items()
+            if not isinstance(e, dict) or e.get("status") == "waiting"], 0
+
+
+def _issue(key, e):
+    url = str(e.get("url") or "")
+    return (_row("issue", key, str(e.get("question") or e.get("title") or ""), str(e.get("title") or ""),
+                 f"answer in the issue {url or key}; `ccx intake pull` brings it back", "issue",
+                 url=url if url.startswith("https://") else None), None, None)
 
 
 def _time(f: Path) -> float | None:

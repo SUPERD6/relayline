@@ -28,10 +28,10 @@ def validate_id(value):
     return value
 
 
-def open_db(state: Path, mode: str):
+def open_db(state: Path, mode: str, patience: float = 4):
     # Never create or replace a missing room on a read, write or reconnect.
     uri = (state.resolve(strict=True) / DATABASE).as_uri()
-    db = sqlite3.connect(uri + "?mode=" + mode, uri=True, timeout=4)
+    db = sqlite3.connect(uri + "?mode=" + mode, uri=True, timeout=patience)
     db.row_factory = sqlite3.Row
     return db
 

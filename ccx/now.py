@@ -183,7 +183,8 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     index, entries = workbench.collect(reader, root, days=None)
     for row in reader.ledger_rows():
         reader._exclude(row)
-    items = [*_asked(index["asks"]), *_work(entries, reader)]
+    told = {x["id"] for x in index["asks"] if x["told"]}      # the run that a stop is about: the stop says what to do
+    items = [*_asked(index["asks"]), *(i for i in _work(entries, reader) if i["source"] != "run" or i["run_id"] not in told)]
     project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
@@ -249,8 +250,8 @@ def _line(row):
         edit = row["facts"]["edit_call"]
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
-    if row["source"] == "ask":     # what to type is not cut: half a line is of no use
-        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {_short(row['do'], 500)}"
+    if row["source"] == "ask":     # what to type is not cut: half a line is of no use (ccx/waiting.py made it one line)
+        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {row['do']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):
