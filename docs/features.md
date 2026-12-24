@@ -2306,7 +2306,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
   20 MB, files that are not on this disk or cannot be read, and repositories inside this one (submodules are not looked
   into). They are named before the run; the receipt says under `copies` which of them the run changed, for those cannot
-  be put back. Of what `.gitignore` names, only files that look like they hold a key are named, and none inside a folder
+  be put back; `ccx undo` names them again. Of what `.gitignore` names, only files that look like they hold a key are named, and none inside a folder
   that is ignored as a whole. A file that a filter of the project changes on its way into git (git-crypt, Git LFS) is
   copied only as the filter leaves it.
 - A key you staged (`git add`) without committing it is part of what the undo goes by. ccx then does not keep that part

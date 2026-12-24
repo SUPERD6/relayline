@@ -422,7 +422,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
-            **{k: dry.get(k) for k in ("chain_from", "cannot_undo", "not_checked")}}
+            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in ("cannot_undo", "not_checked") if k in dry}}
 
 
 def merge_preview(p: Paths, argv: list[str]) -> None:

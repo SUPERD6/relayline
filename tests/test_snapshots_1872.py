@@ -502,7 +502,7 @@ def test_a_key_that_was_staged_is_not_kept_for_good(p, repo, when):
     assert git(repo, "show", f"{run.first['tree']}:a.py") + "\n" == DIRTY["a.py"].decode()
 
 
-def test_an_undo_says_which_file_without_a_copy_it_puts_back_all_the_same(p, repo):
+def test_an_undo_names_only_what_it_does_not_put_back(p, repo):
     put(repo, ".env", FAKE), put(repo, ".env.local", FAKE)
     git(repo, "add", "-f", ".env")
     run = Run(p, repo)
@@ -510,8 +510,7 @@ def test_an_undo_says_which_file_without_a_copy_it_puts_back_all_the_same(p, rep
     assert "cannot_undo" in run.end()
     said = ws.undo(p, run.id, apply=True)
     assert (repo / ".env").read_bytes() == FAKE and (repo / ".env.local").read_text() == "changed\n"
-    told, back = said["cannot_undo"].split("Put back all the same")
-    assert ".env.local" in told and ".env" in back and ".env.local" not in back
+    assert ".env.local (" in said["cannot_undo"] and ".env (" not in said["cannot_undo"]
 
 
 def test_a_file_that_was_not_in_git_can_be_fetched_from_the_copy(p, repo):

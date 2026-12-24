@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, keptgit, ledger, own_files, printed, staging
+from . import childenv, diskroom, holds, keptgit, ledger, notkept, own_files, printed, staging
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
@@ -2947,27 +2947,6 @@ def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
         return _undo_in(p, run_id, *args, **kwargs)
 
 
-def _no_copy_of(p: Paths, runs, since: str | None, restore: list[str], piece: str | None) -> dict[str, str]:
-    """`cannot_undo`, `not_checked`: what the receipts of the runs undone here said of files that no copy was kept of.
-    Said again, for this is where somebody takes everything as put back. `since`: the first run of the chain undone."""
-    said: dict[str, dict] = {}
-    for run in runs:
-        own = (ledger.look_record(p.runs / run / "run.json")[0] or {}).get("copies")
-        if not isinstance(own, dict):
-            continue
-        before = own.get("earlier_runs") if since else None
-        said |= {i: x for i, x in (before.items() if isinstance(before, dict) else ()) if i >= since} | {run: own}
-    out = {}
-    for key in ("cannot_undo", "not_checked"):
-        texts = {i: x[key] for i, x in sorted(said.items()) if isinstance(x, dict) and isinstance(x.get(key), str)}
-        if texts:
-            out[key] = "; ".join(texts.values() if list(texts) == [runs[-1]] else (f"run {i}: {x}" for i, x in texts.items()))
-            back = [n for n in restore if f" {n} (" in out[key]]     # staged when the run began: git has it for a while
-            out[key] += ((f". Put back all the same, from what git still has: {_names(back)}" if back else "")
-                         + (" (said of the whole run, not of this piece alone)" if piece is not None else ""))
-    return out
-
-
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
@@ -3221,8 +3200,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
                     working_at_plan[rel] = _working_version(reading, repo, rel)
-    # last the run itself: when it alone has something to say, the text needs no run ids
-    out |= _no_copy_of(p, [*sorted({*ended_by, *joined} - {run_id}), run_id], snap.get("chain_from"), restore, piece)
+    no_copy = notkept.not_back(p.runs / (snap.get("chain_from") or run_id), restore)
+    out |= no_copy
     if check_plan is not None:
         # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
         check_plan(out)
@@ -3256,9 +3235,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     elif not restore and not new_files and not unstage:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
-        out["nothing_to_undo"] = (f"nothing to put back or move; {out['cannot_undo']}" if "cannot_undo" in out else
-                                  "this run left no changed or new files: there is nothing to undo"
-                                  if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
+        said = [*no_copy.values(), *([_ignored_left(ignored_then)] if ignored_then else [])]
+        out["nothing_to_undo"] = (". ".join(["nothing to put back or move", *said]) if said else
+                                  "this run left no changed or new files: there is nothing to undo")
     why = []
     if blind:
         why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "

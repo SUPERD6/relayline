@@ -461,29 +461,50 @@ def test_a_copy_that_cannot_be_read_undoes_nothing(home, lost):
     assert "nothing was changed" in said and "Traceback" not in said and everything(home.work) == now, said
 
 
-def test_an_undo_says_what_no_copy_was_kept_of(home):
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_an_undo_says_what_it_does_not_put_back_whichever_run_of_the_chain_did_it(home, which):
     home.put({".env": FAKE})
-    p = Paths(home.hub)
-    one, r = home.run_it("open('.env','a').write('MORE=1'); open('a.py','w').write('2')")
-    two, r = home.run_it("open('a.py','w').write('3')", "resume", one["run_id"], "and this")
-    assert two["ok"] and "cannot_undo" not in two["copies"], r.stderr
-    page = ui.undo_preview(p, two["run_id"])
-    assert page["restore"] == ["a.py"] and ".env" in page["cannot_undo"], page
-    said = json.loads(home.undo(two["run_id"]))
-    assert said["applied"] and ".env" in said["cannot_undo"] and one["run_id"] in said["cannot_undo"], said
+    p, runs = Paths(home.hub), []
+    for i, do in enumerate(("open('a.py','w').write('1')", "open('a.py','w').write('2'); open('.env','a').write('MORE=1')",
+                            "open('a.py','w').write('3')")):
+        rec, r = home.run_it(do, "resume", runs[-1], "and this") if runs else home.run_it(do)
+        assert rec and rec["ok"], r.stdout + r.stderr
+        runs.append(rec["run_id"])
+    look = ws.undo(p, runs[which])
+    assert look["restore"] == ["a.py"] and ".env" in look["cannot_undo"], look
+    said = json.loads(home.undo(runs[which]))
+    assert said["applied"] and ".env" in said["cannot_undo"], said
     assert (home.work / "a.py").read_bytes() == FILES["a.py"]
 
-    only, r = home.run_it("open('.env','a').write('AGAIN=1')", "run", "--to", "codex", "--mode", "write", "--no-escalate", "b")
-    said = json.loads(home.undo(only["run_id"]))
-    assert ".env" in said["nothing_to_undo"] and "no changed" not in said["nothing_to_undo"], said
+
+def test_only_a_file_without_a_copy_was_changed(home):
+    home.put({".env": FAKE, "same.env": FAKE})
+    rec, r = home.run_it("open('.env','a').write('MORE=1')")
+    with pytest.raises(LookupError, match="no copy was kept"):
+        ui.undo_preview(Paths(home.hub), rec["run_id"])
+    said = json.loads(home.undo(rec["run_id"]))
+    assert ".env" in said["nothing_to_undo"] and "same.env" not in said["nothing_to_undo"], said
 
 
-@pytest.mark.parametrize("text", ["[1]", "{", '{"copies": [1]}', '{"copies": {"earlier_runs": 3, "cannot_undo": 4}}'])
-def test_an_undo_with_an_odd_run_record(home, text):
+def test_the_page_names_what_stays(home):
+    home.put({".env": FAKE})
+    rec, r = home.run_it("open('.env','a').write('MORE=1'); open('a.py','w').write('2')")
+    page = ui.undo_preview(Paths(home.hub), rec["run_id"])
+    assert page["restore"] == ["a.py"] and ".env" in page["cannot_undo"], page
+
+
+@pytest.mark.parametrize("rows", [3, [1], [{"path": 1}], [{"why": "secret_name"}]])
+def test_an_undo_with_an_odd_note_of_what_was_left_out(home, rows):
     rec, _ = home.run_it(EDITS)
-    (home.runs / rec["run_id"] / "run.json").write_text(text, encoding="utf-8")
-    look = ws.undo(Paths(home.hub), rec["run_id"])
-    assert "a.py" in look["restore"] and "cannot_undo" not in look
+    f = home.runs / rec["run_id"] / "events.jsonl"
+    lines = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+    for x in lines:
+        if x["kind"] == "snapshot":
+            x["data"]["not_saved"] = rows
+    f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    said = json.loads(home.undo(rec["run_id"]))
+    assert said["applied"] and "cannot be read" in said["not_checked"], said
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"]
 
 
 def test_the_folder_is_gone(home, tmp_path):
