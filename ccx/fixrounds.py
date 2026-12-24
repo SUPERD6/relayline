@@ -31,7 +31,7 @@ def _fix_may_start(rec: dict) -> bool:
                         for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
 
 
-def _fix_round(p, rec: dict) -> dict | None:
+def fix_round(p, rec: dict) -> dict | None:
     """The review fix round a finished run started (delegate.run resumes the same sub-session once when the
     independent review finds problems), or None. The fix run's record points back with review_of / review_round."""
     if rec.get("kind") != "review_issues" or not rec.get("session_id") or not p.runs.exists():
@@ -59,7 +59,7 @@ def follow_chain(p, rec: dict) -> tuple[dict, str]:
     result; a fix round still running shows as running."""
     seen = {rec["run_id"]}
     while True:
-        nxt = _fix_round(p, rec)
+        nxt = fix_round(p, rec)
         if not nxt or nxt.get("run_id") in seen:
             return rec, rec["run_id"]
         seen.add(nxt["run_id"])
@@ -69,7 +69,7 @@ def follow_chain(p, rec: dict) -> tuple[dict, str]:
 def last_that_ran(p, rec: dict) -> dict:
     """rec, or the last fix round it led to that did start: what whoever goes on with the job finds in the folder."""
     last, seen = rec, {rec["run_id"]}
-    while (nxt := _fix_round(p, rec)) and nxt.get("run_id") not in seen:
+    while (nxt := fix_round(p, rec)) and nxt.get("run_id") not in seen:
         seen.add(nxt["run_id"])
         rec = nxt
         if rec.get("kind") not in NOTHING_RAN:

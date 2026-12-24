@@ -244,10 +244,8 @@ def late_review(record: dict) -> None:
             or (record.get("result") or {}).get("status") != "done"):
         return
     for root, item_id in _verdict_queues(record):
-        with wq._lock(root):
-            it = wq.load(root)["items"].get(item_id, {})
-            if it.get("run") == record["run_id"] and it.get("status") == "unverified":
-                wq._append(root, {"ev": "update", "id": item_id, "status": "done"})
+        wq.update_of_run(root, item_id, record["run_id"],
+                         lambda it: {"status": "done"} if it.get("status") == "unverified" else None)
         wq.settle(root)
 
 
@@ -255,23 +253,16 @@ def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
     """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too. `unknown`: some of
     it is not known, so the figure is a floor (#1061)."""
     for root, item_id in _verdict_queues(record) if usd or unknown else []:
-        with wq._lock(root):
-            it = wq.load(root)["items"].get(item_id, {})
-            if it.get("run") == record.get("run_id"):
-                wq._append(root, {"ev": "update", "id": item_id, "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6),
-                                  **({"cost_unknown": True} if unknown else {})})
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: {
+            "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6), **({"cost_unknown": True} if unknown else {})})
 
 
 def late_fix(record: dict, fix: dict) -> None:
     """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
     its own review passed, else it goes on waiting for that or for the person."""
     for root, item_id in _verdict_queues(record):
-        with wq._lock(root):
-            it = wq.load(root)["items"].get(item_id, {})
-            if it.get("run") != record["run_id"] or it.get("status") != "unverified":
-                continue
-            wq._append(root, {"ev": "update", "id": item_id, "run": fix["run_id"], "agent": fix.get("to"),
-                              "summary": str((fix.get("result") or {}).get("summary") or "")[:300]})
+        now = {"run": fix["run_id"], "agent": fix.get("to"), "summary": str((fix.get("result") or {}).get("summary") or "")[:300]}
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: now if it.get("status") == "unverified" else None)
     late_review(fix)
 
 

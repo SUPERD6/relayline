@@ -115,7 +115,8 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
 
 def own_attempts(record: dict) -> list[dict]:
     """This run's own attempts that may have changed the files, oldest first: {agent, vendor, handover_tree,
-    handover_ignored}, the last two as owed.border read them when it took over from another company's agent (None: not known)."""
+    handover_ignored}, the last two as workspace.handover_border read them when it took over from another
+    company's agent (None: not known)."""
     out = []
     for a in reversed(_contributing_attempts(record, record)):
         if w := _writer(a, record, record.get("provider")):

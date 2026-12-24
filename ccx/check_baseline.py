@@ -116,7 +116,7 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
         return {"status": "Unknown", "reason": "clean Git dispatch tree unavailable"}
 
 
-def _remove_tree(path: Path) -> None:
+def remove_tree(path: Path) -> None:
     def writable(func, name, exc):
         os.chmod(name, stat.S_IRWXU)
         func(name)
@@ -225,7 +225,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
             try:
-                _remove_tree(temporary)
+                remove_tree(temporary)
             except OSError:
                 out.update(status="Unknown", reason="baseline cleanup failed", cleanup_path=str(temporary))
         out["seconds"] = round(time.monotonic() - began, 3)  # checkout, check and cleanup included

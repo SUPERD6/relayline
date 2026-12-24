@@ -1762,6 +1762,31 @@ def handoff_visible(cwd: Path, timeout: float, ignored: list[str] | None = None)
         return False
 
 
+def handover_border(cwd: Path, timeout: float) -> dict:
+    """The files as one company's agent hands them to the next one, for its attempt's record: `handover_tree`, and as a
+    git blob the names .gitignore kept out of it then (`handover_ignored`): who wrote those is not known, should they be
+    in the change later. {} when something else is hidden there (handoff_visible) or git cannot tell."""
+    import tempfile
+    names: list[str] = []
+    try:
+        if not handoff_visible(cwd, timeout, names):
+            return {}
+        tree = full_tree(cwd, timeout=timeout)
+        if not tree or not handoff_content_matches(cwd, tree, timeout):
+            return {}
+        if not names:
+            return {"handover_tree": tree}
+        with tempfile.TemporaryDirectory(prefix="ccx-border-") as d:
+            f = Path(d) / "ignored"
+            f.write_bytes("\0".join(names).encode("utf-8", "surrogateescape"))
+            r = _run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
+                          stdin=subprocess.DEVNULL, env=real_objects())
+        blob = r.stdout.decode().strip()
+        return {"handover_tree": tree, "handover_ignored": blob} if r.returncode == 0 and blob else {}
+    except Exception:  # noqa: BLE001 — not known, so not guessed; the run goes on
+        return {}
+
+
 def has_content_baseline(snap: dict | None) -> bool:
     """The tracked snapshot may differ from the starting commit. Undo only names untracked files."""
     if not isinstance(snap, dict):

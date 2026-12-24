@@ -970,7 +970,7 @@ class TestTwoCompaniesWroteIt(Late):
             (self.p.runs / rid).mkdir(parents=True)
             (self.p.runs / rid / "follow-up.md").write_text(f"words of {rid}", encoding="utf-8")
             ledger.write_record(self.p.runs / rid, {"run_id": rid, "mode": "write", **more})
-        said = delegate._since_then(self.p, self.rec("b"))
+        said = delegate.since_then(self.p, self.rec("b"))
         self.assertIn(delegate.FOUND + "\nwords of a", said)
         self.assertIn("Asked after that:\nwords of b", said)
 

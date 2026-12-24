@@ -115,9 +115,9 @@ def _left_json(pid: int, rec: dict, left=None) -> dict:
 def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
     running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
-    from .fixrounds import _fix_round
+    from .fixrounds import fix_round
     try:
-        fix = _fix_round(p, rec)
+        fix = fix_round(p, rec)
     except (OSError, ValueError, KeyError):
         return None
     return fix if fix and fix.get("state") == "running" else None
@@ -471,11 +471,11 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
 
 def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     """The reviewer first, then a look at whether the fix came all the same: that one may have changed files."""
-    from .fixrounds import _fix_round
+    from .fixrounds import fix_round
     rows = _stop_members(p, run_id, wait)
     out = _single(p, run_id, wait)
     if "followed_from" not in out:
-        fix = _fix_round(p, ledger.load_run(p, run_id)) or {}
+        fix = fix_round(p, ledger.load_run(p, run_id)) or {}
         mine = next((r for r in rows if r["run_id"] == fix.get("run_id")), None)
         if mine:
             rows.remove(mine)

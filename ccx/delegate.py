@@ -57,14 +57,14 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
-from .relaypack import _task_text
+from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
-                        handoff_content_matches, handoff_visible, keep_snapshot, make_worktree, mark_run_end,
+                        handoff_content_matches, handoff_visible, handover_border, keep_snapshot, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -1025,7 +1025,7 @@ class NothingToResume(ValueError):
 FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
 
 
-def _since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -> str:
+def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
     asked (follow-up.md; `fixes`: also what a review found, given to a fix round) and (`report`) what the last run
     reported. "" when there is nothing."""
@@ -1143,7 +1143,7 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
     if task is None:
-        task = _task_text(p, prev)
+        task = task_text(p, prev)
     if task is None:
         raise NothingToResume(
             f"run {rid} ended before its sub-agent had a session (it was cut off, or it failed before that), so there "
@@ -1459,7 +1459,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
     asked = req.brief
     if next_leg:                  # from here on its task is the whole job's: its review and whoever comes after read that
-        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, _since_then(p, prev, report=False))
+        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False))
     brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:
@@ -1517,7 +1517,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
         # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
         (run_dir / "brief.md").write_text(req.brief if next_leg else restart_brief or req.brief, encoding="utf-8")
-    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (_since_then)
+    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (since_then)
         (run_dir / "follow-up.md").write_text(req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
@@ -1769,10 +1769,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
         which nobody else can go on with."""
         from . import relaypack
-        first_task = _task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
+        first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
         if not first_task:
             return None
-        body = brief if not follow_up else first_task + _since_then(p, prev)
+        body = brief if not follow_up else first_task + since_then(p, prev)
         if req.mode == "write":
             raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
             said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
@@ -1895,7 +1895,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if held:
             record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
             if words := repofiles.for_the_person(
-                    cli, cwd, held, lang.of_task(cfg, prev and not cont and _task_text(p, prev) or req.user_task or req.brief),
+                    cli, cwd, held, lang.of_task(cfg, prev and not cont and task_text(p, prev) or req.user_task or req.brief),
                     first=not record["attempts"] and not req.review_round):
                 record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
@@ -2138,7 +2138,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_handoff = _handoff_state(cwd)
                 border = {"handover_tree": before_handoff[1]} if before_handoff else {}
         elif vendor_change and owed.on(cfg):
-            border = owed.border(cwd, HANDOFF_TIMEOUT)
+            border = handover_border(cwd, HANDOFF_TIMEOUT)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving

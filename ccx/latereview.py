@@ -26,7 +26,7 @@ from pathlib import Path
 
 from . import holds, jobcost, ledger, oslock, owed
 from .assessment import check_status, given_up, review_shown, review_status, review_word
-from .check_baseline import _remove_tree
+from .check_baseline import remove_tree
 from .config import Paths
 from .jsonfile import utc_now
 from .paidreview import done_for_today, may_come_back
@@ -316,8 +316,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap."""
-    from .delegate import _since_then, run
-    from .relaypack import _task_text
+    from .delegate import since_then, run
+    from .relaypack import task_text
     from .request import Request
     from .review import Saved, review_run
     shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
@@ -328,7 +328,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    task = (_task_text(p, rec) or rec.get("user_task") or "") + _since_then(p, rec, report=False, fixes=False)
+    task = (task_text(p, rec) or rec.get("user_task") or "") + since_then(p, rec, report=False, fixes=False)
     req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
@@ -488,7 +488,7 @@ def _copy(note: dict, snap: dict):
         yield _Copy(folder, note, snap)
     finally:
         with suppress(OSError):
-            _remove_tree(folder)
+            remove_tree(folder)
 
 
 # --- what comes of it ----------------------------------------------------------------------------------------------
