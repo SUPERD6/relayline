@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import gitconfig, ledger
 from .config import Paths
+from .jsonfile import atomic_json
 from .metering import cost_unknown
 
 MARK = "[ccx discuss"
@@ -61,11 +62,7 @@ def _file(p: Paths, did: str) -> Path:
 
 
 def save(p: Paths, d: dict) -> None:
-    f = _file(p, d["id"])
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-    ledger.replace(tmp, f)              # the page may read it at any moment
+    atomic_json(_file(p, d["id"]), d)   # the page may read it at any moment
 
 
 def load(p: Paths, did: str) -> dict:

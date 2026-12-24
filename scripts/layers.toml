@@ -142,6 +142,7 @@ records = [
     "relay_state",
     "repofiles",
     "resources",
+    "statefiles",
     "tidy",
     "uiactions",
     "waitlist",

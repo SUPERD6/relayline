@@ -59,7 +59,7 @@ def _not_now(p, cfg: dict, rec: dict) -> str | None:
 
 
 def _never(p, cfg: dict, rec: dict) -> str | None:
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     return "its project asks before each piece of work (level L0)" if plain_l0(p, cfg, rec["cwd"]) else None
 
 

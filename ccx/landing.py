@@ -12,6 +12,7 @@ from pathlib import Path
 from . import oslock
 from .config import Paths
 from .gitpaths import canonical
+from .jsonfile import atomic_json
 from .runners import pid_alive
 
 LANDING_WAIT_S = 1.0       # only long enough to outlast a dry run's look (landing_busy), not another merge
@@ -56,7 +57,7 @@ def landing(p: Paths, top: Path, what: str):
     who = p.state / (name + ".who")      # only told to the one turned away; the lock itself is the truth
     try:
         try:
-            who.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
+            atomic_json(who, {"pid": os.getpid(), "since": time.time(), "what": what}, cache=True)
         except OSError:
             pass
         yield None

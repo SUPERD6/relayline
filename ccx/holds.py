@@ -22,6 +22,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from .config import hub_dir
+from .jsonfile import atomic_json
 
 SHOWN = 10
 # kind -> what identifies the content there now (called with the folder the hold was made for). Only for a kind whose
@@ -174,15 +175,9 @@ def ids_of(folders: Iterable[Path]) -> set[str]:
 
 
 def _write(f: Path, data: dict) -> None:
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(f".{os.getpid()}.{time.monotonic_ns()}.tmp")
-    try:                                    # as ASCII: a folder name on Linux can hold bytes that are no text
-        tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
-                       encoding="utf-8")
-        os.replace(tmp, f)
+    try:
+        atomic_json(f, {**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex})
     except OSError as e:
-        with suppress(OSError):             # a full disk leaves half of it
-            tmp.unlink()
         # Windows: somebody reads it. The name is made of what is in it: the same
         if not (isinstance(e, PermissionError) and f.is_file()):
             raise

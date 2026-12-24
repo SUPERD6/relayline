@@ -1125,6 +1125,17 @@ not known to ccx: keep the old one closed, since some tools go on by themselves 
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
 `--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
 
+**State files are written in one step.** Each JSON file ccx keeps is written next to its place and then put in place, so a
+killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk
+first, against a power cut, except for what it can work out again or does as well without (caches, notices). Where something is
+allowed by such a file and it cannot be read (damaged by something else, or refused), ccx takes the strictest: a project catalog
+that cannot be read makes every folder L0 until `ccx projects scan` has made it again, and a file of levels that cannot be read
+makes each project L0 until it is put right; the record of a `ccx q accept` that was cut off stays, and the next accept into that branch stops and says
+what to look at; a folder held for the person stays held. Other files that cannot be read (a board, a catalog guess, a cache)
+count as empty. `ccx doctor` has a `state files` row that names what cannot be read (shown when there is one, always with
+`--verbose`; of the runs it looks at the newest 200, and not at caches). Tried on Linux and on GitHub's Windows, not with a real
+power cut.
+
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
 step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a
