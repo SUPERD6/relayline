@@ -8,14 +8,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
+import sys
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from . import oslock
+from . import logfile, oslock
 
 VERIFIED = "verified"
 DEFAULT_TTL_S = 120
@@ -125,7 +128,14 @@ def _apply_row(rows: dict[str, dict], row: dict) -> None:
 
 
 def read_rows(path: Path) -> dict[str, dict]:
-    """Replay every complete JSON line under the caller's lock. Never skip damage."""
+    """Replay every complete JSON line under the caller's lock. Never skip damage: only a last line that was cut off
+    while it was written goes, to a file of its own (`_set_aside`)."""
+    _set_aside(path)
+    return _replay(path)
+
+
+def _replay(path: Path, upto: int | None = None) -> dict[str, dict]:
+    """The rows of the complete lines in the first `upto` bytes (None: all of the file)."""
     rows: dict[str, dict] = {}
     try:
         ledger = path.open("rb")
@@ -133,6 +143,10 @@ def read_rows(path: Path) -> dict[str, dict]:
         return rows
     with ledger:
         for n, line in enumerate(ledger, 1):
+            if upto is not None:
+                upto -= len(line)
+                if upto < 0:
+                    break
             try:
                 if not line.endswith(b"\n"):
                     raise ValueError
@@ -142,13 +156,99 @@ def read_rows(path: Path) -> dict[str, dict]:
     return rows
 
 
-def append_row(path: Path, row: dict) -> None:
-    """Append under the caller's lock. Return only after the write is durable."""
-    line = (json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+def cut_off_path(path: Path) -> Path:
+    """Where last lines that were cut off are kept, for a person to look at. Nothing reads them back."""
+    return path.with_name("grants-cut-off.jsonl")
+
+
+def _cut_off(path: Path) -> tuple[int, bytes]:
+    """(length of the complete lines, what follows them): b"" unless the last line has no newline."""
+    try:
+        with path.open("rb") as f:
+            size = end = f.seek(0, os.SEEK_END)
+            if not size:
+                return 0, b""
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) == b"\n":
+                return size, b""
+            while end:                         # back to the newline before it
+                start = max(0, end - 65536)
+                f.seek(start)
+                if (at := f.read(end - start).rfind(b"\n")) >= 0:
+                    end = start + at + 1
+                    break
+                end = start
+            f.seek(end)
+            return end, f.read()
+    except FileNotFoundError:
+        return 0, b""
+
+
+def _set_aside(path: Path) -> None:
+    """Under the caller's lock: a last line without its newline never became a record (a full disk, a crash). An action
+    it was to come before did not start, since that waits for `append_row`; without the receipt after an action the
+    grant is `consuming`, so used. Keep it in `cut_off_path`, and
+    refuse every open grant it could belong to: which step it was about to record is not known. The ledger is replaced
+    in one step, so no grant is open again in between. Damage in an earlier line still refuses everything."""
+    good, half = _cut_off(path)
+    if not half:
+        return
+    rows = _replay(path, good)
+    _, named, rest = half.partition(b'"id": "')            # the row's own: a quote inside another value is escaped
+    said = re.match(rb'([A-Za-z0-9_-]*)("|\Z)', rest) if named else None      # else no ID one can go by
+    gid, whole = (said[1].decode("ascii"), bool(said[2])) if said else ("", False)
+    lost = [i for i, row in rows.items() if "refused" in _NEXT.get(row["state"], ())
+            and (i == gid if whole else i.startswith(gid))]
+    with path.open("rb") as f:
+        keep = f.read(good)
+    keep += b"".join(_line({"id": i, "state": "refused", "why": "ledger_cut_off"}) for i in lost)
+    aside = cut_off_path(path)
+    _add(aside, half + b"\n")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        _add(tmp, keep)
+        logfile.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    print(f"ccx: the last line of {path} was cut off while it was written; it is now in {aside.name} beside it, and the "
+          f"grants before it still count" + (f". Ask again for what it was about: {len(lost)} open grant(s) can no "
+          "longer be used" if lost else "") + " (授权账本最后一行只写了一半，已单独放开，前面的照用)", file=sys.stderr, flush=True)
+
+
+def _line(row: dict) -> bytes:
+    return (json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _add(path: Path, data: bytes) -> None:
     with path.open("ab") as f:
-        f.write(line)
+        f.write(data)
         f.flush()
         os.fsync(f.fileno())
+
+
+def append_row(path: Path, row: dict) -> None:
+    """Append under the caller's lock. Return only after the write is durable."""
+    _add(path, _line(row))
+
+
+def problem(p: Paths) -> str:
+    """For `ccx doctor`: why grants are refused, or what was set aside; "" when all is well. Changes nothing."""
+    path = ledger_path(p)
+    if not path.exists():
+        return ""
+    try:
+        with ledger_lock(path):
+            _replay(path, _cut_off(path)[0])
+    except Refused as exc:
+        if exc.code == "lock":
+            return "" if exc.info.get("why") == "busy" else f"{path.with_suffix('.lock')}: {exc.info.get('why')}"
+        return (f"line {exc.info['line']} of {path} is damaged, so every grant is refused, `--approved` too: "
+                "docs/grants.md, \"Limits\", says how to put it right (授权账本有一行坏了，修好之前一律不放行)")
+    except OSError as exc:
+        return f"{path}: {type(exc).__name__}: {exc}"
+    aside = cut_off_path(path)
+    return (f"{aside} holds last lines that were cut off while they were written; ccx goes on without them. Delete it "
+            "once you have looked (只写了一半的记录单独放在这里，看过可以删)") if aside.exists() else ""
 
 
 def content_hash(op: dict, target: dict) -> str:
@@ -342,7 +442,7 @@ def refusal(p: Paths, gid: str | None, command: str, exc: Exception, *, dispatch
     why = ("Dispatch grant" if dispatch else "--grant") + f" refused: {code}"
     if isinstance(exc, Refused):
         if "line" in exc.info:
-            why += f" at line {exc.info['line']}"
+            why += f" at line {exc.info['line']} of {ledger_path(p)}; `ccx doctor` says what to do"
         if exc.info.get("detail"):
             why += f" ({exc.info['detail']})"
     try:

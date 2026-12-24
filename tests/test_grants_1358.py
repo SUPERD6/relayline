@@ -417,11 +417,89 @@ def test_damaged_or_foreign_lines_refuse_everything(w, bad):
     assert w.runs == 0
 
 
-def test_a_last_line_without_its_newline_is_damage(w):
+def cut_off(w, line: bytes) -> bytes:
+    """What the ledger held before `line` was half written at its end."""
+    before = w.ledger.read_bytes()
+    w.ledger.write_bytes(before + line)
+    return before
+
+
+def test_a_last_line_without_its_newline_never_happened(w, capsys):
+    other, gid = w.approved(), w.approved()
+    whole = w.ledger.read_bytes()
+    w.ledger.write_bytes(whole.rstrip(b"\n"))                     # whole JSON, but the write never finished
+    refused("not_approved", w.g.consume, gid)                     # the grant it was about has to be asked for again
+    assert "was cut off" in capsys.readouterr().err
+    assert (w.dir / "grants-cut-off.jsonl").read_bytes() == whole.splitlines(keepends=True)[-1]
+    assert w.g.consume(other)["state"] == "done" and w.runs == 1  # the grants before it still count
+    assert w.g.consume(w.approved())["state"] == "done"           # and new ones work
+    assert capsys.readouterr().err == "" and not list(w.dir.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("half", ['{"id": "%s", "pid": 12, "st', '{"id": "%s"', '{"id": "%.6s',
+                                  '{"at": 100.5, "id": "%s", "state'])
+def test_only_the_grant_a_cut_off_line_names_is_lost(w, half):
+    other, gid = w.approved(), w.approved()
+    cut_off(w, (half % gid).encode())
+    refused("not_approved", w.g.consume, gid)
+    assert w.rows()[gid]["why"] == "ledger_cut_off"
+    assert w.g.consume(other)["state"] == "done"
+
+
+@pytest.mark.parametrize("half", [b'{"i', b'{"id": "g', b"\x00\x00\x00", b'{"hash": "ab', b'{"id": "%s\x00\x00',
+                                  b'{"id": "%s\x00", "op": {"id": "other"', b"\xe4\xb8"])
+def test_a_cut_off_line_that_names_no_grant_refuses_every_open_one(w, half):
+    used, open_ = w.approved(), w.approved()
+    w.g.consume(used)
+    cut_off(w, half.replace(b"%s", open_[:9].encode()))
+    refused("not_approved", w.g.consume, open_)
+    assert refused("used", w.g.consume, used).info["state"] == "done"      # a used one stays used
+    assert w.g.consume(w.approved())["state"] == "done"
+
+
+def test_a_cut_off_draft_of_a_new_grant_takes_none_with_it(w):
     gid = w.approved()
-    w.ledger.write_bytes(w.ledger.read_bytes().rstrip(b"\n"))      # whole JSON, but the write never finished
-    refused("ledger_damaged", w.g.consume, gid)
-    assert w.runs == 0
+    row = {"hash": "0" * 64, "id": "gNEW", "op": {"payload": {"brief": '"id": "' + gid}}}
+    before = cut_off(w, json.dumps(row)[:-9].encode())
+    assert w.g.consume(gid)["state"] == "done"
+    assert w.ledger.read_bytes().startswith(before)
+
+
+def test_a_cut_off_last_line_after_a_damaged_one_refuses_everything(w):
+    gid = w.approved()
+    cut_off(w, b'{"id": "x"}\n{"id": "' + gid.encode())
+    held = w.ledger.read_bytes()
+    assert refused("ledger_damaged", w.g.consume, gid).info["line"] == 4
+    assert w.ledger.read_bytes() == held and not (w.dir / "grants-cut-off.jsonl").exists()
+
+
+def test_a_cut_off_line_that_cannot_be_set_aside_changes_nothing(w, monkeypatch):
+    gid = w.approved()
+    cut_off(w, b'{"id": "' + gid.encode())
+    held = w.ledger.read_bytes()
+
+    def full(tmp, dst):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(grants.logfile, "replace", full)
+        with pytest.raises(OSError):
+            w.g.consume(gid)
+    assert w.ledger.read_bytes() == held and w.runs == 0 and not list(w.dir.glob("*.tmp"))
+    refused("not_approved", w.g.consume, gid)
+
+
+def test_doctor_names_a_damaged_line_and_what_was_set_aside(w):
+    class P:
+        state = w.dir
+    assert grants.problem(P) == "" and not (w.dir / "grants.lock").exists()      # nothing made just by looking
+    w.approved()
+    assert grants.problem(P) == ""
+    held = cut_off(w, b'{"id')
+    assert grants.problem(P) == "" and w.ledger.read_bytes() == held + b'{"id'     # doctor only looks
+    w.drafted()
+    assert "grants-cut-off.jsonl" in grants.problem(P)
+    cut_off(w, b"nonsense\n")
+    assert "line 6 of" in grants.problem(P) and "every grant is refused" in grants.problem(P)
 
 
 def test_same_id_drafted_twice_is_damage(w):
@@ -491,7 +569,7 @@ def test_ledger_path_is_in_the_hub_state(tmp_path):
 def test_module_uses_the_standard_library_only():
     src = (REPO / "ccx" / "grants.py").read_text(encoding="utf-8")
     allowed = {"__future__", "hashlib", "json", "os", "secrets", "time", "contextlib", "dataclasses", "pathlib",
-               "typing", "threading", "errno"}
+               "typing", "threading", "errno", "re", "sys", "uuid"}
     import ast
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.Import):

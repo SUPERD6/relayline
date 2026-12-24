@@ -194,9 +194,10 @@ drafted, verifying or approved → refused (permanent)
 ```
 
 The guard locks `grants.lock` and rereads the append-only `grants.jsonl` in the hub state directory for each
-update. A damaged line or an unavailable lock blocks the action. `consume(id)` uses the registered reader to
-check the live target and checks the deadline again after the read. A changed target, expiry on either clock
-or a difference of more than five seconds between the two remaining times invalidates the grant.
+update. A damaged line or an unavailable lock blocks the action; a last line that was cut off is set aside (see
+Limits). `consume(id)` uses the registered reader to check the live target and checks the deadline again after
+the read. A changed target, expiry on either clock or a difference of more than five seconds between the two
+remaining times invalidates the grant.
 
 The guard flushes and syncs `consuming` before passing the frozen payload to the registered executor. A crash
 can leave `consuming` in the ledger. An executor exception means `unknown`. If the action returns but the receipt
@@ -210,8 +211,15 @@ forged text approvals, stale previews and double clicks. Call `consume(id)` whil
 lock (merge lock, queue lock), so its target read is the recheck under that lock. Lifetimes are capped at
 one hour.
 
-A damaged ledger line (for example half a line written when the disk was full) refuses every grant
-update and names the line. A person then opens `grants.jsonl`, checks whether that line's action actually
-happened, and removes or repairs the line. If it happened, or you cannot tell, do not let the grant go back to
-`approved`: repair the line, or wait until the grant has expired before you remove it. An agent with terminal access under the same OS account can edit the ledger
-or code. The module cannot protect against that.
+A last line that was cut off while it was written (a full disk, a crash) is no record. If it was to come before an
+action, the action did not start; if it was the receipt after one, the grant counts as used already. The next grant
+update moves the line to `grants-cut-off.jsonl` beside the ledger and says so. The grants before it still count, except
+an open one the line could belong to: that one is refused, so ask again. `ccx doctor` shows the file until you delete it.
+
+Any other damaged line refuses every grant update and names the line; `ccx doctor` names it too. A person then opens
+`grants.jsonl`, checks whether that line's action actually happened, and removes or repairs the line. If it happened, or
+you cannot tell, do not let the grant go back to `approved`: repair the line, or wait until the grant has expired before
+you remove it.
+
+An agent with terminal access under the same OS account can edit the ledger or code. The module cannot protect against
+that.

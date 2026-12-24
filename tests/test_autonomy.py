@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import automerge, autonomy, cli, delegate, ledger  # noqa: E402
+from ccx import automerge, autonomy, cli, delegate, jsonfile, ledger, oslock  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
@@ -63,6 +64,95 @@ def test_hub_project_setting_raises_and_project_file_only_lowers(tmp_path):
         autonomy.set_level(p, None, auto_merge=True)                # merging is per project only
 
 
+BROKEN = ['{"projects": {"desk-pet": {"level": "L0"}, "notes-', "", "[]", '{"projects": []}', "[" * 100_000]
+
+
+@pytest.mark.parametrize("text", BROKEN)
+def test_a_damaged_levels_file_is_the_strictest_and_says_so(tmp_path, text):
+    catalog(tmp_path)
+    p = paths()
+    set_setting(p, "autonomy.level", "L2")
+    autonomy.set_level(p, "L2", "desk-pet", auto_merge=True)
+    autonomy.store(p).write_text(text, encoding="utf-8")
+    for name in ("desk-pet", "notes-site"):
+        got = level(name)
+        assert (got["level"], got["source"], got["auto_merge"]) == ("L0", autonomy.UNREADABLE, False)
+        assert str(autonomy.store(p)) in got["problem"]
+        assert "cannot be read" in autonomy.gate(got, "read", False, {})["why"]
+    assert level()["level"] == "L2"                                 # no project: that file says nothing about it
+    assert level("desk-pet", flag="L1")["level"] == "L1"            # asked for in this one command
+    assert "cannot be read" in autonomy.problem(p) and "problem" in autonomy.overview(p, load_config(p))
+
+
+def test_setting_a_level_leaves_a_damaged_file_as_it_is(tmp_path):
+    catalog(tmp_path)
+    p = paths()
+    autonomy.store(p).parent.mkdir(parents=True, exist_ok=True)
+    autonomy.store(p).write_text(BROKEN[0], encoding="utf-8")
+    with pytest.raises(ValueError, match="nothing was set"):
+        autonomy.set_level(p, "L2", "notes-site")
+    assert autonomy.store(p).read_text(encoding="utf-8") == BROKEN[0]
+    autonomy.store(p).unlink()                                      # moved away by the person: nothing set, no problem
+    autonomy.set_level(p, "L2", "notes-site")
+    assert level("notes-site")["level"] == "L2" and level("desk-pet")["source"] == "config" and not autonomy.problem(p)
+
+
+@pytest.mark.parametrize("entry", ["L0", {"level": "L9"}, {"level": ""}, [], 0, {"level": ["L2"]}])
+def test_one_entry_that_cannot_be_read_is_l0_for_that_project_only(tmp_path, entry):
+    catalog(tmp_path)
+    p = paths()
+    autonomy.set_level(p, "L2", "notes-site")
+    data = json.loads(autonomy.store(p).read_text(encoding="utf-8"))
+    data["projects"]["desk-pet"] = entry
+    autonomy.store(p).write_text(json.dumps(data), encoding="utf-8")
+    assert (level("desk-pet")["level"], level("desk-pet")["source"]) == ("L0", autonomy.ODD_ENTRY)
+    assert level("notes-site")["level"] == "L2" and "desk-pet" in autonomy.problem(p)
+    held = autonomy.store(p).read_text(encoding="utf-8")
+    if not isinstance(entry, dict):
+        with pytest.raises(ValueError, match="nothing was set"):    # its level would be gone
+            autonomy.set_level(p, None, "desk-pet", auto_merge=True)
+        assert autonomy.store(p).read_text(encoding="utf-8") == held
+    autonomy.set_level(p, "L1", "desk-pet")                         # set again: right again, the other one untouched
+    assert level("desk-pet")["level"] == "L1" and level("notes-site")["level"] == "L2" and not autonomy.problem(p)
+
+
+def test_a_level_a_person_typed_into_the_file_counts(tmp_path):
+    catalog(tmp_path)
+    p = paths()
+    autonomy.store(p).parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"projects": {"desk-pet": {"level": 0}, "notes-site": {"level": "l2"}}})
+    autonomy.store(p).write_text(text, encoding="utf-8-sig")        # with the BOM an editor may add
+    assert level("desk-pet")["level"] == "L0" and level("notes-site")["level"] == "L2" and not autonomy.problem(p)
+
+
+def test_a_write_that_fails_leaves_the_levels_there(tmp_path, monkeypatch):
+    catalog(tmp_path)
+    p = paths()
+    autonomy.set_level(p, "L0", "desk-pet")
+
+    def full(tmp, dst):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr("ccx.jsonfile.replace", full)
+        with pytest.raises(OSError):
+            autonomy.set_level(p, "L2", "notes-site")
+    assert level("desk-pet")["level"] == "L0" and level("notes-site")["source"] == "config"
+
+
+def test_a_level_is_set_only_after_another_ccx_is_done_with_the_file(tmp_path):
+    catalog(tmp_path)
+    p = paths()
+    autonomy.set_level(p, "L0", "desk-pet")
+    other = threading.Thread(target=autonomy.set_level, args=(p, "L2", "notes-site"))
+    with oslock.hold(p.state / "autonomy.lock", 5, "test"):
+        other.start()
+        other.join(0.5)
+        assert other.is_alive() and level("notes-site")["source"] == "config"
+        jsonfile.atomic_json(autonomy.store(p), {"projects": {"desk-pet": {"level": "L2"}}})
+    other.join(30)
+    assert level("desk-pet")["level"] == level("notes-site")["level"] == "L2"         # it read what was written meanwhile
+
+
 def test_gate():
     plan = {"to": "codex"}
     for lv, mode, approved, stops in (("L0", "read", False, True), ("L0", "read", True, False),
@@ -95,6 +185,21 @@ def test_run_project_l1_reads_by_itself_and_waits_before_edits(tmp_path):
     assert code == 0 and out["autonomy"] == {"level": "L1", "source": "config"} and len(calls(tmp_path)) == 1
     code, out = run_ccx(env, *base, "--mode", "write", "--approved", "--review", "off", "rename foo to bar in a.py")
     assert code == 0 and out["autonomy"]["level"] == "L1" and len(calls(tmp_path)) == 2
+
+
+def test_a_damaged_levels_file_stops_a_run_in_that_project_and_doctor_names_it(tmp_path):
+    catalog(tmp_path)
+    env = run_env(tmp_path)
+    autonomy.store(paths()).parent.mkdir(parents=True, exist_ok=True)
+    autonomy.store(paths()).write_text(BROKEN[0], encoding="utf-8")
+    for where in (("--project", "desk-pet"), ("--cwd", str(tmp_path / "ws" / "group" / "desk-pet"))):
+        code, out = run_ccx(env, "run", "--from", "claude", "--to", "codex", "--tier", "T1", *where, "--mode", "read",
+                            "explain a.py")
+        assert code == 0 and out["delegated"] is False and "ccx doctor" in out["why"]
+    assert not calls(tmp_path)
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "ccx.py"), "doctor"], env=env,
+                       capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert "autonomy levels" in r.stdout and "autonomy.json cannot be read" in r.stdout.replace("\n", " ")
 
 
 def test_run_l0_only_proposes_even_reads_and_bg_stops_too(tmp_path):
