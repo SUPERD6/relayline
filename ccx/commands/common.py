@@ -10,7 +10,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router
+from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -22,7 +22,8 @@ from ..sessionguard import _claim_file, foreign_claim
 
 
 def _out(obj) -> None:
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    # A file name UTF-8 cannot hold becomes its JSON escape, not a crash after the work is done.
+    print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def lead_out(res: dict, cfg: dict | None = None) -> None:
@@ -225,8 +226,7 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        cap = (cfg["providers"][ag] or {}).get("daily_usd")
-        if ag in cash.get("agents", []) and (cap is None or ledger.spent_today(p, ag) < float(cap)):
+        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
             out.append(ag)
     return out
 

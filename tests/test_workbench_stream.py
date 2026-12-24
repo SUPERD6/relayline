@@ -277,9 +277,9 @@ def test_workbench_health_endpoint_reports_readonly_guardrails_receipts_and_corr
 
         # Out-of-repo / unsafe symlink path degrades to error="unsafe_path".
         from ccx import gitpaths
-        orig_stays = gitpaths._path_stays_inside
+        orig_stays = gitpaths.path_stays_inside
         monkeypatch.setattr(
-            gitpaths, "_path_stays_inside",
+            gitpaths, "path_stays_inside",
             lambda candidate, base: False if candidate.name == "handoff.receipts.json" else orig_stays(candidate, base),
         )
         code_unsafe, health_unsafe = _get_json(srv, f"/api/workbench/health/{proj_key}")
@@ -476,6 +476,27 @@ vm.runInNewContext(code, sandbox);
     throw new Error("NaN maxLines fallback failed: len=" + instNaN.getLines().length);
   }
   instNaN.destroy();
+
+  // The raw output lies in a pack: said above what is left of it, with the command that brings it back.
+  for (const chunks of [[], [{ seq: 0, kind: "summary", text: "all done" }]]) {
+    const rootP = new El("div");
+    const instP = api.create(rootP, {
+      runId: "r-away", lang: "en", fetchFn: async () => ({
+        ok: true,
+        json: async () => ({
+          schema: "ccx.stream.v1", mode: "readonly", run_id: "r-away", status: "finished", source: "summary",
+          cursor: 0, next_cursor: chunks.length, reset: false, truncated: false, eof: true, chunks,
+          put_away: { bring_back: "ccx project prune --restore r-away" },
+        }),
+      }),
+    });
+    await instP.pollOnce();
+    if (!rootP.textContent.includes("not deleted") || !rootP.textContent.includes("--restore r-away")
+        || (chunks.length && !rootP.textContent.includes("all done"))) {
+      throw new Error("put_away not shown: " + rootP.textContent);
+    }
+    instP.destroy();
+  }
 
   // 3. Step B: Register pluggable PTY transport without changing UI component code
   const sent = [];

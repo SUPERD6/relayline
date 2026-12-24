@@ -179,6 +179,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
          # the range check reads float(raw) before the conversion: Python's bare message
          **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
+    "run.paid_daily_usd": (
+        {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
+        {**{v: "run.paid_daily_usd must be 0 (no total) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
+         **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
     "run.max_tokens": (
         {"0": 0, "200000": 200000, " 3 ": 3},
         {"-1": "run.max_tokens must be 0 (no limit) or a positive whole number",
@@ -187,6 +191,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "wake.enabled": on_off("wake.enabled"),
     "wake.trust_socket": on_off("wake.trust_socket"),
     "handoff.auto_wake": on_off("handoff.auto_wake"),
+    "tidy.auto": on_off("tidy.auto"),
     "output.lead": choice("output.lead", "line or full", "line", "full"),
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),

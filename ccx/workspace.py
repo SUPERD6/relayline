@@ -50,6 +50,18 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
+def worktree_places(checkout: Path) -> tuple[Path, Path]:
+    """Where `worktree_path` puts the worktrees of this checkout, beside it and inside; elsewhere when a folder on the way
+    is a link."""
+    return worktree_path(checkout, "x").parent, worktree_path(checkout, "x", "inside").parent
+
+
+def made_by_ccx(folder: Path) -> bool:
+    """Is it, by its name, a place where ccx puts worktrees (`worktree_path`), of any project?"""
+    up = folder.parent
+    return up.parent.name == SIBLING_WORKTREE_DIR or (up.name, up.parent.name) == ("worktrees", ".ccx")
+
+
 def _worktree_lock(root: Path) -> threading.Lock:
     """One lock per repository: keyed by its common git folder, which every linked worktree of it shares."""
     rc, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")

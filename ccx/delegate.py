@@ -11,7 +11,7 @@ Token rules baked in here:
   * escalation resumes the same session with a stronger model;
   * the session id is saved the moment the sub-agent prints it, so a crash, a closed window or a quota
     cut mid-run still leaves something `ccx resume` can continue (and a task-checkpoint step, if given);
-  * a quota/rate-limit stop falls back to the other agent once instead of failing the whole task;
+  * a quota/rate-limit stop falls back to the other agents, each once, instead of failing the whole task;
   * every attempt is fed back to task-routing / task-split so their estimates calibrate themselves.
 """
 from __future__ import annotations
@@ -32,8 +32,8 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import (folders, handover, jobcost, metering, netlook, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn
+from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, repofiles, snapshots, subagents, walk)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -872,7 +872,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     except NoRungLeft as e:
         if not req.reviewer_rungs:
             raise
-        raise NoRungLeft(f"{e}; {_reviewer_rungs_text(req)}") from None
+        raise type(e)(f"{e}; {_reviewer_rungs_text(req)}") from None
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
     req.rungs_not_installed = [x["rung"] for x in gone]
@@ -1031,7 +1031,7 @@ class _Beat(threading.Event):
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
         self.room = self.record = self.outcome = self.review = self.copied = None
-        self.before: tuple = ()         # (to, session, a takeover decided on) before the attempt in preparation
+        self.before: tuple = ()         # (to, session, a takeover decided on, the one before it) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
 
@@ -1046,6 +1046,14 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     if record.get("attempts") and record["attempts"][-1].get("kind") in ("ok", "error"):
         record["attempts"][-1]["kind"] = "env"
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
+
+
+def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
+    """What a run ends with that may not start its next attempt (daymoney.start). An answer that was fine stays."""
+    if oc and oc.ok:
+        return oc
+    last = f"; the last attempt: {oc.error}" if oc and oc.error else ""
+    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400])
 
 
 def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: dict, *said: str) -> bool:
@@ -1064,13 +1072,16 @@ def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: di
 
 def _nobody_went_on(record: dict, why: str) -> None:
     """After a quota stop another agent was to go on, and never started."""
-    gone = record.pop("quota_fallback")["from"]
+    gone = (moved := record.pop("quota_fallback"))["from"]
+    if moved.get("before"):                # an earlier move of this job, which did happen
+        record["quota_fallback"] = moved["before"]
     record["quota_no_switch"] = {"from": gone, "why": why[:300], "message": f"{gone} 限额已停，没有改派（{why[:300]}）"}
 
 
 def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     """#1876: one of ccx's own writes met a full disk where the run could not go on. What is known is written into the
     room kept for it, and returned either way, so that the receipt has the sub-agent's answer."""
+    from . import takeover_run
     room, record, oc = beat.room, beat.record, beat.outcome
     room.give()
     if record is None:
@@ -1098,9 +1109,14 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
-            record["to"], record["session_id"], moving = beat.before
+            record["to"], record["session_id"], moving, record["takeover"] = beat.before
+            if not record["takeover"]:
+                del record["takeover"]
             if moving:
-                record["takeover"] = {**moving, "to": None, "not_switched": f"nobody took over: {why}"[:300]}
+                takeover_run.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {why}"[:300]})
+        takeover_run.crowd_not_left(record, why)
+        readmcp.not_gone_on(record)
+        daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
                       result=oc.result)
@@ -1477,6 +1493,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
     carried = ((req.route or {}).get("carried_on") or {}).get("session")
+    jobcost.usual(req, cfg)
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
@@ -1644,7 +1661,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
     no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)
-    said_unpriced = set((no_price or {}).get("unpriced", ()))
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
@@ -1702,16 +1718,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"stays": req.stays} if req.stays else {}),
         **({"model_named": True} if _model_named(req) else {}),
         **({"pipeline": req.pipeline} if req.pipeline else {}),
-        # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
-        **({"caps_named": list(req.caps_named)} if req.caps_named else {}),
-        **({"caps_given": list(req.caps_given)} if req.caps_given or req.max_usd is not None or req.max_tokens is not None else {}),
-        **({"max_tokens_cap": req.max_tokens} if req.max_tokens is not None else {}),
-        **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
-           if req.max_usd is not None else {}),
-        # #1616: with either cap, for the receipt's `cap_used`
-        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
-                          **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}}
-           if req.max_usd is not None or req.max_tokens is not None else {}),
+        **jobcost.fields(req),
         **({"max_usd_late": late_cap} if late_cap else {}),
         **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
@@ -1731,7 +1738,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
-        "mcp_asked": bool(req.mcp),            # --mcp: a resume of this run keeps its MCP tools
+        "mcp_asked": req.mcp or False,         # --mcp, or who asked: a resume of this run keeps its MCP tools
         "subagent_switches": switches,         # [subagent]: what this run's sub-agent loaded (ledger / eval group by it)
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
@@ -1746,9 +1753,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
-            record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
+            record["quota_fallback"] = takeover.without_prompt(prev["quota_fallback"])
         if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
+            record["takeover"] = takeover.without_prompt(prev["takeover"])
+        record["hands_before"] = takeover.hands(prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1860,7 +1868,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
-    prompt, i, fell_back, swaps, policy_retried = first_prompt, 0, False, 0, False
+    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -1873,23 +1881,23 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
-    stays = takeover.stays(req, prev, cfg)       # one switch a job, its fix round included
-    reviewed_by = req.reviewed_by
-    # who should stay free to review, if somebody else can go on: the reviewer named, and who reviewed the run resumed
-    spared = () if fix_round else tuple(dict.fromkeys(
+    stays = takeover.stays(req, prev, cfg)
+    # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
+    spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     ended = (None, None)                 # the last agent's process: (pid, its start)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
+    words_before: list[str] = []         # the last words of those that had this job, for the one that goes on
 
-    def next_agent(wide: str, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
+    def next_agent(wide: str) -> tuple[dict | None, dict | None, dict]:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
-        with no model fit for it and why). wide: "crash" = the agents defaults.crash_fallback names, "quota" = those and
-        the ones a quota stop may always switch between, "" = only the latter."""
-        fb, unfit = None, {}
-        for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+        with no model fit for it and why). Nobody who had the job gets it again. wide: "crash" = the agents
+        defaults.crash_fallback names, "quota" = those and the ones a quota stop may always switch between, "" = only the latter."""
+        fb, unfit, had = None, {}, takeover.tried(record)
+        for exclude in ([had + spared] if spared else []) + [had]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
         record["route"] = req.route                     # skill_failed starts one when the run had none
@@ -1906,11 +1914,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             return None
         body = brief if not follow_up else first_task + _since_then(p, prev)
         if req.mode == "write":
-            raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
-            said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
-            pack = relaypack.build(p, record, cwd, task=first_task, check=chk,
-                                   said=said,
+            pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
                                    spent_usd=req.chain_usd + _spent(record))
             # nothing to pass on: it was refused before it did anything (a quota stop at once)
             if pack["changed_from"] == "unreadable" or any(pack.get(k) for k in ("changed", "check", "said")):
@@ -2027,6 +2032,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
+        day, unpaid = daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
+        if (run_dir / "final.lock").exists():       # given up while it waited for that
+            return _closed_by_another(p, run_id, run_dir)
+        if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
+            prompt, session, dispatch_phase, i = first_prompt, None, "escalation", i + 1 + unpaid["skip"]
+            print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
+            continue
+        if unpaid:
+            kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
+            _write_record(run_dir, record)
+            break
         if read_watch:
             read_watch.start()
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -2051,7 +2067,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             perm += ["--fork-session"]
         elif cli == "claude":
             # clean: the Agent tool's definition only when --parallel asked for sub-agents (B3 item 4)
-            perm += claude_slim_flags(cfg, req.mode, req.mcp, agent_tool=req.allow_subagents and not foreign
+            perm += claude_slim_flags(cfg, req.mode, readmcp.own(req.mcp), agent_tool=req.allow_subagents and not foreign
                                       and (req.parallel or not clean_claude))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
@@ -2241,7 +2257,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
-        beat.before = record["to"], record.get("session_id"), moving
+        beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
         record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
@@ -2266,16 +2282,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
-                cli, livecap.session_now(record, _s, _f), t0))
-        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60, req.max_tokens)
-        if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
-            print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
-            record["max_usd_late"] = late_now
-        no_price = livecap.unpriced(p, req.max_usd, [spec], timeout / 60, req.max_tokens)
-        if no_price and not said_unpriced.issuperset(no_price["unpriced"]):
-            print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
-            said_unpriced.update(no_price["unpriced"])
-            record["max_usd_no_price"] = sorted(said_unpriced)
+                cli, livecap.session_now(record, _s, _f), t0), day=day)
+        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60)
         kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
             cap, kids_watch,
@@ -2464,7 +2472,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **oc.how_it_went(),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
+            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after, **({"login_refused": True} if takeover.refused_login(oc) else {}),
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
@@ -2472,6 +2480,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         beat.unlisted = False
+        daymoney.give(record)
         if req.mode == "write":
             if not oc.started_at:
                 record["attempts"][-1]["contributed"] = False
@@ -2497,9 +2506,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
-            spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
-                     else round(req.chain_usd + _spent(record), 4))
-            record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
+            record["max_usd"] = jobcost.stopped_at(cap.hit, req, record)
         _write_record(run_dir, record)
         if git_held:
             oc = _git_stop(oc, record)
@@ -2561,23 +2568,27 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else first_prompt
             continue                          # same rung, in its session when it has one
         if oc.kind == "capacity":
-            remaining, envs, unfit = [], None, {}
-            if not prev or cont or next_leg:
-                remaining, envs, fell_back = capacity.next_plan(
-                    req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
+            remaining, envs, unfit, wide = [], None, {}, "quota" if takeover.enabled(cfg) else ""
+            next_prompt, away = None, to != record["attempts"][0]["agent"]         # away: from the session a resume goes on in
+            if not prev or cont or next_leg or away and not stays:
+                remaining, envs = capacity.next_plan(req, p, cfg, plan, i, record["attempts"], lambda: next_agent(wide), unfit)
                 remaining = careful(req, p, cfg, remaining)
             else:
-                unfit[""] = "a resumed run stays with its agent when a model is at capacity"
+                unfit[""] = away and stays or "a resumed run stays with its agent when a model is at capacity"
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
+            if remaining and (follow_up or remaining[0]["agent"] != to) and not look_at_git_config():      # held: the loop says so
+                next_prompt = takeover_prompt(oc)
+                remaining = remaining if next_prompt else []
             target = remaining[0]["rung"] if remaining else None
             record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
-                **({"why": "; ".join(f"{ag}: {w}" if ag else w for ag, w in unfit.items())} if unfit and not target else {}),
+                **({} if target else takeover.crowded(p, record, unfit.pop("", None) or stays or takeover.why_not(
+                    p, cfg, to, tried=takeover.tried(record), unfit=unfit, takeover=wide))),
                 **capacity.transition(spec, remaining[0] if remaining else None, cfg)})
             _write_record(run_dir, record)
             if not remaining:
@@ -2585,14 +2596,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if envs:
                 pv_env.update(envs)
             plan = plan[:i + 1] + remaining
-            if fresh_prompt is None:
-                fresh_prompt = user_words.attach(make_fresh_prompt(), words)
+            if next_prompt:
+                first_prompt = next_prompt
+            fresh_prompt = next_prompt or fresh_prompt or walking.asked(user_words.attach(make_fresh_prompt(), words))
             prompt, session, dispatch_phase = fresh_prompt, None, "recovery"
             i += 1
             continue
         if oc.kind == "quota":
             wide = "quota" if takeover.enabled(cfg) else ""
-            fb, listed, unfit = (None, None, {}) if stays or fell_back else next_agent(wide)
+            fb, listed, unfit = (None, None, {}) if stays else next_agent(wide)
             if look_at_git_config():        # asking for the others' quota took a while
                 why = gitconfig.said_held(record["git_held"])
                 record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
@@ -2602,19 +2614,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the quota fallback from {spec['rung']}"})
             if not next_prompt:         # said, not only "stopped on its quota" (#1199)
-                why = stays or (takeover.MOVED if fell_back else takeover.why_not(
-                    p, cfg, to, listed=listed, no_task=bool(fb), reviewed=reviewed_by, unfit=unfit, takeover=wide))
                 # its own key: quota_fallback means it did switch (daily stats count it so)
-                record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
+                record["quota_no_switch"] = takeover.nobody_left(p, record, stays or takeover.why_not(
+                    p, cfg, to, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
                 _write_record(run_dir, record)
                 fb = None
             if fb:
-                fell_back = True
-                reset = oc.retry_after
-                if not reset:
-                    windows = quota.pressure(p)["pace"].get(to) or {}
-                    reset = max((w.get("resets_at") or 0 for w in windows.values()), default=0) or None
-                record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
+                reset, before = takeover.resets_at(p, to, oc.retry_after), record.get("quota_fallback")
+                record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset, **({"before": before} if before else {}),
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
                 handed, quota_move = record["quota_fallback"], len(record["attempts"])
@@ -2811,18 +2818,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        if not req.ephemeral and takeover.enabled(cfg, to) and takeover.stopped_midway(oc) and not stop_file.exists():
-            # the agent's program ended without a result and no rung of its own is left: once, another vendor's agent
-            # goes on from the files as they are
-            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
-            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
-            stay = stays or (takeover.MOVED if fell_back else None)
-            left = None if stay else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash", tried)
+        wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
+        if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if takeover.refused_login(oc) else {})}
+            stay, left = stays, None if stays else takeover.still_running(*ended)
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too
             next_prompt = takeover_prompt(oc) if fb and not held else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                moving = {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
                 handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
@@ -2837,11 +2841,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if left:                # it may be what changed them, and may do so again after the person has looked
                     stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
-                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))
-            if (record.get("takeover") or {}).get("to"):       # the one that had taken over stopped midway as well
-                record["takeover"]["then"] = {**note, "not_switched": not_switched}
-            else:
-                record["takeover"] = {**note, "not_switched": not_switched}
+                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
+            takeover.nobody_went_on(record, {**note, "not_switched": not_switched})
             _write_record(run_dir, record)
         break
 
@@ -2849,9 +2850,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             and not (run_dir / "final.lock").exists()):
         def could() -> str | None:
             # nothing is started: what the search notes down is not news for the record
-            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
-            for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+            had = takeover.tried(record)
+            for exclude in ([had + spared] if spared else []) + [had]:
                 if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
                     return fb["agent"]
             return None
@@ -2860,13 +2861,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
+    takeover.crowd_not_left(record, kept_back)
+    readmcp.not_gone_on(record)
     if moving:                           # decided, but a stop, the spending cap or the model list came first
-        record["takeover"] = {**moving, "to": None,
-                              "not_switched": f"nobody took over: {kept_back}"[:300]}
+        takeover.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {kept_back}"[:300]})
         _write_record(run_dir, record)
     if quota_move == len(record["attempts"]):      # the same after a quota stop: the other agent never started
         _nobody_went_on(record, kept_back)
         _write_record(run_dir, record)
+    if fix_round and (void := takeover.review_void(record, req, cfg)):
+        record["review_void"] = void
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3119,7 +3123,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                                 or []),
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
-                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given,
+                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given, usual_cap=req.usual_cap,
                               chain_usd=req.chain_usd + _spent(record),
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],

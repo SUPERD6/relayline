@@ -19,6 +19,7 @@ from pathlib import Path
 from . import diskroom, ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
+from .metering import day_settle
 from .osproc import _same_image
 from .cliparts import usage_dict
 from .runners import _start_matches, ccx_alive, pid_alive, same_process
@@ -272,6 +273,11 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")
                if k in cur},
             **({"codex_total": total} if total else {})})
+    if rec.get("ccx_pid"):                 # its agent had started (runs without a part of the day's money: nothing)
+        at_work = rec.get("host") == socket.gethostname() and _at_work(rec)
+        day_settle(rec, time.time() if at_work else seen_last(run_dir), at_work)
+    else:
+        rec.pop("day_part", None)
     last = (ledger.attempts_of(rec) or [{}])[-1]
     # Older recovered attempts may omit the keys entirely. Clear stale run fields without rewriting history.
     identity = ledger.interrupted_identity(rec, last)
@@ -416,7 +422,25 @@ def left_note(left: tuple[int, bool], run_id: str) -> str:
     return LEFT_RUNNING.format(pid=left[0], run_id=run_id) if left[1] else may_be_left(left, run_id)
 
 
-def _gone(rec: dict, run_dir: Path, now: float) -> bool:
+def _at_work(rec: dict) -> bool:
+    """Does the run's agent still run?"""
+    from .runners import unreaped
+    pid = rec.get("pid")
+    return type(pid) is int and pid_alive(pid) and not unreaped(pid) and same_process(pid, rec.get("pid_start"))
+
+
+def being_closed(run_dir: Path) -> bool:
+    """Is a live process writing the end of a run whose own ccx is gone?"""
+    held = ledger.final_holder(run_dir)
+    return bool(held) and not _holder_gone(run_dir, *held, time.time())
+
+
+def seen_last(run_dir: Path) -> float:
+    """When a run last showed a sign of life; now, for one without any."""
+    return max((f.stat().st_mtime for f in (run_dir / "beat", run_dir / "run.json") if f.exists()), default=time.time())
+
+
+def gone(rec: dict, run_dir: Path, now: float) -> bool:
     if rec.get("ccx_pid") and rec.get("host") == socket.gethostname():
         return not ccx_alive(rec)
     beats = [f.stat().st_mtime for f in (run_dir / "beat", run_dir / "run.json") if f.exists()]
@@ -535,7 +559,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
                     if wrote:
                         out.append(d.name)
                 continue
-            if not _gone(rec, d, now):
+            if not gone(rec, d, now):
                 continue
         except (OSError, ValueError, KeyError):
             continue
@@ -590,3 +614,15 @@ def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | Non
         rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
         return rec, why not in (None, ledger.MISSING)
     return None, False
+
+
+def may_be_at_work(rec: dict, run_dir: Path) -> bool:
+    """Is a run still at it, for whoever wants to put its files away: its ccx is there, or the sub-agent it left behind
+    is, also when a sweep or `ccx stop` has closed the record since; another machine's, which cannot be asked, when it
+    gave a sign of life lately."""
+    if rec.get("state") not in ("running", "interrupted", "stopped", "abandoned"):
+        return False                                    # it closed itself, having waited for its sub-agent
+    its_ccx = rec["state"] in ("running", "abandoned")  # `ccx stop --abandon` closes the record while it may still work
+    if rec.get("host") not in (None, socket.gethostname()):
+        return its_ccx and _changed_lately(run_dir / "beat")
+    return its_ccx and ccx_alive(rec) or left_running(rec, run_dir) is not None
