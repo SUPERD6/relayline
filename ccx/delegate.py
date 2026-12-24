@@ -794,7 +794,18 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                            f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
+    if req.mode == "read":        # nor as a later rung of ccx's own choosing
+        unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := unsafe_to_read(p, cfg, ag))}
+        plan = [x for x in plan if x["agent"] not in unsafe]
+        if not plan:
+            raise ValueError("not started, this work is read-only: " + "; ".join(unsafe.values()))
     return plan, requested, cheap_dispatch, pv_env, before_budget
+
+
+def unsafe_to_read(p: Paths, cfg: dict, agent: str) -> str | None:
+    """Why this agent may get no read-only work: its self-check wrote a file in read-only mode; None: nothing known."""
+    cli = (provider_of(cfg, agent) or {}).get("agent", "claude") if provider_of(cfg, agent) else agent
+    return agents.broken_line(cli, "readonly") if agents.broken(p, cfg, cli) == "readonly" else None
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:
@@ -808,12 +819,15 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    ValueError for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
+    if req.mode == "read" and (unsafe := unsafe_to_read(p, cfg, req.provider or req.to)):
+        raise ValueError(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
@@ -2149,7 +2163,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
+            "error": oc.error, **({"exit_code": oc.exit_code} if not oc.ok else {}), "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),

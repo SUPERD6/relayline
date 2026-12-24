@@ -675,6 +675,22 @@ def cmd_mem(a) -> int:
                     newmodels.told(p)     # only once it is in the saved output
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
+        try:                           # routing.self_check: a tool that ccx can no longer work with, said once
+            hints(parts, a.as_)
+            from .. import agents
+            from ..config import load_config
+            from ..lang import say
+            bad = []
+            if agents.self_check_on(cfg := cfg or load_config(p)):
+                from .. import selfcheck
+                bad = selfcheck.to_tell(p, cfg)
+            if bad:
+                parts.append(say("hint_cli_broken", p, tools="; ".join(bad)))
+                hints(parts, a.as_)
+                if not a.peek:
+                    selfcheck.told(p)
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "self-check of the AI tools")
         hints(parts, a.as_)
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say

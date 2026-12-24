@@ -792,7 +792,7 @@ Git 可能漏报带有 `assume-unchanged` 或 `skip-worktree` 标记的文件改
 表示 Unknown，why 写 `no login file found; keychain or env login possible`。
 Unknown 不降序，角色 `other` 仍照常跨厂家审查。一般路由中，所有登录结果均为否定时仍保留原回退顺序，
 说明 `no login evidence for X, trying anyway`；配额规则仍适用。显式 CLI/模型选择仍保留。
-路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`）和 `why`，不输出缓存时间戳、
+路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`、`broken`）和 `why`，不输出缓存时间戳、
 文件路径或探针元数据。已有配额字段和决策保持 main 的实时投影与过期判断；读数未变不代表不同时刻的配额数值相同。
 角色 `other` 中，可用审查厂商均被 doctor 明确判为未登录时，使用已有的同厂家不同模型回退，
 `why` 写明 `reviewer vendor claude: no login evidence → same-vendor other model`（替换为实际厂商）。
@@ -1111,6 +1111,25 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ### 每日页里的真实使用补充（`ccx report --daily --real-use`，#541）
 
 默认关闭；不加这个选项，页面和 JSON 都不变。只读账本，多一个 `real_use` 对象和一节：当天的接力回执（`relay_check` 行：通过 / 失败 / 没法测）、当天派活里人判定被改过的次数（`ccx verify`），以及截至当天累计的可比真实派活数（不含评测、审查、内部运行和还在跑的；其中带人判定的有几次），对照 #541 的 20 次门槛。接上没有仍由 `--quota-events` 逐事件判定，两个选项可以一起用。门槛按样本数，不按天数。
+
+### 命令行更新后自检（实验性）
+
+Claude Code 或 Codex 更新以后，可能不再认 ccx 用的某个参数，可能换了回答的格式，「只读」的意思也可能变。`ccx doctor --self-check`
+在真干活之前先查出来：两家各跑两遍（一遍可以写，一遍只读），启动方式和 `ccx run` 按你的设置启动它们时一样，但用单独的文件夹和单独的
+用户目录、一个假密钥，对面是本机的假服务。不读你的登录，不花额度；假服务同时设成代理，工具想连别的地方一律拒绝。
+每家约 2 到 3 秒（Linux 上的 Claude Code 2.1.358、Codex 0.164.0 和 0.180.0）。
+
+- `ccx config set routing.self_check on`：以后自己查。开会话和 `ccx run` 时，ccx 只看一眼程序文件（不启动什么，谁也不用等）；变了的，
+  或上次查过去了一天的，在后台查。出厂是关的。
+- 明确没过、而且连着两次都没过的，不再派新活：`--to auto`、接手、挑审查者都改找别家，回执、`ccx agents --now` 和下一次开会话时会说原因。
+  你点名的（`--to codex`）照样跑，同时提醒一句；只有「只读限制拦不住写」时，只读的活点名也不派。能接活的全都没过时，照以前的办法派。
+  （关掉 `routing.require_ready` 时，只剩这条拒绝还在。）
+- 会自己恢复：程序换了版本就算没查过；没过的每天重查一次，也可以用 `ccx doctor --self-check codex` 马上重查。超时、因为别的原因没启动、
+  工具听不懂假服务，都算「没查成」，什么也不改。
+- 工具说某个参数以后要淘汰的，记在 `ccx doctor` 里，活照干。
+- 不查的：Gemini CLI、Antigravity、dsh（没有给它们做假服务），macOS 上的 Claude Code（它可能去看钥匙串），Windows 上 Codex 的只读限制
+  （它装沙箱时可能要管理员点头）。真服务通不通、你的登录和额度好不好，它看不出来。
+- 查到的结果存在 `<hub>/ccx/cli-check.json`。
 
 ### 现在哪几家 AI 能接活（`ccx agents --now`）
 

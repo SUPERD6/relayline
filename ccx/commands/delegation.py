@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
@@ -404,6 +404,24 @@ def cmd_run(a) -> int:
     return _with_grant(a, _cmd_run)
 
 
+def _self_check(p, cfg: dict, a) -> None:
+    """routing.self_check: start one when a tool changed, and say so when the one named is known to be broken."""
+    from .. import agents
+    if not agents.self_check_on(cfg):
+        return
+    from .. import selfcheck
+    try:
+        if not dry_run_flag(a):
+            selfcheck.check_later(p, cfg)
+    except OSError as e:                         # a full disk: the run itself says it
+        print(f"ccx: note: the AI tools were not checked ({e})", file=sys.stderr, flush=True)
+    pv = provider_of(cfg, a.provider or a.to)
+    cli = pv.get("agent", "claude") if pv else a.to
+    if cli in agents.NAMES and (what := agents.broken(p, cfg, cli)):
+        then = "it gets no read-only work" if what == "readonly" else "it still gets the work, you named it"
+        print(f"ccx: warning: {agents.broken_line(cli, what)}; {then}", file=sys.stderr, flush=True)
+
+
 def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative or an infinite one is an error."""
     v = a.max_usd if getattr(a, "max_usd", None) is not None else (cfg.get("run") or {}).get("max_usd")
@@ -748,6 +766,7 @@ def _run_task(a, admission, held) -> int:
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
     max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
+    _self_check(p, cfg, a)
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run

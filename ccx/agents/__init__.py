@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from functools import lru_cache
+from pathlib import Path
 
 from ..config import DELEGATE_AGENTS
 from ..osproc import which
@@ -254,6 +255,55 @@ def cached_version(p, agent: str, binary: list) -> dict | None:
     return {"version": cli["version"], "at": cli["at"]} if ok else None
 
 
+def stand_in(agent: str):
+    """The adapter's side of a self-check (standin.StandIn), None without one."""
+    module, _, name = (get(agent).stand_in or "").partition(":")
+    return getattr(importlib.import_module(module), name) if module else None
+
+
+def program(agent: str) -> list:
+    """The installed program as found now: another path, time or size means that what was kept about it may be wrong."""
+    found = str(find_bin(agent))
+    try:
+        st = Path(found).stat()
+        return [found, st.st_mtime, st.st_size]
+    except OSError:
+        return [found]
+
+
+SELF_CHECK_FMT = 1
+BROKEN = {"args": "it does not accept the options ccx starts it with", "output": "ccx cannot read its answers",
+          "reads": "in read-only work it cannot read files", "readonly": "its read-only limit does not hold"}
+
+
+def self_check_on(cfg: dict | None) -> bool:
+    return str(((cfg or {}).get("routing") or {}).get("self_check", False)).strip().lower() in ("true", "on", "yes", "1")
+
+
+def self_checks(p) -> dict:
+    """{agent: what its last self-check found}, written by ccx/selfcheck.py; {} for none, or one this ccx cannot read."""
+    try:
+        data = json.loads((p.state / "cli-check.json").read_text(encoding="utf-8"))
+        rows = data["agents"] if data["fmt"] == SELF_CHECK_FMT else {}
+        return {a: row for a, row in rows.items() if isinstance(row, dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def broken(p, cfg: dict, agent: str, checks: dict | None = None) -> str | None:
+    """What the self-check found wrong with this tool (a key of BROKEN); None: nothing, not checked, another program
+    since then, or routing.self_check is off."""
+    if not self_check_on(cfg):
+        return None
+    row = (self_checks(p) if checks is None else checks).get(agent) or {}
+    what = row.get("what") if row.get("result") == "broken" and row.get("program") == program(agent) else None
+    return what if what in BROKEN else None
+
+
+def broken_line(agent: str, what: str) -> str:
+    return f"{agent}: {BROKEN[what]} (self-check; `ccx doctor --self-check {agent}` looks again)"
+
+
 def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> dict[str, dict]:
     """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching (max_age_min instead,
     when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
@@ -269,6 +319,7 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
     interval = max(0, max_age_min) * 60
     data, out, now = _login_cache(p), {}, time.time()
+    checks = self_checks(p) if self_check_on(cfg) else {}
     for agent in names if names is not None else NAMES:
         pv = provider_of(cfg, agent)
         cli = pv.get("agent", "claude") if pv else agent
@@ -314,8 +365,10 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")
-        out[agent] = row
         data[agent] = {**row, **_kept_version(cached)}
+        out[agent] = {**row, "broken": broken(p, cfg, cli, checks)}
+        if found and out[agent]["broken"]:
+            out[agent].update(ready=False, why=broken_line(cli, out[agent]["broken"]))
     _save_readiness(p, data)
     return out
 
@@ -342,5 +395,6 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         from ..config import paths
         p = paths()
         states = readiness(p, cfg, [a.name for a in out])
+        out = [a for a in out if not states[a.name]["broken"]]
         out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False)
     return [a.name for a in out]
