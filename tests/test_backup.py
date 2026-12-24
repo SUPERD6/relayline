@@ -682,6 +682,19 @@ small = "direct"
         settings.set_setting(hub, "defaults.tradeoff", "save")
 
 
+def test_a_value_written_in_no_section_is_in_nobodys_way(hub):
+    settings.set_setting(hub, "run.max_usd", "9")
+    pack = backup.make(hub, "test")["pack"]
+    settings.set_setting(hub, "run.max_usd", "2")
+    for f in (hub.settings, hub.user_tiers):
+        f.write_text("daily_usd = 3\n" + (f.read_text(encoding="utf-8") if f.exists() else ""), encoding="utf-8")
+    pack2 = backup.make(hub, "test2")["pack"]
+    settings.set_setting(hub, "run.max_usd", "1")
+    for x in (pack, pack2):
+        assert cli.main(["setup", "--restore", x, "--yes"]) == 0 and load_config(hub)["run"]["max_usd"] == 1
+    assert load_config(hub)["daily_usd"] == 3
+
+
 def test_a_damaged_settings_file_the_pack_lacks_is_named(hub, capsys):
     pack = backup.make(hub, "test")["pack"]
     hub.user_tiers.write_text("damaged [", encoding="utf-8")
