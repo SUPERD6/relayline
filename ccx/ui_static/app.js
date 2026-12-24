@@ -570,7 +570,8 @@
     const li = xs => `<ul class="files">${xs.map(x => `<li class="mono">${esc(x)}</li>`).join("")}</ul>`;
     return (u.restore && u.restore.length ? `<div class="k">${t("undo_restore")}</div>${li(u.restore)}` : "")
       + (u.move_aside && u.move_aside.length ? `<div class="k">${t("undo_aside")}</div>${li(u.move_aside)}` : "")
-      + (u.chain_from ? `<p class="warn" style="margin:6px 0">${t("undo_chain", {r: u.chain_from})}</p>` : "");
+      + (u.chain_from ? `<p class="warn" style="margin:6px 0">${t("undo_chain", {r: u.chain_from})}</p>` : "")
+      + [u.cannot_undo, u.not_checked].filter(Boolean).map(x => `<p class="warn" style="margin:6px 0">${esc(x)}</p>`).join("");
   }
   function paintAct() {
     const c = $("cmd");

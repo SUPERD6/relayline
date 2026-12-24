@@ -428,6 +428,8 @@ def test_three_runs_at_once_in_one_folder(home):
             f"open('new{i}.txt','w').write('{i}')", "run", "--to", "codex", "--mode", "write", "--no-escalate", f"piece {i}"),
             range(3)))
     assert all(rec and rec.get("ok") for rec, _ in got), [r.stdout + r.stderr for _, r in got]
+    for rec, _ in got:                              # each has a copy that can be read whole
+        assert set(home.git("ls-tree", "-r", "--name-only", f"refs/ccx/{rec['run_id']}").decode().split()) >= {"a.py", "pic.bin"}
 
 
 def test_an_ignored_key_is_named_in_a_follow_up_too(home):
@@ -459,8 +461,34 @@ def test_a_copy_that_cannot_be_read_undoes_nothing(home, lost):
     assert "nothing was changed" in said and "Traceback" not in said and everything(home.work) == now, said
 
 
+def test_an_undo_says_what_no_copy_was_kept_of(home):
+    home.put({".env": FAKE})
+    p = Paths(home.hub)
+    one, r = home.run_it("open('.env','a').write('MORE=1'); open('a.py','w').write('2')")
+    two, r = home.run_it("open('a.py','w').write('3')", "resume", one["run_id"], "and this")
+    assert two["ok"] and "cannot_undo" not in two["copies"], r.stderr
+    page = ui.undo_preview(p, two["run_id"])
+    assert page["restore"] == ["a.py"] and ".env" in page["cannot_undo"], page
+    said = json.loads(home.undo(two["run_id"]))
+    assert said["applied"] and ".env" in said["cannot_undo"] and one["run_id"] in said["cannot_undo"], said
+    assert (home.work / "a.py").read_bytes() == FILES["a.py"]
+
+    only, r = home.run_it("open('.env','a').write('AGAIN=1')", "run", "--to", "codex", "--mode", "write", "--no-escalate", "b")
+    said = json.loads(home.undo(only["run_id"]))
+    assert ".env" in said["nothing_to_undo"] and "no changed" not in said["nothing_to_undo"], said
+
+
+@pytest.mark.parametrize("text", ["[1]", "{", '{"copies": [1]}', '{"copies": {"earlier_runs": 3, "cannot_undo": 4}}'])
+def test_an_undo_with_an_odd_run_record(home, text):
+    rec, _ = home.run_it(EDITS)
+    (home.runs / rec["run_id"] / "run.json").write_text(text, encoding="utf-8")
+    look = ws.undo(Paths(home.hub), rec["run_id"])
+    assert "a.py" in look["restore"] and "cannot_undo" not in look
+
+
 def test_the_folder_is_gone(home, tmp_path):
     rec, _ = home.run_it(EDITS)
+    ws.undo(Paths(home.hub), rec["run_id"])         # a look first leaves the index there
     home.work.rename(tmp_path / "elsewhere")
     with pytest.raises(ValueError, match="not there any more"):
         ws.undo(Paths(home.hub), rec["run_id"], apply=True)
