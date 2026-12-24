@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import decisions, queue as wq
 from .fence import block
+from .ledger import midnight
 from .printed import one_line
 from .queuerules import mode_of
 from .queueruns import runner
@@ -304,12 +305,15 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
 
 
 def _view(p, q: dict, cfg: dict) -> dict:
-    return wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg))
+    # as they are written: whether one makes sense is for the run that goes by it
+    day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(x.get("daily_usd") for k in ("providers", "pay_per_token")
+                                                           for _, x in sorted((cfg.get(k) or {}).items()) if isinstance(x, dict))]
+    return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": day}
 
 
 def _stands(view: dict, nod: Nod) -> str:
-    """How far the list is: what a try, an answer, a verdict or another budget changes, and starting in vain does not."""
-    said = [view["budget_usd"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
+    """How far the list is: what a try, an answer, a verdict or another budget (the day's too) changes, and starting in vain does not."""
+    said = [view["budget_usd"], view["day_money"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
         [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected"))]
         for i, it in view["items"].items())]
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
@@ -327,15 +331,17 @@ def begins(p, root: Path, cfg: dict, yes: Nod, gate: bool) -> str:
 def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None, once: bool = False) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
     waits: longer each time, not before a usage limit is over (when every tool that is at one named its end; else another
-    may be back sooner), and in the end for a person. `once`: it did not come to all it could have done."""
+    may be back sooner), and in the end for a person. Where the day's money is used up it waits for tomorrow, after one
+    more look: a job at work may give back what it holds. `once`: it did not come to all it could have done."""
     now = due(p, root, cfg, yes.left_alone, mine=True)
     if not (last := standing(q := wq.load(root), yes.left_alone)):
         return now
     stands = _stands(_view(p, q, cfg), last)
     if now["next"] != "now" or stands != before and (once or not stop.get("kind")):      # further, and then a limit: that holds
         return now
-    say = say or stop.get("ask") or stop.get("stopped") or next(
-        (r["skipped"] for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]), None)
+    left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
+    say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
+    no_money = not stop.get("kind") and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
 
     def make(q):
         if not (rec := _record(q)):
@@ -349,6 +355,8 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
         named = min(named, default=None)
         if n > IN_VAIN:
             until = named
+        elif no_money and n > 1:
+            until = midnight(1) + 60
         else:
             until = max(now + WAIT_S * 2 ** (n - 1), named if named and yes.dated and stop.get("kind") == "quota" else 0)
         why = "limit" if stop.get("kind") == "quota" else "held up"

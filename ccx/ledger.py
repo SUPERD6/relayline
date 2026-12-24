@@ -736,9 +736,10 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def midnight() -> float:
-    t = time.localtime()
-    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+def midnight(ahead: int = 0) -> float:
+    """When today began; `ahead`: so many days later."""
+    t = time.localtime(time.time())
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + ahead, 0, 0, 0, 0, 0, -1))
 
 
 def day_of(row: dict) -> float:

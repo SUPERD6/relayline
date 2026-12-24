@@ -312,6 +312,13 @@ def _single(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dic
     return out
 
 
+def _runner_gone(rec: dict) -> bool:
+    """Has the runner of this queue ended, on this computer? A number no process can have is not asked for (Windows)."""
+    if not isinstance(rec, dict) or type(pid := rec.get("pid")) is not int or not 1 < pid < 2 ** 31:
+        raise ValueError("invalid queue PID")
+    return rec.get("host") == socket.gethostname() and _exited(pid, rec.get("pid_start"))
+
+
 def _no_more_yes(rec: dict) -> None:
     """The runner of a queue was killed, or it is gone, and could not note the stop itself: its yes covers nothing now."""
     if rec["host"] == socket.gethostname() and rec.get("root") and Path(rec["root"]).is_dir():
@@ -365,10 +372,7 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                 if isinstance(parent, str):
                     children.setdefault(parent, []).append(rid)
                 if queue:
-                    pid = rec.get("pid")
-                    if type(pid) is not int or not 1 < pid < 2 ** 31:
-                        raise ValueError("invalid queue PID")
-                    if root != rid and rec["host"] == socket.gethostname() and _exited(pid, rec.get("pid_start")):
+                    if _runner_gone(rec) and root != rid:
                         continue  # a crashed runner may have left its registration behind
                     if root in (None, rid) and rid not in protected:
                         queue_request(p, rid).touch()
@@ -434,11 +438,11 @@ def stop_all(p: Paths, wait: float) -> dict:
     for f in (p.state / "queue-runs").glob("q-*.json"):     # left behind by runners that were killed
         try:
             rec = ledger.read_record(f)
-            if rec["host"] == socket.gethostname() and _exited(rec["pid"], rec.get("pid_start")):
+            if _runner_gone(rec):
                 _no_more_yes(rec)
         except FileNotFoundError:
             continue
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as e:
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             if f.stem not in {r["run_id"] for r in rows}:
                 rows.append(_unknown(f.stem, {}, f"Its runner is gone; whether its list still has a yes is not known: {e}"))
     return {"dispatch_paused": True, "lift": "ccx stop --lift",
