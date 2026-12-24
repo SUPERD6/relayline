@@ -63,7 +63,7 @@ Bash 路径（`export ...` 类验收，用绝对路径找 bash）不变。
 
 默认关，原因：README 和 `docs/` 里没有任何一句保证过验收不受仓库里同名程序影响，而上面的代价是实在的、没测过（见 [DECISIONS](DECISIONS.md)）。
 
-**新出现的文件另算（默认开，[#774](https://github.com/SUPERD6/relayline/issues/774)）。** 运行期间新出现、又和 PATH 上某个程序同名的
+**新出现的文件另算（默认开，[#774](https://github.com/SUPERD6/relayo/issues/774)）。** 运行期间新出现、又和 PATH 上某个程序同名的
 程序文件，验收不会找到它：这次验收按 `no_cwd_exe` 的方式跑，收据里列出这个文件（`programs_passed_over`）。验收本来就要跑这个
 新文件的（PATH 上有 `make`、又新建了 `make.bat`），要写成 `.\make`。项目原来就有的脚本（`gradlew build`）照旧。
 `ccx config set check.skip_new_programs false` 退回只标注。管得到和管不到的见[威胁模型](threat-model.zh.md)。

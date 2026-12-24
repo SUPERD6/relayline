@@ -3,12 +3,12 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
   <img alt="dependencies: standard library only" src="https://img.shields.io/badge/dependencies-stdlib%20only-1f7a3a">
   <a href="https://github.com/SUPERD6/relayo/blob/main/LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-0f7c80"></a>
-  <a href="https://github.com/SUPERD6/relayo/releases"><img alt="release" src="https://img.shields.io/github/v/release/SUPERD6/relayline"></a>
+  <a href="https://github.com/SUPERD6/relayo/releases"><img alt="release" src="https://img.shields.io/github/v/release/SUPERD6/relayo"></a>
 </p>
 
-<p align="center">English · <a href="https://github.com/SUPERD6/relayo/blob/main/README.zh.md">中文</a> · <a href="https://superd6.github.io/relayline/">Website</a></p>
+<p align="center">English · <a href="https://github.com/SUPERD6/relayo/blob/main/README.zh.md">中文</a> · <a href="https://superd6.github.io/relayo/">Website</a></p>
 
-# relayline
+# relayo
 
 **Let Claude Code and Codex hand work to each other, and have ccx check it before you trust it:** the goal and project
 notes travel with the task, ccx re-runs your check itself (on Windows a bare program name in it can still resolve to a same-named untracked or changed file the
@@ -30,7 +30,7 @@ or double-click `scripts/demo/try-joint-check.cmd` on Windows. Two scripted work
 In a temporary shop project, ccx rolls back the wrong price, keeps the currency change and accepts the repair.
 
 ```bash
-pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
+pipx install relayo      # no pipx: python -m pip install relayo (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
@@ -60,8 +60,8 @@ have (with only one installed, also leave out `--review on` in the second exampl
 vendor's CLI).
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline   # optional plugin for Claude Code (2.1.275+; `claude --version` shows yours)
-pipx install relayline                                            # ccx itself, for your terminal and Codex
+claude plugin install relayo --marketplace SUPERD6/relayo   # optional plugin for Claude Code (2.1.275+; `claude --version` shows yours)
+pipx install relayo                                         # ccx itself, for your terminal and Codex
 ccx setup                    # guided: one question (recommended settings); --advanced asks every step
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
@@ -78,7 +78,7 @@ From your own terminal (no Claude Code or Codex session around ccx), `--to` dele
 when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
 
-No pipx? `python -m pip install relayline` does the same (if your system Python refuses to install packages, use a
+No pipx? `python -m pip install relayo` does the same (if your system Python refuses to install packages, use a
 virtual environment, see the
 [install guide](https://github.com/SUPERD6/relayo/blob/main/docs/install.md)). If the shell says `ccx` is not found
 (pip's scripts folder may not be on your PATH), write `python -m ccx` wherever this page says `ccx`: it is the same program, run by the Python you installed it with.
@@ -223,7 +223,7 @@ more, split only what can run in parallel, accept without re-running).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SUPERD6/relayo/main/docs/assets/banner-dark.svg">
-  <img alt="relayline (command ccx): coding agents as each other's lead and sub-agent; a real run: Codex luna/low, done in one attempt, verified, $0.0023" src="https://raw.githubusercontent.com/SUPERD6/relayo/main/docs/assets/banner-light.svg" width="100%">
+  <img alt="relayo (command ccx): coding agents as each other's lead and sub-agent; a real run: Codex luna/low, done in one attempt, verified, $0.0023" src="https://raw.githubusercontent.com/SUPERD6/relayo/main/docs/assets/banner-light.svg" width="100%">
 </picture>
 
 The old banner's $0.0023 is one run example, not a mean cost or a savings claim; its date, version and full receipt are Unknown in the [banner source](https://github.com/SUPERD6/relayo/blob/main/docs/assets/banner-light.svg).
@@ -341,7 +341,7 @@ See [how to reproduce it](https://github.com/SUPERD6/relayo/blob/main/docs/insta
 | [Design](https://github.com/SUPERD6/relayo/blob/main/docs/DESIGN.md) · [Decisions](https://github.com/SUPERD6/relayo/blob/main/docs/DECISIONS.md) · [Changes](https://github.com/SUPERD6/relayo/blob/main/CHANGELOG.md) | the inside |
 | [Maintenance](https://github.com/SUPERD6/relayo/blob/main/docs/maintenance.md) | picking ccx up again: known issues, experimental switches and why they are off, running an evaluation, releasing |
 
-**Not the similarly named projects:** relayline was called `claude-codex-bridge`, but it is not
+**Not the similarly named projects:** relayo was called `claude-codex-bridge`, then `relayline`; it is not
 [CCB](https://github.com/SeemSeam/claude_codex_bridge) and not OpenAI's
 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) ([how they differ](https://github.com/SUPERD6/relayo/blob/main/docs/faq.md#similar-projects)).
 

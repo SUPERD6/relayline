@@ -1,14 +1,14 @@
 <p align="center">
-  <a href="https://github.com/SUPERD6/relayline/actions/workflows/test.yml"><img alt="tests" src="https://github.com/SUPERD6/relayline/actions/workflows/test.yml/badge.svg"></a>
+  <a href="https://github.com/SUPERD6/relayo/actions/workflows/test.yml"><img alt="tests" src="https://github.com/SUPERD6/relayo/actions/workflows/test.yml/badge.svg"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
   <img alt="dependencies: standard library only" src="https://img.shields.io/badge/dependencies-stdlib%20only-1f7a3a">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-0f7c80"></a>
-  <a href="https://github.com/SUPERD6/relayline/releases"><img alt="release" src="https://img.shields.io/github/v/release/SUPERD6/relayline"></a>
+  <a href="https://github.com/SUPERD6/relayo/releases"><img alt="release" src="https://img.shields.io/github/v/release/SUPERD6/relayo"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · 中文 · <a href="https://superd6.github.io/relayline/zh/">网站</a></p>
+<p align="center"><a href="README.md">English</a> · 中文 · <a href="https://superd6.github.io/relayo/zh/">网站</a></p>
 
-# relayline
+# relayo
 
 **让 Claude Code 和 Codex 互相接力，并在你信它之前先由 ccx 检查：** 目标和项目便签随任务带过去，ccx 自己重跑你的验收（Windows 上验收里的裸程序名仍可能指到子 agent 留在任务目录里的同名未跟踪或被改过的文件，收据会标出，
 见[威胁模型](docs/threat-model.zh.md)），另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。命令是 `ccx`，只用 Python 标准库。
@@ -26,7 +26,7 @@
 两个助手由脚本扮演。看 ccx 在临时商店项目里保留币种改动，只退回标错的价格，改对后再验收。
 
 ```bash
-pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
+pipx install relayo      # 没有 pipx：python -m pip install relayo（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
@@ -50,8 +50,8 @@ Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安
 另一家的命令行）。
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline   # 可选，Claude Code 的插件（2.1.275+；`claude --version` 查你的版本）
-pipx install relayline                                            # ccx 本体，给终端和 Codex 用
+claude plugin install relayo --marketplace SUPERD6/relayo   # 可选，Claude Code 的插件（2.1.275+；`claude --version` 查你的版本）
+pipx install relayo                                         # ccx 本体，给终端和 Codex 用
 ccx setup                    # 向导：只问一个问题（推荐设置）；--advanced 逐步询问
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
@@ -65,7 +65,7 @@ Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具�
 上面代码块的最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍。命令里的提示词保持英文，和英文版一致。你在自己的终端里用 `--to`
 点名时（ccx 外面没有 Claude Code 或 Codex 会话），评分很小的任务也会派出去，只在 stderr 提示一句自己做更省，较大的任务没有这句；带 `--project` 或 `--autonomy` 时算总管派活，这么小的任务照样退回，除非你还写明了模型、provider 或 T0 以上的档位（`--tier`）；主会话调用时（agent 的子进程也算），太小的任务仍会被建议自己做：stdout 的 JSON 里是 `delegated: false`，stderr 没有输出。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 
-没有 pipx？`python -m pip install relayline` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
+没有 pipx？`python -m pip install relayo` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
 [安装说明](docs/install.zh.md)）。shell 提示找不到 `ccx` 时（pip 的脚本目录可能不在 PATH 里），把本页的 `ccx` 都写成
 `python -m ccx`：是同一个程序，由你装它时用的那个 Python 运行。
 
@@ -122,7 +122,7 @@ ccx run --to codex --brief-file task.md
 - ccx 不替你登录，不复制、不保存凭据。启动子智能体时按固定名单去掉别家的登录变量（保留哪些见 [SECURITY.zh.md](SECURITY.zh.md)）。从 Codex 导入 MCP 服务器时只复制命令和参数，不复制 `env` 的值；你自己写在 hub 注册表里的 env 值会在注册时交给各工具。只在先给你看过的前提下
   改各工具配置文件里它自己标记的那一段或那一条。`ccx ui` 只监听 127.0.0.1。
 - 你的记忆、账本和学到的参数都在你自己的 hub 文件夹里；这个仓库没有个人数据，CI 会检查。ccx 运行什么、可能改什么、怎么报告问题：
-  [SECURITY.zh.md](SECURITY.zh.md)；防什么、不防什么：[威胁模型](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.zh.md)。
+  [SECURITY.zh.md](SECURITY.zh.md)；防什么、不防什么：[威胁模型](https://github.com/SUPERD6/relayo/blob/main/docs/threat-model.zh.md)。
 
 **不用账号先试：** `ccx demo` 在临时文件夹里用编出来的项目、运行、便签和花费打开 `ccx ui`（离线可用，不用登录 Claude 或 Codex，
 不碰你自己的设置）。
@@ -164,7 +164,7 @@ ccx run --to codex --brief-file task.md
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-  <img alt="relayline（命令 ccx）：几个编码智能体互为主导和子智能体；一次真实运行：选了 Codex luna/low，一次完成，已验收，$0.0023" src="docs/assets/banner-light.svg" width="100%">
+  <img alt="relayo（命令 ccx）：几个编码智能体互为主导和子智能体；一次真实运行：选了 Codex luna/low，一次完成，已验收，$0.0023" src="docs/assets/banner-light.svg" width="100%">
 </picture>
 
 旧横幅中的 $0.0023 是一个运行示例，不是平均成本或省钱结论；原始示例见横幅 SVG，日期、版本和完整收据在横幅中为 Unknown（[原件](docs/assets/banner-light.svg)）。
@@ -219,7 +219,7 @@ hc2 预登记第 3 条同时写“≤25/30”和“只算 env_clean 行”，存
 | 修复轮复审聚焦：`[review] fix_rereview = "focus"` | 全量与聚焦复审回放，40 对，2026-10-28 | **Fail**（回放门槛没过）：配对中位仅省 2.4 秒，低于 10 秒门槛；保住 9/10 次救回。记录的 33 条 must 中 focus 漏 24 条、full 重跑漏 21 条；各只回放一次，分不出噪声。[决定及方法：2026-10-28 行](docs/DECISIONS.md) |
 | 主导选模型：`ccx2@auto` / `--lead-model auto`；`lead.model_by_task = true` | 按任务选主导模型对比固定模型，r6a | **Unknown**：每组 n=10、仅一轮，三组均做对 9/10；总费用 ccx2 $1.0126、ccx2@auto-medium $1.499、ccx2nc $0.9122；auto 比 ccx2 高约 48%，墙钟中位 187.2 秒。[原始汇总及配对对比](bench/results/r5-dev-summary.json)；[数据说明](bench/README.zh.md)未对 r6a 下公开结论，未找到预登记门槛。[2026-10-28 决定行](docs/DECISIONS.md)及 [CHANGELOG](CHANGELOG.md)说明：难度若来自参考答案改动档，只是理想上限（oracle），仅事先估时的任务可用于启用决定。它不同于正常的 `ccx route` 选择。 |
 | 热车道：`ccx batch --lanes N` / `[lanes] default` | 2/3 车道对比十路并行和一次合做，2026-10-25 | **不推荐默认启用**（报告建议，无预登记门槛）：每组 2 轮，均做对 10/10。子智能体费用比十个新运行低约 40%，但为一次合做的 4–5 倍；墙钟 82–101 秒，并行 28–43 秒。仅一类任务的描述性结果，不是正式预登记 Pass/Fail 门槛。[报告](docs/research/2026-10-25-warm-lanes.zh.md) |
-| 测试型审查：`review.mode = "tests"` | 预登记第二轮（最后一轮），回放 pg3b 29 张收据（15 错、14 对），pin `b7f9463`；本行数字来自事后诊断报告 | **Fail**：确认抓错 0/15；即使把错题中 7 个 Unknown 都算抓到，也只有 7/15 = 46.7%，低于 50%。正确题中 5/14 为 Unknown。第一轮 **Unknown**：抓错 0/15、25/29 Unknown。[诊断报告](docs/research/2026-11-05-p2-r2-diagnostics.zh.md)；[未变的预登记门槛及第一轮结果（预登记分支，仅中文）](https://github.com/SUPERD6/relayline/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
+| 测试型审查：`review.mode = "tests"` | 预登记第二轮（最后一轮），回放 pg3b 29 张收据（15 错、14 对），pin `b7f9463`；本行数字来自事后诊断报告 | **Fail**：确认抓错 0/15；即使把错题中 7 个 Unknown 都算抓到，也只有 7/15 = 46.7%，低于 50%。正确题中 5/14 为 Unknown。第一轮 **Unknown**：抓错 0/15、25/29 Unknown。[诊断报告](docs/research/2026-11-05-p2-r2-diagnostics.zh.md)；[未变的预登记门槛及第一轮结果（预登记分支，仅中文）](https://github.com/SUPERD6/relayo/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
 
 B3 每组只有 30 个干净配对（nomem 有效 29 对），不是登记的 50 对，且共用一个基线。
 B3 三组的中位数比分别较低（0.645、0.565、0.538），但配对统计不支持可靠节省；见[报告“中位数和配对结果相反”一节](docs/research/2026-10-31-b3-lean-switches.zh.md)。
@@ -272,7 +272,7 @@ package job 也跑同一流程。这些是无凭据的工程检查，不是真�
 | [设计](docs/DESIGN.zh.md) · [决策](docs/DECISIONS.md) · [变更](CHANGELOG.md) | 内部 |
 | [维护](docs/maintenance.zh.md) | 隔一段时间再接手：已知问题、实验性开关和为什么关着、怎么跑评测、怎么发版 |
 
-**和同名项目不是一个东西：** relayline 原名 `claude-codex-bridge`，但不是
+**和同名项目不是一个东西：** relayo 原名 `claude-codex-bridge`，后来叫 `relayline`，它不是
 [CCB](https://github.com/SeemSeam/claude_codex_bridge)，也不是 OpenAI 官方的
 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)（[区别](docs/faq.zh.md#同类项目对比)）。
 

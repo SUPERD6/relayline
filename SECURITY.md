@@ -35,7 +35,7 @@ left to you, see the [threat model](docs/threat-model.md).
   address into a provider run); `security.env_scrub = false` restores the old inheritance. The new lead that
   `ccx relay continue --launch` starts gets the same cleanup as a native sub-agent of its CLI, and a custom provider
   with no `env` table the same as any provider run, as far as environment variables go: it is not started with
-  `--bare` on the Claude CLI, so a login Claude keeps on disk is not covered by this ([#954](https://github.com/SUPERD6/relayline/issues/954)).
+  `--bare` on the Claude CLI, so a login Claude keeps on disk is not covered by this ([#954](https://github.com/SUPERD6/relayo/issues/954)).
 - It sends nothing anywhere itself. The agent CLIs talk to their own services as they always do.
 - It keeps your personal data (memory, ledger, learned parameters) in your hub folder, never in this repository.
 

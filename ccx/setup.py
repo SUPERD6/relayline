@@ -204,7 +204,7 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     todo = [a for a in PLUGIN_COMMANDS if a in agents and a not in have]
     for a in agents:
         if a not in PLUGIN_COMMANDS:
-            w.say(f"  {get(a).display()}: the relayline plugin is not supported there")
+            w.say(f"  {get(a).display()}: the relayo plugin is not supported there")
     for a in PLUGIN_COMMANDS:
         if a in have:
             w.say(f"  {a}: the relayo plugin is already enabled")

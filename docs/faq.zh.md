@@ -2,7 +2,7 @@
 
 [English](faq.md) · 中文 · 回到 [README](../README.zh.md)
 
-**和同名项目不是一个东西：** relayline 原名 `claude-codex-bridge`，但不是 [CCB](https://github.com/SeemSeam/claude_codex_bridge)（`SeemSeam/claude_codex_bridge`，同时看、同时指挥多个代理的可见终端工作区），也不是 OpenAI 官方的 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)（只把活从 Claude Code 交给 Codex）。见[同类项目对比](#同类项目对比)。
+**和同名项目不是一个东西：** relayo 原名 `claude-codex-bridge`，后来叫 `relayline`，它不是 [CCB](https://github.com/SeemSeam/claude_codex_bridge)（`SeemSeam/claude_codex_bridge`，同时看、同时指挥多个代理的可见终端工作区），也不是 OpenAI 官方的 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)（只把活从 Claude Code 交给 Codex）。见[同类项目对比](#同类项目对比)。
 
 ## 常见问题
 

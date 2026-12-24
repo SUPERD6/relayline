@@ -105,7 +105,7 @@ def _soft_note(st: dict | None) -> str:
     return note + ("" if st["learn"] else " — too many: they no longer teach routing")
 
 
-MEASURED_URL = "https://github.com/SUPERD6/relayline/blob/main/docs/measured.md"
+MEASURED_URL = "https://github.com/SUPERD6/relayo/blob/main/docs/measured.md"
 MEASURED_NOTE = f"model estimate; measured totals so far about even (rounds 1-5): {MEASURED_URL}"
 
 

@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "NoDefaultCurrentDirectoryInExePath=1"
 set "ERRORLEVEL="
-echo relayline   /   Local MCP handoff
+echo relayo   /   Local MCP handoff
 echo Two scripted peers. No setup, accounts or model calls.
 echo.
 python.exe -I -S -B "%~dp0mcp_handoff.py"

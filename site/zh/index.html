@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>relayline（ccx）</title>
+<title>relayo（ccx）</title>
 <meta name="description" content="Claude Code、Codex、DeepSeek 互相派活，每次派活都有收据：花了多少、验收跑没跑、谁审的。">
-<meta property="og:title" content="relayline：编码智能体互相派活，带收据">
+<meta property="og:title" content="relayo：编码智能体互相派活，带收据">
 <meta property="og:description" content="Claude Code、Codex、DeepSeek 互相派活，每次派活都有收据：花费、验收、审查。测量公开。命令 ccx。">
 <meta property="og:image" content="../assets/social-preview.png">
 <link rel="alternate" hreflang="en" href="../">
@@ -14,13 +14,13 @@
 <body>
 <div class="wrap">
   <header class="bar">
-    <a class="mark" href="./">relayline</a>
+    <a class="mark" href="./">relayo</a>
     <nav aria-label="主导航">
       <a href="#numbers" class="hide-s">实测</a>
       <a href="#layers" class="hide-s">八层</a>
       <a href="#ui" class="hide-s">界面</a>
       <a href="#faq" class="hide-s">常见问题</a>
-      <a href="https://github.com/SUPERD6/relayline">GitHub</a>
+      <a href="https://github.com/SUPERD6/relayo">GitHub</a>
       <a href="../" hreflang="en" lang="en">English</a>
       <button class="theme" type="button" aria-label="切换浅色/深色" title="切换浅色/深色">◐</button>
     </nav>
@@ -29,11 +29,11 @@
   <section class="hero solo">
     <div>
       <h1>Claude Code、Codex、DeepSeek 互相派活，每次派活都有收据。</h1>
-      <p class="sub"><b>一家的额度用完后，可以手动在另一家继续同一个任务（实验性）。</b><code>ccx relay</code> 存一份交接包，你用一条 <code>ccx relay continue</code> 命令启动另一家。两个方向都在一个很小的测试任务上真跑过（Codex → Claude 只覆盖 ccx 自己启动的会话）。不是自动接管，也还没在真实的额度耗尽时触发过（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay.zh.md">接力</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/docs/relay-demo.zh.md">演示</a>）。</p>
-      <p class="sub">花了多少、验收跑没跑、谁审的，撤回只要一条命令。三家谁都能当主导、谁都能接活，共享记忆和工作上下文。跨厂商一本账：每次子智能体运行和它自己开的子会话，Claude 和 Codex 记在同一本账上。测量公开：负结果也公开，每个数字带限制，基准可以重跑（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md">实测</a> · <a href="https://github.com/SUPERD6/relayline/blob/main/bench/README.zh.md">bench/</a>）。命令是 <code>ccx</code>，只用 Python 标准库。</p>
+      <p class="sub"><b>一家的额度用完后，可以手动在另一家继续同一个任务（实验性）。</b><code>ccx relay</code> 存一份交接包，你用一条 <code>ccx relay continue</code> 命令启动另一家。两个方向都在一个很小的测试任务上真跑过（Codex → Claude 只覆盖 ccx 自己启动的会话）。不是自动接管，也还没在真实的额度耗尽时触发过（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/relay.zh.md">接力</a> · <a href="https://github.com/SUPERD6/relayo/blob/main/docs/relay-demo.zh.md">演示</a>）。</p>
+      <p class="sub">花了多少、验收跑没跑、谁审的，撤回只要一条命令。三家谁都能当主导、谁都能接活，共享记忆和工作上下文。跨厂商一本账：每次子智能体运行和它自己开的子会话，Claude 和 Codex 记在同一本账上。测量公开：负结果也公开，每个数字带限制，基准可以重跑（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md">实测</a> · <a href="https://github.com/SUPERD6/relayo/blob/main/bench/README.zh.md">bench/</a>）。命令是 <code>ccx</code>，只用 Python 标准库。</p>
       <div class="install">
-        <code>pipx install relayline</code>
-        <button class="copy" type="button" data-copy="pipx install relayline"
+        <code>pipx install relayo</code>
+        <button class="copy" type="button" data-copy="pipx install relayo"
                 data-done="已复制" data-fail="请手动复制">复制</button>
       </div>
       <p class="then">还没有账号？<code>ccx demo</code> 用编好的数据离线打开整个页面。</p>
@@ -62,32 +62,32 @@
     </table></div>
     <ul class="limits">
       <li><b>历史 hc1 未见更差</b>——用的是逐点规则，不是统计意义上的非劣检验。我们不说它更准。</li>
-      <li><b>小题方向相反：</b>polyglot 30 道没有自带测试的练习题（pg1，2026-10-31）上，ccx 做对 12/30，自己做 25/30，每次成功贵 3.1 倍、用时约 5 倍；和 hc1 是不同的题和 ccx 版本，不是配对比较。小而接口严格的题自己做（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-10-31-polyglot-pg1.zh.md">报告</a>）。</li>
-      <li><b>仅历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）：每次成功比自己做便宜约 30%</b>（差值的 95% 区间 −$0.054 到 −$0.004），比内置子智能体默认用法便宜约 39%；只看 5 个外部仓库任务（干净的那一半：本仓库的任务答案可能就在 ccx 的代码里）约便宜 15% 和 42%。把它当线索，不是定论：pg1 方向相反，hc2（没重跑 self）每次成功更贵，既不能证实也不能推翻它；<a href="https://github.com/SUPERD6/relayline/blob/main/docs/map.zh.md">取舍地图</a>把它列为互相矛盾。</li>
-      <li><b>hc2：self 和内置子智能体本轮没有重跑。</b>成本和墙钟都高于 hc1，代码和沙箱环境的影响没有分开，不能认定产品变慢或省钱没了（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-04-hc2-holdout.zh.md">hc2 报告</a>）。历史 hc1 为 self 用时约 3 倍。</li>
+      <li><b>小题方向相反：</b>polyglot 30 道没有自带测试的练习题（pg1，2026-10-31）上，ccx 做对 12/30，自己做 25/30，每次成功贵 3.1 倍、用时约 5 倍；和 hc1 是不同的题和 ccx 版本，不是配对比较。小而接口严格的题自己做（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/research/2026-10-31-polyglot-pg1.zh.md">报告</a>）。</li>
+      <li><b>仅历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）：每次成功比自己做便宜约 30%</b>（差值的 95% 区间 −$0.054 到 −$0.004），比内置子智能体默认用法便宜约 39%；只看 5 个外部仓库任务（干净的那一半：本仓库的任务答案可能就在 ccx 的代码里）约便宜 15% 和 42%。把它当线索，不是定论：pg1 方向相反，hc2（没重跑 self）每次成功更贵，既不能证实也不能推翻它；<a href="https://github.com/SUPERD6/relayo/blob/main/docs/map.zh.md">取舍地图</a>把它列为互相矛盾。</li>
+      <li><b>hc2：self 和内置子智能体本轮没有重跑。</b>成本和墙钟都高于 hc1，代码和沙箱环境的影响没有分开，不能认定产品变慢或省钱没了（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/research/2026-11-04-hc2-holdout.zh.md">hc2 报告</a>）。历史 hc1 为 self 用时约 3 倍。</li>
       <li>内置子智能体是默认用法；精简用法的内置子智能体在开发集上比 ccx 便宜。只有 10 个任务、一种主导模型，金额是 API 等价价；只在一台 Windows 电脑上真跑（macOS、Linux 只在 CI 里跑）。</li>
-      <li><b>收据限制：</b>hc2 普通 ok 19 张没有误报，只能说这轮没有；95% 上界约 15%，不能说低于 2%；done 只有 6 张。#223 前审计 8/209 = 3.8%，之后没有 done 收据足够的重测。<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 普通 ok 为 0，按预登记证据不足，测不到 2% 门槛；29 张自检收据独立审查全 pass，其中 15 张隐藏测试不过，pass 不算做对。</li>
+      <li><b>收据限制：</b>hc2 普通 ok 19 张没有误报，只能说这轮没有；95% 上界约 15%，不能说低于 2%；done 只有 6 张。#223 前审计 8/209 = 3.8%，之后没有 done 收据足够的重测。<a href="https://github.com/SUPERD6/relayo/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 普通 ok 为 0，按预登记证据不足，测不到 2% 门槛；29 张自检收据独立审查全 pass，其中 15 张隐藏测试不过，pass 不算做对。</li>
     </ul>
-    <p class="note">全部数字和怎么测的：<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md">实测</a>（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md#hold-out-set-hc1-2026-10-29">hc1</a>、<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md#hc2">hc2</a>、<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md#wall-time">各轮墙钟</a>）；把活交出去什么时候划算、什么时候不划算，逐格见<a href="https://github.com/SUPERD6/relayline/blob/main/docs/map.zh.md">取舍地图</a>；全部 8 条局限：<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-10-29-hc1-holdout.zh.md">留出集报告</a>。</p>
+    <p class="note">全部数字和怎么测的：<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md">实测</a>（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md#hold-out-set-hc1-2026-10-29">hc1</a>、<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md#hc2">hc2</a>、<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md#wall-time">各轮墙钟</a>）；把活交出去什么时候划算、什么时候不划算，逐格见<a href="https://github.com/SUPERD6/relayo/blob/main/docs/map.zh.md">取舍地图</a>；全部 8 条局限：<a href="https://github.com/SUPERD6/relayo/blob/main/docs/research/2026-10-29-hc1-holdout.zh.md">留出集报告</a>。</p>
   </section>
 
   <section id="start">
     <h2>三步上手</h2>
     <ol class="how three">
-      <li><b>安装</b><code>pipx install relayline</code>（也可以先 <code>ccx demo</code>，不用账号）。</li>
+      <li><b>安装</b><code>pipx install relayo</code>（也可以先 <code>ccx demo</code>，不用账号）。</li>
       <li><b>接好</b><code>ccx setup</code> 把 ccx 接进 Claude Code 和 Codex；每一步都说明，改东西之前先问你。</li>
       <li><b>派活</b>在 Claude Code 里说：“通过 ccx 交给 Codex，用 <code>pytest -q</code> 验收”。然后 <code>ccx ui</code> 看收据。</li>
     </ol>
   </section>
 
   <h2 id="layers">八层</h2>
-  <p class="note">一次派活走过全部八层。每层：ccx 做什么、一个实测数字、一个限制（<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md">实测</a>：<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md#best-case-features">单个功能的最好情况</a>、<a href="https://github.com/SUPERD6/relayline/blob/main/docs/measured.zh.md#measured-2026-10-24">2026-10-24 那张表</a>）。全部命令和选项（含 <code>ccx ask</code>、<code>ccx send</code>、<code>ccx batch</code>、<code>ccx agents</code>、<code>--review</code> 和推断判断）见<a href="https://github.com/SUPERD6/relayline/blob/main/docs/features.zh.md">功能说明</a>。子智能体不能再经 ccx 往下派活；改配置前先预演、先备份。</p>
+  <p class="note">一次派活走过全部八层。每层：ccx 做什么、一个实测数字、一个限制（<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md">实测</a>：<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md#best-case-features">单个功能的最好情况</a>、<a href="https://github.com/SUPERD6/relayo/blob/main/docs/measured.zh.md#measured-2026-10-24">2026-10-24 那张表</a>）。全部命令和选项（含 <code>ccx ask</code>、<code>ccx send</code>、<code>ccx batch</code>、<code>ccx agents</code>、<code>--review</code> 和推断判断）见<a href="https://github.com/SUPERD6/relayo/blob/main/docs/features.zh.md">功能说明</a>。子智能体不能再经 ccx 往下派活；改配置前先预演、先备份。</p>
   <section class="feat four">
     <div><h3>① 对话</h3><p><code>ccx discuss</code> 让两三家各给意见；对话板（<code>ccx say</code>、<code>ccx reply</code>）让开着的会话互相留言。还没实测；Claude Code 当主导时要到下一轮才看到消息。</p></div>
     <div><h3>② 共享记忆</h3><p>你的 hub 和项目的 <code>.ccx/</code>；跟任务有关的便签自动写进每份说明；<code>ccx handoff</code> 交接。项目便签被遵守 9/9，没有便签 0/9；3 个任务 × 3。</p></div>
     <div><h3>③ 拆分与流水线</h3><p><code>ccx q</code>：持久的工作队列，每块一个 worktree，按依赖合并。小任务交给 Codex 的对照里，主导每个任务都少发一次请求，21/21，但总花费基本持平、token 3.3 倍。</p></div>
     <div><h3>④ 派活与选人</h3><p><code>ccx route</code> 选人、模型和 effort。历史 hc1（旧代码，2026-10-29，没在当前代码上重跑）每成功 $0.063，self $0.090，是线索不是定论（和 pg1 矛盾；hc2 没重跑 self，每次成功更贵，既不能证实也不能推翻）；候选 hc2 $0.088，self 和内置本轮未重跑。代码与沙箱影响未隔离。</p></div>
-    <div><h3>⑤ 验收与收据</h3><p>ccx 重跑你的 <code>--check</code>，另一家审查改动。hc2 隐藏测试 28/30（干净 25/27）；<a href="https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 的 29 张 <code>ok_self_checked</code> 中 15 张隐藏测试不过，独立审查全 pass，这种 pass 不算做对。</p></div>
+    <div><h3>⑤ 验收与收据</h3><p>ccx 重跑你的 <code>--check</code>，另一家审查改动。hc2 隐藏测试 28/30（干净 25/27）；<a href="https://github.com/SUPERD6/relayo/blob/main/docs/research/2026-11-03-pg3b-receipts.zh.md">pg3b</a> 的 29 张 <code>ok_self_checked</code> 中 15 张隐藏测试不过，独立审查全 pass，这种 pass 不算做对。</p></div>
     <div><h3>⑥ 控制与恢复</h3><p><code>ccx stop</code>、<code>ccx resume</code>、<code>ccx undo</code>、<code>--worktree</code>、自主度 L0&ndash;L2。只靠交接文件，下一个智能体接上 3/3（受控运行）；一个真实长会话起初失败。</p></div>
     <div><h3>⑦ 测量与诚实</h3><p>跨厂商一本账、评测前查干净环境、公开基准、负结果也发布。一次运行上 API 等价花费与 Claude 自报差 1.5%；订阅用户付的是额度。</p></div>
     <div><h3>⑧ 界面与上手</h3><p><code>ccx ui</code>：一个项目一张图；<code>ccx demo</code> 不用账号；<code>ccx setup</code>、<code>ccx doctor</code>。还没做用户研究；我们自己测试之外的真实使用还很少。</p></div>
@@ -136,13 +136,13 @@
     <h2>常见问题</h2>
     <details><summary>多一个智能体，不是更费 token 吗？</summary><p>有可能。实测里，小任务上主导看到 ccx 验收通过就直接答复，少发一次请求，但总花费基本持平；主导再自己跑一遍测试，就是多花子任务的钱、多等十几秒。钱主要花在主导每轮重读自己的对话上，<code>ccx lead</code>、<code>ccx sum</code>、<code>ccx fresh</code> 管的是这一块。</p></details>
     <details><summary>我用的是订阅，不是 API，也适用吗？</summary><p>适用。花费按 API 价格折算，方便比较；看板也会显示每个工具的额度用在了哪里。一边额度用完了，可以手动在另一边继续任务（实验性：手动真跑过两次，还没在真实额度耗尽时触发过）。</p></details>
-    <details><summary>让子智能体改文件安全吗？</summary><p>Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 <code>git</code>、<code>python</code>、<code>npm</code>、<code>node</code> 可以写到文件夹之外。不信任的仓库请用 <code>--worktree</code>（改动落在单独的检出里）或 Codex 子智能体。每次可写运行都会拍快照，可以 <code>ccx undo</code>（快照只覆盖任务所在的文件夹）。<code>--mode read</code> 在 Codex 上是沙箱；Claude 的只读是允许清单（顶多有部分禁止规则，#672），不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：<code>git diff --output=&lt;文件&gt;</code> 的各种写法都写出了文件，见 #650）。<code>--worktree</code> 能让 Codex 的改动（和 Claude 的 Edit/Write）不落到你的分支上，但 Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff。详见 <a href="https://github.com/SUPERD6/relayline/blob/main/SECURITY.zh.md">SECURITY.zh.md</a>。</p></details>
+    <details><summary>让子智能体改文件安全吗？</summary><p>Codex 的改动留在工作区沙箱内；Claude 的允许清单不是沙箱，它能跑的 <code>git</code>、<code>python</code>、<code>npm</code>、<code>node</code> 可以写到文件夹之外。不信任的仓库请用 <code>--worktree</code>（改动落在单独的检出里）或 Codex 子智能体。每次可写运行都会拍快照，可以 <code>ccx undo</code>（快照只覆盖任务所在的文件夹）。<code>--mode read</code> 在 Codex 上是沙箱；Claude 的只读是允许清单（顶多有部分禁止规则，#672），不是写入屏障（2026-11-30 在 Claude Code 2.1.316 上实测：<code>git diff --output=&lt;文件&gt;</code> 的各种写法都写出了文件，见 #650）。<code>--worktree</code> 能让 Codex 的改动（和 Claude 的 Edit/Write）不落到你的分支上，但 Claude 的命令行命令仍可能碰到别的文件夹，所以请看一遍 diff。详见 <a href="https://github.com/SUPERD6/relayo/blob/main/SECURITY.zh.md">SECURITY.zh.md</a>。</p></details>
     <details><summary>支持哪些工具？</summary><p>Claude Code、Codex、DeepSeek（<code>dsh</code>，或经 Claude Code）都可以当主也可以当子，真机测过。Gemini CLI 按文档写了适配器但没真跑过，只能当子智能体；经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 配好了，没测过。</p></details>
     <details><summary>名字为什么改了？</summary><p>原名 claude-codex-bridge 和另一个项目（SeemSeam/claude_codex_bridge）几乎同名，而且现在不只两家。命令仍是 <code>ccx</code>，旧地址会自动跳转。</p></details>
   </section>
 
-  <footer><span>relayline · MIT</span><a href="https://github.com/SUPERD6/relayline">GitHub</a><a href="https://github.com/SUPERD6/relayline/blob/main/docs/map.zh.md">取舍地图</a>
-    <a href="https://github.com/SUPERD6/relayline/blob/main/SECURITY.zh.md">SECURITY.zh.md</a><a href="../" lang="en">English</a>
+  <footer><span>relayo · MIT</span><a href="https://github.com/SUPERD6/relayo">GitHub</a><a href="https://github.com/SUPERD6/relayo/blob/main/docs/map.zh.md">取舍地图</a>
+    <a href="https://github.com/SUPERD6/relayo/blob/main/SECURITY.zh.md">SECURITY.zh.md</a><a href="../" lang="en">English</a>
     <span>与 Anthropic、OpenAI、DeepSeek、Google 无关。Claude Code、Codex、DeepSeek Harness、Gemini CLI 分别是其所有者的产品。</span></footer>
 </div>
 <script src="../app.js"></script>

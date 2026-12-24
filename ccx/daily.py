@@ -238,7 +238,7 @@ def render(d: dict) -> str:
     t = d["total"]
     n = t["runs"]
     head = "| | 派活 | 做对 | 失败 | 未验证 | 花费 API 等价 (有记录/次数) | 墙钟 |\n|---|---|---|---|---|---|---|"
-    L = [f"# relayline 每日使用记录 {d['day']}", "",
+    L = [f"# relayo 每日使用记录 {d['day']}", "",
          f"时区 {d['tz']}。来源：账本 {d['ledger_rows']} 行和各运行的 run.json；只读，没调用任何 CLI，没读组长自己的会话日志。",
          f"当天排除评测/忽略的运行 {d['evals_excluded']} 个，内部运行（ask、discuss、way、交接、探测）{d['internal_excluded']} 个，ccx 自己起的审查运行 {d['reviews']} 个"
          f"（审查花费 {_known_usd(d['review_cost']['ae_usd'], d['review_cost']['ae_known'], d['reviews'])}、{_secs(d['review_cost']['seconds'])}，不计入下面的派活数）。", "",

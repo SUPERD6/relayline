@@ -93,7 +93,7 @@ sub-agent. The extra requests came from the habits below.
   re-worded as "earliest position" came back wrong). Don't read the code base, README, STATUS or docs to write
   it: the sub-agent reads them (and `.ccx/context.md`) on the cheaper model. Reuse an existing `.ccx/context.md`;
   update it only when keeping that context is part of what you were asked to do. Shape: `references/brief-template.md`.
-  Only for work in the relayline (ccx) repository itself, add
+  Only for work in the relayo (ccx) repository itself, add
   `paths: compare and assert through workspace.canonical()` to the constraints; use it for compared, printed
   and recorded paths and test expectations, not raw `tmp_path` values. Other projects use their own path conventions.
 - **A write task: write a failing check first.** Before you send a piece that adds or fixes behaviour, turn the

@@ -138,17 +138,17 @@ python scripts/eval/r5.py summary --taskset holdout
    网站也要查：`.github/workflows/pages.yml` 在 main 上 `site/`、`docs/assets/`、`scripts/build_site.py`、`ccx/` 或 `tests/fakes/`（后两者生成 `/demo/` 示例看板）有改动时
    会自动重新部署。对外宣布前确认最近一次 `website` 运行成功（`gh run list --workflow pages.yml -L 1`），
    并确认线上安装命令和 README 一致；不一致就在 Actions 页手动跑一次这个工作流。
-4. PyPI，维护者点头之后再做（先 TestPyPI；包名 `relayline`，命令 `ccx`）：
+4. PyPI，维护者点头之后再做（先 TestPyPI；包名 `relayo`，命令 `ccx`）：
    - 在发版标签上（第 2、3 步已做：同一个版本号只能传一次），`dist/` 先清空：
      `python -m pip install -U build twine`，再 `python -m build` 和 `python -m twine check --strict dist/*`
      （CI 的 package 任务跑同样的检查）。
    - 在 https://test.pypi.org/manage/account/token/ 建一个 API token（TestPyPI 账号和 pypi.org 是分开的）。
      token 不进仓库：放在 `~/.pypirc`（Windows 上是 `%USERPROFILE%\.pypirc`）的 `[testpypi]` 下，写
      `username = __token__` 和 `password = <token>`；或者只在一个终端里设 `TWINE_USERNAME=__token__` 和 `TWINE_PASSWORD`
-     （PowerShell：`$env:TWINE_PASSWORD = "..."`）。第一次上传只能用整个账号范围的 token；传完换成只限 `relayline`
+     （PowerShell：`$env:TWINE_PASSWORD = "..."`）。第一次上传只能用整个账号范围的 token；传完换成只限 `relayo`
      的，再删掉宽的那个。
    - `python -m twine upload --repository testpypi dist/*`，再到一台干净的机器或 venv 里：
-     `pipx install --index-url https://test.pypi.org/simple/ relayline`（没有依赖，不用第二个源），跑 `ccx -h`。
+     `pipx install --index-url https://test.pypi.org/simple/ relayo`（没有依赖，不用第二个源），跑 `ccx -h`。
    - pypi.org 一样，换成 pypi.org 的 token 和 `--repository pypi`（或者用 GitHub Actions 的 Trusted Publishing，
      不用存 token；那是仓库设置，由维护者决定）。
 
