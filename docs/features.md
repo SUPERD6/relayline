@@ -353,16 +353,16 @@ Its **Measured & where tokens go** page (read only) has three parts. (1) The pub
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
 installed). The button runs `ccx handoff --to <other> --by <current> --cwd <project>` through the same second click,
 adding `--from-transcript <current> --no-model` when the current lead's conversation file for that folder exists (by
-code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
-(Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
+code, never a model); the answer is the handoff file and one line for the other tool. A new
+conversation of Claude Code or Codex there is shown the handoff at its start, so saying "go on" is enough; DeepSeek is not, and needs the line, which tells it to read the file.
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
 first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
 Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
 addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
 Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
-conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
-Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
-to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek
+and Gemini CLI have no start hook, nor has Antigravity while `hooks.antigravity_start` is off: they are not shown these, and
+never mark one as shown, so one written to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -621,6 +621,21 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `stopped: false` and exit 2. Follow `hint` to check the run and PID on the host. A run's own ccx may
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
+
+     On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
+     it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
+     whose parent has already exited, and ccx waits up to 5 seconds until they are gone, so that nothing keeps the
+     folder's files open. That includes a background service it started and a delegation it began with `ccx run --bg`.
+     `ccx stop` on the parent closes that one's record as `stopped`; after any other stop the next
+     `ccx show <run_id> --wait` or session start closes it as `interrupted`, and `ccx resume` goes on with it. One that
+     was still preparing is closed only after 10 minutes, and until then `ccx stop` says `stop_unknown` (exit 2) for it;
+     one that had no record yet stays without one. A sub-agent that ends by itself leaves what it started running. If such a service still holds the sub-agent's output, though,
+     ccx waits for it until the time limit, as before, and then ends it. The job lets no process leave it: a program that
+     asks to break away (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run
+     whose own ccx has died (the job is gone with it, the process tree is still ended), a program another service starts
+     for the sub-agent, and one that left the process tree in the moment before the job held it. If the job cannot be made
+     or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
+     (not after Ctrl-C, which leaves no such note).
 
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
      to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
@@ -2100,11 +2115,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When ccx commits a piece's worktree (`ccx q run`, batch lanes, `ccx autonomy merge --apply`, `ccx q accept`), it
   leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
-  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, commit it there
+  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
   yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
-  also after a move, and so are `.env.example` and public keys; one that was renamed and changed at once counts as new.
-  Only names are looked at: a key written into an ordinary file is not noticed, and neither is what a sub-agent
-  committed itself. When a piece cannot be committed, `not_committed` says why.
+  also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
+  counts as new (the commit then has the old place deleted and not the new one).
+  When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
+  `ccx autonomy merge` do not merge the branch: they name the file, for you to look at first. One that a later commit took
+  out again counts too, since a merge brings the history along. The answer has both ways on: put the work back to
+  uncommitted and accept again, which leaves the file out, or merge by hand when it does belong in the project.
+  Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
+  `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
@@ -2231,7 +2251,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
-  tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+  tests may otherwise skip silently.
+- The acceptance command (`--check`) gets no AI login at all, the sub-agent's own neither: it runs code the sub-agent
+  wrote. Addresses, `GH_TOKEN` and everything else not on the list stay. When a check fails and its output is about a
+  login, or passes and names one of these variables, the receipt says so and how to pass one (`check.login_hint`), so
+  that it is not taken for a fault in the code; the check's record names what was taken out (`env_withheld`), and
+  output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
+  variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
+  them. Checked on made-up keys only.
+- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+  (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
+  the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
+  out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
+  have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile

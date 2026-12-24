@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import decisions, ledger, project, queue as wq, staging
+from . import decisions, holds, ledger, project, queue as wq, staging
 from .config import paths
 from .modes import resolve_mode
 
@@ -180,20 +180,31 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
             say.append(f"What waits on {', '.join(free)} no longer waits for it, and goes on without that work unless "
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
+    out.update(wq.settle(root))
     if keys := _keys_left(root, ids):
         out["left_out"] = keys
-    out.update(wq.settle(root))
     from .ability import after_verdict
     after_verdict(paths())
     return out
 
 
 def _keys_left(root: Path, ids: list[str]) -> dict:
-    """{piece: the files in its worktree that look like keys and were never committed}: a merge by hand has none of them."""
-    items = wq.load(root)["items"]
-    trees = {i: Path(items[i]["worktree"]) for i in ids if items[i].get("worktree")}
-    found = {i: staging.said(staging.left_out(wt)) for i, wt in trees.items() if wt.is_dir()}
-    return {i: keys for i, keys in found.items() if keys}
+    """{accepted piece: the files in its worktree that look like keys and were never committed}: a merge by hand has none
+    of them. {} where git or the queue cannot be asked: the word on the piece is written either way."""
+    out = {}
+    try:
+        items = wq.load(root)["items"]
+    except (OSError, wq.QueueUnreadable):
+        return out
+    for i, it in items.items():
+        if i in ids and it.get("worktree") and it.get("verdict") is True:
+            wt = Path(it["worktree"])
+            try:
+                if wt.is_dir() and not holds.held(wt, "git") and (keys := staging.said(staging.left_out(wt))):
+                    out[i] = keys
+            except OSError:
+                pass
+    return out
 
 
 def check_run_verdict(record: dict, p=None) -> None:
@@ -272,7 +283,7 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
     if (others[new].get("verdict") or {}).get("ok") is False:
         return {"why": f"{why}; you judged it wrong",
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. To go on from {rid}: "
-                        f'ccx resume {rid} "what is still to do", then judge that run'}
+                        f'ccx resume {rid} --brief-file FILE (what is still to do), then judge that run'}
     return {"why": why,
             "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
                     f"ccx verify {new} --ok 1 if it is right"}
@@ -327,5 +338,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
             from .accept import merge_not_recorded
             if say := merge_not_recorded(root, [item_id])[0]:
                 out["not_merged"] = {"ids": [item_id], "next": say}
+        if event.get("merged") and (keys := _keys_left(root, [item_id])):
+            out["left_out"] = keys
         return out or None
     return unsure

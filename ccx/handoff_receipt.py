@@ -17,6 +17,7 @@ Key invariants:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import sys
@@ -78,7 +79,7 @@ def _supports_wake(target: str) -> bool:
 def _wake_line(handoff_id: str, sender: str, rel_file: str) -> str:
     return (
         f"{MARK}: handoff {handoff_id} from {sender} is waiting] "
-        f"read `{rel_file}` and confirm with `ccx handoff --ack {handoff_id} --state accepted|blocked` "
+        f"read `{rel_file}`, say first in one line how far it got and what is next, and confirm with `ccx handoff --ack {handoff_id} --state accepted|blocked` "
         "(this is ccx's directed handoff notice, not the person)"
     )
 
@@ -424,6 +425,9 @@ def acknowledge(
         store = _load_store(root, strict=True)
         items = store["items"]
         entry = items.get(hid)
+        if entry is None:           # the file's name, for one that was given an id of its own
+            own = next((k for k, v in items.items() if v.get("filename") == f"{hid}.md"), None)
+            hid, entry = (own, items[own]) if own is not None else (hid, None)
         if entry is None:
             entry = _adopt_from_history(root, hid)
             if entry is None:
@@ -448,6 +452,10 @@ def acknowledge(
                 raise ValueError(f"sender {by!r} cannot acknowledge its own broadcast handoff {hid!r}")
         elif expected_to and by != expected_to:
             raise ValueError(f"handoff {hid!r} is addressed to {expected_to!r}, not {by!r}")
+
+        if state != "blocked" and isinstance(entry.get("filename"), str):
+            with contextlib.suppress(OSError, RuntimeError):    # else the history below says it, while the entry is kept
+                project.uncount(root, by, entry["filename"])
 
         cur_state = entry.get("state", "delivered")
         # Never downgrade `accepted` or `blocked` back to `read`.

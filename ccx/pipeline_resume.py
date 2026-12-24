@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, ledger
+from . import gitconfig, holds, ledger, own_files
 from .assessment import task_program
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
@@ -628,6 +628,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             entry["check"] = said
             if task_program(chk):
                 entry["check_note"] = task_program(chk)
+            own_files.note(entry, chk)
             git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""      # #1656
             if said == "stopped":
                 out.update(state="stopped", stopped_at=at, why="stopped by `ccx stop` during the check run before "
@@ -637,10 +638,14 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                 if chk.get("git_held"):          # #1656
                     out.update(state="failed", stopped_at=at, why=gitconfig.said_held(chk["git_held"]))
                     return _finish(p, out, rs, folder, cap)
+                if chk.get("own_files_changed"):
+                    out.update(state="failed", stopped_at=at, why=chk["broken"])
+                    return _finish(p, out, rs, folder, cap)
                 out.update(state="failed", stopped_at=at, why=(
                     f"the check could not test anything (check_broken, exit {chk.get('exit')})" if said == "broken"
                     else f"the check failed on the working tree with the changes made outside the pipeline (exit "
-                         f"{chk.get('exit')})") + ", before anything went on: fix that, then resume again")
+                         f"{chk.get('exit')})") + ", before anything went on: fix that, then resume again" + (
+                    f". {chk['login_hint']}" if chk.get("login_hint") else ""))
                 return _finish(p, out, rs, folder, cap)
         rs["tree"] = now or rs.get("tree")
         rs["head"] = head or rs.get("head")

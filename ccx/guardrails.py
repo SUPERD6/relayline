@@ -1,6 +1,7 @@
 """#1500: storage and context guardrails — dry-run-first pruning for handoffs, reports, runs and ccx worktrees."""
 from __future__ import annotations
 
+import fnmatch
 import math
 import os
 import shutil
@@ -8,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitpaths, ledger, project, runners, workspace
+from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, project, runners, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -23,6 +24,17 @@ _IN_PROGRESS_GIT_MARKERS = (
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
 )
+# Ignored by git and made again by a tool. A name people also use for their own things (build, dist, target, env) is
+# not here: such a folder counts only with the tool's own mark in it (`_made_by_tool`).
+_REGENERABLE = {"node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
+                ".DS_Store", "Thumbs.db", "desktop.ini"}
+_CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
+_NAMED_MAX = 20
+_VENV_PARTS = {"bin", "etc", "include", "lib", "lib64", "man", "scripts", "share", "pyvenv.cfg", ".gitignore", ".lock",
+               "cachedir.tag"}
+# of a worktree's own .ccx/: cursors, locks, saved command output
+_CCX_OWN = ("cursors.json*", "board.cursors.json*", "handoff.seen.json*", "handoff.shown.json*", "*.lock", "sum", "seen")
+_NOT_ASKED = "git did not say which of these it tracks; archived ones may show as deleted in `git status`"
 
 
 def _dir_size(path: Path) -> int:
@@ -75,6 +87,45 @@ def _seen_by_target(seen: dict, sender: str, target: str, name: str, stamp: str)
     return bool(readers) and all(_one(seen[k]) for k in readers)
 
 
+def _not_received(entries: list[dict], seen: dict, sender: str, target: str, name: str, receipt: bool) -> dict | None:
+    """Why a handoff that counts as shown must stay, and who it waits for: its reader has not really got it yet. None:
+    nothing says so."""
+    if receipt or any(e.get("kind") == "receipt" for e in entries):
+        return None         # an answer cannot be answered; what it says is in the entry of the handoff it is about
+    said = [h for e in entries for h in (e.get("history") if isinstance(e.get("history"), list) else [])
+            if isinstance(h, dict) and h.get("state") in ("read", "accepted")]
+    got = {h["by"] for h in said if isinstance(h.get("by"), str)}
+    counted = seen.get("counted")
+    readers = [target] if target != "any" else [k for k in counted if k != sender] if isinstance(counted, dict) else []
+    only_counted = [r for r in readers if name in project.counted_only(seen, r) and r not in got]
+    states = {str(e.get("state")) for e in entries}
+    # One asked under two ids (an older ccx) was answered when either was; `blocked` under either still stands.
+    waits = {handoff_receipt_store.owed(e) for e in entries} - {None}
+    if "blocked" not in waits and any(e.get("acked_by") for e in entries):
+        waits = set()
+    if waits:
+        why, who = min(waits), [target] if target != "any" else []
+    elif only_counted:
+        why, who = "only_counted", only_counted
+    # Shown whole or in a line moves it on to `read`, except from a tool to itself, which is never marked.
+    elif entries and not states & {"read", "accepted"} and sender != target:
+        why, who = "not_marked_read", [target] if target != "any" else []
+    else:
+        return None
+    hid = next((e["handoff_id"] for e in entries if handoff_receipt_store.owed(e)),
+               entries[0]["handoff_id"] if entries else name[:-len(".md")])
+    return {"reason": why, "handoff_id": hid, **({"waits_for": who} if who else {})}
+
+
+def _tracked(folder: Path) -> set[str] | None:
+    """Files of `folder` git has in its index, relative to it: moving one shows as deleted in `git status`. None: there
+    is a repository, and git did not say."""
+    r = _git(folder, "ls-files", "-z")
+    if r.returncode == 0:
+        return set(r.stdout.split("\0")) - {""}
+    return None if any((d / ".git").exists() for d in folder.parents) else set()
+
+
 def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     hdir = root / ".ccx" / "handoffs"
     archive_dir = root / ".ccx" / "archives" / "handoffs"
@@ -96,6 +147,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
 
     files = sorted((f for f in hdir.glob("*.md") if not gitpaths._is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
+    tracked = _tracked(hdir)
     keep_count = max(1, keep_handoffs) if keep_handoffs > 0 else 0
     protected_tail = {f.name for f in files[-keep_count:]} if keep_count else set()
     # Always keep at least the single newest handoff to avoid erasing the active baton.
@@ -107,6 +159,14 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     kept: list[dict] = []
     archived: list[dict] = []
     errors: list[dict] = []
+    try:
+        receipts = handoff_receipt_store.by_filename(root)
+    except (OSError, ValueError, RecursionError) as exc:
+        receipts = None
+        errors.append({"name": handoff_receipt_store.STORE_NAME, "error": str(exc)})
+
+    if tracked is None:
+        errors.append({"name": ".ccx/handoffs", "error": _NOT_ASKED})
 
     for f in files:
         if f.name in protected_tail:
@@ -125,6 +185,12 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         sender, target, stamp = m.group(1), m.group(2), m.group(3)
         if not _seen_by_target(seen, sender, target, f.name, stamp):
             kept.append({"name": f.name, "reason": "unseen"})
+            continue
+        waits = {"reason": "receipts_unreadable"} if receipts is None else \
+            _not_received(receipts.get(f.name, []), seen, sender, target, f.name,
+                          bool(handoff_receipt.RECEIPT_MARKER_RE.search(doc)))
+        if waits:
+            kept.append({"name": f.name, **waits})
             continue
         candidates.append(f.name)
         if apply:
@@ -150,7 +216,17 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         "kept": kept,
         "archived": archived,
         "errors": errors,
+        **_in_git([n for n in candidates if n in (tracked or ())]),
+        **({"kept_note": "one with a `handoff_id` here waits for its reader: once dealt with, `ccx handoff --ack "
+                         "<handoff_id> --by <reader> --state accepted` lets it go (from each one in `waits_for`; any "
+                         "reader but the sender where there is none)"}
+           if any("handoff_id" in k for k in kept) else {}),
     }
+
+
+def _in_git(names: list[str]) -> dict:
+    return {"tracked_by_git": names,
+            "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
 def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) -> dict:
@@ -179,6 +255,9 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
     kept_count = 0
     archived: list[dict] = []
     errors: list[dict] = []
+    tracked = _tracked(rdir)
+    if tracked is None:
+        errors.append({"rel": ".ccx/reports", "error": _NOT_ASKED})
 
     for cur_str, dirs, files in os.walk(rdir, followlinks=False):
         cur = Path(cur_str)
@@ -225,6 +304,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
         "kept_count": kept_count,
         "archived": archived,
         "errors": errors,
+        **_in_git([c["rel"] for c in candidates if c["rel"] in (tracked or ())]),
     }
 
 
@@ -376,6 +456,54 @@ def _has_git_op_in_progress(wt_path: Path) -> bool | None:
     if not gdir.is_absolute():
         gdir = wt_path / gdir
     return any((gdir / m).exists() for m in _IN_PROGRESS_GIT_MARKERS)
+
+
+def _made_by_tool(wt_path: Path, rel: str) -> bool:
+    """An ignored path a tool makes again: by a name only tools use, or a virtual environment or cache folder that
+    says so itself. Anything else may be the only copy of something (#1868)."""
+    parts = Path(rel).parts
+    if parts[0] == ".ccx" and len(parts) > 1 and any(fnmatch.fnmatch(parts[1], own) for own in _CCX_OWN):
+        return True
+    if any(x in _REGENERABLE or x.endswith((".pyc", ".pyo")) for x in parts):
+        return True
+    at = wt_path
+    for x in parts:
+        at = at / x
+        if gitpaths._is_link_or_reparse(at) or not at.is_dir():
+            return False
+        try:
+            if (at / "pyvenv.cfg").is_file():       # (some tag it too: that does not cover someone's own file in it)
+                return {c.name.lower() for c in at.iterdir()} <= _VENV_PARTS
+            with open(at / "CACHEDIR.TAG", "rb") as fh:
+                if fh.read(len(_CACHE_TAG)) == _CACHE_TAG:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _lost_with_it(wt_path: Path) -> dict | None:
+    """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores and no
+    tool makes again (a folder ignored whole is one entry), and tracked ones git was told not to look at. None: nothing."""
+    tags = _git(wt_path, "ls-files", "-v", "-z")
+    r = _git(wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
+             "--no-empty-directory")
+    if r.returncode != 0 or tags.returncode != 0:
+        return {"reason": "status_unreadable"}
+    # assume-unchanged is a small letter, skip-worktree an S (also every file a sparse checkout leaves out: not there)
+    hidden = [x[2:] for x in tags.stdout.split("\0") if x and (x[0].islower() or x[0] == "S")
+              and os.path.lexists(wt_path / x[2:])]
+    if hidden:
+        return {"reason": "hidden_from_status", "hidden": hidden[:_NAMED_MAX], "hidden_count": len(hidden)}
+    found: list[str] = []
+    try:
+        for x in filter(None, r.stdout.split("\0")):
+            # .ccx/ ignored whole: say what is in it, and leave out what ccx itself makes again
+            found += [f".ccx/{c.name}" for c in sorted((wt_path / x).iterdir())] if x == ".ccx/" else [x]
+    except OSError:
+        return {"reason": "status_unreadable"}
+    ignored = [x for x in found if not _made_by_tool(wt_path, x)]
+    return {"reason": "ignored_files", "ignored": ignored[:_NAMED_MAX], "ignored_count": len(ignored)} if ignored else None
 
 
 def _is_run_dir_active_or_starting(p: Paths, run_id: str) -> bool:
@@ -570,11 +698,13 @@ def _prune_worktrees(
             if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "unmerged_commits"})
                 continue
+            if lost := _lost_with_it(wt_path):
+                kept.append({"path": wt_str, "branch": short_branch, **lost})
+                continue
             # Re-check hub run dirs right before removal (covers both matching run ids and concurrent resume runs).
             if _has_concurrent_run_for_worktree(p, wt_path, run_id_hint, known_run_dirs, scan_started_at):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
                 continue
-
             entry = {"path": wt_str, "branch": short_branch, "head": head}
             candidates.append(entry)
             if apply:

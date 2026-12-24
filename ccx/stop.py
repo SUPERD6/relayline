@@ -30,9 +30,9 @@ from pathlib import Path
 from . import ledger, oslock, recover, runners, snapshots
 from .assessment import review_word, task_program
 from .config import Paths
-from .gitpaths import worktree_repo
 from .jsonfile import atomic_json
 from .runners import ccx_alive, kill_tree, same_process
+from .runroot import queue_piece
 
 
 class DispatchStopped(RuntimeError):
@@ -676,12 +676,8 @@ def asked(p: Paths, record: dict) -> bool:
 def way_on(record: dict) -> str:
     """The command that goes on with a stopped run. A queue piece goes on in its queue: `ccx resume` of its run would do
     the work outside it, and the piece would stay stopped."""
-    label = str(record.get("label") or "")
-    if label.startswith("q:") and str(record.get("parent_run") or "").startswith("q-"):
-        # an id is good in its own folder only; of a run in a worktree that folder is not known (it may be a subfolder)
-        root = "" if worktree_repo(record.get("cwd")) else str(record.get("cwd") or "")
-        where = f' --cwd "{root}"' if re.search(r"[^\w./:~-]", root) else f" --cwd {root}" if root else ""
-        return f"ccx q{where} run --retry {label[2:]}"
+    if piece := queue_piece(record):
+        return f"ccx q{piece[0]} run --retry {piece[1]}"
     return f"ccx resume {record['run_id']}"
 
 
@@ -691,7 +687,7 @@ def stop_check_state(record: dict) -> str:
     if not chk:
         return "not run"
     if chk.get("broken"):
-        return "tested nothing"
+        return "does not count" if chk.get("own_files_changed") else "tested nothing"
     if chk.get("stopped"):                    # ended by the stop itself, or never started because of it
         return "not run" if chk.get("started") is False else "interrupted, no result"
     passed = chk.get("passed")

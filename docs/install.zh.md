@@ -221,7 +221,7 @@ ccx stop --all                      # 暂停这个 hub 的派活并停止正在�
 ccx stop --lift                     # 本人在终端确认解除，也可加 --yes
                                     # （验收或审查期间：不再启动后续步骤，这一步结束后收尾）
 ccx task status | resume <任务>     # 长任务：一条命令接着做中断的那一步（额度用完时自动换另一边）
-ccx handoff --by claude --to codex "做完了什么/定了什么/接下来做什么" [--next "任务5" ...]   # 换主导接力
+ccx handoff --by claude --to codex "做完了什么/定了什么/接下来做什么" [--next "任务5" ...]   # 换主导接力；字多用 --file 文件
 ccx lead                                     # 主会话每一轮要重读多少 token、花多少钱
 ccx lead --breakdown | --cache | --suggest   # 每轮重读的东西逐项拆开 / 缓存断在哪 / 主导自己该用哪档
 ccx sum -- python -m pytest -q               # 跑命令，只给主导看要紧的（测试只看失败），完整输出留在 .ccx/sum/
@@ -334,7 +334,7 @@ ccx say --to codex --now "消息"   # 发消息给正在运行的 Codex 桌面/�
                                   # say --now 进对话板、按对话板消息包装（当数据看；agent 写的受轮数上限约束）；
                                   # send 原样推送。Codex 桌面应用里 say --now 实验性（没验证）：推到桌面应用窗口用 send
 ccx say --to codex|claude|deepseek|all "消息"   # 对话板：本项目开着的会话下一轮就能看到
-ccx board [--thread T] / ccx reply <id> "消息"  # 看给我的新留言 / 回某一条（docs/board.zh.md）
+ccx board [--thread T] / ccx reply <id> "消息"  # 看给我的新留言 / 回某一条（docs/board.zh.md）；字多用 --file 文件，say 也行
 ccx peek codex|claude|deepseek        # 共享工作上下文：看另一家在本项目开着的会话最近在做什么
 ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（auto：只给可写任务）
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
@@ -363,7 +363,7 @@ ccx sync [--apply] [--only skills,memory,hooks,mcp]
 ccx doctor
 ```
 
-**硬盘与上下文防爆护栏（`#1500`）**：新会话开局时，未读交接展示最新 1 条外加最多 **5** 条较早未读的单行摘要（`HANDOFF_OLDER_MAX = 5`），超出条数只写省略计数并推进已读游标（避免下次开局再次刷屏；这些被省略的旧文件一旦超出 `--keep-handoffs` 即可被 `ccx project prune --apply` 归档，归档后仍保留在 `.ccx/archives/` 可查）。`ccx project prune` 默认只读 **dry-run 预览**（`--cwd` 写在 `prune` 前后均可）；加 `--apply` 后：① 仅将超出 `--keep-handoffs`（默认 `50`，始终保留最新 1 条及所有未读交接）的已读旧交接移入 `.ccx/archives/handoffs/`；② 仅将超过 `--keep-reports-days`（默认 `30` 天）的 `.ccx/reports/` 旧文件移入 `.ccx/archives/reports/`；③ hub 的 `runs/` 仅做只读统计（`--keep-runs-days`，默认 `30` 天，不删除账本记录）；④ 仅对干净、已合入基线、未锁定、无活跃/启动中运行、无进行中 git 操作（如 rebase/merge）、无嵌套工作树的 `ccx/*`（或 detached）链接工作树执行不带 `--force` 的 `git worktree remove`（拒绝符号链接/Windows 联结越界，绝不静默删用户非 `ccx/` 分支或未合并改动）。
+**硬盘与上下文防爆护栏（`#1500`）**：新会话开局时，未读交接展示最新 1 条外加最多 **5** 条较早未读的单行摘要（`HANDOFF_OLDER_MAX = 5`），超出条数只写省略计数并推进已读游标，避免下次开局再次刷屏。这些只报过数、没显示过，所以 `prune` 不动它们（回执除外：它说的内容在原交接的记录里也有）。`ccx project prune` 默认只读 **dry-run 预览**（`--cwd` 写在 `prune` 前后均可）；加 `--apply` 后：① 仅将超出 `--keep-handoffs`（默认 `50`，始终保留最新 1 条、所有未读交接，以及对方其实还没收到的：开局只报过数的、要了回执（用了 `--target-session`，或经 `--wake`、`handoff.auto_wake` 给能显示提示的工具留了唤醒提示）还没回的、回了 `blocked` 的、从没标成 `read` 的；`kept` 写原因、`handoff_id` 和在等谁，`kept_note` 写怎么放行。旧版本开局只报过数的，只有 `.ccx/handoff.receipts.json` 里还记着 `delivered` 才认得出）的已读旧交接移入 `.ccx/archives/handoffs/`；② 仅将超过 `--keep-reports-days`（默认 `30` 天）的 `.ccx/reports/` 旧文件移入 `.ccx/archives/reports/`；③ hub 的 `runs/` 仅做只读统计（`--keep-runs-days`，默认 `30` 天，不删除账本记录）；④ 仅对干净、已合入基线、未锁定、无活跃/启动中运行、无进行中 git 操作（如 rebase/merge）、无嵌套工作树的 `ccx/*`（或 detached）链接工作树执行不带 `--force` 的 `git worktree remove`（拒绝符号链接/Windows 联结越界，绝不静默删用户非 `ccx/` 分支或未合并改动）；里面有被 git 忽略的文件（例如 `.env`）的也留着，在 `ignored` 里列出名字，因为删掉就没有第二份了，只有工具能重新生成的（`node_modules`、`__pycache__`、里面没有别的东西的虚拟环境、带标记的缓存文件夹等）才跟着一起清。里面有让 git 别看的已跟踪文件（`assume-unchanged`、`skip-worktree`）的也留着，在 `hidden` 里列出名字。已经进了 git 的交接和报告照样归档，并列在 `tracked_by_git` 里：归档后 `git status` 会显示它们被删除。
 
 **可控交接唤醒与回执状态（`#1499`）**：`ccx handoff` 在 `.ccx/handoff.receipts.json` 中严格区分四态：`delivered`（已投递）、`read`（已读）、`accepted`（明确接手）、`blocked`（受阻）；开局展示或只读查看最多只推进到 `read`，绝不算作 `accepted`，也不会将已接手/受阻回退为已读。自动唤醒**默认关闭**（可用 `ccx config set handoff.auto_wake true` 开启，默认 `false`，不启常驻后台服务），仅在显式传 `--wake [--target-session ID]` 或开启配置时，为目标客户端/会话写入按项目隔离的 `UserPromptSubmit` 下一轮唤醒提示（由目标会话下一轮钩子读取，按 `ccx/wake.py` 24 小时后过期，不会直接强推空闲窗口；未传 `--target-session` 时由同目录目标厂商下一个触发轮次的会话接收，同厂商自交接须指定不同 `--target-session` 防止唤醒自己；广播 `--to any` 或无 hook 能力的工具会保持可见待收状态，不静默丢弃）。传入 `--handoff-id ID` 可对同源同内容重投幂等防重，并对不同发送方/目标/正文/会话的冲突重投报错。接收方可用 `ccx handoff --ack ID --by AGENT --state read|accepted|blocked [--step ...] [--reason ...] [--write-receipt]` 回报状态，用 `ccx handoff --receipt-status [--handoff-id ID]` 只读查看；回执固定带 `transfer_lead: false`（不转移总主管权）、不覆盖 `.ccx/handoff.md`、绝不触发循环唤醒，且回执本身不可被再次 `--ack`。
 

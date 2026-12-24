@@ -145,9 +145,10 @@ def _expire_days(key: str, val: int) -> None:
 # docs/advanced.md and .zh.md, and a row of example values in CASES of tests/test_config_set_values_919.py (that test
 # fails without it).
 SETTINGS = {
-    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
+    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents, and every AI login "
+                                  "from acceptance commands (default true); "
                                   "false = inherit them as before"),
-    "security.env_pass": (_var_names, "variable names sub-agents get although that list would withhold them, "
+    "security.env_pass": (_var_names, "variable names sub-agents and acceptance commands get although that list would withhold them, "
                                       "separated by ';' (replaces the whole list; a provider run never gets a Claude "
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),

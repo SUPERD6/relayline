@@ -24,7 +24,7 @@ ccx cannot escalate it.
 ## A big job: the work queue
 
 Split it once, then let the queue carry it: `ccx q add` each piece (`--dep` for order, `--check` for acceptance,
-`--minutes` for size; or `ccx q add --plan plan.json` with task-split's plan), `ccx q run` routes and runs every
+`--minutes` for size; or `ccx q add --plan .ccx/plan.json` with task-split's plan), `ccx q run` routes and runs every
 ready piece in parallel, again and again until nothing is ready. Nothing ready is not always finished: read the
 output. Pieces under `waiting` wait for you: parallel writers in a clean git checkout each work in a worktree, so
 land each listed piece (also those under `unmerged`) with `ccx q accept <id>`; a piece shown `unverified` (no check
@@ -37,7 +37,7 @@ retries it automatically. To take over manually, wait for the runner to stop and
 first (also judges the run wrong). A parked piece cannot rejoin with `--retry`. Finish it manually, then run
 `ccx q done <id> --ok 1`. For an unparked piece at the limit, retry a failed dispatch with
 `ccx q run --retry ID --force --reason "what changed"` (also bypasses `routing.mode=off` and `self_first`). A piece
-whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> "what is left"` (it needs
+whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> --brief-file FILE` (what is left: it needs
 the task text) or finish it yourself, then give your verdict (`ccx q done <id> --ok 1`, and `ccx q accept <id>` for
 a worktree piece). Until then it also holds back the pieces that name a file in common with it
 (`files`, no `--dep` needed): `ccx q ls` shows them as `waits on <id> (only part done: see its line)`. A failed or otherwise blocked piece

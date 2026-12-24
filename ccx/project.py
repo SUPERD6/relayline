@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import memory, oslock, tailread
-from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
+from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, SAY_FIRST, _HEAD, _order, _seen, is_first_heading
 from .osproc import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
@@ -217,11 +217,16 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     return {"saved": rel, "journal": entry}
 
 
-def delta_text(root: Path, me: str, advance: bool = True) -> str:
+def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False) -> str:
+    """`in_a_turn`: said to a conversation that is already open, which no session start shows a handoff to it."""
     new = memory.delta(ProjectPaths(root), me, advance=advance)
     if not new:
         return ""
     lines = [f"[ccx project {root.name}: new since your last session]"]
+    to_me = re.compile(rf"Handoff (\S+) -> (?:{re.escape(me)}|any): .*\(full text: (\S+)\)$", re.S)
+    if in_a_turn and (got := [m for e in new if e["topic"] == "handoff" and (m := to_me.match(e["text"]))]):
+        lines.append(f"A handoff to you from {got[-1][1]} waits in {got[-1][2]}. Only if the person wants you to go on with that "
+                     "work: read it first, and say in one line how far it got and what is next.")       # first: the end is cut
     lines += [f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in new]
     return "\n".join(lines)
 
@@ -467,16 +472,31 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
     if todo:
         shown = _build_handoff(root, me, todo, advance, max_older, later)
         if others:
-            shown += "\n\n" + _others_line(root, others)
+            shown += "\n\n" + _others_line(root, me, others)
     else:
-        shown = _others_line(root, others) if line_for_others else _build_others(root, others, max_older)
+        shown = _others_line(root, me, others) if line_for_others else _build_others(root, me, others, max_older)
     if advance:         # those to others once for me too: the addressee still gets them. All at once: one wait, if any
-        later.insert(0, lambda: _mark_seen(root, me, [*todo, *others]))
+        counted = [f.name for f, _, _ in _split_older(todo, max_older)[0]]
+        later.insert(0, lambda: _mark_seen(root, me, [*todo, *others], counted))
         if defer:
             _handoff_commit = later
         else:
             _run_commits(later)
     return shown
+
+
+def _work(handoffs: list, me: str) -> tuple | None:
+    """The newest of them that hands me work: not one of mine to another tool, nor a receipt (a file in the same place)."""
+    return next((h for h in reversed(handoffs) if (h[1].group(1) != me or h[1].group(2) == me)
+                 and not h[2].startswith("# Handoff Receipt ")), None)
+
+
+def _ask(root: Path, handoffs: list, me: str) -> str:
+    """What goes after the heading of the newest one; the work may be in an older one."""
+    if not (work := _work(handoffs, me)):
+        return ""
+    this = "this work" if work is handoffs[-1] else f"the work in {work[0].relative_to(root).as_posix()}"
+    return " " + SAY_FIRST.replace("this work", this)
 
 
 def handoff_line(root: Path, me: str, advance: bool = True) -> str:
@@ -490,16 +510,22 @@ def handoff_line(root: Path, me: str, advance: bool = True) -> str:
     _handoff_commit = [lambda: _mark_said(root, me, todo)] if advance and todo else None
     if not todo:
         return ""
-    f, m, text = todo[-1]
-    more = f" ({len(todo) - 1} older too, in .ccx/handoffs/)" if len(todo) > 1 else ""
-    about = _first_line(text)
+    work = _work(todo, me)
+    f, m, text = work or todo[-1]
+    more = f" ({len(todo) - 1} {'older too' if m is todo[-1][1] else 'more'}, in .ccx/handoffs/)" if len(todo) > 1 else ""
+    about = _first_line(text).rstrip(".")
+    first = ", and say first in one line how far it got and what is next" if work else ""
     return (f"[ccx: a handoff to you from {m.group(1)} waits in {f.relative_to(root).as_posix()}{more}"
-            f"{': ' + about if about else ''}. Read it before you go on with that work]")
+            f"{': ' + about if about else ''}. Read it before you go on with that work{first}]")
 
 
 def _said(seen: dict, me: str) -> list:
-    said = seen.get("said")
-    names = said.get(me) if isinstance(said, dict) else None
+    return _names_under(seen, "said", me)
+
+
+def _names_under(seen: dict, key: str, me: str) -> list:
+    by = seen.get(key)
+    names = by.get(me) if isinstance(by, dict) else None
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
@@ -538,12 +564,33 @@ def _run_commits(later: list) -> None:
             hooktimeout.note(e, "handoff mark shown")      # one line in hook-errors.jsonl (#971)
 
 
-def _mark_seen(root: Path, me: str, todo: list) -> None:
+def _split_older(todo: list, max_older: int | None) -> tuple[list, list]:
+    """The handoffs before the newest: (those only counted in the start-up text, those given a line in it)."""
+    limit = HANDOFF_OLDER_MAX if max_older is None else max(0, max_older)
+    at = max(0, len(todo) - 1 - limit)
+    return todo[:at], todo[at:-1]
+
+
+def _mark_seen(root: Path, me: str, todo: list, counted=()) -> None:
     with _seen_lock(root):
-        _add_seen(root, me, todo)
+        _add_seen(root, me, todo, counted)
 
 
-def _add_seen(root: Path, me: str, todo: list) -> None:
+def counted_only(seen: dict, me: str) -> list:
+    """Names `me` was told the number of and nothing else: not shown again, but nobody read them either (#1869)."""
+    return _names_under(seen, "counted", me)
+
+
+def uncount(root: Path, me: str, name: str) -> None:
+    """`me` says it has read this one after all."""
+    with _seen_lock(root):
+        seen = _seen(root, strict=True)
+        if name in (told := counted_only(seen, me)):
+            seen["counted"] = {**seen["counted"], me: [n for n in told if n != name]}
+            _write_seen(root, seen)
+
+
+def _add_seen(root: Path, me: str, todo: list, counted=()) -> None:
     seen = _seen(root, strict=True)
     old = seen.get(me)
     names = [n for n in old if isinstance(n, str)] if isinstance(old, list) else []
@@ -555,23 +602,29 @@ def _add_seen(root: Path, me: str, todo: list) -> None:
     hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
     keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
     seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
+    if had := dict.fromkeys((*counted_only(seen, me), *counted)):
+        rest = seen["counted"] if isinstance(seen.get("counted"), dict) else {}
+        seen["counted"] = {**rest, me: [n for n in had if n in keep]}
     _write_seen(root, seen)
 
 
-def _others_line(root: Path, others: list) -> str:
+def _others_line(root: Path, me: str, others: list) -> str:
     """One line on handoffs to other agents they have not read, under the ones to me."""
-    f, m, text = others[-1]
+    work = _work(others, me)
+    f, m, text = work or others[-1]
     to = sorted({m2.group(2) for _, m2, _ in others})
+    first = " To go on with that work, read it, and say first in one line how far it got and what is next." if work else ""
     return (f"[ccx: {len(others)} handoff(s) to {', '.join(to)} not shown to them at a session start yet; "
-            f"the newest, from {m.group(1)}: {_first_line(text)} ({f.relative_to(root).as_posix()})]")
+            f"{'the newest' if m is others[-1][1] else 'one'}, from {m.group(1)}: {_first_line(text)} "
+            f"({f.relative_to(root).as_posix()}).{first}]")
 
 
-def _build_others(root: Path, others: list, max_older: int | None) -> str:
+def _build_others(root: Path, me: str, others: list, max_older: int | None) -> str:
     """No handoff to me, but some to another agent it has not read: whoever takes over sees the newest (#1519)."""
     f, m, text = others[-1]
     rel = f.relative_to(root).as_posix()
     head = (f"[ccx handoff from {m.group(1)} to {m.group(2)}, not shown to {m.group(2)} at a session start yet: "
-            f"if you are taking this work over, it is for you] ({m.group(3)}, {rel})\n")
+            f"if you are taking this work over, it is for you] ({m.group(3)}, {rel}){_ask(root, others, me)}\n")
     body = text if len(text) <= HANDOFF_WHOLE else \
         _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
     if len(others) == 1:
@@ -590,25 +643,21 @@ def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: in
     """The start-up text for `todo`; its receipts go into `later` (when `advance`), not run here."""
     f, m, text = todo[-1]
     rel = f.relative_to(root).as_posix()
-    head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel})\n"
+    head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel}){_ask(root, todo, me)}\n"
     body = text if len(text) <= HANDOFF_WHOLE else \
         _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
-    older_limit = HANDOFF_OLDER_MAX if max_older is None else max(0, max_older)
     shown_todo = [todo[-1]]
     if len(todo) == 1:
         shown = head + body
     else:
-        older_all = todo[:-1]
-        omitted = max(0, len(older_all) - older_limit)
-        older_shown = older_all[-older_limit:] if older_limit else []
+        omitted, older_shown = _split_older(todo, max_older)
         shown_todo = [*older_shown, todo[-1]]
         others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
                   for f2, m2, t in older_shown]
         if omitted:
             others.append(
-                f"- ... and {omitted} earlier unseen handoff(s) omitted from start-up text "
-                "(marked seen so the next start stays bounded; inspect .ccx/handoffs/ before running "
-                "ccx project prune --apply)"
+                f"- ... and {len(omitted)} earlier unseen handoff(s) omitted from start-up text "
+                "(not listed again at the next start; they stay in .ccx/handoffs/, `ccx project prune` leaves all but receipts)"
             )
         shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
                  f"others — read the one that belongs to your task]\n" + head + body
