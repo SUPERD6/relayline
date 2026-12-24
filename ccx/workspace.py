@@ -950,6 +950,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["own_files_longer"] = own_longer
     if own_changed:
         out["own_files_changed"] = own_changed
+        if code == 0:
+            login_hint = ""             # it says "this check passed"; this one does not count
         if not stopped:
             broken = own_files.said(own_changed)
             out.update(passed=False, tail=f"{broken}\n{out['tail']}")

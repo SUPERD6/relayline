@@ -111,6 +111,17 @@ def test_a_failed_check_that_changed_them_is_no_verdict_on_the_work_either(place
     assert out["status"] == "check_broken" and "red" in out["tail"]
 
 
+@pytest.mark.parametrize("code, hinted", [(0, False), (1, True)])
+def test_a_result_that_does_not_count_is_not_called_passed(place, monkeypatch, code, hinted):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key")
+    out = place("settings.toml", f"f.unlink(); print('no DEEPSEEK_API_KEY'); raise SystemExit({code})")
+    assert out["status"] == "check_broken" and out["env_withheld"] and ("login_hint" in out) == hinted
+    assert "this check passed" not in json.dumps(out)
+    check = {"passed": True, "exit": code, "login_hint": "x"}               # the baseline run was the one that did it
+    own_files.spoil(check, ["settings.toml"])
+    assert ("login_hint" in check) == hinted
+
+
 def test_a_run_says_it_and_does_not_try_a_stronger_model(box):  # noqa: F811
     (box.work / "c.py").write_text(WRITE.format(name="settings.toml") + "f.write_text('[defaults]\\n')", encoding="utf-8")
     r = box.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--mode", "write", "--review", "off", "--check",
@@ -233,6 +244,26 @@ class TestAccept(AcceptEnv):
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
         self.assertTrue(self.ledger_rows("q_accept")[0]["check"]["own_files_changed"])
         self.assertIn(q1, wq.load(self.work)["items"])
+
+    def test_git_settings_and_ccxs_own_files_at_once_are_both_named(self):
+        self.repo()
+        both = Path(self.tmp.name) / "both.py"
+        both.write_text(f"open({str(self.work / '.git' / 'config')!r}, 'a').write('[core]\\n\\thooksPath = made\\n')\n"
+                        f"open({str(self.hub / 'ccx' / 'settings.toml')!r}, 'a').write('#')\n", encoding="utf-8")
+        q1, q2 = self.piece("one", {"a.txt": "a\n"}), self.piece("two", {"b.txt": "b\n"})
+        out = self.accept(q1, q2, "--check", f'"{sys.executable}" "{both}"', code=2)
+        (stuck,) = out["rollback_failed"]
+        self.assertTrue(stuck["check"]["own_files_changed"] and stuck["check"]["git_held"], stuck)
+        for text in (stuck["warning"], out["refused"][0]["why"]):
+            self.assertIn("settings.toml", text)
+            self.assertIn("ccx held --kind git --ok", text)
+
+    def test_a_check_that_passed_without_a_login_says_so(self):
+        self.repo()
+        self.env["DEEPSEEK_API_KEY"] = "fake-key"
+        q1 = self.piece("one", {"a.txt": "a\n"})
+        (row,) = self.accept(q1, "--check", f'"{sys.executable}" -c "print(\'no DEEPSEEK_API_KEY\')"')["accepted"]
+        self.assertIn("may have been skipped", row["check"]["login_hint"])
 
 
 class TestQueue(QEnv):

@@ -122,6 +122,8 @@ def said_longer(names: list[str]) -> str:
 def spoil(check: dict, changed: list[str]) -> None:
     """Make `check` a result that does not count, and say why."""
     check.update(own_files_changed=changed, passed=False, status="check_broken", broken=said(changed))
+    if check.get("exit") == 0:
+        check.pop("login_hint", None)                       # it says "this check passed"
 
 
 def kept(check: dict) -> dict:
