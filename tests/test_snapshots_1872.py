@@ -751,3 +751,26 @@ class TestThroughCcx(Env):
         last = sn.copies(run_dir)[1]
         self.assertTrue(last["tree"] and "error" not in last, last)
         self.assertIn(".env", out["copies"]["cannot_undo"])
+
+
+@pytest.mark.parametrize("how", ["too long", "ctrl-c"])
+def test_a_git_that_is_given_up_is_ended_with_all_it_started(repo, tmp_path, monkeypatch, how):
+    pid = tmp_path / "pid"
+    slow = f"alias.slow=!echo $$ > '{pid.as_posix()}' && sleep 60"
+    g = sn._Git(sn.Store(repo), 5 if how == "too long" else 60)
+    if how == "ctrl-c":
+        real = subprocess.Popen.communicate
+
+        def stopped(proc, data=None, timeout=None):
+            if timeout == 5:                        # the wait after the kill
+                return real(proc, data, timeout=timeout)
+            until = time.monotonic() + 30
+            while not (pid.exists() and pid.read_text().strip()) and time.monotonic() < until:
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        monkeypatch.setattr(subprocess.Popen, "communicate", stopped)
+    with pytest.raises(sn.Failed if how == "too long" else KeyboardInterrupt):
+        g.run("-c", slow, "slow")
+    if os.name != "nt":
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)

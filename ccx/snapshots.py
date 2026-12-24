@@ -88,7 +88,7 @@ class _Git:
         try:
             out, err = proc.communicate(data, timeout=rest)
         except BaseException as e:                  # with all it started: on Windows git.exe is only a launcher
-            kill_tree(proc)
+            kill_tree(proc.pid)
             with suppress(subprocess.TimeoutExpired):
                 proc.communicate(timeout=5)
             if isinstance(e, subprocess.TimeoutExpired):
