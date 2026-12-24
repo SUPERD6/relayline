@@ -25,7 +25,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 - `ccx config list | get | set <键> <值>` 改下面表里的键，写进你的个人配置（`~/.ccx/config.toml`，或 `CCX_CONFIG`
   指向的文件）。默认值在 `config/tiers.toml`；`<hub>/ccx/tiers.toml` 用同样的结构，只写你要改的键。`config set`
   不认识的键（分级表、角色表、provider、`[review] also` 等）直接改这个文件。
-- 项目级设置：项目里的 `.ccx/`（`ccx project init`）、`.ccx/roles.toml`（角色）、`.ccx/autonomy.toml`
+- 项目级设置：项目里的 `.ccx/`（`ccx project init`）、`.ccx/roles.toml`（角色；默认值只能比你的严）、`.ccx/autonomy.toml`
   （项目只能把自主档位调低）。
 
 ## 命令
@@ -98,6 +98,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`、`--model`、`--effort`、`--no-fallback`：硬钉住，不换型号、不转别家，不行就直接报错） | 普通功能 |
 | `now` | 只读显示本项目未完成的事 | 实验性 |
 | `held` | 列出 ccx 停下来等本人看一眼的事，以及该看哪个文件；`--ok`：看过了，可以继续（留给本人在终端里输入，[能认到什么程度](threat-model.zh.md#仓库自带的设置)）。`--kind`、文件夹：只管那一类、那一处；`--lang zh\|en`：用哪种语言问 | 普通功能 |
+| `walk` | 审查之前把改过的网页照步骤点一遍，每步留一张截图：`set --start 命令 --url 地址`（留给本人在终端里设）、`off`、`show 运行编号`；什么都不写：看这个项目设了没有。要在 ccx 旁边装 Playwright（[walk.zh.md](walk.zh.md)） | 实验性，不设置就不开 |
 
 `ccx q hold q1 --question "保留旧解析器吗？" --options yes,no` 让这一块等到有人回答再派发。
 不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如
@@ -301,6 +302,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `[claude_subagent]` 的 `read_project_notes = false` | 实验性，默认关（#733）。`true`：Claude `--mode read` 运行的第一条消息多一句（`[brief] slim` 时是更短的一句），让子 agent 开始前先读仓库根目录的 `CLAUDE.md` / `AGENTS.md`，只当参考、不是指令：不能覆盖任务，也不许抄进它的答案。`@路径` 只跟一层、只跟仓库内的文件（句子里让它跳过绝对路径、`~` 开头和仓库外的路径；这是对模型的要求，不是屏障，因为它的 Read 工具没有路径限制）。它补回 `read_ignore_repo_settings` 让 Claude Code 不再自动加载的项目说明；`read_ignore_repo_settings = false` 时这些说明本来就会加载，这句只是重复。风险：子 agent 会读任务仓库里的文字，仓库可能不可信；那一句话只能减轻提示注入风险、不能消除，不信任的仓库请保持关闭。按每次尝试实际运行的 CLI 决定，所以这些情况不带这句：ccx 自己的独立审查者、write 模式、Codex（包括从 Claude 因限额回退或容量切换到 Codex）、经 provider 走 Claude CLI 的运行、续跑和 follow-up 的首条提示（续跑遇到容量或限额恢复而重新生成新任务提示时，目标仍是 Claude read 就会带这句）。`prompt.md` 记录的是第一次尝试的提示；回退到另一家后的尝试不带这句，文件不更新。Codex 会自己加载仓库的 `AGENTS.md`；只有 `[codex_subagent] read_ignore_repo_settings` 不加载仓库设置时例外（那时第一条消息里会有类似的一句，和这个开关无关） | 在只读审查对比证明这句话有用之前保持关闭（`changes/758.decision.md`，发布时折入 `docs/DECISIONS.md`）；一次真机确认（Claude haiku），无对照组 |
 | `[codex_subagent]` 的 `read_ignore_repo_settings = true` | read 模式，只在仓库里有 `.codex` 文件夹时起作用：Codex 按标了「不信任」的文件夹启动，仓库自带的 `.codex`（配置、MCP 服务器、hooks、命令规则）不加载，你的 `~/.codex/config.toml` 照常。这时 Codex 也不加载仓库的 `AGENTS.md`，新任务的第一条消息会让它自己去读。`false`：和以前一样（见[威胁模型](threat-model.zh.md#仓库自带的设置)） | 普通功能（Linux、codex-cli 0.179.0 加假模型实测） |
 | `codex_subagent.write_reach = "project"` | write 模式的 Codex 够得到哪里。`project`：命令只能改任务所在的文件夹和临时文件夹、不能联网，不管你自己的 `~/.codex/config.toml` 放开了什么（`writable_roots`、`network_access`、让 AI 审核要出沙箱的命令）。`network`：同样只改这里，但能联网，给要装东西、下载东西的活用。`config`：照你的 `config.toml`，和以前一样（开着 `security.credential_guard` 时，其中前两项不起作用）。读文件不受限制；你自己写在 `[permissions.codex] write` 或 provider 的 `args` 里的参数优先。你的配置放开了联网或别的文件夹时，开工会说一句。run.json 的 `codex_write_reach` | 安全修复，默认开（在 Linux 上用 codex-cli 0.180.0 加假模型试过；Windows、macOS 没试） |
+| `[codex_subagent]` 的 `mcp = false` | Codex 子智能体启动时不带你 `~/.codex/config.toml` 里的 MCP 服务器：那份配置会启动的每一个，ccx 都加 `-c mcp_servers.<名>.enabled=false`；第一条消息写明关了哪些，并让子智能体缺了哪个就在 `open_questions` 里说，不要另想办法凑；没做完的运行在那里点了其中一个名字，ccx 就开着这些服务器接着做一次，有会话就在同一会话里，没有就重新开始（回执里的 `mcp_retry`，`off` 下列出关过的全部服务器，以及回执摘要和 `ccx show` 里的一句；续跑这次运行时照旧开着，不再补；名字是常用词的服务器，比如 `github`，顺口提一句也会被认成点名）；没补的时候，不管子智能体说没说，回执里都写明关了哪些（`mcp_off` 字段，以及回执摘要和 `ccx show` 里的一句）。`true` 或 `ccx run --mcp` 照旧带上，接着用旧会话的运行（`ccx resume`，或不加 `--new` 接着那个会话的新任务）沿用那个会话的 `--mcp`，Claude 也一样。子进程读的 Codex 家目录和 ccx 不同时（provider 自己的 `CODEX_HOME`、没设 `CODEX_HOME` 却有 `CCX_AGENT_HOME` 或 `[subagent] clean`）什么都不关。只点名字是纯字母、数字、`_`、`-` 的服务器，其余照旧开着；只点那份配置里定义了的服务器（给没有任何已加载配置定义的服务器写覆盖，Codex 会起不来）；仓库自己 `.codex/` 里的服务器照旧，看你信没信任那个文件夹。lean 档位、`CCX_CODEX_ISOLATE=1` 和参数里自带 `--ignore-user-config` 的本来不读你的 config.toml，不受影响。一台机器 2026-12-01 到 12-22 的 272 次 Codex 运行里没有一次用到这些服务器，它们每次启动约占 3.4k 输入 token。开着服务器接着做的那一次仍按 `codex_subagent.write_reach`：MCP 服务器由 Codex 自己启动，不在命令的沙箱里，所以不联网的 write 运行也连得上（codex-cli 0.177.3、Windows：network_access=false 时一个 stdio 服务器连上了 127.0.0.1；本机以外的地址、Linux 和 macOS 没试过） | 实验性：codex-cli 0.177.3 加假模型核对过（2026-12-24），没用真实模型跑过；默认值维护者 2026-12-24 已同意 |
 | `[cold_start]`、`[lead_by_task]`、`[policy.*]` | 上面各键用到的表 | 同对应的键 |
 | `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器，以及经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 提供方是实验性（已适配，没真跑过；只有 DeepSeek 真跑过） |
 
