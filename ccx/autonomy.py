@@ -192,6 +192,14 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     return {**out, "lowers": True} if out and (stricter or guessed) else out
 
 
+def leave_kept(p: Paths, e: dict) -> bool:
+    """False when an entry for the folder of `e`, which the catalog does not have, gives no leave to merge (a level is not
+    needed for that)."""
+    rows = hub_levels(p)[0].get("projects") or {}
+    held = [own for own in rows.values() if (at := _folder(own)) and _place(at) == _place(e["path"])]
+    return hub_level(p, e, None).get("auto_merge", True) and all(own.get("auto_merge") is True for own in held)
+
+
 def _strictest(p: Paths, rows: dict, names: list[str]) -> dict:
     """The strictest of these entries, as `hub_level` gives it; merging by itself only where each of them allows it."""
     out = {}

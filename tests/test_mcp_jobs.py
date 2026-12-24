@@ -937,7 +937,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(c.call("run", task="add half.py", to="codex").get("only_the_person"), HOW)
         (Paths(self.hub).state / "autonomy.json").unlink()
         listed.unlink()                                                    # as where there never was one
-        self.assertEqual(c.call("run", task="add half.py", to="codex")["state"], "running")
+        self.assertEqual(c.call("run", task="add third.py", to="codex")["state"], "running")
 
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")

@@ -8,7 +8,7 @@ from test_autonomy import L2, git, worktree_run
 from test_projects import run_ccx, run_env
 
 from ccx import accept, automerge, autonomy, cli, landing, projects, workspace
-from ccx.commands.delegation import merge_terms
+from ccx.commands.delegation import merge_asking
 from ccx.config import load_config, paths
 from ccx.workspace import full_tree, make_worktree, undo_snapshot
 
@@ -188,7 +188,8 @@ def test_the_runs_own_project_is_asked_too_whatever_is_named(tmp_path, capsys, l
 
 def _listed(*folders):
     """The catalog holds these, each with its rule file, each at L2 with leave to merge."""
-    entries = [{"name": x.name, "path": str(x), "aliases": [], "kind": "git", "rules": [str(x / "AGENTS.md")]} for x in folders]
+    entries = [{"name": x.name, "path": str(x), "aliases": [], "kind": "git", "rules": [str(x / "AGENTS.md")]}
+               for x in folders]
     projects.save(paths(), {"projects": entries})
     for x in folders:
         autonomy.set_level(paths(), "L2", x.name, auto_merge=True)
@@ -201,9 +202,17 @@ def _asked(capsys, *named):
     return out
 
 
-SAYS_NO = {"level": lambda at: autonomy.set_level(paths(), "L0", at.name),
+def _only_leave(at):
+    """Set without a level."""
+    f = autonomy.store(paths())
+    held = json.loads(f.read_text(encoding="utf-8"))
+    held["projects"][at.name] = {"auto_merge": False, "folder": str(at)}
+    f.write_text(json.dumps(held), encoding="utf-8")
+
+
+SAYS_NO = {"only leave": _only_leave, "level": lambda at: autonomy.set_level(paths(), "L0", at.name),
            "leave": lambda at: autonomy.set_level(paths(), None, at.name, auto_merge=False),
-           "rules": lambda at: (at / "AGENTS.md").write_text("Ask the owner for approval before merging.\n", encoding="utf-8"),
+           "rules": lambda at: (at / "AGENTS.md").write_text("Ask the owner for approval first.\n", encoding="utf-8"),
            "file": lambda at: ((at / ".ccx").mkdir(exist_ok=True),
                                (at / ".ccx" / "autonomy.toml").write_text('level = "L1"\n', encoding="utf-8"))}
 
@@ -230,8 +239,7 @@ def test_a_worktree_listed_by_itself_goes_by_its_repository_too(tmp_path, capsys
     if no:
         SAYS_NO[no](main)
     if not listed:
-        cat = projects.load(paths())
-        projects.save(paths(), {"projects": [x for x in cat["projects"] if x["name"] != main.name]})
+        _keep(linked.name)
     out = _asked(capsys)
     assert out["merged"] == (no is None), out
 
@@ -244,8 +252,7 @@ def test_a_repository_in_a_project_keeps_what_was_set_for_it(tmp_path, capsys, n
     _listed(around, inner)
     if no:
         SAYS_NO[no](inner)
-    cat = projects.load(paths())
-    projects.save(paths(), {"projects": [x for x in cat["projects"] if x["name"] != "inner"]})
+    _keep("around")
     out = _asked(capsys, "--project", "around")
     assert out["merged"] == (no is None), out
 
@@ -258,10 +265,11 @@ def test_a_package_in_a_repository(tmp_path, no):
     _listed(mono / "pkg", mono)
     if no:
         SAYS_NO[no](mono)
-    projects.save(paths(), {"projects": [x for x in projects.load(paths())["projects"] if x["name"] == "pkg"]})
+    _keep("pkg")
     p = paths()
-    info, rules, listed = merge_terms(p, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
-    assert listed and (info["level"] == "L2" and info["auto_merge"] and not rules) == (no is None), (info, rules)
+    _run(mono)
+    _, out = merge_asking(p, RUN, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
+    assert out["merged"] == (no is None), out
 
 
 @pytest.mark.parametrize("no", [None, "leave", "rules"])
@@ -276,3 +284,69 @@ def test_the_merge_at_the_end_of_a_run_asks_the_repository_too(tmp_path, no):
     code, out = run_ccx(env, *task[:at], "--project", "linked", *task[at + 2:])
     assert code == 0 and out["autonomy"]["level"] == "L2", out
     assert out["autonomy"]["merge"]["merged"] == (no is None), out
+
+
+def _keep(*names):
+    cat = projects.load(paths())
+    projects.save(paths(), {"projects": [x for x in cat["projects"] if x["name"] in names]})
+
+
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_repository_of_a_listed_worktree_goes_by_the_project_around_it(tmp_path, capsys, no):
+    outer = tmp_path / "outer"
+    main = _init(outer / "main", "work")
+    git(main, "worktree", "add", "-q", "-b", "feature", str(tmp_path / "linked"))
+    _run(tmp_path / "linked")
+    _listed(outer, tmp_path / "linked")
+    if no:
+        SAYS_NO[no](outer)
+    assert _asked(capsys)["merged"] == (no is None)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_submodule_in_a_linked_worktree_goes_by_its_repository(tmp_path, capsys, no, listed):
+    _, above, _ = _submodule(tmp_path)
+    wt = tmp_path / "wt"
+    git(above, "worktree", "add", "-q", "-b", "feature", str(wt))
+    git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    git(wt / "part", "checkout", "-qb", "part-more")
+    _run(wt / "part")
+    _listed(wt, above)
+    if no:
+        SAYS_NO[no](above)
+    if not listed:
+        _keep("wt")
+    assert _asked(capsys, "--project", "wt")["merged"] == (no is None)
+
+
+def test_rules_in_a_folder_between_count(tmp_path, capsys):
+    around = tmp_path / "around"
+    _run(_init(around / "vendor" / "inner", "work"))
+    _listed(around)
+    SAYS_NO["rules"](around / "vendor")
+    out = _asked(capsys, "--project", "around")
+    assert not out["merged"] and any("vendor" in x and "AGENTS.md:1" in x for x in out["why_not"]), out
+
+
+def test_another_repository_where_a_link_was_is_not_that_project(tmp_path, capsys):
+    app, new = _init(tmp_path / "data" / "app", "work"), _init(tmp_path / "roots" / "app", "work")
+    _run(new)
+    _listed(app)
+    cat = projects.load(paths())
+    cat["projects"][0]["also_at"] = [str(new)]
+    projects.save(paths(), cat)
+    assert not _asked(capsys)["merged"] and not _asked(capsys, "--project", "app")["merged"]
+
+
+def test_the_answer_names_who_does_not_allow_it_and_what_helps(tmp_path, capsys):
+    part, above, _ = _submodule(tmp_path)
+    _run(part)
+    _listed(above)
+    assert any('--project "above"' in x for x in _asked(capsys)["why_not"])
+    assert cli.main(["autonomy", "merge", RUN, "--project", "abov", "--apply"])           # misspelt: said, not left out
+    assert "no single project named 'abov'" in "".join(capsys.readouterr())
+    _listed(tmp_path, above)
+    SAYS_NO["leave"](above)
+    out = _asked(capsys, "--project", tmp_path.name)
+    assert any(x.startswith("above: L2, no leave") for x in out["why_not"]), out

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import automerge, autonomy, projects
+from .. import automerge, autonomy
 from ..config import load_config, paths
 from ..ledger import load_run
 from .common import _out
-from .delegation import merge_terms
+from .delegation import merge_asking
 
 
 def _onoff(v: str | None) -> bool | None:
@@ -26,16 +26,16 @@ def cmd_autonomy(a) -> int:
         return 0
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
+        if a.project and not e:
+            raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
+                             "`ccx projects` shows them")
         at = Path(load_run(p, a.run_id).get("cwd") or ".")
-        repo = autonomy._repo_of(at) if at.is_dir() else None               # gone: the merge says so
+        repo = autonomy._repo_of(at) if at.is_dir() else None
         if repo:
-            info, rules, listed = merge_terms(p, cfg, repo, e)
-        else:
-            info, rules, listed = autonomy.level_for(e, p, cfg), projects.approval_rules(e or {}), True
-        out = automerge.merge(p, a.run_id, info, cfg, rules=rules, apply=a.apply)
-        if not listed and out.get("why_not"):
-            out["why_not"].append(f"the list of projects has neither the folder of this run ({repo}) nor one around it: "
-                                  "add the folder it is in to projects.roots, then `ccx projects scan`")
+            info, out = merge_asking(p, a.run_id, cfg, repo, e, apply=a.apply)
+        else:                                  # gone: the merge says so
+            info = autonomy.level_for(e, p, cfg)
+            out = automerge.merge(p, a.run_id, info, cfg, apply=a.apply)
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2
     _out(autonomy.overview(p, cfg, a.project))
