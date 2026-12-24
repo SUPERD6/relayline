@@ -147,16 +147,16 @@ class Plans:
 
     def reviewer(self, who: dict, lang) -> str:
         """The reviewer the caller named, as ccx takes it: an effort counts only beside a model, so that is filled in."""
-        spec = named(who)
+        if who.get("model"):
+            return named(who)
+        self.reads.rd._timed.pop("cfg", None)              # the person may just have chosen one
         try:
-            if not who.get("model"):
-                agent, model, _ = named_reviewer(self.reads.rd.cfg(), who["agent"], find_bin)
-                return named({"agent": agent, "model": model, "effort": who["effort"]}) if who.get("effort") else spec
+            model = named_reviewer(self.reads.rd.cfg(), who["agent"], find_bin)[1]
+            return named({**who, "model": model}) if who.get("effort") else who["agent"]
         except NoModel:
             raise Refused("cannot", say("api_reviewer_model", self.p, lang=lang, agent=who["agent"], file=str(self.p.user_tiers))) from None
         except ValueError:                                 # what else is wrong with it ccx says when the job is to start
-            pass
-        return spec
+            return who["agent"]
 
     def no_secret(self, words, a: dict, caller: Caller, lang) -> None:
         """Refused, not blacked out: the person should know. Only a person can say that it is none."""

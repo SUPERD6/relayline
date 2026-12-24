@@ -119,6 +119,9 @@ class TestPlan(Calls):
             self.settings(more)
             self.assertRegex(self.no("cannot", "plan", wish=wish, lang="zh"), "antigravity 没有审查用的型号：在 .*tiers.toml 的 T1 里")
             self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "antigravity", "effort": "high"}})
+        self.p.user_tiers.write_text('[tiers.T1]\nantigravity = { model = "m1", effort = "default" }\n', encoding="utf-8")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["reviewer"]["model"], "m1")             # at once, as it was told
+        self.settings()
         for more in ({"mode": "read"}, {"tell_first": True}, {"no_review": True}):                      # nobody reviews
             self.assertIn("plan", self.ask("plan", wish={**wish, **more}), more)
         got = self.ask("plan", wish={**wish, "to": {"agent": "antigravity"}})                          # asked first
@@ -131,6 +134,9 @@ class TestPlan(Calls):
         plain = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude"}})["plan"]["reviewer"]
         got = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude", "effort": "low"}})["plan"]["reviewer"]
         self.assertEqual(got, {**plain, "effort": "low"})
+        self.settings('[security]\nallowed_models = ["claude:none", "codex:*"]\n')
+        said = [self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "claude", **more}}) for more in ({}, {"effort": "low"})]
+        self.assertEqual(said[0], said[1])                  # the reason, not how to write it
 
     def test_who_is_left_out_takes_no_part(self):
         first = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
