@@ -1300,6 +1300,13 @@ def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
         _restart_brief(p, prev, "")
 
 
+def _given_in(req: Request, prev: dict | None) -> dict:
+    """The folder the task was given in: with --worktree `cwd` is the top of a new worktree, whichever part of the
+    repository was meant. A run that goes on from another keeps that one's; an older one has none."""
+    at = prev.get("given_in") if prev else str(req.cwd.resolve())
+    return {"given_in": at} if at else {}
+
+
 def _branch(cwd: Path) -> str | None:
     """#1217: the branch checked out in cwd, "(detached HEAD)" when none is, None outside git or when git cannot say."""
     try:
@@ -1656,7 +1663,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
-        **({"source_cwd": str(req.cwd.resolve())} if (req.route or {}).get("role") else {}),
+        **({"source_cwd": str(req.cwd.resolve())} if (req.route or {}).get("role") else {}), **_given_in(req, prev),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
         **({"branch": branch} if branch else {}),
         **({"branch_note": BRANCH_NOTE.format(was=prev["branch"], now=branch)}

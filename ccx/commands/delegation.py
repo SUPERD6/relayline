@@ -567,10 +567,11 @@ def merge_asking(p, run_id: str, cfg: dict, at: Path, named: dict | None = None,
         if e := known.get(f):
             info = autonomy.level_for(autonomy.in_folder(e, f), p, cfg, flag=flag)
         else:                                  # not listed: what was set for it, or it says itself, can only take away
-            e = {"name": None, "path": str(f), "rules": [str(f / x) for x in projects.RULE_FILES]}
+            e = {"name": None, "path": str(f)}
             info = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}, flag=flag)
             info["auto_merge"] = autonomy.leave_kept(p, e)
-        asked.append((e["name"] or str(f), info, projects.approval_rules(e)))
+        rules = dict.fromkeys([*(e.get("rules") or []), *(str(f / x) for x in projects.RULE_FILES)])    # also a newer one
+        asked.append((e["name"] or str(f), info, projects.approval_rules({"rules": rules})))
     info = min((x for _, x, _ in asked), key=lambda x: (autonomy.LEVELS.index(x["level"]), x["auto_merge"]))
     info = {**info, "auto_merge": bool(known) and all(x["auto_merge"] for _, x, _ in asked)}
     out = automerge.merge(p, run_id, info, cfg, rules=[r for *_, rules in asked for r in rules],
@@ -583,8 +584,8 @@ def merge_asking(p, run_id: str, cfg: dict, at: Path, named: dict | None = None,
             said.append(f"the list of projects has neither the folder of this run ({at}) nor one around it: add the folder "
                         "it is in to projects.roots, then `ccx projects scan`")
         elif not named:
-            said.append(f"the folder of this run is not in the list of projects itself: add --project \"{around['name']}\", "
-                        "the project around it")
+            said.append("the repository of this run is not in the list of projects itself: add "
+                        f"--project \"{around['name']}\", the listed one it goes by")
         out["why_not"] += dict.fromkeys(said)
     return info, out
 

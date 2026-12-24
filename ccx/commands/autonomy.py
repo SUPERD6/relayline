@@ -29,10 +29,12 @@ def cmd_autonomy(a) -> int:
         if a.project and not e:
             raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
                              "`ccx projects` shows them")
-        at = Path(load_run(p, a.run_id).get("cwd") or ".")
+        rec = load_run(p, a.run_id)
+        at = Path(rec.get("cwd") or ".")
         repo = autonomy._repo_of(at) if at.is_dir() else None
         if repo:
-            info, out = merge_asking(p, a.run_id, cfg, repo, e, apply=a.apply)
+            part = Path(rec.get("given_in") or repo).resolve()                  # a package inside the repository, say
+            info, out = merge_asking(p, a.run_id, cfg, part if Path(repo).resolve() in part.parents else repo, e, apply=a.apply)
         else:                                  # gone: the merge says so
             info = autonomy.level_for(e, p, cfg)
             out = automerge.merge(p, a.run_id, info, cfg, apply=a.apply)

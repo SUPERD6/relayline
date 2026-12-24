@@ -10,6 +10,7 @@ from test_projects import run_ccx, run_env
 from ccx import accept, automerge, autonomy, cli, landing, projects, workspace
 from ccx.commands.delegation import merge_asking
 from ccx.config import load_config, paths
+from ccx.ledger import load_run
 from ccx.workspace import full_tree, make_worktree, undo_snapshot
 
 RUN = "20261025-000000-abcd"
@@ -258,8 +259,10 @@ def test_a_repository_in_a_project_keeps_what_was_set_for_it(tmp_path, capsys, n
 
 
 @pytest.mark.parametrize("no", [None, *SAYS_NO])
-def test_a_package_in_a_repository(tmp_path, no):
-    """What the merge at the end of `ccx run --project` goes by: the package it was given for, and the repository."""
+@pytest.mark.parametrize("later", [False, True])
+def test_a_package_in_a_repository(tmp_path, capsys, no, later):
+    """The merge at the end of `ccx run --project`, and the command afterwards, go by the package the run was given for
+    and by the repository."""
     mono = _init(tmp_path / "mono", "work")
     (mono / "pkg").mkdir()
     _listed(mono / "pkg", mono)
@@ -268,7 +271,12 @@ def test_a_package_in_a_repository(tmp_path, no):
     _keep("pkg")
     p = paths()
     _run(mono)
-    _, out = merge_asking(p, RUN, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
+    if not later:
+        _, out = merge_asking(p, RUN, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
+    else:
+        f = p.runs / RUN / "run.json"
+        f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"given_in": str(mono / "pkg")}), encoding="utf-8")
+        out = _asked(capsys, "--project", "pkg")
     assert out["merged"] == (no is None), out
 
 
@@ -318,6 +326,40 @@ def test_a_submodule_in_a_linked_worktree_goes_by_its_repository(tmp_path, capsy
     if not listed:
         _keep("wt")
     assert _asked(capsys, "--project", "wt")["merged"] == (no is None)
+
+
+def test_the_run_says_which_package_it_was_given_for(tmp_path):
+    """Also a run that goes on from it; and the package can say no although the repository gives leave."""
+    mono = _init(tmp_path / "mono", "work")
+    (mono / "pkg").mkdir()
+    (mono / "pkg" / "b.py").write_text("x = 1\n", encoding="utf-8")
+    git(mono, "add", ".")
+    git(mono, "commit", "-qm", "pkg")
+    _listed(mono)
+    SAYS_NO["file"](mono / "pkg")
+    env = {**run_env(tmp_path), "FAKE_TOUCH": "1"}
+    code, out = run_ccx(env, *worktree_run(mono / "pkg"))
+    assert code == 0, out
+    rid = out["run_id"]
+    assert load_run(paths(), rid)["given_in"] == str((mono / "pkg").resolve())
+    code, out = run_ccx(env, "autonomy", "merge", rid, "--apply")
+    assert code == 2 and any("pkg: L1" in x for x in out["why_not"]), out
+    code, out = run_ccx(env, "resume", rid, "go on")
+    assert load_run(paths(), out["run_id"])["given_in"] == str((mono / "pkg").resolve()), out
+
+
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_worktree_the_scan_keeps_under_its_repository(tmp_path, capsys, no):
+    linked, main, _ = _linked(tmp_path)
+    _run(linked)
+    p = paths()
+    projects.refresh(p, load_config(p), [str(tmp_path)])
+    entry = projects.find(projects.load(p), str(main))
+    assert [x["path"] for x in entry["worktrees"]] and entry["name"] == "main"
+    autonomy.set_level(p, "L2", "main", auto_merge=True)
+    if no:
+        SAYS_NO[no](main)                                       # the rule file is newer than the scan
+    assert _asked(capsys)["merged"] == (no is None)
 
 
 def test_rules_in_a_folder_between_count(tmp_path, capsys):
