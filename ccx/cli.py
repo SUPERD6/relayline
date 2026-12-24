@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -235,9 +236,10 @@ def _with_late_reviews(a, run) -> int:
     from .owed import ids
 
     def look() -> None:
-        if a.cmd != "owed" and ids(p := paths()):
-            from .latereview import kick
-            kick(p)
+        with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
+            if a.cmd != "owed" and ids(p := paths()):
+                from .latereview import kick
+                kick(p)
     look()
     try:
         return run()

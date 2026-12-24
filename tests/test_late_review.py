@@ -148,6 +148,15 @@ class TestOneCompanyWroteIt(Late):
         self.assertNotEqual(Path(self.reviews()[0]["cwd"]), self.repo)      # a copy, not the person's folder
 
 
+    def test_a_sub_agent_cannot_use_up_the_tries(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        for args in (["--run"], ["--run", rec["run_id"]], ["--due"]):
+            said = self.ccx("owed", *args, env={"CCX_DEPTH": "1", "CCX_ROLE": "subagent"})
+            self.assertEqual("a sub-agent does not start" in said.stdout + said.stderr, "--run" in args, said)
+        self.assertEqual((owed.read(self.p, rec["run_id"]).get("tries", 0), self.reviews()), (0, []))
+        self.assertEqual(self.pay(), [{"run_id": rec["run_id"], "review": "pass"}])
+
     def test_off_as_shipped_nothing_is_owed(self):
         (self.hub / "ccx" / "tiers.toml").write_text("", encoding="utf-8")
         self.says("codex", "quota")
