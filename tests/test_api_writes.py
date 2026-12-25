@@ -43,6 +43,7 @@ class Writes(Calls):
         with writes(what):
             row = self.ended(self.begin("add y to b.py"))
         self.ask("stop", job=first, request_id="free")
+        self.ended(first)                                  # on a busy machine it may still be stopping, and is in the way so long
         self.assertEqual((row["in_folder"], (self.work / "b.py").exists()), ("no", False))
         return row
 
@@ -431,7 +432,7 @@ class TestAccept(Writes):
 
     def cut(self, name, **args):
         with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.api.call(name, args, ME)
+            self.fail(f"not cut off: {self.api.call(name, args, ME)}")
 
     def test_taken_again_after_an_undo_was_cut_off(self):
         row = self.copied("b.py=y = 2")
