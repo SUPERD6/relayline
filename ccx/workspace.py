@@ -3108,7 +3108,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     hidden = [n for n in lineends.hidden(repo, others)
               if ends is None or any(s.get("wrote") is None or n in s["wrote"] for s in of_group)]
     all_seen = all_seen and not others
-    ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) == mark for s in of_group)]
+    # `[]`: a run took it away, and a later one, or the person, had git write it again
+    ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) in (mark, []) for s in of_group)]
     restore = [x for x in changed if x] + ours
     if declared is not None:
         from .pieces import restrict
@@ -3211,7 +3212,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if hidden:
         out["hidden_from_git"] = hidden
         not_looked_at = ("NOT put back, because git was told to take them for unchanged (`git ls-files -v` marks them S or in "
-                         f"small letters), and they are not as before the run: {_names(hidden)}")
+                         f"small letters), and they were written or removed since the run began: {_names(hidden)}")
     if unstage:
         out["unstage"] = unstage
     if ignored_then:                              # #1222
