@@ -621,9 +621,9 @@ ccx 认识的一个项目。
 | `why_review` | `word:why_review` | 为什么由它审，或为什么不审 |
 | `cost` | `money` | 大概花多少，不算审查 |
 | `why_cost` | `word:why_cost` | 这个数怎么来的，或为什么没有 |
-| `cost_low` | `usd`, 可能没有 | why_cost 是 earlier 时：四分之一的活比这个少 |
-| `cost_high` | `usd`, 可能没有 | why_cost 是 earlier 时：四分之一的活比这个多 |
-| `cost_jobs` | `number`, 可能没有 | why_cost 是 earlier 时：看的是最近几件 |
+| `cost_low` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个少 |
+| `cost_high` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个多 |
+| `cost_runs` | `number`, 可能没有 | why_cost 是 earlier 时：看的是最近几次；同一件活接着做算另一次 |
 | `can_undo` | `word:yes_no` | 做完能不能撤回 |
 | `notes` | `list:word:note` | 开工前要知道的 |
 | `until` | `time` | 过了这个时间要重新算 |
@@ -770,8 +770,8 @@ ccx 认识的一个项目。
 | 词 | 意思 |
 |---|---|
 | `expected` | 按这件活的难度估的 |
-| `earlier` | 看这个模型以前干的活多半花多少 |
-| `too_few` | 这个模型以前干的活太少，看不出来 |
+| `earlier` | 看这个模型最近几次花了多少 |
+| `too_few` | 这个模型以前干过的次数太少，看不出来 |
 | `no_price` | ccx 没有这个模型的单价 |
 
 ### `word:note`

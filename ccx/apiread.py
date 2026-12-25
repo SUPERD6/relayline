@@ -35,23 +35,6 @@ POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
 
-def left(row: dict, quota: list[dict]) -> int | None:
-    """What is left for the models ccx would use, in percent; `quota` is the row's windows as the interface tells them. None: not known.
-    A tool may have a quota for each group of models: one that is used up does not count while the others still run."""
-    of: dict = {}
-    counts = available.counted(row)
-    for raw, q in zip(row["quota"], quota):
-        if raw in counts:
-            of.setdefault(raw.get("group"), []).append(q["left_pct"] if q.get("left_pct") is not None and not q["old"] else None)
-    if len(of) > 1 and not row["models"]["list"]:          # nobody knows which of them its own model is on
-        return None
-    least = [min((x for x in windows if x is not None), default=None) for windows in of.values()]
-    if row.get("used_up") and not any(q["used"] is not None for q in counts):              # a job was turned away; no window says so
-        return 0
-    open_ = [x for x in least if x != 0]
-    return None if None in open_ or not least else min(open_, default=0)
-
-
 def signed_in(login: dict) -> str:
     """A login file or a key that is there may be long expired: only the tool's own answer or a job that worked says yes."""
     return "unknown" if login["state"] == "yes" and login["source"] not in ("official_cli", "last_run") else login["state"]
@@ -375,7 +358,7 @@ class Reads:
         out = []
         for r in rows:
             quota = [kept({"minutes": MINUTES.get(q["window"]), "models": q.get("group"),
-                           "left_pct": round(100 * (1 - q["used"])) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
+                           "left_pct": available.percent_left(q["used"]) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
                            "resets_at": when(q["resets_at"]),
                            "old": bool(q.get("old")) and not (q["used"] is not None and q["used"] >= 1 and (q["resets_at"] or 0) > now)})
                      for q in r["quota"]]              # `old`: used up holds until it resets, however long ago that was read
@@ -384,7 +367,7 @@ class Reads:
             out.append(kept({
                 "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),
                 "usable": r["usable"], "last": bool(r.get("tight")), "why": clean(r["why"]), "fix": fix or None,
-                "back_at": max(back) if back and r["usable"] == "no" else None, "left_pct": left(r, quota), "quota": quota, "models": [str(m) for m in r["models"]["list"]],
+                "back_at": max(back) if back and r["usable"] == "no" else None, "left_pct": available.left(r), "quota": quota, "models": [str(m) for m in r["models"]["list"]],
                 "doing": doing.get(r["agent"], []), "handed_to": moves.get(r["agent"]) if r["usable"] == "no" else None}))
         return out
 

@@ -263,7 +263,7 @@ class TestTheAIs(Writes):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_is_left_and_what_it_may_cost(served, tmp_path):  # noqa: F811
-    real, costs = served.api.call, {"why_cost": "earlier", "cost": {"usd": .1}, "cost_low": .05, "cost_high": .3, "cost_jobs": 12}
+    real, costs = served.api.call, {"why_cost": "earlier", "cost": {"usd": .1}, "cost_low": .05, "cost_high": .3, "cost_runs": 12}
 
     def call(name, asked):
         out = real(name, asked)

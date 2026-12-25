@@ -651,28 +651,14 @@ class TestReads(AdapterEnv):
                     told.append(any(k == "agents" for _, k, _ in got["news"]))
         self.assertEqual(told, [True, True] + [False] * 6)
 
-    def test_what_is_left_is_that_of_the_models_it_uses(self):
-        """Antigravity has a quota for Gemini models and one for the others: the page said "not known" for it (first run with real AIs)."""
+    def test_what_is_left_is_told(self):
         now = time.time()
-        read = {"at": now, "resets_at": now + 3600}
-
-        def told(quota, models=("gemini-pro",), **more):
-            r = {"agent": "antigravity", "installed": {"ok": True, "version": None}, "login": {"state": "yes", "source": "last_run"}, "usable": "yes",
-                 "why": "", "models": {"list": list(models)}, "quota": quota, **more}
-            with mock.patch.object(available, "survey", return_value={"agents": [r]}):
-                a, = apiread.Reads(self.p, shared=apiread.Shared())._now("en")["agents"]
-            return a.get("left_pct")
-        gemini = [{"window": "5h", "group": "gemini", "used": .25, **read}, {"window": "weekly", "group": "gemini", "used": .1, **read}]
-        others = {"window": "5h", "group": "3p", "used": .9, **read}
-        self.assertEqual(told([*gemini, others]), 75)
-        self.assertEqual(told([*gemini, others], ("gemini-pro", "claude-sonnet")), 10)
-        self.assertEqual(told([*gemini, {**others, "used": 1}], ("gemini-pro", "claude-sonnet")), 75)       # the Gemini ones still run
-        self.assertIsNone(told([*gemini, others], ()))                                       # nobody knows which its own model is on
-        self.assertIsNone(told([{**x, "old": True} for x in gemini]))
-        self.assertIsNone(told([{**gemini[0], "resets_at": now - 5}]))
-        self.assertEqual(told([{**gemini[0], "used": 1, "old": True}], usable="no"), 0)      # used up until it resets, however old
-        self.assertIsNone(told([]))
-        self.assertEqual(told([], usable="no", used_up=True), 0)
+        r = {"agent": "antigravity", "installed": {"ok": True, "version": None}, "login": {"state": "yes", "source": "last_run"}, "usable": "yes", "why": "",
+             "models": {"list": ["gemini-pro"]}, "quota": [{"window": "5h", "group": "gemini", "used": .25, "at": now, "resets_at": now + 3600},
+                                                           {"window": "5h", "group": "3p", "used": 1.02, "at": now, "resets_at": now + 3600, "old": True}]}
+        with mock.patch.object(available, "survey", return_value={"agents": [r]}):
+            a, = apiread.Reads(self.p, shared=apiread.Shared())._now("en")["agents"]
+        self.assertEqual((a["left_pct"], [(q["left_pct"], q["old"]) for q in a["quota"]]), (75, [(75, False), (0, False)]))
 
     def test_two_languages_read_the_same_quota(self):
         """One that has just been read is not older news for whoever asks in another language."""

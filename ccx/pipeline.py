@@ -384,9 +384,10 @@ def resolve(p: Paths, cfg: dict, name: str, *, cwd: Path, caller: str) -> Lineup
 
 # ------------------------------------------------------------------ what it has cost before
 
-def past_runs(p: Paths) -> dict[tuple[str, str], list[float]]:
-    """(AGENT:MODEL, read/write) -> the API-equivalent $ of each past run of it in this ledger, oldest first, without its
-    review. Only runs whose whole cost is known; evaluation runs are not counted."""
+def past_runs(p: Paths, jobs_only: bool = False) -> dict[tuple[str, str], list[float]]:
+    """(AGENT:MODEL of its last attempt, read/write) -> the API-equivalent $ of each past run in this ledger, oldest first,
+    without its review. Only runs whose whole cost is known; evaluation runs are not counted. jobs_only: also without the
+    runs ccx starts for itself (reviews, discussions) and those in which more than one model worked."""
     found: dict[tuple[str, str], list[float]] = {}
     for row in ledger.rows(p):
         rungs = row.get("rungs")
@@ -399,6 +400,9 @@ def past_runs(p: Paths) -> dict[tuple[str, str], list[float]]:
         try:
             agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
         except ValueError:
+            continue
+        if jobs_only and (str(row.get("label") or "").startswith(ledger.OWN_LABELS)
+                          or any(not str(r).startswith(f"{agent}:{model}:") for r in rungs)):
             continue
         found.setdefault((f"{agent}:{model}", str(row.get("mode"))), []).append(float(usd))
     return found

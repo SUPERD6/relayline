@@ -579,13 +579,14 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
         row["used_up"] = not by_name or stop["model"] == by_name["model"]
+        row.update({"stopped": True} if row["used_up"] else {})
         return end("no" if row["used_up"] else "unknown", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now",
                    reset=_clock(stop["reset"]))
     if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
         off = [m for m in models if any(word in m for word in limits)]
         if off and len(off) == len(models):
             until = min((at for word, at in limits.items() if at and any(word in m for m in models)), default=0)     # the first one back
-            row["used_up"] = True
+            row["used_up"] = row["stopped"] = True
             return end("no", "avail_why_stopped" if until else "avail_why_stopped_now", reset=_clock(until))
         if off:
             row["models_stopped"] = off
@@ -862,6 +863,33 @@ def counted(r: dict) -> list[dict]:
     """The quota windows of a row that its models use; all of them for a tool with one quota, or when nobody knows its model."""
     mine = _groups(r["agent"], r["models"]["list"])
     return [q for q in r["quota"] if not mine or q.get("group") in mine]
+
+
+def percent_left(used: float) -> int:
+    """0 only when it is used up: a little is not nothing."""
+    return 0 if used >= 1 else max(1, round(100 * (1 - used)))
+
+
+def left(r: dict) -> int | None:
+    """What is left for the models a row's tool uses, in percent, by its tightest window. None: not known, as `usable` and `why`
+    say it. With several quotas one that is used up does not count while the models of another still run."""
+    if r.get("stopped"):                                   # a job was turned away since the last reading
+        return 0
+    now, of = time.time(), {g: [] for g in _groups(r["agent"], r["models"]["list"]) if not r.get("by_name")}
+    for q in counted(r):
+        of.setdefault(q.get("group"), []).append(q)
+
+    def least(windows: list[dict]) -> int | None:
+        known = [q for q in windows if q["used"] is not None and (q["resets_at"] or now) >= now]
+        if any(q["used"] >= 1 and (q["resets_at"] or not q.get("old")) for q in known):    # holds until the reset, however old
+            return 0
+        return None if any(q.get("old") for q in known) else min((percent_left(q["used"]) for q in known), default=None)
+    each = [least(windows) for windows in of.values()]
+    unsure = r.get("by_name") or not r["models"]["list"]   # nobody knows which of them its own model is on
+    if not any(each) and None not in each and each:
+        return 0
+    some = each if unsure else [x for x in each if x != 0]
+    return min(some) if some and None not in some and 0 not in some else None
 
 
 def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:

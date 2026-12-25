@@ -84,13 +84,16 @@ class TestPlan(Calls):
             with self.p.ledger.open("a", encoding="utf-8", newline="") as f:
                 f.writelines(json.dumps({"run_id": f"r{x}", "mode": mode, "rungs": [rung], "ae_usd": x, "ts": 1.0, **more}) + "\n" for x in costs)
         ran(.1, .2, .3, .4)
-        ran(9, mode="read"), ran(9, rung="claude:opus:low"), ran(9, label="eval-x"), ran(9, ae_unknown=1), ran(0)
+        ran(9, mode="read"), ran(9, rung="claude:opus:low"), ran(9, label="eval-x"), ran(9, ae_unknown=1), ran(0), ran(9, label="review: x")
+        ran(9, rungs=["claude:haiku:low", "claude:sonnet:low"])                  # two models worked: not what one costs
         plan = self.ask("plan", wish=wish)["plan"]
         self.assertEqual((plan["cost"], plan["why_cost"], "cost_unknown" in plan["notes"]), ({}, "too_few", True))
         ran(.5)
         plan = self.ask("plan", wish=wish)["plan"]
-        self.assertEqual((plan["cost"], plan["why_cost"], plan["cost_low"], plan["cost_high"], plan["cost_jobs"]), ({"usd": .3}, "earlier", .2, .4, 5))
+        self.assertEqual((plan["cost"], plan["why_cost"], plan["cost_low"], plan["cost_high"], plan["cost_runs"]), ({"usd": .3}, "earlier", .2, .4, 5))
         self.assertNotIn("cost_unknown", plan["notes"])
+        ran(1, label=5)                                    # a damaged line costs the price, not the plan
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_cost"], "too_few")
 
     def test_no_price_is_said_as_that(self):
         costs = apistart.Plans(apiread.Reads(self.p))._costs({"agent": "antigravity", "model": "gemini-x"}, "write", None)

@@ -2,7 +2,8 @@
 cheap, "tell me first". Fixed rules, no model call; text in, a `wish` out (the shared interface's word for it).
 
 An order is a clause that says nothing else: "Codex 写", "Claude reviews", "别用 Codex". Only such clauses that name an AI, and
-"no review" once it counts, are left out of the task; everything else stays in it letter by letter ("in a hurry" is noted, and
+"no review" once it counts (not when it had to be asked about, nor in the middle of a sentence that says what is to be
+done), are left out of the task; everything else stays in it letter by letter ("in a hurry" is noted, and
 stays). A few longer forms count too, at the beginning: "让 Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Every
 other name or model is asked about, unless it plainly is a part of the task ("the Codex log", "what Codex wrote", a name in
 quotes). Whatever word of an AI is neither heard nor asked about is told of (`in_task`), but for what stands in quotes and for
@@ -110,13 +111,17 @@ class _Heard:
             if _BEHIND_SLASH.match(self.plain, i + 1) and _BEFORE_SLASH.search(self.plain[max(0, i - 40):i]):
                 self.plain = self.plain[:i] + "、" + self.plain[i + 1:]
         self.first, self.tasks, self.later, self.listing, self.rest, self.changed = True, 0, False, False, 0, False
-        at = 0
+        at, parts = 0, []                                    # where this sentence says what is to be done
         for m in [*_STOP.finditer(self.plain), None]:
             b, end = (m.start(), m.end()) if m else (len(text), len(text))
             if self.plain[at:b].strip() and not self.clause(at, b, end):
                 self.first, self.tasks, self.rest = False, self.tasks + 1, self.rest + 1
                 self.later = self.later or bool(_WHEN.search(self.plain[at:b]))
                 self.listing = self.listing or bool(m and m[0].strip()[-1:] in (":", "："))
+                parts.append(at)
+            if not m or _ENDS.search(m[0]):              # "new users post, no review, it goes out at once": perhaps what is to be built
+                self.unreviewed = [(a, e) for a, e in self.unreviewed if not (parts and parts[0] < a < parts[-1])]
+                parts = []
             if m and _ENDS.search(m[0]):
                 self.tasks, self.later, self.listing = 0, False, False
             at = end

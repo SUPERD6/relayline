@@ -17,7 +17,7 @@ from statistics import quantiles
 from . import handoff_store, holds, lead, learn, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
-from .apiread import Caller, Reads, Refused
+from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .modes import infer_mode
@@ -29,7 +29,7 @@ from .transcript import COMMAND_SECRETS, redact
 VALID = 900                  # seconds a plan can be started
 KEPT = 86400                 # seconds it is known at all
 ASKED = 5                    # projects to choose from
-PAST = 50                    # earlier jobs that say what the next one may cost
+PAST = 50                    # earlier runs that say what the next one may cost
 PLACES = ("page", "line")    # where a call of the person's comes from, as the records name who asked
 SAY_FIRST = {"en": "Say what you mean to do and how, and what you are unsure about. Change nothing yet.",
              "zh": "先说说你打算怎么做、哪里拿不准。现在什么都不要改。"}
@@ -291,14 +291,17 @@ class Plans:
         return plan
 
     def _costs(self, by: dict, mode: str, usd) -> dict:
-        """`cost` and where it comes from: what routing expects; else what most earlier jobs of this model cost; else why nobody can tell."""
+        """`cost` and where it comes from: what routing expects; else what this model's last runs cost; else why nobody can tell."""
         if isinstance(usd, (int, float)) and 0 <= usd < float("inf"):
             return {"cost": {"usd": round(usd, 4)}, "why_cost": "expected"}
         model = f"{by['agent']}:{by.get('model') or ''}"
-        ran = [x for x in pipeline.past_runs(self.p).get((model, mode), []) if x > 0][-PAST:]
+        try:
+            ran = [x for x in pipeline.past_runs(self.p, jobs_only=True).get((model, mode), []) if x > 0][-PAST:]
+        except DAMAGED:                                    # a price is no reason not to start
+            ran = []
         if len(ran) >= pipeline.MIN_PAST_RUNS:
             low, mid, high = (round(x, 4) for x in quantiles(ran, n=4, method="inclusive"))
-            return {"cost": {"usd": mid}, "why_cost": "earlier", "cost_low": low, "cost_high": high, "cost_jobs": len(ran)}
+            return {"cost": {"usd": mid}, "why_cost": "earlier", "cost_low": low, "cost_high": high, "cost_runs": len(ran)}
         priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
         return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 

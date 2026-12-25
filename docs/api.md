@@ -639,9 +639,9 @@ What would happen, before anything does.
 | `why_review` | `word:why_review` | Why this one, or why nobody |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
-| `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those jobs cost less |
-| `cost_high` | `usd`, may be missing | With `earlier`: a quarter of those jobs cost more |
-| `cost_jobs` | `number`, may be missing | With `earlier`: how many jobs, the latest ones |
+| `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
+| `cost_high` | `usd`, may be missing | With `earlier`: a quarter of those runs cost more |
+| `cost_runs` | `number`, may be missing | With `earlier`: how many runs, the latest ones; going on with a job is another run |
 | `can_undo` | `word:yes_no` | Can it be taken back afterwards |
 | `notes` | `list:word:note` | What you should know first |
 | `until` | `time` | Not valid after this |
@@ -788,8 +788,8 @@ Where the cost comes from, or why there is none. Words may be added.
 | Word | Meaning |
 |---|---|
 | `expected` | estimated from how hard the task looks |
-| `earlier` | what most earlier jobs of this model cost |
-| `too_few` | too few earlier jobs of this model to tell |
+| `earlier` | from what this model's last runs cost |
+| `too_few` | too few earlier runs of this model to tell |
 | `no_price` | ccx has no price for this model |
 
 ### `word:note`
