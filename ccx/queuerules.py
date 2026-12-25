@@ -86,11 +86,11 @@ def held_for_merge(root: Path, now: dict, *, again: bool = False) -> dict | None
     from . import unfinished
     from .accept import _top, branch_landed, worktree_clean
     from .landing import landing_busy
-    from .stillthere import runs_of, taken_out
+    from .stillthere import own_runs, taken_out
     p, top, hold = paths(), _top(root), {"verified_run": now.get("run")}
     if landing_busy(p, top):                 # in the branch now, perhaps, but a running accept may still take it back
         return {} if again else hold
-    if unfinished.of_piece(p, root, top, now) or taken_out(p, root, runs_of(p, now)):
+    if unfinished.of_piece(p, root, top, now) or taken_out(p, root, own_runs(now)):
         return hold
     gone = not Path(now["worktree"]).exists()
     if not wq.awaiting_merge(now) and branch_landed(root, now) and (gone or worktree_clean(now)):

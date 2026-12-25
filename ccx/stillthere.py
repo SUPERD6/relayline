@@ -41,30 +41,47 @@ def own_way(root: Path, merge: str, tip: str) -> list[str]:
     return out
 
 
+def _back(root: Path, out: str, at: str) -> bool:
+    """Is what the commit `out` took out in `at` again? When the same places were changed since, `at` alone does not tell: then
+    whether it was put back at some commit in between."""
+    def there(c: str) -> bool | None:
+        tree = merge_tree(root, c, f"{out}^1", f"--merge-base={out}")
+        return tree and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
+    if (now := there(at)) is not None:
+        return now
+    files = sorted(names(root, "diff-tree", "-r", "--name-only", f"{out}^1", out))
+    commits = names(root, "rev-list", f"{out}..{at}", "--", *files[:200])
+    return any(there(c) for c in commits)
+
+
 def taken_out(p, root: Path, runs, at: str = "HEAD") -> dict | None:
     """What `ccx undo` wrote into merge.json of one of these runs when it took their work out of the project ({commit, merge,
-    into, run}), while that still holds in `at`: the commit is there and was not reverted itself. When git cannot tell, it holds."""
+    into, run}), while that still holds in `at`: the commit is there and what it took out was not put back."""
     for run in dict.fromkeys(x for x in runs if x):
         x = (read_json(Path(p.runs) / run / "merge.json")[0] or {}).get("taken_out")
         out = x.get("commit") if isinstance(x, dict) else None
-        if not isinstance(out, str) or autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0]:
-            continue
-        if merge_tree(root, at, f"{out}^1", f"--merge-base={out}") != autonomy._git(root, "rev-parse", f"{at}^{{tree}}")[1]:
+        if isinstance(out, str) and autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and not _back(root, out, at):
             return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None
 
 
-def runs_of(p, it: dict) -> list[str]:
-    """The runs of a piece of the queue, and those they went on from."""
-    return [i for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run
-            for i in (run, *autonomy.run_chain(p, record(p, run) or {}, run))]
+def own_runs(it: dict) -> list[str]:
+    """The runs of a piece of the queue."""
+    return [run for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run]
 
 
-def have_it_back(out: dict, run: str) -> str:
-    """Why work that was taken out is not put in, and what to do."""
-    return (f"it was taken out of {autonomy.shown(str(out['into'] or 'the project'))} again with `ccx undo` (收下以后又撤掉了): to have it "
-            f"back, `git revert {out['commit']}` in the project, and then accept it; when it is not wanted, "
-            f"`ccx verify {run} --dismiss`")
+def not_wanted_back(p, root: Path, runs: list[str], drop: str) -> str | None:
+    """Why this work is not put in: `ccx undo` took it, or a run that it goes on from, out of the project; and what to do.
+    `drop`: the command for when it is not wanted."""
+    chain = [i for run in runs for i in autonomy.run_chain(p, record(p, run) or {}, run)]
+    if not (out := taken_out(p, root, (*runs, *chain))):
+        return None
+    into = autonomy.shown(str(out["into"] or "the project"))
+    what = "it was" if out["run"] in runs else (f"run {out['run']}, which it goes on from, was")
+    return (f"{what} taken out of {into} again with `ccx undo` "
+            f"({'收下以后又撤掉了' if out['run'] in runs else '它接着的那次收下以后又撤掉了，git 不会把那部分带回来'}): to have "
+            f"{'it' if out['run'] in runs else 'that'} back, `git revert {out['commit']}` in the project, and then accept it; when it "
+            f"is not wanted, `{drop}`")
 
 
 def few(some) -> str:

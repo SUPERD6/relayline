@@ -101,8 +101,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return FAILED_WHY.get(kind, f"it failed ({kind or 'failed'})")
     if st not in ("done", "unverified"):
         return f"it is {st}, not done"
-    if out := stillthere.taken_out(p, root, stillthere.runs_of(p, it)):
-        return stillthere.have_it_back(out, it.get("latest_run") or it.get("run"))
+    if not it.get("merged") and (out := stillthere.not_wanted_back(
+            p, root, stillthere.own_runs(it), f"ccx q done {it['id']} --ok 0")):
+        return out
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
         if wq.repair_to_judge(it):
@@ -497,7 +498,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
     not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
-    if stillthere.taken_out(paths(), root, (it.get("run"), it.get("latest_run"), it.get("verdict_run")), at):
+    if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor

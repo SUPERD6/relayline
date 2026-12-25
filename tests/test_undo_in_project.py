@@ -10,7 +10,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import automerge, landed, takeout, ui  # noqa: E402
+from ccx import automerge, landed, queue as wq, takeout, ui  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from test_accept_later_runs import queued  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
@@ -53,6 +53,7 @@ def test_put_in_and_taken_out(proj):  # noqa: F811
         ui.undo_preview(Paths(proj.hub), run)
     out = taken(proj, run, "--wrong")
     assert files(proj) == was and proj.git("rev-parse", "HEAD^{tree}") == tree
+    assert proj.items()["q1"]["status"] == "failed" and "q1" not in proj.ccx("q", "accept", "--all-ready").stdout
     assert "recorded as wrong" in out["verdict"] and run in proj.git("log", "-1", "--format=%B")
     assert json.loads((proj.runs / run / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is False
     assert "taken out again with commit " + out["commit"][:12] in now_of(proj, "a.txt")
@@ -142,7 +143,7 @@ def test_a_rebase_under_way(proj):  # noqa: F811
     proj.commit({"b.txt": "b"})
     subprocess.run(["git", "rebase", "-q", "--exec", "false", "HEAD~1"], cwd=proj.work, capture_output=True)
     assert (proj.work / ".git" / "rebase-merge").is_dir()
-    refused(proj, run)
+    assert "rebase is under way" in refused(proj, run)["in_project"]
 
 
 def test_somebody_elses_merge_on_top_is_not_touched(proj):  # noqa: F811
@@ -197,6 +198,9 @@ def test_the_queue_after_it_and_put_in_again(proj):  # noqa: F811
     assert "was put into work (" in now_of(proj, "a.txt", one)
     taken(proj, one)
     assert (proj.work / "a.txt").read_text() == "one\n" and not proj.items()["q1"].get("merged")
+    assert "taken out again with commit " + proj.git("rev-parse", "HEAD")[:12] in refused(proj, one)["in_project"]
+    assert proj.ccx("q", "done", "q1", "--ok", "0").returncode == 0                        # not wanted: nothing asks for it again
+    assert "q1" not in proj.ccx("q", "accept", "--all-ready").stdout
 
 
 def test_what_waits_on_it_is_named(proj):  # noqa: F811
@@ -220,13 +224,46 @@ def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
     assert undo(proj, three["run_id"], "--apply")[1]["applied"] and not (Path(three["cwd"]) / "c.txt").exists()
 
 
-def test_put_in_twice(proj):  # noqa: F811
+@pytest.mark.parametrize("first", ["the later", "the earlier"])
+def test_put_in_one_after_the_other(proj, first):  # noqa: F811
+    """Two runs of one copy, each accepted by itself: each merge brought its own, and what is said of one is not said of the other."""
     one = put(proj, DO + COMMIT)
     two = put(proj, "open('b.txt','w').write('b')" + COMMIT, "and b", after=one)
-    taken(proj, two)                                            # each merge brought its own
-    assert (proj.work / "a.txt").read_text() == "two\n" and not (proj.work / "b.txt").exists()
-    taken(proj, one)
-    assert (proj.work / "a.txt").read_text() == "one\n"
+    gone, stays, mine = (two, one, "a.txt") if first == "the later" else (one, two, "b.txt")
+    assert "with" not in taken(proj, gone)
+    assert (proj.work / "a.txt").read_text() == ("two\n" if gone == two else "one\n") and (proj.work / "b.txt").exists() == (gone == one)
+    assert {it["run"]: bool(it.get("merged")) for it in proj.items().values()} == {gone: False, stays: True}
+    assert "was put into work (" in now_of(proj, mine, stays) and "already accepted" in proj.accept(stays, code=2)["refused"][0]["why"]
+    taken(proj, stays)
+    assert (proj.work / "a.txt").read_text() == "one\n" and not (proj.work / "b.txt").exists()
+
+
+def test_a_later_run_that_was_not_put_in(proj):  # noqa: F811
+    """`ccx undo` of it takes the earlier one back too in the copy; out of the project goes only what was asked for by name."""
+    one = put(proj, DO + COMMIT)
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)
+    out = refused(proj, two["run_id"], "--wrong")
+    assert "itself was not put there" in out["in_project"] and f"`ccx undo {one} --apply`" in out["in_project"]
+    gone = taken(proj, one)
+    said = proj.accept(two["run_id"], code=2)["refused"][0]["why"]
+    assert f"run {one}, which it goes on from, was taken out" in said and gone["commit"] in said
+    code, out = undo(proj, two["run_id"], "--apply")                                     # nothing of it is in the project now
+    assert code == 0 and out["applied"] and not (Path(two["cwd"]) / "b.txt").exists(), out
+
+
+def test_had_back_and_changed_since(proj):  # noqa: F811
+    run = put(proj)
+    proj.git("revert", "--no-edit", taken(proj, run)["commit"])
+    proj.commit({"a.txt": "mine\n"})
+    assert "was put into work (" in now_of(proj, "a.txt")
+    assert "the same places were changed since" in refused(proj, run)["in_project"]
+
+
+def test_changed_since_and_not_had_back(proj):  # noqa: F811
+    run = put(proj)
+    taken(proj, run)
+    proj.commit({"a.txt": "mine\n"})
+    assert "taken out again" in now_of(proj, "a.txt") and "taken out again" in refused(proj, run)["in_project"]
 
 
 def test_another_job_in_the_same_merge(proj):  # noqa: F811
@@ -242,7 +279,7 @@ def test_only_a_piece_of_it(proj):  # noqa: F811
     run = put(proj)
     before = proj.state()
     code, out = undo(proj, run, "--piece", "a.txt:1", "--apply")
-    assert code == 2 and "never one piece" in out["refused"] and proj.state() == before
+    assert code == 2 and "the whole of it or nothing" in out["refused"] and proj.state() == before
 
 
 def test_hooks_and_signing(proj):  # noqa: F811
@@ -256,7 +293,10 @@ def test_hooks_and_signing(proj):  # noqa: F811
     code, out = undo(proj, run, "--apply")
     assert code == 2 and "could not make the commit" in out["refused"] and proj.state() == before
     proj.git("config", "commit.gpgsign", "false")
+    h = proj.work / ".git" / "hooks" / "post-merge"
+    h.write_text("#!/bin/sh\ntouch .git/ran\nexit 1\n", newline="\n"), h.chmod(0o755)
     taken(proj, run)
+    assert (proj.work / ".git" / "ran").exists()
 
 
 @pytest.mark.parametrize("cut", ["before it is on", "just after"])
@@ -300,6 +340,110 @@ def test_somebody_commits_just_then(proj, monkeypatch):  # noqa: F811
     out = landed.undo(Paths(proj.hub), run, True)
     assert out["applied"] is False and "nothing was changed" in out["refused"] and (proj.work / "new.txt").exists()
     assert "taken_out" not in json.loads((proj.runs / run / "merge.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_git_stops_on_the_way(proj, monkeypatch, cut):  # noqa: F811
+    """A full disk, a file that cannot be written, a kill: some files are changed on disk, the branch is not."""
+    run, git = put(proj), takeout._git
+
+    def stops(root, *args):
+        if args[0] != "merge":
+            return git(root, *args)
+        (proj.work / "a.txt").write_text("one\n")
+        if cut:
+            raise KeyboardInterrupt
+        return 1, "error: unable to write file new.txt"
+    monkeypatch.setattr(takeout, "_git", stops)
+    if cut:
+        with pytest.raises(KeyboardInterrupt):
+            landed.undo(Paths(proj.hub), run, True)
+    else:
+        out = landed.undo(Paths(proj.hub), run, True)
+        assert "nothing was changed" not in out["refused"] and "a.txt" in out["refused"] and "unable to write" in out["refused"]
+    monkeypatch.undo()
+    assert "was cut off while git wrote the files" in refused(proj, run)["in_project"]
+    proj.git("checkout", "HEAD", "--", "a.txt")
+    taken(proj, run)
+
+
+def test_a_file_that_cannot_be_deleted(proj, monkeypatch):  # noqa: F811
+    run, git = put(proj), takeout._git
+
+    def held_open(root, *args):
+        out = git(root, *args)
+        if args[0] == "merge":
+            (proj.work / "new.txt").write_text("n")
+        return out
+    monkeypatch.setattr(takeout, "_git", held_open)
+    out = landed.undo(Paths(proj.hub), run, True)
+    assert out["applied"] and "new.txt" in out["left_on_disk"] and "a.txt" not in out["left_on_disk"]
+
+
+@pytest.mark.parametrize("when", ["before it looks again", "after"])
+def test_the_project_is_switched_just_then(proj, monkeypatch, when):  # noqa: F811
+    run, git = put(proj), takeout._git
+    proj.git("branch", "other", "HEAD~1")
+    at = "commit-tree" if when == "before it looks again" else "merge"
+
+    def switched(root, *args):
+        if at in args:
+            proj.git("checkout", "-q", "other")
+        return git(root, *args)
+    monkeypatch.setattr(takeout, "_git", switched)
+    was = proj.git("rev-parse", "work"), proj.git("rev-parse", "other")
+    out = landed.undo(Paths(proj.hub), run, True)
+    assert out["applied"] is False and proj.git("rev-parse", "work") == was[0] and proj.items()["q1"]["merged"]
+    if when == "after":
+        assert "switched to other just then" in out["refused"] and "nothing was changed" not in out["refused"]
+        proj.git("reset", "-q", "--keep", "ORIG_HEAD")
+    assert proj.git("rev-parse", "other") == was[1]
+
+
+def test_a_project_in_a_folder_of_a_bigger_repository(proj):  # noqa: F811
+    top, proj.work = proj.work, proj.work / "部分"
+    proj.work.mkdir()
+    proj.commit({"a.txt": "one\n", "c.txt": "c"})
+    (proj.work / ".ccx").mkdir(), (proj.work / ".ccx" / "context.md").write_text("# sub\n")
+    run = proj.give("import os; f = '部分/a.txt' if os.path.isdir('部分') else 'a.txt'; open(f,'w').write('two\\n')", "change a")["run_id"]
+    proj.accept(run)
+    (row,) = proj.items().values()
+    assert row["merged"] and (proj.work / "a.txt").read_text() == "two\n"
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"] and (proj.work / "a.txt").read_text() == "one\n", out
+    (row,) = proj.items().values()
+    assert not row.get("merged") and not (top / ".ccx" / "queue.jsonl").exists()
+
+
+def test_an_accept_that_was_cut_off(proj):  # noqa: F811
+    from ccx import unfinished
+    run = put(proj)
+    prev, two = proj.git("rev-parse", "HEAD"), put(proj, "open('b.txt','w').write('b')", "b")
+    sha = proj.git("rev-parse", "HEAD^2")
+    wq.put(proj.work, lambda q: [{"ev": "update", "id": "q2", "merged": None, "verdict": None}])
+    unfinished.begin(Paths(proj.hub), proj.work, {
+        "id": "q2", "run": two, "branch": f"ccx/{two}", "into": "work", "ref": "refs/heads/work", "prev": prev, "sha": sha,
+        "check": None, "what": "accept", "root": str(proj.work)})
+    assert "was cut off and is to be settled first" in refused(proj, run)["in_project"]
+
+
+def test_merged_by_hand_and_then_accepted(proj):  # noqa: F811
+    rec = proj.give(DO, "change a")
+    run = rec["run_id"]
+    proj.commit({}, cwd=rec["cwd"])
+    proj.git("merge", "-q", "--no-ff", "--no-edit", f"ccx/{run}")
+    proj.commit({"mine.txt": "mine"})
+    head = proj.git("rev-parse", "HEAD")
+    proj.accept(run, code=None)
+    out = refused(proj, run)
+    assert "cannot tell by which merge" in out["in_project"] and proj.git("rev-parse", "HEAD") == head
+
+
+def test_a_sub_agent_does_not(proj):  # noqa: F811
+    run = put(proj)
+    before = proj.state()
+    r = proj.ccx("undo", run, "--apply", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": run})
+    assert r.returncode != 0 and proj.state() == before, r.stdout + r.stderr
 
 
 def test_the_copy_is_undone_after_it(proj):  # noqa: F811

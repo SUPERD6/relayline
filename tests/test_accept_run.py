@@ -27,7 +27,7 @@ class Project(Home):
         for name, text in files.items():
             (Path(cwd or self.work) / name).write_text(text, encoding="utf-8")
         self.git("add", "-A", cwd=cwd)
-        self.git("commit", "-qm", "mine", cwd=cwd)
+        self.git("commit", "-qm", "mine", "--allow-empty", cwd=cwd)
 
     def give(self, do, task, *args, after=None):
         """A write run in a worktree of its own, or one that goes on from `after` -> its record."""

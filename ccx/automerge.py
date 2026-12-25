@@ -9,7 +9,7 @@ from . import autonomy, landing, ledger, notin, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
-from .stillthere import have_it_back, taken_out
+from .stillthere import not_wanted_back
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -162,8 +162,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     _, dirty = autonomy._git(repo, "status", "--porcelain", "--untracked-files=no")
     if dirty:
         no.append("the project has uncommitted changes")
-    if gone := taken_out(p, repo, (run_id, *autonomy.run_chain(p, rec, run_id))):
-        no.append(have_it_back(gone, run_id))
+    if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
+        no.append(gone)
     start, unmeasured = autonomy.upstream_start(p, rec), False
     if start and start.get("unknown"):   # #349: never fall back to the merge-base, which counts the upstream too
         rc, base = 1, ""

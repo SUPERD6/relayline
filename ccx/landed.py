@@ -16,8 +16,8 @@ from .stillthere import merge_tree, own_way, taken_out
 
 PUT = ("merged", "by_hand")
 FILES_MAX = 20                  # named in an answer
-NOT_HERE = "only `ccx undo` in a terminal does that (只能在终端里打 `ccx undo` 来撤)"
-PIECE = "it takes out the whole of it, never one piece (`--piece`) (只能整件撤，不能只撤一段)"
+NOT_HERE = "from here ccx does not touch the project, `ccx undo` in a terminal says whether it can (要在终端里打 `ccx undo` 来撤)"
+PIECE = "`--piece` is for the run's own copy, out of the project goes the whole of it or nothing (只能整件撤，不能只撤一块)"
 
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
@@ -228,9 +228,14 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
     done = {x["head"]: gone["commit"] for x in puts if x.get("into") and x.get("head") and (
         gone := taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}")) and gone["merge"] == x["head"]}
     states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]
-    x, state = next((s for s in states if s[1] == "in"), states[0])
+    x, state = next((s for s in states if s[1] == "in"), next((s for s in states if s[0].get("head") in done), states[0]))
+    mine = who in (run_id, *later)
+    if not mine and state == "out":                          # only an earlier run's was there: nothing of it is any more
+        return None, None
+    others = _along(p, run_id if mine else who, where, x.get("ts") or float("inf"))
+    group = sorted({run_id, x["run"], *others}) if x.get("run") and _same_job(p, run_id, others) else None
     into, head = autonomy.shown(x["into"]) if x.get("into") else "the project", str(x.get("head") or "")[:12]
-    if who in (run_id, *later):
+    if mine:
         along = "" if who == run_id else f" with run {who}, which went on in the same copy and took it along"
         why = f"the work of run {run_id} was put into {into}{along} (它的改动已经收进 {into} 了)"
     else:
@@ -238,7 +243,6 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
                f"({who} 的改动已经收进 {into} 了，撤 {run_id} 会连它一起撤)")
     out |= {**({"into": x["into"]} if x.get("into") else {}), **({"merge": x["head"]} if state else {})}
     if state == "in":
-        others = _along(p, run_id, where, x.get("ts") or float("inf"))
         n = _git(project, "rev-list", "--count", f"{x['head']}^1..{x['head']}^2")[1]
         out["take_out"] = autonomy.undo_text(project, x["into"], x["head"], x["from"])
         out["in_project"], brings = why, (
@@ -246,16 +250,19 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
             + f" (会把这次合并带进来的全撤掉{'，连同 ' + '、'.join(others) if others else ''})")
         if (more := len([s for s in states if s[1] == "in"])) > 1:
             no = f"it was put there {more} times, and they take out only the last (收过不止一次，命令只撤最后一次)"
-        elif not _same_job(p, run_id, others):
+        elif not mine:
+            no = (f"run {run_id} itself was not put there. `ccx undo {who} --apply` takes that out, and then `ccx undo {run_id}` "
+                  f"is about the copy ({run_id} 自己没收进去；要撤的是 {who} 就写它的编号)")
+        elif not group:
             no = "that merge brought the work of another job too (那次合并还带进了别的活)"
         elif top.is_dir() and _git(top, "merge-base", "--is-ancestor", f"{x['head']}^2", "HEAD")[0]:
             no = "what it brought is not the work in this run's copy as it is now (和它副本里的对不上)"
         else:
-            return {**out, "brings": brings}, {"root": project, "x": x, "runs": sorted({run_id, x["run"], *others})}
+            return {**out, "brings": brings}, {"root": project, "x": x, "runs": group}
         return _by_hand(out, brings, no), None
     if state == "out" and (new := done.get(x.get("head"))):
         out["in_project"] = f"{why} as merge {head}, and taken out again with commit {new[:12]} (已经从项目里撤掉过了)"
-        return out, {"root": project, "x": x, "runs": [run_id, x["run"]], "new": new}
+        return out, {"root": project, "x": x, "runs": group or [run_id, x["run"]], "new": new}
     if state == "out":
         out["in_project"] = (f"{why} as merge {head}, and its changes are not there any more: there is nothing left to take "
                              "out (后来已经撤掉了，没有要撤的)")
@@ -268,8 +275,8 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
 
 
 def _by_hand(out: dict, brings: str, why: str) -> dict:
-    return {**out, "in_project": f"{out['in_project']}. `ccx undo` does not take it out by itself: {why}. `take_out` has the "
-                                 f"commands that take out {brings} (这次 ccx 不替你撤，命令在 take_out)"}
+    return {**out, "in_project": f"{out['in_project']}. Nothing was taken out: {why}. `take_out` has the commands that take out "
+                                 f"{brings} by hand (ccx 没有撤；要手动撤，命令在 take_out)"}
 
 
 def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | None = None) -> dict | None:
@@ -279,14 +286,14 @@ def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | Non
     if not out:
         return None
     if go and go.get("new"):
-        if apply:                                           # a cut-off may have come before this was written down
+        if apply and not here:                              # a cut-off may have come before this was written down
             out |= takeout.write_down(p, go["root"], run_id, go["runs"], go["x"], go["new"])
     elif go:
         brings = out.pop("brings")
-        todo, no = (None, here) if here else takeout.plan(p, go["root"], go["x"]["into"], go["x"]["head"])
+        todo, no = (None, here) if here else takeout.plan(p, go["root"], go["x"])
         if todo and apply:
             return takeout.take_out(p, go["root"], run_id, go["x"], todo, go["runs"], wrong)
-        out = ({**out, "files": todo["files"][:200], "in_project": (
+        out = ({**out, **takeout.said_files(todo), "in_project": (
             f"{out['in_project']}. `ccx undo {run_id} --apply` takes it out of there with one new commit: {brings}. The copy "
             "stays as it is (加 --apply 就从项目里撤掉，多一个提交，历史不改)")} if todo else _by_hand(out, brings, no))
     if apply:
