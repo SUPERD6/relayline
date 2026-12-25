@@ -82,12 +82,13 @@ def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> d
             undone = [r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"]
         except OSError:                                                 # held by another program for the moment
             undone = []
-        for x in (*undone, noted):
+        gone = not Path(root).is_dir()                                  # renamed, say: then by what was written down once it was done
+        for x in (*undone, *([] if gone else [noted])):
             if isinstance(x, dict) and x.get("into") and isinstance(out := x.get("commit") or x.get("head"), str):
                 found.pop(out, None)
                 found[out] = x
         for out, x in reversed(found.items()):
-            if autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
+            if gone or autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
                     _back(root, out, at) in ((None, "some") if some else (None,))):
                 return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None

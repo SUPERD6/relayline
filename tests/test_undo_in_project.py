@@ -73,16 +73,20 @@ def test_the_branch_is_deleted_after_it_was_merged_on(proj):  # noqa: F811
 
 
 def test_the_folder_of_the_project_was_renamed(proj):  # noqa: F811
-    """Both still say what the records have."""
+    """Both still say what the records have, before and after it was taken out."""
     run = put(proj)
     old, moved = proj.work, proj.work.with_name("moved")
-    old.rename(moved)
-    proj.work = moved
-    assert "was put into work" in now_of(proj, "a.txt")
-    code, said = undo(proj, run, "--apply")
-    assert not said["applied"] and "was put into work" in said["in_project"], said
-    moved.rename(old)
-    proj.work = old
+    for out in (None, "taken out again with commit "):
+        if out:
+            out += taken(proj, run)["commit"][:12]
+        old.rename(moved)
+        proj.work = moved
+        said, (_, answer) = now_of(proj, "a.txt"), undo(proj, run, "--apply")
+        assert "was put into work" in said and (out or "") in said and ("taken out again" in said) is bool(out)
+        assert not answer["applied"] and "was put into work" in answer["in_project"] and (out or "") in answer["in_project"], answer
+        assert not old.exists(), (out, list(old.rglob("*")))
+        moved.rename(old)
+        proj.work = old
 
 
 def test_the_middle_one_of_three(proj):  # noqa: F811

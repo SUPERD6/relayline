@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
+from ccx import adopt, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -452,6 +452,19 @@ class TestAccept(Writes):
         self.assertEqual((row["in_folder"], "accept" in row["can"]), ("no", True), row)
         self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="a")
         self.assertTrue((self.work / "c.py").exists())
+
+    def test_a_round_that_was_at_work_during_the_merge_is_not_there_yet(self):
+        """Only one that had ended before goes along. Its late review may come after the merge."""
+        rid = self.merged()
+        row = self.on(rid, "c.py=z = 3", 1)
+        self.assertEqual(row["in_folder"], "no")
+        run = next(r for r in reversed(self.rounds()) if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / rid))
+        rec, note = ledger.load_run(self.p, run), self.p.runs / rid / "merge.json"
+        begun = rec["attempts"][-1]["started_at"]
+        begun = apijobs.when(begun)
+        for ts, there in ((begun, "no"), (time.time() + 60, "yes")):
+            note.write_text(json.dumps({**json.loads(note.read_text(encoding="utf-8")), "ts": ts}), encoding="utf-8")
+            self.assertEqual(self.ask("job", id=rid)["job"]["in_folder"], there)
 
     def test_a_merge_whose_note_cannot_be_read_is_still_one(self):
         rid = self.merged()

@@ -72,6 +72,14 @@ def when(value) -> int | None:
     return round(value) if ledger.is_finite_num(value) and 0 < value < 1e12 else None
 
 
+def worked_until(rec: dict) -> int | None:
+    """When the last AI of this round, or its check, was done; no review counts."""
+    times = [when(at + a[took]) for a in ledger.attempts_of(rec)
+             for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds"))
+             if (at := when(a.get(began))) and ledger.is_finite_num(a.get(took))]
+    return max((t for t in times if t), default=None)
+
+
 def worker(rung) -> dict | None:
     """{agent, model, effort} of a rung ccx recorded."""
     if not rung or not isinstance(rung, str):
@@ -228,12 +236,14 @@ class Facts:
             rid = r["run_id"]
             if rid in landed or notin.merged(self.p.runs / rid):         # a note that cannot be read still says that it was merged
                 said.append((rid, rid, notin.noted_merge(self.p.runs / rid, self.rd.json_file)))
-        rid, since = self.work["run_id"], self.copy.get("moved") or self.work.get("ts")
-        if rid not in [x[0] for x in said] and ledger.is_finite_num(since) and not (self.p.runs / rid / filemoves.UNDONE).exists():
-            said[:0] = [(rid, of, row) for _, of, row in said                   # ccx merges all that is in the copy by then; when a person did,
-                        if row.get("result") != "by_hand" and ledger.is_finite_num(row.get("ts")) and row["ts"] > since][:1]     # it notes that later
+        rid, since = self.work["run_id"], self.copy.get("moved") or worked_until(self.work)
+        if (rid not in [x[0] for x in said] and since and self.work.get("state") != "running"
+                and not (self.p.runs / rid / filemoves.UNDONE).exists()):
+            # ccx merges all that is in the copy by then: a round that had ended a second before too. What a person merged is noted later
+            said[:0] = [(rid, of, row) for _, of, row in said
+                        if row.get("result") != "by_hand" and ledger.is_finite_num(row.get("ts")) and row["ts"] > since + 1][:1]
         for of, noted in {of: x for _, of, row in said if (x := _dict(row.get("taken_out"))).get("commit")}.items():       # by either name of one merge
-            if root and root.is_dir():
+            if root:
                 from . import stillthere
                 at = (root, noted.get("into"))
                 tip = tips[at] = tips.get(at) or stillthere.tip_of(*at)
@@ -463,12 +473,7 @@ class Facts:
     def ended_at(self) -> int | None:
         if self.running or self.state in NOT_BEGUN:
             return None
-        times = [when(_dict(self.rec.get("review")).get("ended_at"))]
-        for a in ledger.attempts_of(self.rec):
-            for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds")):
-                if (at := when(a.get(began))) and ledger.is_finite_num(a.get(took)):
-                    times.append(when(at + a[took]))
-        if known := [t for t in times if t]:
+        if known := [t for t in (when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)) if t]:
             return max(known)
         try:                                               # who wrote its end claimed that first
             return when((self.p.runs / self.rec["run_id"] / "final.lock").stat().st_mtime)

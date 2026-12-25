@@ -90,9 +90,10 @@ def _in_the_way(p, root: Path, x: dict, queues: list[Path]) -> str | None:
 
 
 def _queues(p, root: Path, x: dict) -> list[Path]:
-    """The folders whose queue may have the piece: the project may be a folder of a bigger repository, with its own."""
+    """The folders whose queue may have the piece: the project may be a folder of a bigger repository, with its own. One that was
+    renamed is not made anew."""
     own = (read_json(p.runs / x["run"] / "merge.json")[0] or {}).get("repo")
-    return [root, *([Path(own)] if isinstance(own, str) and Path(own).is_dir() and canonical(own) != canonical(root) else [])]
+    return [*([root] if root.is_dir() else []), *([Path(own)] if isinstance(own, str) and Path(own).is_dir() and canonical(own) != canonical(root) else [])]
 
 
 def plan(p, root: Path, x: dict) -> tuple[dict | None, str]:
