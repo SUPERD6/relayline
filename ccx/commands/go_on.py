@@ -85,7 +85,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, listwake, snapshots, standby, waitlist
+    from ccx import folderhold, ledger, listwake, snapshots, standby, waitlist
     from ccx.available import why_not_paid
     from ccx.commands.workqueue import left_alone
     from ccx.config import load_config
@@ -110,6 +110,10 @@ def go(p) -> None:
             del works[rid]
             looked = 0.0
             if rid in waitlist.listed(p):                   # taken over by the new run otherwise, as its first act
+                rec = ledger.load_run(p, rid)
+                if why_not_paid(p, load_config(p), rec.get("agent") or rec["to"], rec.get("model")):
+                    standby.not_started(p, rid)             # its quota was read anew by then: it waits, see below
+                    continue
                 waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
             elif listwake.refused(p, rid):

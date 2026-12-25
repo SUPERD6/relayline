@@ -500,6 +500,22 @@ class GoesOn(Alarmed):
                 self.assertEqual((len(self.resumed), self.waits()), (1, {}))
                 self.resumed.clear()
 
+    def test_so_it_does_when_only_the_new_run_finds_out(self):
+        """It reads the quota anew before it starts; the last reading may be hours old."""
+        rid, _ = self.stopped()
+        real = self.detach
+
+        def reads_it_anew(*a, **k):
+            claude_quota(0.95, resets_in_h=30, window="seven_day", minutes=10080, age_min=0, paid=True)
+            return real(*a, **k)
+        with mock.patch.object(common, "detach", reads_it_anew):
+            self.rings()
+        self.assertEqual((len(self.resumed), len(self.waits()), self.last()["run_id"]), (1, 1, rid))
+        self.assertGreater(self.waits()[rid]["at"], time.time() + go_on.AGAIN_S - 60)
+        claude_quota(0.95, resets_in_h=-0.01, window="seven_day", minutes=10080, age_min=0, paid=True)
+        self.rings()
+        self.assertEqual((len(self.resumed), self.waits(), self.last()["resumed_from"]), (2, {}, rid))
+
     def test_the_alarm_knows_the_modules_of_its_own_ccx_folder(self):
         """Which are billed per token, say: also where CCX_HUB was set in one window only."""
         put(self.hub / "modules")

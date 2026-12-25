@@ -42,6 +42,7 @@ is not as it left it (a file, a commit, `ccx undo`), or where somebody is at wor
 (`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 Nor does it spend money past a plan with nobody there: a tool that is nearly out of quota and would go on for money, or may, waits for its reset, also where you agreed to that
 in `quota.paid_overflow` ([features.md](features.md#paid-use-past-the-plan)); a run you start yourself goes by your yes.
+For a single run ccx looks again every half hour then and does not wake the computer; for a queue it does, at the reset.
 All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
 is not waited for.
 

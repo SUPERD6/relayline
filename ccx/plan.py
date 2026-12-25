@@ -38,7 +38,7 @@ def auto_quota_agents(cfg: dict, agents: list[str]) -> list[str]:
 def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None = None) -> dict:
     """Stable partition: tight subscriptions last; unknown readings remain eligible, explicitly labelled.
     Filtering the first group before the cost pick prevents a cheap but exhausted subscription winning again."""
-    from . import available, quota
+    from . import available, overflow, quota
     from .agents import readiness, require_ready
     agents = list(dict.fromkeys(agents))
     states = readiness(p, cfg, agents) if require_ready(cfg) else {}
@@ -69,7 +69,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     opts = cfg.get("quota") or {}
     # nearly used up, and then for real money: never picked, whatever quota.routing says, unless the person agreed
     over = {ag: got for ag in agents if (got := available.over_plan(p, cfg, ag))}
-    held = {ag for ag, (paid, _, _) in over.items() if not paid["agreed"]}
+    held = {ag for ag, (paid, _, _) in over.items() if overflow.held(paid)}
     if not quota_routing(cfg):
         return {"candidates": agents, "eligible": [ag for ag in eligible_agents if ag not in held] or eligible_agents,
                 "tight": {}, "all_tight": False, **readiness_info}
