@@ -2984,6 +2984,12 @@ def undo_refused(run_id: str, blocked: tuple[str, bool, str | None]) -> dict:
             "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *blocked)}
 
 
+def undo_busy(run_id: str, e: Exception) -> dict:
+    """The answer to an --apply while another merge or undo works in the same files (landing.Busy)."""
+    return {"run_id": run_id, "applied": False, "busy": str(e), "refused": f"not applied, nothing was changed: {e}",
+            "next": f"`ccx undo {run_id} --apply` again once the other one has finished: it looks at everything anew"}
+
+
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
          authorize=None) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
@@ -3006,9 +3012,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                     out = _undo(p, run_id, apply, wrong, piece)
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
-                return {"run_id": run_id, "applied": False, "busy": str(e),
-                        "refused": f"not applied, nothing was changed: {e}",
-                        "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
+                return undo_busy(run_id, e)
     if authorize is not None:
         raise ValueError("cannot lock the project without a valid undo snapshot")
     return _undo(p, run_id, apply, wrong, piece)
