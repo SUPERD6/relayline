@@ -766,6 +766,82 @@ class TestModeInference(AdapterEnv):
             self.assertEqual(infer_mode(text)[0], want, text)
         self.assertEqual(infer_mode("hello")[0], "write")                  # unclear: the old default
 
+    def test_what_is_to_be_left_alone_does_not_make_a_change_read_only(self):
+        """#1888: "change the title, don't touch anything else" is a change with a limit."""
+        from ccx.modes import infer_mode
+        writes = (
+            "Fix the footer, don't touch the tests",
+            "Change the title, don't touch anything else",
+            '改首页标题，别改别的',
+            '改成蓝色，不要改别的',
+            "Don't touch the tests, but fix the footer",
+            'Refactor the module without changing the public API',
+            'Without modifying the tests, fix the footer',
+            "fix the title and don't change the rest",
+            'Find the bug and fix it, do not edit the tests',
+            '别改样式，只把文字换成英文',
+            '不修改接口的前提下重构这个函数',
+            '不要改成红色，改成蓝色',
+            '加个按钮，不要改测试',
+            '首页标题改大一点，不要修改其他文件',
+            "Fix the login bug; don't modify any other files",
+            'Update the readme. No changes to the code in src/',
+            'Rename foo to bar without touching anything outside a.py',
+            '查一下为什么这么慢，改快一点',
+            '做个待办清单网页，能加能删，审查用 Codex',
+            '帮我做一个贪吃蛇游戏，做完让 Codex 审查',
+            'Make a to-do page and have Codex review it',
+            '看看登录为什么失败，然后修好',
+            '把首页的标题改掉，别改别的，最后检查一下',
+            '只改 README，别改别的',
+            '修一下页脚，不改动测试',
+            "fix the title, don't change it to red",
+            "Don't change anything except the title: make it blue, update it",
+            "Don't touch the tests but fix the footer",
+            "fix the login, don't touch .env",
+            '把页脚改成黑底，不动代码以外的',
+        )
+        for text in writes:
+            self.assertEqual(infer_mode(text)[0], "write", (text, infer_mode(text)))
+
+    def test_nothing_is_to_change_or_only_a_part_is_named_with_no_change_asked_for(self):
+        from ccx.modes import infer_mode
+        reads = (
+            "Review the change, don't touch anything else",
+            "Look at the footer. Don't change anything.",
+            'do not modify anything, add notes',
+            '先别改，告诉我怎么修复',
+            '别改代码，分析一下怎么重构',
+            'Explain how to add a button; do not edit the tests',
+            'Review this fix without changing the code',
+            '不要修改任何文件，看看哪里可以新增测试',
+            "Tell me how to implement login. Don't modify files.",
+            '只读：把标题改成什么好',
+            'read-only: fix nothing',
+            "Don't change the tests",
+            '别改别的',
+            '不修改代码的情况下，找出要修复的地方',
+            'Suggest a refactor, no changes',
+            '做个对比，哪个好',
+            '做一个代码审查',
+            'Make a list of the bugs',
+            'Build the project and tell me what fails',
+            '给出改进建议',
+            '看看这个改法好不好',
+            "Don't touch it. Create a plan",
+            '审查这次修改，不要改测试',
+            '分析一下怎么修复登录，别改测试',
+            'Do not edit this repository; implement nothing',
+            "don't change anything yet, tell me what you would rename",
+            '不要改动，写一个总结',
+            "Explain why the build broke, don't touch the other files",
+            "Look at how to add a button, don't touch anything else",
+            'No changes please. Say how to rename it',
+            '看看哪里能改进，别改别的',
+        )
+        for text in reads:
+            self.assertEqual(infer_mode(text)[0], "read", (text, infer_mode(text)))
+
     def test_run_uses_inferred_mode_and_explicit_wins(self):
         out = self.j("run", "--from", "codex", "--to", "claude", "--tier", "T2", "explain the parser")
         self.assertIn("dontAsk", self.calls()[-1]["argv"])
