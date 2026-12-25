@@ -38,7 +38,7 @@ ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始�
 | **「做完」是验收通过，收据写明验过多少。** ccx 自己跑你的 `--check`，另一家审查改动，收据写明验收覆盖了什么。 | **代码和测试**（替身 CLI，[`tests/`](tests)）；限制有实测：[pg3b 审计](docs/research/2026-11-03-pg3b-receipts.zh.md)里 29 张自检回执有 15 张没过隐藏测试。 | 验收只有你写的那么好；通过不等于做对。 |
 | **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；`stop`、`resume`、`undo` 也在一台 Windows 机器上真机跑过（见 [STATUS](docs/STATUS.zh.md)），除此之外没有实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
 
-**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里每一轮做过对比的评测里派活都比自己做慢，从约 2.5 倍（开发集）到约 5.5 倍（P4，它的验收有已知的污染限制），[逐轮列表](docs/measured.zh.md#wall-time)；小而严格接口的任务不值得派）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 [docs/relay.zh.md](docs/relay.zh.md)）；
+**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里每一轮做过对比的评测里派活都比自己做慢，从约 2.5 倍（开发集）到约 5.5 倍（P4，它的验收有已知的污染限制），[逐轮列表](docs/measured.zh.md#wall-time)；小而严格接口的任务不值得派）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 `ccx run --carry-on` 和 [docs/relay.zh.md](docs/relay.zh.md)）；
 Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安全边界)）；也不承诺验收通过就一定做对。
 所有命令和开关按「实测 / 实验性 / 不推荐」标注，集中在一页：[docs/advanced.zh.md](docs/advanced.zh.md)。先配好一次「谁做方案、谁实现、谁审查、谁写文档」，之后一句话跑完的固定流水线 `ccx way --preset`，是实验性的、效果未知：[docs/pipeline.zh.md](docs/pipeline.zh.md)。
 
@@ -267,7 +267,7 @@ package job 也跑同一流程。这些是无凭据的工程检查，不是真�
 | [高级](docs/advanced.zh.md) | 所有命令和配置开关集中一页，每个标上实测 / 实验性 / 已测不推荐 |
 | [实测](docs/measured.zh.md) | 全部测量和局限（留出集运行、第 5 轮对比、单个功能的最好情况 A/B）、省了多少怎么估、核对过的外部事实 |
 | [公开基准](bench/README.zh.md) | 留出集和开发集的题、隐藏测试和我们的结果行：自己重跑这组对比 |
-| [额度接力（实验性）](docs/relay.zh.md) · [取舍地图](docs/map.zh.md) | 额度用完时怎么办（实验性）；把活交给另一个智能体什么时候划算、什么时候不划算 |
+| [额度接力（不推荐）](docs/relay.zh.md) · [取舍地图](docs/map.zh.md) | 额度用完时接着做的旧办法（改用 `ccx run --carry-on`，也是实验性的）；把活交给另一个智能体什么时候划算、什么时候不划算 |
 | [共享工作上下文](docs/shared-context.zh.md) · [留言板](docs/board.zh.md) | 开着的会话之间共享什么、怎么共享 |
 | [常见问题和同类项目](docs/faq.zh.md) | 花费、订阅、安全、哪些工具能用；和同类项目有什么不同 |
 | [设计](docs/DESIGN.zh.md) · [决策](docs/DECISIONS.md) · [变更](CHANGELOG.md) | 内部 |

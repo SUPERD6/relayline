@@ -1,5 +1,6 @@
 [relay]
-# Experimental: capture + explicit cross-vendor continuation. No automatic takeover.
+# Not recommended, to be removed: use `ccx run --carry-on`. Experimental: capture + explicit cross-vendor continuation.
+# 不推荐，以后会去掉：改用 `ccx run --carry-on`。
 enabled = false
 
 [notify]
