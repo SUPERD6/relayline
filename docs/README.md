@@ -47,7 +47,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [intake](intake.md) | Hand the lead a task from your phone, or use issues as an inbox |
 | [board](board.md) | Open Claude Code, Codex and DeepSeek sessions in one project writing to each other |
 | [shared-context](shared-context.md) | A short summary of what a session has been doing, passed to the other tools without reading each other's window |
-| [relay](relay.md) | The quota relay (not recommended, use `ccx run --carry-on`): continue on the other agent when one hits its limit |
+| [relay](relay.md) | The quota relay (experimental, not recommended: use `ccx run --carry-on`, experimental too): continue on the other agent when one hits its limit |
 | [relay-demo](relay-demo.md) | A manual-trigger relay demo (not a natural quota event) |
 | [quota-event-log](quota-event-log.md) | A template and steps for recording a real quota event |
 | [demo-script](assets/demo-script.md) | A 60-second video script for recording a real hand-off by hand |

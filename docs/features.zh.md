@@ -3,7 +3,7 @@
 [English](features.md) · 中文 · 回到 [README](../README.zh.md)
 
 实验性、默认关闭：[把用户原话带给子智能体](user-words.zh.md)。
-不推荐、默认关闭：[额度交接](relay.zh.md)；改用 `ccx run --carry-on`。
+不推荐、默认关闭：[额度交接](relay.zh.md)；改用 `ccx run --carry-on`（也是实验性的）。
 
 收据也会列出 [Git 未完成步骤](git-pending.zh.md)；可选的主进程冲突暂存功能是实验性、默认关闭。
 
