@@ -48,14 +48,16 @@ class Start(Env):
 
 
 def stands_still(module: str, name: str) -> str:
-    """The real function does its work, then never comes back."""
-    return (f"import ccx.{module} as m\nreal = m.{name}\n"
-            f"def still(*a, **k):\n    real(*a, **k)\n    time.sleep(60)\nm.{name} = still\n")
+    """The real function does its work, leaves the file `stood-still` in the hub, then never comes back."""
+    return (f"import os\nfrom pathlib import Path\nimport ccx.{module} as m\nreal = m.{name}\n"
+            f"def still(*a, **k):\n    real(*a, **k)\n    (Path(os.environ['CCX_HUB']) / 'stood-still').touch()\n"
+            f"    time.sleep(60)\nm.{name} = still\n")
 
 
 class TestNoNoteIsLost(Start):
     def test_cut_off_after_the_notes_were_read(self):
-        out = self.begin(stands_still("memory", "delta"), "3")
+        out = self.begin(stands_still("memory", "delta"), "4")
+        self.assertTrue((self.hub / "stood-still").exists())   # or the notes were not read yet, and nothing is tested
         self.assertNotIn(HUB_NOTE, out)
         out = self.begin()
         self.assertIn(HUB_NOTE, out)
@@ -66,6 +68,7 @@ class TestNoNoteIsLost(Start):
 
     def test_cut_off_after_the_project_notes_were_read(self):
         out = self.begin(stands_still("project", "delta_text"), "6")
+        self.assertTrue((self.hub / "stood-still").exists())
         self.assertIn(HUB_NOTE, out)                           # saved before that, so it is printed and marked
         self.assertNotIn(PROJECT_NOTE, out)
         out = self.begin()
@@ -102,7 +105,9 @@ class TestNoNoteIsLost(Start):
 class TestTheLog(Start):
     def run_hook(self, fn, as_="codex"):
         clock = mock.Mock(return_value=0.0)
-        with contextlib.redirect_stdout(io.StringIO()) as out:
+        # a machine that needs 5 s for this must fail the test, not end the whole test run with exit code 0
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(hooktimeout.os, "_exit", side_effect=AssertionError("cut off")):
             self.assertEqual(hooktimeout.run("mem delta", lambda: fn(clock) or 0, Paths(self.hub), 5, clock=clock, as_=as_), 0)
         return out.getvalue()
 
