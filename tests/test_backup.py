@@ -749,11 +749,10 @@ def test_work_does_not_go_on_by_itself_in_the_middle_of_a_restore(hub, monkeypat
     monkeypatch.setattr("ccx.awake.on_mains", lambda: True)
     monkeypatch.setattr("ccx.netlook.offline", lambda *a: False)
     monkeypatch.setattr("ccx.folderhold.at_work", lambda *a: False)
-    rec = {"to": "claude", "cwd": str(tmp_path)}
-    assert go_on._not_now(hub, load_config(hub), rec) is None
+    assert go_on._not_now(hub, load_config(hub), "claude", tmp_path) is None
     backup.folder(hub).mkdir(parents=True, exist_ok=True)
     (backup.folder(hub) / backup.MARK).write_text("{}", encoding="utf-8")
-    assert "put back" in go_on._not_now(hub, load_config(hub), rec)
+    assert "put back" in go_on._not_now(hub, load_config(hub), "claude", tmp_path)
 
 
 def test_what_ccx_starts_in_the_background_leaves_the_backup_to_a_command_somebody_sees():
@@ -848,7 +847,7 @@ LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jso
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json
     day-money.lock only-person owed-reviews queues queues.lock walk- walk.json folders folder- snap- snapshots-told.json
-    api.db api-jobs api-job- ui-window.log""".split())
+    api.db api-jobs api-job- ui-window.log list-""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():

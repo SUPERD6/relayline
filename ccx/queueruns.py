@@ -11,10 +11,11 @@ from pathlib import Path
 
 from . import holds, ledger, queue as wq
 from .osproc import git_exe, pid_alive
+from .runners import same_process
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
 
-RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "started"}
+RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "pid_start", "started"}
 LOCK_WAIT_S = 1.0                       # a scanner lets go, and a new owner has written who it is, well within this
 
 
@@ -123,7 +124,9 @@ def runner(root: Path) -> dict | None:
             if not left:
                 return None
         else:
-            return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
+            # its number may be another program's by now, after a restart most of all
+            return info if (isinstance(info, dict) and pid_alive(info.get("pid"))
+                            and same_process(info.get("pid"), info.get("pid_start"))) else None
         time.sleep(0.05)
 
 

@@ -2,11 +2,14 @@
 is there while something is on the list, none otherwise. It only says where to look: {"runs": {run id: {"at": when to look
 at it, or null while it works, "idle": tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when
 it went down under this run, "new": the run that was started to go on with it, "errors": how often ccx itself failed at its
-time}}, "set": the alarms as registered}. Whether a run may go on is told from its own record, at that moment: nothing in this
-file makes ccx start something."""
+time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to
+wake the computer for, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "said", "cwd"
+and "session": how and when its `ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as registered}. Whether one
+may go on is told from its own record, at that moment: nothing in this file makes ccx start something."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -15,6 +18,7 @@ from . import alarm, awake, ledger, oslock
 from .jsonfile import atomic_json
 
 FMT = 1
+KINDS = ("runs", "lists")
 AGAIN_S = 86400.0               # an alarm registered longer ago is registered anew: Windows deletes it after 8 days
 
 
@@ -26,14 +30,22 @@ def lock(p, wait: float = 10.0):
     return oslock.hold(p.state / "go-on.lock", wait, "the list of work that goes on by itself")
 
 
+def beat(p, key: str) -> Path:
+    """The sign of life of the `ccx q run` that works on that queue."""
+    return p.state / f"list-{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:16]}.beat"
+
+
 def read(p) -> dict:
     """OSError: it is there and cannot be read, which does not mean that nothing waits."""
     try:
         got = json.loads(_patiently(_file(p).read_text, encoding="utf-8"))
     except (FileNotFoundError, ValueError):
-        return {"runs": {}}
-    runs = got.get("runs") if isinstance(got, dict) and got.get("fmt") == FMT else None
-    return {**got, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}} if isinstance(runs, dict) else {"runs": {}}
+        got = None
+    got = got if isinstance(got, dict) and got.get("fmt") == FMT else {}
+    got = {**got, **{k: {x: e for x, e in part.items() if isinstance(e, dict)} if isinstance(part := got.get(k), dict) else {}
+                     for k in KINDS}}
+    got["lists"] = {k: e for k, e in got["lists"].items() if isinstance(e.get("root"), str)}
+    return got
 
 
 def _patiently(what, **more):
@@ -46,23 +58,34 @@ def _patiently(what, **more):
 
 
 def write(p, got: dict) -> None:
-    if got["runs"] or got.get("set"):
+    if entries(got) or got.get("set"):
         atomic_json(_file(p), {"fmt": FMT, **got})
     else:
         _patiently(_file(p).unlink, missing_ok=True)
+    at_work = {beat(p, k) for k, e in got["lists"].items() if e.get("at") is None}
+    with contextlib.suppress(OSError):
+        for f in {*p.state.glob("list-*.beat")} - at_work:
+            f.unlink(missing_ok=True)
+
+
+def entries(got: dict) -> list[dict]:
+    return [e for k in KINDS for e in got[k].values()]
 
 
 def arm(p, got: dict) -> None:
     """The alarms as the list needs them now, or none. OSError: Windows did not take one."""
     have = got.get("set") or {}
-    if not got["runs"]:
+    if not entries(got):
         if got.pop("set", None) and not alarm.drop(p.hub):
             got["set"] = {"left": True}                 # looked at again by the next run, `ccx doctor` and uninstall
         return
     mains, times = awake.on_mains(), {True: [], False: []}
-    for e in got["runs"].values():
-        if ledger.is_finite_num(e.get("at")):
-            times[mains and not e.get("quiet")].append(e["at"])
+    for e in entries(got):
+        at, later = (e[k] if ledger.is_finite_num(e.get(k)) else None for k in ("at", "wake"))
+        if at is not None:
+            times[mains and not e.get("quiet")].append(at)
+        if mains and later and 0 < later - time.time() < alarm.DAYS * 86400:
+            times[True].append(later)
     at, wake = min(times[False], default=None), min(times[True], default=None)
     if (not have.get("left") and (have.get("at", 0), have.get("wake", 0)) == (at, wake)
             and 0 <= time.time() - have["made"] < AGAIN_S):
@@ -78,13 +101,14 @@ def arm(p, got: dict) -> None:
 
 def clear(p, run_id: str | None = None, why: str = "it was called off", wait: float = 10.0,
           judging: bool = False) -> dict[str, dict]:
-    """A person wants nothing (more) to go on by itself, or not this run. What was on the list. OSError, oslock.Busy: it
-    could not be written down. `judging`: its verdict's lock is held by this process."""
-    if not _file(p).exists() or run_id and run_id not in listed(p):         # nor is Windows asked anything then
-        return {}
+    """A person wants nothing (more) to go on by itself, or not this run (or the queue of this folder). What was on the list.
+    OSError, oslock.Busy: it could not be written down. `judging`: its verdict's lock is held by this process."""
+    if not _file(p).exists() or run_id and not any(run_id in part for part in map(read(p).get, KINDS)):
+        return {}                                       # nor is Windows asked anything then
     with lock(p, wait):
         got = read(p)
         gone = {k: got["runs"].pop(k) for k in ([run_id] if run_id else [*got["runs"]]) if k in got["runs"]}
+        got["lists"] = {k: e for k, e in got["lists"].items() if run_id and k != run_id}
         try:
             arm(p, got)
         finally:
@@ -108,6 +132,10 @@ def left(p) -> dict:
 
 def listed(p) -> dict[str, dict]:
     return read(p)["runs"]
+
+
+def lists(p) -> dict[str, dict]:
+    return read(p)["lists"]
 
 
 def tell(p, rid: str, why: str, waiting: bool = False, judging: bool = False) -> None:

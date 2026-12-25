@@ -437,7 +437,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at"), float), "verdict": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -1454,12 +1454,13 @@ def parse_split(result: dict | None) -> list[dict] | None:
 LEAST_CAP = 0.000001
 
 
-def named_cap(it: dict, typed: float | None, alone: bool) -> float | None:
+def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = None) -> float | None:
     """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
     piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
-    unless the part is started `alone`, by its ID with --retry (#1944)."""
+    unless the part is started `alone`, by its ID with --retry (#1944). `since`: when `typed` was said, if ccx says it again
+    now; what a person named for this piece after that (`cap_at`) holds."""
     share = it.get("cap_share")
-    if typed is None:
+    if typed is None or since is not None and (it.get("cap_at") or 0) > since:
         return it.get("max_usd")
     return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
 
@@ -1500,7 +1501,8 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
-            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {})}
+            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {}),
+                                           **({"cap_at": parent["cap_at"]} if parent.get("cap_at") else {})}
             ids.append(it["id"])
             rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
