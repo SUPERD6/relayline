@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from . import oslock
+from .jsonfile import atomic_json
 
 LOCK_FILE = "run.lock"          # an OS lock (oslock) held by the one ccx process that runs the pipeline now
 WHO_FILE = "run.lock.who"       # who that is, for the one turned away; the lock itself is the truth
@@ -87,7 +88,7 @@ class _Lock:
                              "of it would not be turned away, and `ccx stop` cannot be sure whether it still runs")
             me["no_lock"] = True       # `ccx stop` reads it: "cannot tell", not "not running" (#1256)
         try:
-            (self.folder / WHO_FILE).write_text(json.dumps(me), encoding="utf-8")
+            atomic_json(self.folder / WHO_FILE, me)
             self.wrote = True
         except OSError:
             self.wrote = False

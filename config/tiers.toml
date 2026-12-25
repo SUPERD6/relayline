@@ -102,6 +102,8 @@ namecheck = "warn"        # 写入运行后，静态查改动过的函数里有�
 [check]
 baseline = "off"         # experimental: on_fail reruns a failed check on the clean dispatch-time Git tree
 sensitivity = "off"      # experimental: off | warn | escalate; compare passing checks too (one baseline per command)
+# reach = after a check that passed, run it again on a copy with the change taken out: still green = it did not test it
+# reach = 检查过了以后，在拿掉这次改动的副本里再跑一遍：还是绿的，就是没测到（docs/check-baseline.zh.md）
 no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
 # directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
 # repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
@@ -117,6 +119,12 @@ plan_commands = []
 
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits
+
+[snapshots]
+end = false               # also keep a copy of the files as a write run left them, in the project's git folder
+                          # the copy from before the run, which `ccx undo` goes by, is always kept (ccx/snapshots.py)
+no_git = false            # a folder that is not in git: copy it (into the hub) before a write run, so `ccx undo` works there
+                          # too; when the copy fails the run does not start, unless it has --no-copy (ccx/folders.py)
 
 [worktree]
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)
@@ -220,6 +228,11 @@ self_output_per_request = 100
 auto_refresh_min = 60     # stale readings: one tiny probe; 0/false disables / 超过 60 分钟刷新，0/false 关
 probe_timeout = 15        # seconds per quota probe / 单家配额探针超时秒数
 avoid_above = 0.8         # any window > 80%, or projected > 100%, sorts last / 任一窗口用量或预测超线则降序
+paid_overflow = []       # what you say of paid use past the plan, e.g. ["claude=off", "codex=2026-12-31"]: off / on = you
+                         # looked at the switch; ok or a day = it may go on for real money. Not said and not readable
+                         # counts as on, and then a window over avoid_above gets no new work without your yes
+                         # 用完套餐会不会接着扣真钱：off / on 是你看过开关；ok 或日期是你同意接着花。读不到又没说的当它开着，
+                         # 额度过了 avoid_above 就不再派给它，要接着用得你点头
 routing = "on"           # off keeps the previous routing / off 关闭配额排序
 
 # Cold-start table (#426, experimental; used only with routing.cold_start = true, shipped false). When task-routing has
@@ -396,6 +409,8 @@ read_ignore_repo_settings = true   # read 模式加 --setting-sources，去掉 p
 read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit PowerShell（#777，PowerShell 不受 Bash hook 检查）：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样。经 provider 跑的 read 运行（--bare，hook 不跑）还会去掉 Bash，换成 ccx 自己的只读搜索；false 时这一条也一起恢复原样
 read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具（也包括 ccx 给 provider 只读活的搜索 mcp__ccx_read__，那种活就只剩 Read）；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
+stay_in_folder = false   # experimental，默认关。true = Claude 的读写工具只能碰任务所在的仓库，外面的读不到也写不了；例外和不管用的情况见 docs/advanced.zh.md（ccx/stayin.py）。不是隔离框：它跑起来的程序（python 脚本、npm）仍然什么都能碰
+also_read = []           # stay_in_folder = true 时，仓库外面仍可读（不可写）的文件夹，写完整路径，如 ["~/shared"]；只能在这里写，ccx config set 改不了
 
 [codex_subagent]
 mcp = false              # experimental（只用假模型核对过）。false = 你 ~/.codex/config.toml 里的 MCP 服务器这次不启动（每个加 -c mcp_servers.<名>.enabled=false），提示里写明关了哪些、真需要就在 open_questions 里说（没做完又点了其中一个名字时，ccx 开着它们接着做一次（有会话就在同一会话里），回执写 mcp_retry，续跑时照旧开着）；需要 MCP 时设 true 或 ccx run --mcp（接着用旧会话的运行沿用那个会话的 --mcp，含不加 --new 的新任务；Claude 也一样；子进程读的 Codex 家目录和 ccx 不同时不关）。名字不是纯字母、数字、_、- 的服务器照旧开着。仓库自己 .codex/ 里的服务器照旧按你信没信任那个文件夹。lean 档位、CCX_CODEX_ISOLATE=1 和参数里带 --ignore-user-config 的本来就不读你的 config.toml，不受影响（codex-cli 0.177.3 加假模型实测，2026-12-24）
@@ -482,6 +497,14 @@ offline_stop = true
 # Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
 # 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
 min_free_mb = 100
+# Experimental, Windows only: work a usage limit stopped goes on by itself when the limit is back (waking the computer when it is
+# plugged in), and work a restart or a power cut ended goes on when you sign in. false = off (default).
+# 实验性，只有 Windows：额度用完停下的活，额度一恢复自己接着做（插着电源时会叫醒电脑）；重启、断电打断的，登录后自己接着做。
+# 按量付费的不接。没有活在等时，ccx 在 Windows 里什么都不留。关掉：ccx config set run.go_on false，会把定时一起删掉。
+go_on = false
+# Experimental: while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS).
+# 实验性：有活在跑、又插着电源时，不让电脑自己睡（Windows、macOS）；屏幕照常会关。
+keep_awake = false
 # Experimental: stop before any agent starts when a file the brief or --check names is missing; false = only warn (default).
 # 实验性：brief 或 --check 点名的文件不存在就在启动子 agent 之前停下（退出码 2）；false = 只警告（默认）。--no-preflight-files 单次跳过。
 preflight_files = false
@@ -496,6 +519,11 @@ trust_socket = true
 [handoff]
 # 跨客户端交接定向唤醒默认关闭（#1499，ccx/handoff_receipt.py）：true 仅在目标端有钩子支持且非广播/非自唤醒/非回执时写入下一轮定向唤醒提示，不启常驻守护
 auto_wake = false
+
+[tidy]
+# 自动收旧文件（docs/tidy.zh.md）：true = 打开 AI 开工后，后台每个项目一天最多一次，把旧交接、旧报告和旧运行打印的东西收进压缩包。
+# 界限和手动收一样：最新 50 份交接、30 天内的报告和打印的东西不收。只收不删，`ccx project prune` 看清单，`--restore` 取回。默认关。
+auto = false
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
@@ -557,6 +585,10 @@ max_lines = 80          # L2 自动合并的上限：改动行数（加 + 删，
 max_files = 5           # 和文件数
 protected = ["main", "master", "trunk", "release/*"]
 
+[backup]
+# 换了 ccx 版本，第一条命令先把 ccx 自己的数据打一包再干活（ccx/backup.py，docs/backup.md）。没打成照常干活，ccx doctor 写原因；包从不自动删。
+before_upgrade = true
+
 [hooks]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，
 # 在 hub 的 ccx/hook-timeouts.jsonl 记一行（命令、用时、在哪一步），ccx doctor 显示最近次数。0 = 不限。
@@ -600,6 +632,12 @@ mode = "read"
 # Empty = preserve the existing candidate. These do not enable test review or affect read review.
 tests_model = ""
 tests_effort = ""
+# Experimental, off. true: work that is due a review when nobody from another company can give one (out of quota) is
+# marked "not reviewed yet" and reviewed later by itself (see `ccx owed`), instead of by the company that wrote it.
+# When companies wrote it one after the other and there is no other one, each part is reviewed by one that did not write it: "reviewed by each other".
+# 实验性，默认关：该另请一家审、可别家都没额度时，标「还没审」，等额度回来自动补审，不拿写的那家自己审当审过。
+# 几家先后都写过、又没有别家时，每段由没写它的那家审，标「互审」。见 docs/late-review.zh.md。
+late = false
 # Experimental, offline-only contract extraction in a source-free process. No model calls;
 # citations/hash and evidence labels only; does not change review/acceptance verdicts.
 # 实验性离线契约诊断；默认关，不调用模型、不改变验收判定。见 docs/review-contract-diag.zh.md。
@@ -664,6 +702,12 @@ also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
 # plan = 只读；auto_edit = 自动批准改文件（命令行工具仍需批准，无头模式下会被拒绝，比 yolo 安全）。
 read  = ["--approval-mode", "plan"]
 write = ["--approval-mode", "auto_edit"]
+
+[modules]
+# More agents, each described in <hub>/modules/<name>/plugin.json (docs/agent-modules.md); off until named here. Turn one on
+# with `ccx config set modules.on "name;name"`, which shows what it starts; a name written here by hand does not.
+# 多接的智能体，一家一个文件（见 docs/agent-modules.zh.md），点名才打开；请用上面那条命令打开，它会给你看启动命令。
+on = []
 
 [acp]
 # Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only

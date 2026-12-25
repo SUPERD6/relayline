@@ -35,8 +35,8 @@ reconstructed. Semantic conflicts across different wording remain Unknown; the
 extractive generator cannot settle them.
 
 `review-contract.json` freezes sources, validated behaviors, gaps and generator
-with a canonical SHA256 `contract_hash`; it is created exclusively, never
-overwritten. Reuse verifies the hash and exact sources. The compact receipt adds
+with a canonical SHA256 `contract_hash`; it is written once, in one step,
+and not again when it is there. Reuse verifies the hash and exact sources. The compact receipt adds
 `contract_diagnostic`, `evidence_level`, `evidence_scope`, `covered_ids` and
 `coverage_note` only when the diagnostic ran. Levels are:
 

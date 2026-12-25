@@ -1,0 +1,54 @@
+{
+ "call": "changes",
+ "asked": {
+  "since": "813",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "jobs": [
+    {
+     "id": "20261224-044100-b2c7",
+     "rev": "r814",
+     "project": "p-3f9a12",
+     "title": "Move to the new exchange-rate API",
+     "state": "running",
+     "lane": "reviewing",
+     "proof": "not_yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "claude",
+     "mode": "write",
+     "check": "passed",
+     "review": "not_yet",
+     "spent": {
+      "usd": 0.44
+     },
+     "cap": 2.0,
+     "changed_at": 1798092020,
+     "started_at": 1798087260,
+     "files": 5,
+     "in_folder": "no",
+     "can": [],
+     "stopping": true
+    }
+   ],
+   "again": [],
+   "upto": "814",
+   "more": false
+  },
+  "made_up": true
+ }
+}

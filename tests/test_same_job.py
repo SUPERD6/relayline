@@ -4,12 +4,14 @@ import json
 import subprocess
 import sys
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import delegate, jobcost, ledger, needsyou  # noqa: E402
+from ccx.commands import after  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -70,6 +72,12 @@ class TestNextLeg(Job):
         review = [c["prompt"] for c in self.calls() if "[ccx review" in c["prompt"]][-1]
         for x in ("write half.py: x is 1", "now other.py", "+x = 1", "+y = 1"):          # all that was asked, and the whole change
             self.assertIn(x, review)
+
+    def test_a_run_that_died_gets_its_second_snapshot_when_this_closes_it(self):
+        one = self.first("--review", "off")
+        with mock.patch("ccx.snapshots.sweep") as sweep:                       # not recover.sweep, which only closes it (#1971)
+            after.begin(self.p, Namespace(after=one, cwd=None, mode=None, review=None))
+        sweep.assert_called_once_with(self.p)
 
     def test_undo_takes_back_the_whole_job(self):
         one = self.first("--review", "off")
@@ -308,6 +316,14 @@ class TestCap(Job):
         self.p.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         for rid in (one, two):
             self.assertAlmostEqual(jobcost.before(self.p, self.rec(rid))["chain_usd"], self.cost(one) + self.cost(two), places=5)
+        leg, both = {**self.rec(two), "cap_chain": None}, self.cost(one) + self.cost(two)
+        (self.p.runs / one / "run.json").write_text("{", encoding="utf-8")      # damaged: its row still says what it cost, once
+        got = jobcost.before(self.p, leg)
+        self.assertAlmostEqual(got["chain_usd"], both, places=5)
+        self.assertEqual(got["chain_unknown"], 0)
+        rows = [{**r, "carried_on": "s"} if r.get("run_id") == one else r for r in rows]       # and it had gone on from another
+        self.p.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        self.assertEqual(jobcost.before(self.p, leg)["chain_unknown"], 1)
 
     def test_a_run_before_the_one_that_is_gone_is_not_known(self):
         one = self.first("--review", "off")

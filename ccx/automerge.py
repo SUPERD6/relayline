@@ -5,10 +5,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import autonomy, landing, ledger, staging
+from . import autonomy, landing, ledger, notin, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
+from .stillthere import not_wanted_back
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -21,7 +22,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     from .workspace import worktree_repo
     rec = ledger.load_run(p, run_id)
     wt = Path(rec.get("cwd") or "")
-    repo = autonomy._repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+    repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
         out = _merge(p, run_id, info, cfg, rules, apply)
         try:              # an advice only: not while an accept is running (its record is not a cut-off one), never a crash
@@ -120,6 +121,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         note = rec["review"].get("note") or (
             "the review was done by the same vendor as the sub-agent, not an independent one")
         no.append(f"{note}: merge it yourself, or have another vendor review it")
+    elif owed.is_owed(rec):
+        no.append("it is not reviewed yet: ccx reviews it once another company's agent can (`ccx owed`)")
     elif rv != "pass":
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
     if (rec.get("result") or {}).get("status") == "partial":
@@ -133,7 +136,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
     out = {"run_id": run_id, "branch": branch, "merged": False}
-    repo = autonomy._repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+    repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
         own = worktree_repo(wt) if wt.exists() else None
         no.append("not a --worktree run (nothing separate to merge)" if own is None else
@@ -159,6 +162,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     _, dirty = autonomy._git(repo, "status", "--porcelain", "--untracked-files=no")
     if dirty:
         no.append("the project has uncommitted changes")
+    if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
+        no.append(gone)
     start, unmeasured = autonomy.upstream_start(p, rec), False
     if start and start.get("unknown"):   # #349: never fall back to the merge-base, which counts the upstream too
         rc, base = 1, ""
@@ -223,7 +228,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
     left: list[str] = []
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}", out=left)
+    sha, err = autonomy.commit_sha(wt, run_id, out=left)
     if left:
         out["left_out"] = staging.said(left)
     if err is not None or sha is None:
@@ -291,6 +296,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         row.update(confirmed_into=target, off_target=True)
     ledger.append_event(p, row)
     autonomy.keep_merge(p, run_id, row)
+    notin.tried(p.runs / run_id, "ccx", {"result": "merged", "into": where["into"], "was": where["from"], "head": where["head"]})
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
         return {**out, "merged": True, "head": where["head"],

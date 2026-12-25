@@ -12,7 +12,7 @@ import pytest
 
 from ccx import review, workspace
 from ccx.config import Paths
-from ccx.workspace import _unquote, diffstat, mark_run_end, undo, undo_snapshot, unchanged
+from ccx.workspace import unquoted, diffstat, mark_run_end, undo, undo_snapshot, unchanged
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold these characters")
 LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -54,7 +54,7 @@ def _nfc(name):
 
 
 def _real(snap):
-    return sorted(_nfc(_unquote(n)) for n in snap["untracked"])
+    return sorted(_nfc(unquoted(n)) for n in snap["untracked"])
 
 
 # --- the two problems of #980 ---------------------------------------------------------------------------------
@@ -111,7 +111,7 @@ def test_the_run_start_list_does_not_depend_on_core_quotepath(tmp_path):
             (repo / n).write_text("x\n", encoding="utf-8")
         seen.append(undo_snapshot(repo)["untracked"])
     assert seen[0] == seen[1]
-    assert sorted(_nfc(_unquote(n)) for n in seen[0]) == sorted(_nfc(n) for n in names)
+    assert sorted(_nfc(unquoted(n)) for n in seen[0]) == sorted(_nfc(n) for n in names)
 
 
 # --- #979: one measure for every reader -----------------------------------------------------------------------
@@ -219,22 +219,22 @@ def test_an_old_record_that_cannot_be_read_is_still_refused(tmp_path):
     'say"hi', "back\\slash", '"quoted"', '"', '""', 'a"', '"a', '\\"', "x\\303\\251y", "\\", "tail\\", "bell\a", "\x7f",
 ])
 def test_a_recorded_name_reads_back_as_the_real_name(name):
-    assert _unquote(workspace._record_name(name.encode("utf-8"))) == name
+    assert unquoted(workspace.record_name(name.encode("utf-8"))) == name
 
 
 def test_a_name_that_is_not_utf8_is_recorded_the_way_that_stays_unreadable():
     """#982: it cannot be restored, so a record holding it is refused with a reason, as before this change."""
-    got = workspace._record_name(b"\xff.txt")
+    got = workspace.record_name(b"\xff.txt")
     assert got == '"\\377.txt"'                           # exactly what git (and the old snapshot) wrote
     assert not workspace._readable(got)
-    got = workspace._record_name(b"caf\xc3\xa9\xff\n")
+    got = workspace.record_name(b"caf\xc3\xa9\xff\n")
     assert got == '"caf\\303\\251\\377\\n"'
     assert not workspace._readable(got)
 
 
 def test_a_plain_name_is_recorded_as_it_is():
-    assert workspace._record_name("é.txt".encode("utf-8")) == "é.txt"
-    assert workspace._record_name(b" lead.txt") == " lead.txt"
+    assert workspace.record_name("é.txt".encode("utf-8")) == "é.txt"
+    assert workspace.record_name(b" lead.txt") == " lead.txt"
 
 
 @POSIX_ONLY

@@ -1,15 +1,17 @@
 """`ccx doctor`: say what works, what doesn't, and what is Unknown. No guessing."""
 from __future__ import annotations
 
+import heapq
 import json
 import re
 import os
 import sys
+from contextlib import suppress
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
-from .osproc import run_text as _run
+from .osproc import ask_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
@@ -469,6 +471,17 @@ def config_row(p: Paths) -> tuple[str, str]:
     return "ok", f"hub {p.hub}{env}; " + (", ".join(str(f) for f in files) or "no config file (defaults)")
 
 
+def go_on_row(p: Paths) -> tuple[str, str] | None:
+    """What waits for the alarm (ccx/standby.py), and whether Windows has it. None: switched off, and nothing left."""
+    from . import alarm, standby, waitlist
+    waits, left = f"{len(waitlist.listed(p))} run(s) and {len(waitlist.lists(p))} queue(s)", waitlist.left(p)
+    if not standby.on(p, load_config(p)):
+        return ("WARN", "off, but its alarm is still in Windows: run `ccx config set run.go_on false`") if left else None
+    if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
+        return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
+    return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
+
+
 def worktree_row(p: Paths) -> tuple[str, str]:
     """Placement for new worktrees; existing runs keep the cwd saved in their records."""
     from .workspace import SIBLING_WORKTREE_DIR
@@ -488,7 +501,24 @@ def worktree_row(p: Paths) -> tuple[str, str]:
 # their state is not ok (then they say what to do). Walkthrough 2026-10-29: a new user asked what "routing prior"
 # and "tier policy" meant and whether to do something about them.
 INTERNAL_ROWS = ("python", "tiers.toml", "ccx config", "hub format", "hub layout", "routing prior", "tier policy",
-                 "hook timeouts", "hook errors")
+                 "hook timeouts", "hook errors", "run events", "state files")
+
+
+def events_row(p: Paths, last: int = 200) -> tuple[str, str]:
+    """The events.jsonl of the last runs: one that is damaged is still read, one of a newer ccx is not added to."""
+    from . import events
+    bad = []
+    with suppress(OSError):
+        for d in heapq.nlargest(last, (x for x in p.runs.iterdir() if x.is_dir()), key=lambda x: x.name):
+            try:
+                why = events.trouble(d)
+            except OSError as e:
+                why = f"{type(e).__name__}: {e}"
+            if why:
+                bad.append(f"{d.name}: {why}")
+    if not bad:
+        return "ok", f"no damage in the last {last} runs"
+    return "WARN", f"{'; '.join(bad[:3])}" + (f"; and {len(bad) - 3} more" if len(bad) > 3 else "")
 
 
 def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[str, str, str]]:
@@ -527,11 +557,15 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             f"{side} row(s) in {ledger.side_dir(p)} not merged into the ledger yet (ccx reads them already); the next "
             f"ledger write merges them" + ("" if not (p.state / "ledger.lock").is_dir()
                                             else f"; {p.state / 'ledger.lock'} is a folder: remove it, or they never are"))
-    from . import autonomy, grants
+    from . import autonomy, grants, projects, statefiles
+    if bad := projects.problem(p):
+        add("projects", "WARN", bad)
     if bad := autonomy.problem(p):
         add("autonomy levels", "WARN", bad)
     if bad := grants.problem(p):
         add("grants", "WARN", bad)
+    add("run events", *events_row(p))
+    add("state files", *statefiles.row(p))
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout
@@ -586,6 +620,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if vf.exists():
         hv = hub_format(p)
         add("hub format", "ok" if hv == HUB_FORMAT else "WARN", str(hv) if hv == HUB_FORMAT else hub_format_note(hv))
+    from . import backup
+    if lay is not None and (row := backup.status(p)):
+        add("backup of ccx's data", *row)
     if lay is None:
         pass                               # the snapshot's path is in the layout: its FAIL row says why
     elif p.memory_index.exists():
@@ -605,6 +642,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if lay is not None:
         add("hub layout", "ok", f"snapshot={lay['snapshot']} ({lay['snapshot_mode']})"
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
+    if row := go_on_row(p):
+        add("goes on by itself", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:

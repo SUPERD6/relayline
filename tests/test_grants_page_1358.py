@@ -390,7 +390,7 @@ def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, ava
     put_run(srv.p.hub, "two", other)
 
     def copied(text):
-        code, out = send(srv, "/api/chat/prepare", {"project": ui._pid(other), "text": text})
+        code, out = send(srv, "/api/chat/prepare", {"project": ui.project_key(other), "text": text})
         assert code == 403 and out["error"] == "person_check_unavailable"
         assert "nonce" not in out and "argv" not in out
         command = out.get("copy")

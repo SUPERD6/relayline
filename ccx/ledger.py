@@ -5,7 +5,6 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import itertools
 import json
@@ -19,11 +18,12 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import hookbudget, oslock
+from . import happened, hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
-from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
-from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
+from .jsonfile import atomic_text
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, to_disk, write_log_text
+from .metering import (_bad_num, _count, is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
 from .rungs import model_of
 
@@ -96,16 +96,28 @@ def _are_tokens(use, unknown: bool = False) -> bool:
     return isinstance(use, dict) and all(isinstance(v, (int, float)) or unknown and v is None for v in use.values())
 
 
-def new_run_id(p: Paths) -> str:
-    """A fresh run id (YYYYMMDD-HHMMSS-xxxx) whose folder this call created, so no other run can have it: two runs
-    started in the same second drew the same 4 hex digits once in a while (1 in 65536 per pair), shared one run
-    folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
+# how the labels of runs begin that ccx starts for itself: not work somebody gave it
+OWN_LABELS = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+
+
+def _run_id(in_order: bool = True) -> str:
+    """YYYYMMDD-HHMMSS-xxxx: the last four are the part of the second in 1/256 and two drawn ones, so that of two runs of a
+    job that begin in the same second the later one has the larger id (#1975), 4 ms apart (16 on Windows before Python 3.13)."""
     import uuid
+    now, drawn = time.time(), uuid.uuid4().hex[:4]
+    return time.strftime("%Y%m%d-%H%M%S-", time.localtime(now)) + (f"{int(now % 1 * 256):02x}{drawn[:2]}" if in_order else drawn)
+
+
+def new_run_id(p: Paths) -> str:
+    """A fresh run id whose folder this call created, so no other run can have it: two runs that drew the same one shared one
+    run folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
     if getattr(p, "runs", None) is None:         # no hub paths (a caller's stand-in): an id, nothing reserved
-        return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        return _run_id()
     p.runs.mkdir(parents=True, exist_ok=True)
+    tries = 0
     while True:
-        rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        tries += 1
+        rid = _run_id(in_order=tries < 200)      # a clock that stands still has only 256 of them
         try:
             (p.runs / rid).mkdir()
         except FileExistsError:
@@ -279,16 +291,12 @@ def _write_side(p: Paths, row: dict) -> Path:
     ledger stood, so readers and the merge put the row where it was written, not after rows the lock's holder wrote
     later. Raises OSError when even this cannot be written."""
     d = side_dir(p)
-    d.mkdir(parents=True, exist_ok=True)
     after, anchor = _side_mark(p)
     # Sorted by name = written order: the clock first (Windows' can repeat for a few writes), then this process's count.
     sid = f"{time.time_ns():020d}-{os.getpid()}-{next(_SIDE_SEQ):08d}-{secrets.token_hex(4)}"
     f = d / f"{sid}.jsonl"
-    tmp = d / f"{sid}.tmp"
     # Strict, as an append to the ledger is: a row the ledger refuses is refused here too, not kept as a damaged line.
-    tmp.write_bytes((_dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
-                    .encode("utf-8"))
-    replace(tmp, f)                    # waits a moment for a reader, as every replace here does
+    atomic_text(f, _dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
     return f
 
 
@@ -332,7 +340,7 @@ def _merge_side(p: Paths) -> int:
         with open_append(p.ledger) as out:
             out.flush()                 # the separator open_append may have written; then bytes, as they were read
             out.buffer.write(("\n".join(line for _, line in placed) + "\n").encode("utf-8", "surrogateescape"))
-            _to_disk(out)
+            to_disk(out)
     elif placed:
         write_log_text(p.ledger.with_name("ledger.jsonl.bak-merge"), "\n".join(main) + "\n")
         new = _in_place(main, placed)
@@ -344,30 +352,17 @@ def _merge_side(p: Paths) -> int:
         tmp = p.ledger.with_name("ledger.jsonl.merge.tmp")
         write_log_text(tmp, "\n".join(new) + "\n")
         with open(tmp, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
         replace(tmp, p.ledger)
     elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
         with open(p.ledger, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
     for f in done:
         try:
             f.unlink()
         except OSError:
             pass
     return len(placed)
-
-
-def _to_disk(f) -> None:
-    """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
-    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
-    that has no such call is not waited for. (After an input/output error the next call may succeed all the same on
-    Linux; ccx cannot see that.)"""
-    f.flush()
-    try:
-        os.fsync(f.fileno())
-    except OSError as e:
-        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
-            raise
 
 
 def _merge_soon(p: Paths) -> None:
@@ -540,6 +535,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["day_ts"] = part.get("till") or part.get("since")
         if lost := day_lost(record):
             slim["day_lost"] = lost
+        if part.get("module"):                                 # turned off, it is in no list of who shares this money
+            slim["day_with"] = part["with"]
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}
@@ -550,6 +547,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)
+    if refused := {a["agent"]: a["login_refused"] for a in atts if a.get("agent") and is_finite_num(a.get("login_refused")) and a["login_refused"] is not True}:
+        slim["login_refused"] = refused       # when, also of one that another agent went on for (ccx/available.py)
     slim["status"] = (record.get("result") or {}).get("status", "error")
     slim["usage"] = sum_usage(atts)
     u4: dict[str, int] = {}
@@ -557,7 +556,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+    elapsed = [a["seconds"] for a in atts if is_finite_num(a.get("seconds"))
                and not (a.get("recovered") and a.get("seconds_unknown") is True)]
     slim["seconds"] = round(sum(elapsed), 1)
     if len(elapsed) < len(atts):
@@ -732,14 +731,15 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def midnight() -> float:
-    t = time.localtime()
-    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+def midnight(ahead: int = 0) -> float:
+    """When today began; `ahead`: so many days later."""
+    t = time.localtime(time.time())
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + ahead, 0, 0, 0, 0, 0, -1))
 
 
 def day_of(row: dict) -> float:
     """When a run counts for the day's money: its last paid attempt's end, for one that took no part of it its start."""
-    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if _is_finite_num(t)), 0.0)
+    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if is_finite_num(t)), 0.0)
 
 
 def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> float:
@@ -750,7 +750,7 @@ def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> floa
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
     amounts = ((r.get("ae_by_agent") or {}).get(a, 0.0) for r in (rows(p) if among is None else among)
                if day_of(r) >= since for a in agents)
-    return sum(v for v in amounts if _is_finite_num(v))
+    return sum(v for v in amounts if is_finite_num(v))
 
 
 EVAL_PREFIX = "eval-"                       # runs an evaluation script made (scripts/eval, A/B rounds)
@@ -1147,9 +1147,20 @@ def takeovers_used_up(run_dir: Path) -> bool:
 
 def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
-    tmp = run_dir / "run.json.tmp"
-    tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
-    replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
+    # a part too deep to write is a note: the run keeps its final record (#1037)
+    atomic_text(run_dir / "run.json", _dumps(record, indent=2))
+    happened.keep(run_dir, lambda: record)
+
+
+def keep_told(run_dir: Path) -> None:
+    """After a change to what lies beside the record (undone.json, stop.request): what happened is told from all of it."""
+    happened.keep(run_dir, lambda: look_record(run_dir / "run.json", SHOW_WAIT)[0])
+
+
+def job_of(run_dir: Path) -> str | None:
+    """The job a run is a part of: its `task_id`, which a resume and a hand-over to another AI keep."""
+    rec = look_record(run_dir / "run.json")[0]
+    return happened.job(rec, run_dir) if rec else None
 
 
 @contextmanager

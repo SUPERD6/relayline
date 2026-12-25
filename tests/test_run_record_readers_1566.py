@@ -7,6 +7,7 @@ import ast
 import contextlib
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import agents, cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, review_task, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
@@ -33,7 +35,7 @@ FOREVER = 10 ** 9
 @contextmanager
 def refused(path: Path | set, times: int = 2):
     """Opening `path` (or any of a set) is refused `times` times, then works. Yields what happened: opens asked for,
-    seconds waited."""
+    seconds this thread waited."""
     paths = path if isinstance(path, set) else {path}
     seen = SimpleNamespace(opens=0, waited=0.0)
     read = Path.read_text
@@ -47,7 +49,7 @@ def refused(path: Path | set, times: int = 2):
 
     def sleep(s):
         seen.waited += s
-    with mock.patch.object(Path, "read_text", read_text), mock.patch("ccx.ledger.time.sleep", sleep):
+    with mock.patch.object(Path, "read_text", read_text), mock.patch("ccx.ledger.time.sleep", own_sleep(sleep)):
         yield seen
 
 
@@ -63,7 +65,7 @@ def closed_folder(d: Path):
             return real(self, *a, **kw)
         return call
     with (mock.patch.object(Path, "stat", no(stat)), mock.patch.object(Path, "read_text", no(read)),
-          mock.patch("ccx.ledger.time.sleep")):
+          mock.patch("ccx.ledger.time.sleep", own_sleep(lambda s: None))):
         yield
 
 
@@ -709,3 +711,25 @@ def test_the_guard_sees_the_usual_ways_around(body, caught):
     source = ("from json import loads, loads as parse\n\n\ndef helper(f):\n    return json.loads(f.read_text())\n\n\n"
               f"def reader(p, d, r):\n    {body}\n")
     assert ("reader" in direct_parsers(source, {"_read_json"})) is caught
+
+
+def test_what_another_thread_waits_is_not_counted(tmp_path):
+    """#1943: a thread of another test that is still there waits all the time."""
+    f, done, naps = tmp_path / "run.json", threading.Event(), []
+
+    def other():
+        while not done.is_set():
+            time.sleep(0.001)
+            naps.append(1)
+    t = threading.Thread(target=other, daemon=True)
+    t.start()
+    try:
+        with refused(f) as seen:
+            before, until = len(naps), time.monotonic() + 30
+            while len(naps) < before + 20 and time.monotonic() < until:
+                pass
+            time.sleep(5)
+        assert seen.waited == 5 and len(naps) >= before + 20
+    finally:
+        done.set()
+        t.join(30)

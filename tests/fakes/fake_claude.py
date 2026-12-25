@@ -169,7 +169,7 @@ if mode == "auth":
 if mode == "quota":
     if stream:
         print(json.dumps({"type": "rate_limit_event", "session_id": sid,
-                          "rate_limit_info": {"status": "rejected", "resetsAt": 1798000000}}))
+                          "rate_limit_info": {"status": "rejected", "resetsAt": int(os.environ.get("FAKE_RESETS") or 1798000000)}}))
     print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "session_id": sid,
                       "result": "Claude usage limit reached. Your limit will reset at 6pm.",
                       "usage": {"input_tokens": 5, "output_tokens": 0}, "total_cost_usd": 0.0}))
@@ -202,6 +202,9 @@ from fake_discuss import answer as _discuss  # noqa: E402
 res = _discuss(prompt, "claude", log) or res
 from fake_test_review import answer as _test_review  # noqa: E402
 res = _test_review(prompt) or res
+if os.environ.get("FAKE_LIST"):                       # only then: scripts/walkthrough.py copies the fakes by name
+    from fake_list import answer as _list  # noqa: E402
+    res.update(_list(prompt, sid, resuming) or {})
 from fake_receipt import receipt  # noqa: E402
 res.update(receipt(prompt))
 if "Actual test execution" in prompt and os.environ.get("FAKE_TEST_CONFIRM_BUDGET"):

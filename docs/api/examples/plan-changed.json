@@ -1,0 +1,49 @@
+{
+ "call": "plan",
+ "asked": {
+  "wish": {
+   "task": "fix the typo on the first page"
+  },
+  "project": "p-77c0de",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "wish": {
+    "task": "fix the typo on the first page"
+   },
+   "project": "p-77c0de",
+   "plan": {
+    "id": "plan-9c1f",
+    "project": {
+     "id": "p-77c0de",
+     "name": "docs-site",
+     "folder": "C:\\work\\docs-site",
+     "last_at": 1798088700,
+     "git": true,
+     "open": 2
+    },
+    "title": "Fix the typo on the first page",
+    "mode": "write",
+    "by": {
+     "agent": "claude",
+     "model": "sonnet",
+     "effort": "medium"
+    },
+    "why": "small",
+    "why_review": "small",
+    "cost": {},
+    "can_undo": "yes",
+    "notes": [
+     "cost_unknown"
+    ],
+    "until": 1798092900
+   }
+  },
+  "made_up": true
+ }
+}

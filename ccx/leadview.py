@@ -32,9 +32,11 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "files_before_error",       # ... or that could not be told
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
+             "copies",                   # something of this run that cannot be undone
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "read_guard_unchecked",     # its shell commands, when nothing shows that ccx's check looked at them
              "needs_login",              # an agent that had this job looked logged out: only the person can log in
+             "stay_in_folder",           # its file tools were to keep to the repository, and not all of that held
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -136,7 +138,7 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
     if ran[0] != (first, wanted):
         changes = entry(rec.get("rung_why")).get("changes")
         why += [c for c in (changes if isinstance(changes, list) else []) if isinstance(c, str) and (
-            c.startswith(("cheap-first dispatch: starts on", "daily budget:")) or f"{first}:{wanted}:" in c and "left out" in c)]
+            c.startswith(("cheap-first dispatch: starts on", "daily budget:", "paid use past the plan:")) or f"{first}:{wanted}:" in c and "left out" in c)]
     swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
     full = rec.get("capacity_recovery")
     moves = [str(m.get("from")) for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
@@ -185,7 +187,7 @@ def receipt_notes(res: dict) -> list[str]:
     """Facts that must survive a compact receipt; no claim that an unstarted fallback ran."""
     notes = []
     if res.get("fresh_session"):                    # #1215: a resume that could only start the task anew
-        notes.append("new session: the run it continued never had one, so it was sent the task as first given")
+        notes.append("new session: the run it continued never had one, so it was sent the task as first given and what was asked since")
     if res.get("branch_note"):                      # #1217
         notes.append("branch: " + res["branch_note"])
     if res.get("session_not_held"):                 # #1216: no lock on this file system
@@ -196,6 +198,8 @@ def receipt_notes(res: dict) -> list[str]:
     if res.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked
         notes.append(not_checked(res["read_guard_unchecked"]))
+    if res.get("stay_in_folder"):
+        notes.append("stay_in_folder is " + res["stay_in_folder"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -209,9 +213,14 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"{x['from']} {'was logged out' if x.get('logged_out') else 'stopped midway'}; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    if res.get("went_on"):
+        notes.append(res["went_on"])
     notes += res.get("needs_login") or []
     if res.get("review_void"):
         notes.append(res["review_void"])
+    if res.get("paid_overflow"):
+        notes.append(res["paid_overflow"])
+    notes += res.get("passed_over") or []
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -221,10 +230,13 @@ def receipt_notes(res: dict) -> list[str]:
             stopped += f"; {step} not run"
         from .livecap import amount, said
         notes.append(f"stopped: {said(cap) if cap.get('day') else f'budget {amount(cap)} reached'}, {stopped}")
+    for unseen in (res.get("agent_not_proven"), review.get("reviewer_not_proven")):
+        if unseen:
+            notes.append(unseen)
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
-        notes.append(f"review not run ({why})")
+        notes.append(why if review.get("owed") else f"review not run ({why})")
     missed = res.get("namecheck_not_checked")       # #1188: the recap is all a `tail` or a wake-up shows
     if missed:
         n = missed.get("count")
@@ -391,7 +403,7 @@ def line(res: dict) -> dict:
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
-              "not_read_only"):
+              "not_read_only", "paid_overflow", "passed_over"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

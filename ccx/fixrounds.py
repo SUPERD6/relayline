@@ -31,13 +31,13 @@ def _fix_may_start(rec: dict) -> bool:
                         for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
 
 
-def _fix_round(p, rec: dict) -> dict | None:
+def fix_round(p, rec: dict) -> dict | None:
     """The review fix round a finished run started (delegate.run resumes the same sub-session once when the
     independent review finds problems), or None. The fix run's record points back with review_of / review_round."""
     if rec.get("kind") != "review_issues" or not rec.get("session_id") or not p.runs.exists():
         return None
     rid = rec["run_id"]
-    # run ids sort by start second (YYYYMMDD-HHMMSS), then 4 random hex digits: a fix round started in the same
+    # run ids sort by start second (YYYYMMDD-HHMMSS), then, from an older ccx, 4 random hex digits: a fix round started in the same
     # second may sort below its parent (CI on Linux/macOS: fast fakes), so compare the second, not the whole id
     stamp = rid[:15]
     for d in sorted(x for x in p.runs.iterdir() if x.name[:15] >= stamp and x.name != rid):
@@ -59,7 +59,7 @@ def follow_chain(p, rec: dict) -> tuple[dict, str]:
     result; a fix round still running shows as running."""
     seen = {rec["run_id"]}
     while True:
-        nxt = _fix_round(p, rec)
+        nxt = fix_round(p, rec)
         if not nxt or nxt.get("run_id") in seen:
             return rec, rec["run_id"]
         seen.add(nxt["run_id"])
@@ -69,7 +69,7 @@ def follow_chain(p, rec: dict) -> tuple[dict, str]:
 def last_that_ran(p, rec: dict) -> dict:
     """rec, or the last fix round it led to that did start: what whoever goes on with the job finds in the folder."""
     last, seen = rec, {rec["run_id"]}
-    while (nxt := _fix_round(p, rec)) and nxt.get("run_id") not in seen:
+    while (nxt := fix_round(p, rec)) and nxt.get("run_id") not in seen:
         seen.add(nxt["run_id"])
         rec = nxt
         if rec.get("kind") not in NOTHING_RAN:
@@ -105,3 +105,13 @@ def fix_rounds(rc: dict) -> int:
         return max(0, min(1, int(rc.get("fix_rounds", 1))))
     except (TypeError, ValueError):
         return 1
+
+
+def fix_brief(review: dict, check: bool) -> str:
+    """What the agent that wrote a change is told when its review found problems. `check`: ccx runs one itself."""
+    issues = ("\n".join(f"- {x}" for x in (review.get("issues_full") or review["issues"]))
+              or review.get("summary_full") or review["summary"])
+    return (f"An independent review of your change found problems:\n{issues}\n"
+            "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
+            "your fix (-k NAME / one test id)" + ("; not the whole check, ccx runs that itself. " if check else ". ") +
+            "Change only what the task needs; do not add checks or hardening it did not ask for.")

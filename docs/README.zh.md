@@ -23,7 +23,9 @@
 
 | 页面 | 内容 |
 |---|---|
+| [api](api.zh.md) | 命令行、MCP 工具、网页共用的一个口：调用、字段、固定的词（试用中，还没做出来） |
 | [acp](acp.zh.md) | `[acp] agents`（实验性）：走 ACP 来接一家智能体，和它自己的参数有什么不同，怎么对比 |
+| [agent-modules](agent-modules.zh.md) | `[modules] on`（实验性）：写一个小文件再接一家 AI，打开时会给你看什么，验证分哪三级 |
 | [brief-check](brief-check.zh.md) | 启动智能体之前，对任务简报里的明显矛盾做的廉价静态检查和提醒 |
 | [capacity](capacity.zh.md) | 「模型已满载」失败怎样和额度、认证、传输错误区分开 |
 | [check-baseline](check-baseline.zh.md) | `check.baseline` / `check.sensitivity`：失败的 `--check` 在干净的树上重跑，看是不是本来就失败 |
@@ -35,8 +37,10 @@
 | [review-contract-diag](review-contract-diag.zh.md) | `review.contract_diag`：审查前的离线契约诊断，不改任何判定 |
 | [self-first](self-first.zh.md) | `routing.default self_first`：优先在当前对话里自己做 |
 | [small-tasks](small-tasks.zh.md) | `routing.small_self_run`：小任务不外派；`routing.strict_escalate`：无检查的写任务跳过最便宜的一档 |
+| [late-review](late-review.zh.md) | `review.late`：现在没人能审的活先标上，之后自动补审（实验性） |
 | [test-review](test-review.zh.md) | `review.mode tests`：独立审查员根据任务写测试 |
 | [timeouts](timeouts.zh.md) | 每次尝试的 `defaults.timeout_sec`，以及超时的运行留下什么 |
+| [go-on](go-on.zh.md) | 额度用完、重启、断电停下的活自己接着做（实验性，默认关） |
 | [user-words](user-words.zh.md) | 把用户的原话带给子智能体 |
 | [credential-guard](credential-guard.zh.md) | `security.credential_guard`：不让子智能体访问凭据目录 |
 | [intake](intake.zh.md) | 用手机给主导派任务，或把 issue 当收件箱 |

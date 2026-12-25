@@ -2,10 +2,11 @@
 the text a person reads at a terminal (`human_summary`). Made from the run record (#1589, out of ccx/delegate.py)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -64,6 +65,24 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     if hit:
         record["max_usd"] = {**hit, "stopped_before": before}
     return bool(hit)
+
+
+def alone(record: dict) -> dict:
+    """What ccx/standby.py did, or will do, with this run while nobody was there, in words."""
+    out, came, on = {}, record.get("went_on"), record.get("go_on")
+    if isinstance(came, dict):
+        why = {"quota": "a usage limit was back", "again": "the last start brought nothing on, so it was tried again"}.get(
+            came.get("why"), "the computer had gone down under it")
+        n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""
+        out["went_on"] = f"started by itself at {clock(came.get('at'))}: {why}{n}"
+    if isinstance(on, dict):
+        out["go_on"] = (f"by itself at {clock(on['at'])}; not wanted: ccx stop {record['run_id']}" if on.get("at") else
+                        f"not by itself: {on.get('why')}")
+    return out
+
+
+def clock(at) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger.is_finite_num(at) else "a time not kept"
 
 
 def _tokens(record: dict) -> dict:
@@ -208,6 +227,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
     if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
         out["offline"] = f"{record['offline']}: go on once the network is back"
+    for k in ("paid_overflow", "passed_over"):
+        if record.get(k):
+            out[k] = record[k]
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -224,6 +246,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["changed_meanwhile"] = record["changed_meanwhile"]
     if record.get("read_guard_unchecked"):              # ... whose shell commands ccx's check was not seen to look at
         out["read_guard_unchecked"] = record["read_guard_unchecked"]
+    if record.get("stay_in_folder", "on") != "on":      # asked for, and not held in full
+        out["stay_in_folder"] = record["stay_in_folder"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
@@ -245,6 +269,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["review_void"] = record["review_void"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
+    out |= alone(record)
     if record.get("quota_no_switch"):
         out["quota_no_switch"] = record["quota_no_switch"]
     if record.get("relay"):
@@ -338,16 +363,29 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
+    if record.get("agent_not_proven"):
+        out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
-                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over",
+                                            "reviewer_not_proven") if rv.get(k)}
         if rv.get("independent") is False:     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, **({"note": rv["note"]} if rv.get("note") else {}))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
                                                or rv.get("error") == "no reviewer from another vendor installed"):
             note = "no independent review was completed. Check this change yourself."
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+        if owed.is_owed(record):
+            out["review"].update({k: rv[k] for k in ("owed", "since", "waiting_for", "until") if rv.get(k)})
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+                f"not reviewed yet, so not finished: {left}. Say so" if (left := owed.left_to_you(record)) else
+                "not reviewed yet, so not finished: ccx reviews it by itself once another company's agent can "
+                "(`ccx owed`). Say so; do not review it yourself in its place")
+        elif rv.get("mutual"):
+            out["review"].update({k: rv[k] for k in ("mutual", "parts") if rv.get(k)})
+        if rv.get("late"):
+            out["review"]["late"] = True
         if rv.get("review_mode") == "tests":
             out["review_mode"] = "tests"
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
@@ -368,6 +406,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
         out["needs_lead"] = f"review_failed: {first}"[:300]
+    elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
+        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                             f"{record['fix_round_not_started']}. The person decides")[:300]
     if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
         out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:
@@ -385,7 +426,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -498,7 +539,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")
-    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+    for said in (f"not_started: {record['not_started']['why']}" if record.get("attempts") and record.get("not_started") else None,
+                 "repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
                  else None,
                  "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
                  "loads by itself and which can start programs; the next run of that tool here waits until a person has "
@@ -508,6 +550,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                  if record.get("repo_settings_not_compared") else None):
         if said:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
+    if record.get("copies"):
+        out["copies"] = record["copies"]       # what `ccx undo` cannot put back, or not for long (ccx/snapshots.py)
     if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
         out["for_the_person"] = words          # to pass on as it is
     if not out["ok"] and record.get("state") != "running" and record.get("kind") not in ("check_failed", BASELINE_FAILED):
@@ -517,7 +561,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 cfg = load_config()
             except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
                 pass
-        said = childenv.hint(record, cfg)
+        said = childenv.hint({**record, "attempts": atts}, cfg)
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)
@@ -598,6 +642,8 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
+    if c and c.get("passed") and c.get("reached"):
+        check += f" (did it test the change: {c['reached']})"
     review = review_word(record.get("review"))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""

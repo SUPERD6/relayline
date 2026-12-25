@@ -1,0 +1,59 @@
+{
+ "call": "confirm",
+ "asked": {
+  "token": "c-51d1",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "done": {
+    "did": true,
+    "say": "2 files went back. Nothing was left out.",
+    "job": {
+     "id": "20261224-031000-d4e1",
+     "rev": "r817",
+     "project": "p-3f9a12",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "lane": "ended",
+     "proof": "checked",
+     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "passed",
+     "review": "passed",
+     "spent": {
+      "usd": 0.58
+     },
+     "cap": 2.0,
+     "changed_at": 1798092090,
+     "started_at": 1798081800,
+     "ended_at": 1798084200,
+     "files": 2,
+     "in_folder": "no",
+     "taken": "yes",
+     "can": [
+      "go_on",
+      "bring_back"
+     ],
+     "undone": true
+    }
+   }
+  },
+  "made_up": true
+ }
+}

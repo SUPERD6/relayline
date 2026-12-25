@@ -14,6 +14,7 @@ from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
+from ..jsonfile import atomic_json
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..pickable import (_agent_of_model, _target, auto_agents, auto_installed,  # noqa: F401
                         auto_pool, installed_agents, provider_agents)          # (moved there, #1589)
@@ -22,7 +23,8 @@ from ..sessionguard import _claim_file, foreign_claim
 
 
 def _out(obj) -> None:
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    # A file name UTF-8 cannot hold becomes its JSON escape, not a crash after the work is done.
+    print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def lead_out(res: dict, cfg: dict | None = None) -> None:
@@ -48,17 +50,18 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
-def detach(args: list[str], log: Path, env: dict):
+def detach(args: list[str], log: Path, env: dict, cwd: str | None = None):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
     Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`)."""
     import subprocess
+    from .. import lead
     from ..config import ccx_argv
     from ..winproc import BACKGROUND as kw   # hidden console: its git/codex/claude calls pop no windows
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as lf:
         return subprocess.Popen([*ccx_argv(), *[x for x in args if x != "--bg"]], stdout=lf,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, **env},
-                                cwd=os.getcwd(), **kw)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
+                                cwd=cwd or os.getcwd(), **kw)
 
 
 def _caller(explicit: str | None) -> str:
@@ -161,9 +164,7 @@ def claim_session(p, run_id: str) -> str | None:
             from ..sessionguard import held_elsewhere
             if held_elsewhere(p, sid):           # #1216: a `ccx resume` (or --seat) of it is preparing or running
                 return "it is in use: another ccx process holds it for a run it is starting or running"
-            f = _claim_file(p, sid)
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
+            atomic_json(_claim_file(p, sid), {"pid": os.getpid(), "ts": time.time()})
             import atexit
             atexit.register(release_claim, p, sid)      # the run ended or failed: this process lets go
     except Exception as e:  # noqa: BLE001 — no lock or an odd state: a new session, never a failed run
@@ -460,7 +461,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         route["advice"] = ranked["message"]
         return None, route
     if to == "auto" and ranked["eligible"] and (target in ranked["tight"] or
-            (target in ranked.get("unready", {}) and target not in ranked["eligible"])
+            (target in ranked["candidates"] and target not in ranked["eligible"])
             or (allow is not None and target not in candidates)):
         target = ranked["eligible"][0]
     return {"to": target, "tier": tier, "route": route}, route
@@ -564,11 +565,8 @@ def ab_size_signals(route: dict, spec: dict) -> dict:
 
 def _ab_open(p, caller: str, b: float, rung: str, brief: str, size: dict | None = None, **extra) -> str:
     ab_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-    d = p.state / "ab"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{ab_id}.json").write_text(json.dumps({"id": ab_id, "caller": caller, "b": b, "would_route": rung,
-                                                 "brief_chars": len(brief), "ts": time.time(), **(size or {}), **extra}),
-                                     encoding="utf-8")
+    atomic_json(p.state / "ab" / f"{ab_id}.json", {"id": ab_id, "caller": caller, "b": b, "would_route": rung,
+                                                   "brief_chars": len(brief), "ts": time.time(), **(size or {}), **extra})
     return ab_id
 
 

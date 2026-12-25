@@ -24,7 +24,9 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 
 | Page | What it is |
 |---|---|
+| [api](api.md) | The one interface for the command line, the MCP tools and the web page: calls, fields and words (on trial, not answered yet) |
 | [acp](acp.md) | `[acp] agents` (experimental): driving an agent over ACP, how it differs from its own flags, and how to compare the two |
+| [agent-modules](agent-modules.md) | `[modules] on` (experimental): adding another AI with one small file, what turning it on shows, and the three levels of proof |
 | [brief-check](brief-check.md) | The cheap static check that warns about contradictions in a task brief before an agent starts |
 | [capacity](capacity.md) | How a "model is at capacity" failure is told apart from quota, auth and transport errors |
 | [check-baseline](check-baseline.md) | `check.baseline` / `check.sensitivity`: rerun a failed `--check` on the clean tree to see if it was already failing |
@@ -36,8 +38,10 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [review-contract-diag](review-contract-diag.md) | `review.contract_diag`: an offline contract diagnostic before review that never changes a verdict |
 | [self-first](self-first.md) | `routing.default self_first`: prefer doing the task in the current conversation |
 | [small-tasks](small-tasks.md) | `routing.small_self_run`: a small task is not delegated; `routing.strict_escalate`: an unchecked write skips the cheapest rung |
+| [late-review](late-review.md) | `review.late`: work nobody can review now is marked and reviewed later (experimental) |
 | [test-review](test-review.md) | `review.mode tests`: an independent reviewer writes tests from the task |
 | [timeouts](timeouts.md) | `defaults.timeout_sec` per attempt, and what a timed-out run leaves behind |
+| [go-on](go-on.md) | Work that a usage limit, a restart or a power cut stopped goes on by itself (experimental, off) |
 | [user-words](user-words.md) | Carry the user's original wording to sub-agents |
 | [credential-guard](credential-guard.md) | `security.credential_guard`: deny credential directories to sub-agents |
 | [intake](intake.md) | Hand the lead a task from your phone, or use issues as an inbox |

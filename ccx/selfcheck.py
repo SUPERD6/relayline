@@ -21,11 +21,12 @@ import tomllib
 from pathlib import Path
 
 from . import agents, oslock
+from .childenv import for_questions
 from .config import ccx_argv
 from .gitpaths import remove_tree
 from .jsonfile import atomic_json
 from .ledger import look_record
-from .osproc import git_exe, group_flags, kill_tree
+from .osproc import ask_text, git_exe, group_flags, kill_tree
 from .settings import toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
@@ -64,7 +65,8 @@ def check_later(p, cfg: dict) -> bool:
     from .winproc import BACKGROUND
     p.state.mkdir(parents=True, exist_ok=True)
     stamp.write_text(str(int(now)), encoding="utf-8")
-    subprocess.Popen([*ccx_argv(), "doctor", "--self-check", "due"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "doctor", "--self-check", "due"], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **BACKGROUND)
     return True
 
@@ -140,8 +142,7 @@ def _still_broken(old: dict, new: dict) -> dict:
 
 
 def _version(agent: str) -> str:
-    from .osproc import run_text
-    rc, said = run_text([*agents.bin_argv(agent), "--version"], timeout=20) if agents.find_bin(agent) else (-1, "")
+    rc, said = ask_text([*agents.bin_argv(agent), "--version"], env=for_questions(agent)) if agents.find_bin(agent) else (-1, "")
     return said.strip()[:80] if rc == 0 else ""
 
 

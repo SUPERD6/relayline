@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files
-from .plan import DayUsedUp
+from .jsonfile import atomic_json
+from .ledger import OWN_LABELS
+from .plan import NoRungLeft
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -28,7 +30,7 @@ WAYS = ("solo", "plan_build", "two_versions")
 BY_RISK = {"low": "solo", "visible": "plan_build", "critical": "two_versions"}
 MIN_JUDGED = 5            # below this many judged pieces a rate is shown but does not steer anything
 LOW_FIRST_RIGHT = 0.5     # a builder right the first time less often than this gets a planner on its side
-INTERNAL = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+INTERNAL = OWN_LABELS
 
 PLAN = """[ccx way {wid}: plan] You plan, another agent builds, and afterwards you accept or reject its change.
 Do not edit anything; read what you need.
@@ -312,8 +314,13 @@ def steps_of(choice: dict) -> list[tuple[str, str, str]]:
 def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> None:
     """security.allowed_models (#1059): refuse the whole way before its first step when any step would be given a model
     the list does not allow. Without this the planner would run (and cost) and the builder's refusal come after it.
-    #1658: also when a step's agent has no program on this machine, list or no list."""
+    #1658: also when a step's agent has no program on this machine, list or no list, or its plan is nearly used up and
+    goes on for money."""
+    from . import quotaprobe
+    from .available import why_not_paid
+    from .tiermodels import tier_spec_safe
     from .delegate import ModelNotAllowed, Request, check_listed as first_rung_listed
+    quotaprobe.maybe_refresh(p, cfg, [agent for _, agent, _ in steps_of(choice)])
     for step, agent, mode in steps_of(choice):
         try:
             first_rung_listed(Request(to=agent, brief="", mode=mode, cwd=cwd, caller=caller, review="off",
@@ -324,9 +331,13 @@ def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> N
                                   "its tier (tiers.T2.<agent> in tiers.toml). Nothing was started. Fix: change that "
                                   "model, name other agents with --with, or add the model to the list.",
                                   e.wanted) from None
+        if why := why_not_paid(p, cfg, agent, (tier_spec_safe(cfg, "T2", agent) or {}).get("model")):
+            raise NoRungLeft(f"nothing was started: the {step} step. {why}. Or name other agents with --with")
 
 
 # ------------------------------------------------------------------ running a way
+
+NOT_STARTED = "not_started"         # the kind of a step that never became a run
 
 def _usd(rec: dict) -> float:
     return sum(a.get("ae_usd") or 0 for a in _attempts(rec))
@@ -419,12 +430,23 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     `label` goes on the build runs (e.g. eval-... so H9 and probable verdicts leave an evaluation out)."""
     import uuid
     from . import review
+    from .review_task import name_edit_of_run, rules_of_run
     if runner is None:
         from .delegate import Request, run as delegate_run
 
         def runner(**kw):
             return delegate_run(Request(**kw), p)
-    way, roles = choice["way"], choice["roles"]
+    ask, way, roles = runner, choice["way"], choice["roles"]
+
+    def runner(**kw) -> dict:
+        """One step. No space, no copy, or no budget or quota left, for a later one: what the ones before it did is still told."""
+        try:
+            return ask(**kw)
+        except (diskroom.NotStarted, NoRungLeft) as e:
+            if not out["steps"] or kw.get("resume_run"):
+                raise
+            return {"run_id": None, "to": kw["to"], "ok": False, "kind": NOT_STARTED, "error": str(e), "attempts": []}
+
     if choice.get("needs_yes") and not yes:
         raise ValueError("two_versions costs about twice as much: ask the person, then run again with --yes")
     wid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
@@ -439,6 +461,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         out["steps"].append({"step": name, "run_id": rec.get("run_id"), "agent": rec.get("to"),
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
+                             **({"error": rec["error"]} if rec.get("kind") == NOT_STARTED else {}),
+                             **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {}),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
         own_files.note(out["steps"][-1], own_files.of_run(rec))
@@ -467,6 +491,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             out.update(state="failed", error=f"the {name} step ({rec.get('to')}): {own_files.then(rec)}")
         elif rec.get("ok") and status == "done":
             return False
+        elif rec.get("kind") == NOT_STARTED:
+            out.update(state="failed", error=f"the {name} step ({rec['to']}): {rec['error']}")
         else:
             words = [f"kind {rec['kind']}"] if rec.get("kind") not in (None, "ok") else []
             words += [f"status {status}"] if status not in (None, "done") else []
@@ -501,16 +527,18 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             diff = _diff(p, build, failed=(failed := []))
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
                                      max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text)
+                                     plan=plan_text, static=rules_of_run(p, build))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
             v = (review.verdict(acc.get("result")) if acc.get("ok") else
-                 {"verdict": "not-run", "issues": [], **({"error": failed[0]} if failed else {})})
+                 {"verdict": "not-run", "issues": [], **({"error": failed[0]} if failed else
+                                                         {"error": acc["error"]} if acc.get("kind") == NOT_STARTED else {})})
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
                                                   by=roles["planner"], usd=round(_usd(acc), 6))
+            name_edit_of_run(p, build, build["review"])
             out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
                                  **v, "by": roles["planner"], "round": rnd}
             _save_record(p, build)
@@ -533,7 +561,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                 out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
                            next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
                 break
-            except (diskroom.DiskFull, DayUsedUp) as e:           # the same: no space, or no money left today
+            except (diskroom.NotStarted, NoRungLeft) as e:           # the same: no space or copy, or no budget or quota left
                 out.update(state="failed", error=f"what the planner found is not fixed: {e}",
                            next=f"ccx resume {build['run_id']} --brief-file FILE")
                 break
@@ -554,8 +582,9 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             out["pick"] = {"slot": None, "why": ("stopped by `ccx stop`" if out["state"] == "stopped" else out["error"])
                            + ": no version was picked"}
         elif len(done) < 2:
-            out["pick"] = {"slot": next(iter(done), None), "why": "only one version finished" if done
-                           else "neither version finished"}
+            late = [f"; {k} was not started: {r['error']}" for k, r in recs.items() if r.get("kind") == NOT_STARTED]
+            out["pick"] = {"slot": next(iter(done), None), "why": ("only one version finished" if done
+                           else "neither version finished") + "".join(late)}
         else:
             text = PICK.format(wid=wid, task=brief, a=roles["builder"], b=roles["second"],
                                a_sum=(recs["A"]["result"].get("summary") or "")[:600],
@@ -565,20 +594,21 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                checks="; ".join(f"{k}: {_check_words(recs[k].get('check'))}" for k in ("A", "B")))
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
-            s = ((j.get("result") or {}).get("summary") or "").strip()
+            s = j["error"] if j.get("kind") == NOT_STARTED else ((j.get("result") or {}).get("summary") or "").strip()
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
             if j.get("git_held") and stopped("pick", j):
                 slot, s = None, out["error"]
             out["pick"] = {"slot": slot, "why": s[:400], "items": (j.get("result") or {}).get("open_questions") or []}
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
-                               "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items()}
+                               "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items() if r.get("run_id")}
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
         out["next"] = ("nothing is picked or merged; first see `needs_lead`, then look at the worktrees in `versions`"
                        if out.get("git_held") else
                        "stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
                        "`git worktree remove`" if out.get("state") == "stopped" else
+                       "no version was picked, compare the worktrees in `versions` yourself" if not slot else
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
@@ -610,7 +640,5 @@ def _done(p: Paths, out: dict, ids: list[str]) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
     out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
     out.update(_whole(p, ids, out["steps"]))
-    d = p.state / "ways"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(p.state / "ways" / f"{out['id']}.json", out)
     return out

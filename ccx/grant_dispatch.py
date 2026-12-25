@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, queuerules, recover, workspace
+from . import grants, ledger, project, queue as wq, queuerules, snapshots, workspace
 from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
@@ -28,6 +28,8 @@ def operation(p, a, files=None) -> dict:
     for key in ("reviewer", "max_tokens", "after"):
         if payload.get(key) is None:
             payload.pop(key, None)           # not given: the same operation as before the option existed
+    if not payload.get("no_copy"):
+        payload.pop("no_copy", None)
     if getattr(a, "role", None):
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
@@ -58,6 +60,8 @@ def operation(p, a, files=None) -> dict:
             root = Path(a.cwd or ".")
             if a.project:
                 from . import projects
+                if lost := projects.problem(p):
+                    raise ValueError(lost)
                 root = Path(projects.resolve(projects.load(p), a.project)["path"])
             if a.mode == "write":
                 kind = "write_mode"
@@ -81,15 +85,15 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         return {"mode": args["effective_mode"]}
     if cmd == "resume":
         if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record
-            recover.sweep(p)
+            snapshots.sweep(p)
         rec = ledger.load_run(p, args["run_id"])
         if prev is not None and prev != rec:
             return {"changed_during_resume": True}
         result = {k: rec.get(k) for k in ("run_id", "to", "mode", "cwd")}
         result["hash"] = grants.content_hash({}, rec)
         if not rec.get("session_id"):
-            from .delegate import _task_text
-            task = _task_text(p, rec)
+            from .delegate import task_so_far
+            task = task_so_far(p, rec)
             if not task:
                 if live:
                     return {"missing_task": True}
@@ -129,7 +133,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         elif it["status"] not in states:
             continue
         pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
-                         mode=queuerules._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
+                         mode=queuerules.mode_of(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
     if not live:
@@ -141,7 +145,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
             if not ready and not any(it["status"] == "doing" for it in pieces.values()):
                 raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")
         if (not any(it["status"] == "doing" for it in pieces.values())
-                and Holds(p, lambda q: limit, lambda it: queuerules._mode(it)["mode"]).none_fits(q, fit)):
+                and Holds(p, lambda q: limit, lambda it: queuerules.mode_of(it)["mode"]).none_fits(q, fit)):
             raise BatchNotReady("what is left of the queue budget does not cover what a piece usually costs here, "
                                 "review the limit with ccx q budget USD before approving")
         if preview is not None:  # advisory only, not part of the target rechecked at admission
@@ -228,6 +232,9 @@ def prepare(p, a):
 
 class Batch:
     """The same approved work for both schedulers. Only recovery can set a new session to resume."""
+    ask_budget = "approve a new batch with a sufficient budget"
+    ask_more = "approve a new batch for {ids}"
+
     def __init__(self, snapshot, retry):
         self.pieces = snapshot["pieces"]
         self.limit = snapshot["budget_usd"]
@@ -243,6 +250,9 @@ class Batch:
     def allows(self, item):
         pin = self.pieces.get(item["id"])
         return pin is not None and pin["work"] == fingerprint(item)
+
+    def over(self, q):
+        """A yes used once is not taken back (nod.Nod.over)."""
 
     def budget(self, q):
         current = q["budget_usd"]

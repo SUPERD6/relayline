@@ -248,6 +248,7 @@
         }
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
+      for (const said of [r.undo.cannot_undo, r.undo.not_checked, r.undo.only_its_copy, r.undo.still_in_project_note]) if (said) add(box, "p", said);
     }
     if (r.fingerprint) grantPreview(box, r);
     const confirm = t(r.fingerprint ? "af_verify" : kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
@@ -472,6 +473,7 @@
         add(row, "strong", t(p.act.what));
         add(row, "p", pr.name + " · " + pieceName(p));
         if (p.act.why) add(row, "p", t(...p.act.why));
+        if (p.act.went_on) add(row, "p", t(...p.act.went_on));
         for (const issue of p.review?.issues || []) add(row, "p", issue);
         actions(row, p.act.buttons, {project: pr.id, task: task.id, piece: p.id}, "a", pieceTag(p));
       });

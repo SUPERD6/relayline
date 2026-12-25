@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -14,19 +15,20 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
                "context; ccx picks which agent takes each piece and checks what comes back.")
 
-# `ccx -h` lists the everyday commands; `ccx -h --all` (or `ccx advanced`) lists every group. Every command stays
-# callable under its old name either way. Groups in NAMES_ONLY list names only; Developer (measuring ccx itself)
-# comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo` before it lands) is skipped.
+# `ccx -h` lists the everyday commands, at most eight (tests/test_cli_help.py); `ccx -h --all` (or `ccx advanced`)
+# lists every group. Every command stays callable under its old name either way. Groups in NAMES_ONLY list names only;
+# Developer (measuring ccx itself) comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo`
+# before it lands) is skipped.
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
-                  "demo")),
-    ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
-    ("Accounting and reports", ("stats", "report", "quota", "lead")),
+    ("Everyday", ("setup", "doctor", "run", "show", "resume", "stop", "undo", "ui")),
+    ("Memory and context", ("mem", "handoff", "ctx", "project", "fresh", "inbox", "skills")),
+    ("Accounting and reports", ("verify", "stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "api", "walk", "demo",
+                  "owed")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -227,6 +229,35 @@ def _say_left_outside(a) -> None:
         pass
 
 
+def _backup_first() -> None:
+    from . import backup
+    from .config import paths
+    try:
+        p = paths()
+    except (OSError, ValueError):       # a config nobody can read: `ccx init --hub X --force` repairs it, any other command says it
+        return
+    if said := backup.before_upgrade(p):
+        print(f"ccx: {said}", file=sys.stderr, flush=True)
+
+
+def _with_late_reviews(a, run) -> int:
+    """`run` the command `a`. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
+    ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
+    from .config import paths
+    from .owed import ids
+
+    def look() -> None:
+        with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
+            if a.cmd != "owed" and not (a.cmd == "setup" and a.restore) and ids(p := paths()):       # it waits for no work to run
+                from .latereview import kick
+                kick(p)
+    look()
+    try:
+        return run()
+    finally:
+        look()
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -247,11 +278,15 @@ def main(argv: list[str] | None = None) -> int:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
+        if "--hook" not in argv:
+            _backup_first()
         _say_left_outside(a)
-        return onlyperson.through(a, argv, a.fn)
+        return _with_late_reviews(a, lambda: onlyperson.through(a, argv, a.fn))
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
+        if told := getattr(e, "what_happened", None):            # `ccx show` of a run whose record cannot be read
+            out["what_happened"] = told
         if isinstance(e, PermissionError):
             # seen on a real headless Codex lead: its workspace-write sandbox may not write outside the project
             out["hint"] = ("ccx could not write there. If a sandboxed agent (e.g. Codex in workspace-write) ran this, "
@@ -260,10 +295,10 @@ def main(argv: list[str] | None = None) -> int:
         _out(out)
         return 3
     except OSError as e:
-        if not diskroom.is_full(e):
+        if not isinstance(e, diskroom.NotStarted) and not diskroom.is_full(e):
             raise
         from .commands.common import _out
         # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
-        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.NotStarted) else
               f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

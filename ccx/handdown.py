@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from . import ledger, queue as wq
-from .assessment import assess, review_word
+from .assessment import NOT_YET, assess, review_word
 from .fence import block
 from .printed import one_line
 from .relaypack import changed
@@ -69,12 +69,8 @@ def _waited_for(q: dict, it: dict) -> list[dict]:
             take(part["id"])
         if not parts:
             out.append(items[i])
-    up, chain = it["id"], set()
-    while up in items and up not in chain:
-        chain.add(up)
-        for d in items[up].get("deps") or []:
-            take(d)
-        up = items[up].get("parent")
+    for d in wq.waits_for(q, it):
+        take(d)
     return out
 
 
@@ -133,7 +129,7 @@ def _stands(it: dict, rec: dict | None, rid: str | None, undone: str = "") -> st
     checked = ("NOT CHECKED: the check ran on an unchanged tree" if isinstance(check, dict) and check.get("unchanged_tree") else
                CHECKS.get(a["check"], f"check: {_line(a['check'], 30)}, not known to have passed"))
     return "; ".join(x for x in (
-        undone, ended, checked, "review passed" if word == "pass" else "NOT REVIEWED" if word in ("none", "not-run", "skipped") else
+        undone, ended, checked, "review passed" if word == "pass" else "NOT REVIEWED" if word in ("none", "not-run", "skipped", NOT_YET) else
         f"review: {_line(word, 60)}", told) if x)
 
 

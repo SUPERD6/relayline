@@ -227,7 +227,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         cli = recorded_name(cur.get("cli")) or agent
         sid = recorded_name(rec.get("session_id"))
         since = cur.get("t0")
-        if not ledger._is_finite_num(since) or since <= 0:
+        if not ledger.is_finite_num(since) or since <= 0:
             since = None
         u, total, lines = {}, None, []
         if cli and sid and since is not None:  # a zero start would count the whole resumed session
@@ -614,3 +614,15 @@ def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | Non
         rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
         return rec, why not in (None, ledger.MISSING)
     return None, False
+
+
+def may_be_at_work(rec: dict, run_dir: Path) -> bool:
+    """Is a run still at it, for whoever wants to put its files away: its ccx is there, or the sub-agent it left behind
+    is, also when a sweep or `ccx stop` has closed the record since; another machine's, which cannot be asked, when it
+    gave a sign of life lately."""
+    if rec.get("state") not in ("running", "interrupted", "stopped", "abandoned"):
+        return False                                    # it closed itself, having waited for its sub-agent
+    its_ccx = rec["state"] in ("running", "abandoned")  # `ccx stop --abandon` closes the record while it may still work
+    if rec.get("host") not in (None, socket.gethostname()):
+        return its_ccx and _changed_lately(run_dir / "beat")
+    return its_ccx and ccx_alive(rec) or left_running(rec, run_dir) is not None

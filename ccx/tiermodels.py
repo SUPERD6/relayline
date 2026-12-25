@@ -14,9 +14,10 @@ FALLBACK = {"claude": {"T1": "haiku", "T2": "sonnet", "T3": "opus", "T4": "opus"
 def named() -> tuple[str, ...]:
     """The columns of [tiers] that `agent_of` reads: every subscription tool's (an adapter not billed per token), in
     the order of the list of agents, so a new tool's column counts without an edit here (#1199). Not dsh's: `--model
-    deepseek-flash` without --to is not taken as dsh's."""
-    from .agents import all_adapters
-    return tuple(a.name for a in all_adapters() if not a.pay_per_token)
+    deepseek-flash` without --to is not taken as dsh's. Nor a module's that nobody tried with an account: only a person
+    picks that one, by its name."""
+    from .agents import all_adapters, not_proven
+    return tuple(a.name for a in all_adapters() if not a.pay_per_token and not not_proven(a.name))
 
 
 def load(p) -> dict:

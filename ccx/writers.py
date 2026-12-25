@@ -113,6 +113,17 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
     return rows
 
 
+def own_attempts(record: dict) -> list[dict]:
+    """This run's own attempts that may have changed the files, oldest first: {agent, vendor, handover_tree,
+    handover_ignored}, the last two as workspace.handover_border read them when it took over from another
+    company's agent (None: not known)."""
+    out = []
+    for a in reversed(_contributing_attempts(record, record)):
+        if w := _writer(a, record, record.get("provider")):
+            out.append({"agent": w.agent, "vendor": w.vendor, **{k: a.get(k) for k in ("handover_tree", "handover_ignored")}})
+    return out
+
+
 def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
     """Collect the attempts covered by the review base, including links predating prior_writers."""
     from .autonomy import _resumed
@@ -236,7 +247,10 @@ def reviewer_receipt(requested: str, result: dict) -> dict[str, str]:
         model = last.get("model") or result.get("model") or model
         effort = last.get("effort") or result.get("effort") or effort
         by = f"{last['agent']}:{model}:{effort}"
-    return {"by": by, "requested_by": requested} if by != requested else {"by": by}
+    from .agents import not_proven
+    unseen = not_proven(by.split(":")[0])          # a reviewer the person named: that it stops at read-only is all we know
+    return {"by": by, **({"requested_by": requested} if by != requested else {}),
+            **({"reviewer_not_proven": unseen} if unseen else {})}
 
 
 def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None, *,
