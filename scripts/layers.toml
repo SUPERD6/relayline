@@ -349,6 +349,7 @@ shells = [
     "plugintag",
     "practice",
     "practice_ai",
+    "restored",
     "setup",
     "start_notice",
     "start_summary",

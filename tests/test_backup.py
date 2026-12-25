@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -12,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings, tighter
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, restored, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
+from ccx.sync import sync_all
 from ccx.transcript import redact
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1180,3 +1182,86 @@ def test_every_name_below_the_state_folder_is_sorted():
     known = {*backup.FILES, *backup.FOLDERS}
     assert used - known - LEFT == set(), "new: put it into ccx/backup.py FILES / FOLDERS, or into LEFT here"
     assert not known & LEFT
+
+
+def restored_elsewhere(hub, capsys) -> list[str]:
+    """What is left to do after the restore on a computer that has the data and nothing around it."""
+    pack = backup.make(hub, "test")["pack"]
+    shutil.rmtree(hub.hub / "scripts", ignore_errors=True)
+    (hub.hub / "RULES.md").unlink(missing_ok=True)
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    return re.findall(r"^ +\d+\. (.*)$", capsys.readouterr().out, re.M)
+
+
+def test_what_the_settings_name_and_is_not_there_is_on_the_list(hub, capsys, tmp_path):
+    (hub.hub / "scripts").mkdir()
+    (hub.hub / "scripts" / "connect.py").write_text("print(1)", encoding="utf-8")
+    (hub.hub / "RULES.md").write_text("mine", encoding="utf-8")
+    lay(hub, snapshot="RULES.md", snapshot_mode="external", external_sync=f'"{sys.executable}" scripts/connect.py --all')
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"far": {"command": "npx", "args": ["-y", "@a/b", str(tmp_path / "gone.py")]},
+                                                        "near": {"command": sys.executable, "args": [str(tmp_path)]}}}), encoding="utf-8")
+    said = restored_elsewhere(hub, capsys)
+    rules, servers, command, sync = said[-4:]
+    assert str(hub.hub / "RULES.md") in rules and "never in a backup" in rules
+    assert f"far ({tmp_path / 'gone.py'})" in servers and "near" not in servers
+    assert command.startswith("before `ccx sync --apply`") and "not on this computer: scripts/connect.py. " in command
+    assert sync.startswith("ccx sync ")
+    with pytest.raises(RuntimeError, match="external sync failed"):         # what the list keeps the person from
+        sync_all(hub, True, ["skills", "mcp"])
+
+
+def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
+    (hub.hub / "sync.py").write_text("print(1)", encoding="utf-8")
+    lay(hub, external_sync=f'"{sys.executable}" sync.py > out/log.txt')
+    assert not [x for x in restored_elsewhere(hub, capsys) if "external_sync" in x or "snapshot" in x or "MCP servers that" in x]
+
+
+@pytest.mark.parametrize("command, gone", [
+    ("python scripts/a.py --all", ["scripts/a.py"]), ("python tools/there.py", []), ("python there.py", ["there.py"]),
+    ("cd tools && python there.py", []), ("cd /d tools && python there.py", []), ("cd away && ./x.sh", ["away", "./x.sh"]),
+    ('python "my tools/a b.py"', ["my tools/a b.py"]), ('bash -c "cd tools && python there.py; python gone.py"', ["gone.py"]),
+    (r"cmd /c D:\none\sync.bat /all", [r"D:\none\sync.bat"]), ("powershell -File gone.ps1 -Config=away/x.json", ["gone.ps1", "away/x.json"]),
+    ("python tools/there.py 2>> logs/err.txt >out.txt", []), ("python -m mine.sync", []), ("npx -y @me/sync https://x.example/a.json", []),
+    ("python $NOBODY_SET_THIS/a.py %NOR_THIS%/b.py", []), (r"python \\server\share\a.py //server/b.py", []),
+    ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
+def test_the_files_a_command_names(tmp_path, command, gone):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "there.py").write_text("", encoding="utf-8")
+    assert restored.missing(command, tmp_path) == gone
+
+
+@pytest.mark.parametrize("registry", ["[]", "{", '{"servers": []}', '{"servers": {"a": 1, "b": {"command": 1, "args": "x"}}}'])
+def test_a_registry_that_does_not_read_ends_no_list(hub, registry):
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(registry, encoding="utf-8")
+    assert restored._servers(hub) == []
+
+
+def test_the_list_is_in_the_language_of_the_page_and_links_are_one_line(hub, capsys, tmp_path):
+    settings.set_setting(hub, "ui.lang", "zh")
+    settings.set_setting(hub, "run.max_usd", "9")
+    try:
+        for name in ("one", "two"):
+            os.symlink(tmp_path, hub.skills / name, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    lay(hub, external_sync="python scripts/connect.py")
+    pack = backup.make(hub, "test")["pack"]
+    settings.set_setting(hub, "run.max_usd", "2")
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    said = capsys.readouterr().out.partition("还剩这些要你来做：")[2].strip().splitlines()
+    assert len(said) >= 5 and all(re.search("[\u4e00-\u9fff]", x) and "{" not in x for x in said)
+    assert [x for x in said if "skills/one" in x] == [x for x in said if "skills/two" in x] != []
+
+
+def test_every_line_of_the_list_is_there_in_both_languages():
+    from ccx.lang import table
+    en, zh = ({k: v for k, v in table()[x].items() if k.startswith("back_")} for x in ("en", "zh"))
+    assert en.keys() == zh.keys()
+    holes = lambda words: {k: set(re.findall(r"{(\w+)}", v)) for k, v in words.items()}  # noqa: E731
+    assert holes(en) == holes(zh)
+    source = (Path(restored.__file__)).read_text(encoding="utf-8")
+    assert not [k for k in en if f'"{k.removeprefix("back_").removeprefix("why_")}"' not in source and k != "back_head"]
