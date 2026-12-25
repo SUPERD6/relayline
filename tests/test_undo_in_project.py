@@ -10,7 +10,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import automerge, landed, queue as wq, takeout, ui  # noqa: E402
+from ccx import automerge, landed, queue as wq, takeout, ui, waitlist  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from test_accept_later_runs import queued  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
@@ -235,14 +235,29 @@ def test_the_queue_after_it_and_put_in_again(proj):  # noqa: F811
     assert "q1" not in proj.ccx("q", "accept", "--all-ready").stdout
 
 
-def test_what_waits_on_it_is_named(proj):  # noqa: F811
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_what_waits_on_it_is_named(proj, cut_off):  # noqa: F811
     one = queued(proj)["run_id"]
     proj.ccx("q", "done", "q1", "--ok", "1")
     proj.accept("q1")
     proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", "q1", "after it")
     proj.run_it("open('later.txt','w').write('x')", "q", "run", "--max", "1")
     assert proj.items()["q3"]["status"] in ("done", "unverified"), proj.items()["q3"]
+    if cut_off:                                             # the list goes on with it, once there is what it was built on again
+        wq.put(proj.work, lambda q: [{"ev": "update", "id": "q3", "status": "todo", "verified_run": None}])
+    proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", "q1", "not begun")
     assert taken(proj, one)["built_on_it"] == ["q3"]
+
+
+def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
+    """A later round that met a usage limit would do more of what was just taken out, hours later, with nobody there."""
+    p, one = Paths(proj.hub), put(proj)
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    other = proj.give("open('c.txt','w').write('c')", "something else")["run_id"]
+    waitlist.write(p, {"runs": {i: {"at": 4e9} for i in (two, other)}})
+    undo(proj, one)
+    assert set(waitlist.listed(p)) == {two, other}, "a look changes nothing"
+    assert taken(proj, one)["will_not_go_on"] == [two] and set(waitlist.listed(p)) == {other}
 
 
 def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811

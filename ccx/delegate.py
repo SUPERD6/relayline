@@ -1584,8 +1584,6 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     return snap
 
 
-@quota.reading_scope()
-@_with_beat
 def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_from: str | None) -> None:
     """A one-time yes that this run came with is used up here, and not for a run that would not start for want of a copy."""
     if req.before_start:
@@ -1594,6 +1592,8 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+@quota.reading_scope()
+@_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
