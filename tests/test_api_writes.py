@@ -246,6 +246,8 @@ class TestAccept(Writes):
         told = lambda: " ".join(json.dumps(whochanged.history(self.p, str(self.work / "b.py")), default=str).split())  # noqa: E731
         self.assertIn("project folder on the chat page", told())
         self.assertFalse(owed.undone(self.p, rid))
+        dry = json.loads(self.ccx("undo", rid).stdout)     # and says that the project keeps them
+        self.assertEqual((dry["still_in_project"], "in_project" in dry), (["b.py"], False))
         (at / "undone.json").write_text('{"ts": 1}')       # `ccx undo` works in the copy: the folder still has it
         self.assertIn("commits nothing", told())
         (at / "undone.json").unlink()

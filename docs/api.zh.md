@@ -172,6 +172,7 @@
 | `asked` | `text`, 可能没有 | 当时那句话 |
 | `said` | `text`, 可能没有 | 干活的 AI 自己怎么说，不算凭据 |
 | `problem` | `text`, 可能没有 | 没做成的原因 |
+| `heed` | `text`, 可能没有 | 还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住 |
 | `why_review` | `word:why_review`, 可能没有 | 为什么审，或为什么没审 |
 | `files` | `list:file`, 可能没有 | 最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」 |
 | `files_from` | `word:files_from`, 可能没有 | 文件清单从哪来 |

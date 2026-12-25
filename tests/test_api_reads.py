@@ -173,6 +173,14 @@ class TestReads(AdapterEnv):
         self.assertNotIn("why_review", self.ask("job", {"id": both}))
         self.assertNotIn("reviewed", [s["what"] for s in self.ask("job", {"id": late}).get("steps", [])])
 
+    def test_what_the_receipts_say_to_heed(self):
+        rid = self.record(paid_overflow="codex: it goes on for money; this run may have cost real money", stay_in_folder="partly: a hook opens more",
+                          review={"verdict": "pass", "by": "acme:m", "reviewer_not_proven": "acme: not tried with a real account"})
+        self.assertEqual(self.ask("job", {"id": rid})["heed"].split("\n"), [
+            "About money: codex: it goes on for money; this run may have cost real money", "acme: not tried with a real account",
+            "stay_in_folder is partly: a hook opens more"])
+        self.assertNotIn("heed", self.ask("job", {"id": self.record(stay_in_folder="on")}))
+
     def test_taken_before_it_was_reviewed(self):
         verdict = {"ok": True, "note": "", "ts": time.time()}
         self.assertEqual(self.row(self.record(review={"verdict": "not-run"}, verdict=verdict))["taken"], "unreviewed")

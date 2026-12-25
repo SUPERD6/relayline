@@ -581,12 +581,23 @@ class Facts:
                     out[key] = {"agent": key[0], "id": key[1]}
         return list(out.values())[::-1]
 
+    def heed(self) -> str:
+        """What the receipts of its runs tell the person to know, however well it went."""
+        out = []
+        for rec in (*self.job.asides, *self.job.runs):
+            if why := rec.get("paid_overflow"):
+                out.append(self.say("heed_paid", why=line(why, 400)))
+            out += [line(x, 300) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
+            if rec.get("stay_in_folder", "on") != "on":
+                out.append("stay_in_folder is " + line(rec["stay_in_folder"], 300))
+        return "\n".join(dict.fromkeys(out))
+
     def detail(self) -> dict:
         rec, res = self.rec, _dict(self.rec.get("result"))
         files, source = self.changed_files() if self.work.get("mode") == "write" and not self.running else (None, None)
         problem = None if self.running or self.state in ("done", "said_done") else clean(rec.get("error"))
         return kept({
-            "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "why_review": self.why_review(), "files": files,
+            "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
             "reviewer_said": clean(_dict(rec.get("review")).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
             "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})

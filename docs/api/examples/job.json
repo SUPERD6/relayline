@@ -50,6 +50,7 @@
    },
    "asked": "Orders without an address must be refused, with a message the customer understands.",
    "said": "Orders without an address are refused. The message names the missing field.",
+   "heed": "About money: codex: 5h quota has 3% left, and it goes on for money once the plan is used up; this run may have cost real money",
    "why_review": "big",
    "files": [
     {
