@@ -194,6 +194,8 @@ def _is_tc(test) -> bool:
 def type_checking_only(tree: ast.Module) -> set[str]:
     """Names imported under a module-level `if TYPE_CHECKING:` and bound nowhere else at module level: they do not
     exist when the code runs, so a function reading one at run time (not in an annotation) raises NameError."""
+    if not any(isinstance(st, ast.If) and _is_tc(st.test) for st in tree.body):
+        return set()                                   # nearly every file: no copy of its whole tree (#2022)
     tc, rest = set(), copy.deepcopy(tree)
     for i, st in enumerate(rest.body):
         if isinstance(st, ast.If) and _is_tc(st.test):

@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import events, holds, ledger, lineends, oslock, recover
 from .config import Paths, load_config
-from .gitpaths import canonical, worktree_repo
+from .gitpaths import canonical, places, worktree_repo
 from .jsonfile import atomic_json
 from .keptgit import BIG_BYTES
 from .keyfiles import is_key
@@ -55,8 +55,10 @@ class Failed(Exception):
 
 @dataclass(frozen=True)
 class Store:
-    """Where the copies of the folder `top` go."""
+    """Where the copies of the folder `top` go. `objects`, `index`: git's own, when git said them with `top`."""
     top: Path
+    objects: Path | None = None
+    index: Path | None = None
 
     def cmd(self, *args: str) -> list[str]:
         return [git_exe(self.top), "-c", "core.quotepath=off", "-c", "core.safecrlf=false",
@@ -110,13 +112,22 @@ def open_store(cwd: Path) -> Store | None:
     """The store for the project `cwd` is in; None where there is no git repository."""
     if holds.held(cwd, "git"):                      # #1656
         raise Failed("git is stopped in this project until someone looks at its settings (`ccx held`)")
-    r = subprocess.run([git_exe(cwd), "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
-                       encoding="utf-8", errors="surrogateescape", stdin=subprocess.DEVNULL, env=real_objects())
-    return Store(Path(r.stdout.strip())) if r.returncode == 0 and r.stdout.strip() else None
+    def ask(*args: str) -> str | None:
+        r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="surrogateescape", stdin=subprocess.DEVNULL, env=real_objects())
+        return r.stdout if r.returncode == 0 and r.stdout.strip() else None
+    said = places(ask, cwd, ("--show-toplevel",), *(("--git-path", name) for name in ("objects", "index")))
+    if said is None:
+        return None
+    # from a folder further in, a relative path in GIT_INDEX_FILE or the like may be read another way: asked at the top
+    return Store(*said) if canonical(cwd) == canonical(said[0]) else Store(said[0])
 
 
-def _objects(g: Git) -> Path:
-    f = Path(g.line("rev-parse", "--git-path", "objects"))
+def _own(g: Git, name: str) -> Path:
+    """Where git keeps its `objects` or `index`."""
+    if known := getattr(g.store, name):
+        return known
+    f = Path(g.line("rev-parse", "--git-path", name))
     return f if f.is_absolute() else g.store.top / f
 
 
@@ -334,7 +345,7 @@ def _allowed(g: Git, head: str | None, ids: list[str]) -> tuple[list[str], list[
 def _keep(store: Store, ids: list[str], note: str) -> list[str]:
     """Keep what `ids` lead to and no more -> the keys because of which some of them are not kept. Raises Failed."""
     g = Git(store, COPY_S)
-    objects, head = _objects(g), _head(g)
+    objects, head = _own(g, "objects"), _head(g)
     ids, keys = _allowed(g, head, ids)
     if want := [x for x in ids if x != head]:
         tmp = Path(tempfile.mkdtemp(prefix="tmp_objdir-ccx-", dir=objects))
@@ -349,12 +360,11 @@ def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) ->
     """Copy the folder, and what `ids` lead to -> what goes into the record. Raises Failed. `index`: where to leave git's
     index of the copy."""
     g = Git(store, COPY_S)
-    objects = _objects(g)
+    objects = _own(g, "objects")
     # git's own name for a folder of objects on the way in: `git prune` clears one up that a killed ccx leaves here
     tmp = Path(tempfile.mkdtemp(prefix="tmp_objdir-ccx-", dir=objects))
     try:
-        real, own = Path(g.line("rev-parse", "--git-path", "index")), tmp / "objects"
-        real = real if real.is_absolute() else store.top / real
+        real, own = _own(g, "index"), tmp / "objects"
         own.mkdir()
         if real.is_file():
             shutil.copy2(real, tmp / "index")       # with its time, by which git knows what to read again (#1054)
@@ -689,7 +699,7 @@ def tidy(p: Paths, cwd: Path) -> int:
     if store is None:
         return 0
     g = Git(store, MERGE_S)
-    objects = _objects(g)
+    objects = _own(g, "objects")
     packs = objects / "pack"
     sizes = _sizes(_ours(packs))
     if len(sizes) > PACKS_MAX:
