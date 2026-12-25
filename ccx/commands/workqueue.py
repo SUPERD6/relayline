@@ -227,7 +227,7 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
-        if not a.ended:
+        if not (a.ended or a.watch.off):
             a.watch.end(nod.ends(p, root, load_config(p), yes, a.before, {}, why))
     try:
         code = _start(a, root)
@@ -1777,10 +1777,10 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     watch = getattr(a, "watch", None)
-    if watch:
-        watch.begin()
     try:
         with queue_runner(paths(), a.queue_run, root) as a.stop_request:
+            if watch:                           # whoever stops the list from here on finds this runner
+                watch.begin()
             nod.note_stop(root, a.stop_request)
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)

@@ -1,0 +1,269 @@
+"""`ccx ui --chat` on real records (docs/chat-page.md): a sentence typed in a browser becomes a job of a fake AI, and what is
+clicked there is done. What the page itself does with odd answers: tests/test_chat_page.py."""
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import apiread, ledger, ui
+from ccx.commands.ui import _chat
+from test_chat_page import KEY
+from test_api_writes import HANGS, Writes, writes
+from test_ui_runs import HeadlessBrowser
+
+FREE = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+SAY = "(()=>{const s=document.getElementById('say');s.value='%s';s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
+
+
+class TestFromASentenceToAResult(Writes):
+    def setUp(self):
+        super().setUp()
+        self.pages = []
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False))
+        threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.httpd.server_close)
+
+    def tearDown(self):
+        """The page asks all the time: it ends, and what it asked last, before the folder it reads and writes goes."""
+        for b in self.pages:
+            b.close()
+        self.srv.httpd.shutdown()
+        later = mock.Mock(wraps=time, monotonic=lambda: time.monotonic() + 60)            # whoever waits for news has waited enough
+        with mock.patch.object(apiread, "time", later):
+            for t in threading.enumerate():
+                if "process_request_thread" in t.name:
+                    t.join(30)
+        super().tearDown()
+
+    def page(self):
+        b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], Path(self.tmp.name) / "browser")
+        self.pages.append(b)
+        b.call("Page.navigate", {"url": self.srv.url})
+        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
+        b.evaluate("localStorage.setItem('ccx-chat-lang','zh')")
+        if b.evaluate("document.documentElement.lang") != "zh-CN":
+            b.evaluate("document.getElementById('lang').click()")
+        return b
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_said_shown_started_read_taken_and_undone(self):
+        b = self.page()
+        there = "!!document.querySelector('#job [data-f=%s]')"
+        shown = "document.getElementById('job').innerText"
+
+        def click(f, at="#job"):
+            b.wait_for(FREE)
+            b.evaluate(f"document.querySelector('{at} [data-f={f}]').click()")
+        self.assertTrue(b.evaluate("document.getElementById('demo').hidden"))
+        b.evaluate(SAY % "Codex 写，Claude 审。在 a.py 里加上 x")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        self.assertEqual(self.runs(), [])                                    # nothing starts before the click
+        line = b.evaluate("document.querySelector('#reply .line').innerText")
+        self.assertTrue("Codex" in line and "Claude" in line, line)
+        with writes("a.py=x = 1"):
+            click("start", "#reply")
+            b.wait_for(there % "accept")
+        self.shot(b, "done")
+        row = self.ask("look")["jobs"][0]
+        self.assertEqual((row["by"]["agent"], (self.work / "a.py").read_text()), ("codex", "x = 1"))
+        b.evaluate("document.querySelector('#job [data-f=raw]').click()")
+        click("raw-diff")
+        b.wait_for(f"({shown}).includes('+x = 1')")
+        self.shot(b, "raw")
+        click("accept")
+        b.wait_for("!" + there % "accept")
+        self.assertEqual(self.ask("job", id=row["id"])["job"]["taken"], "yes")
+        click("undo")
+        b.wait_for(there % "yes")
+        self.shot(b, "undo")
+        self.assertTrue((self.work / "a.py").exists())                       # not before the second click
+        click("yes")
+        b.wait_for(there % "restore")
+        self.assertFalse((self.work / "a.py").exists())
+        click("restore")
+        b.wait_for(there % "undo")
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+        # stopped half way, and on from there with another word
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        b.evaluate(SAY % "Codex 写，不用审。在 b.py 里加上 y")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes(**HANGS):
+            click("start", "#reply")
+            b.wait_for(there % "stop")
+        self.shot(b, "doing")
+        click("stop")
+        b.wait_for(there % "goon")
+        self.shot(b, "stopped")
+        with writes("b.py=y = 2"):
+            click("goon")
+            b.wait_for(there % "accept")
+        self.assertEqual((self.work / "b.py").read_text(), "y = 2")
+        self.shot(b, "list")
+        click("raw-diff")
+        b.wait_for("!!document.querySelector('#job pre')")
+        with writes("b.py=y = 4"):
+            click("more")
+            b.evaluate("(()=>{const w=document.getElementById('words');w.value='make it 4';w.dispatchEvent(new Event('input'))})()")
+            b.wait_for(FREE)
+            b.evaluate("(()=>{document.querySelector('[data-f=sendform]').click();const w=document.getElementById('words'),d=new DataTransfer();w.value+=', and rename it';w.dispatchEvent(new Event('input'));d.items.add(new File(['x'],'late.txt'));w.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()")
+            b.wait_for("!document.querySelector('#job pre') && " + there % "accept")            # those were the round before
+        click("more")                                                       # what came too late was not sent, and is still there
+        b.wait_for("document.getElementById('words').value===', and rename it' && document.getElementById('formFiles').innerText.includes('late.txt')")
+        click("drop0")
+        click("closeform")
+        # stopped to say something, and somebody else takes it over with that
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        b.evaluate(SAY % "Codex 写，不用审。在 c.py 里加上 z")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes(**HANGS):
+            click("start", "#reply")
+            b.wait_for(there % "stopsay")
+        click("stopsay")
+        b.wait_for("document.activeElement.id==='words'")
+        b.evaluate("(()=>{const w=document.getElementById('words'),n=document.getElementById('next');w.value='写成 3';w.dispatchEvent(new Event('input'));n.value='claude';n.dispatchEvent(new Event('change'))})()")
+        self.shot(b, "hand-over")
+        with writes("c.py=z = 3"):
+            click("sendform")
+            b.wait_for(there % "accept")
+        self.assertEqual(((self.work / "c.py").read_text(), self.ask("look")["jobs"][0]["by"]["agent"]), ("z = 3", "claude"))
+        self.shot(b, "handed-over")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_pasted_screenshot_and_a_dropped_file_reach_the_ai(self):
+        b = self.page()
+        b.evaluate("document.getElementById('say').value='Codex 写，不用审。照截图改 a.py'")
+        given = """(async()=>{const c=document.createElement('canvas');c.width=320;c.height=200;const g=c.getContext('2d');g.fillStyle='#ddd';g.fillRect(0,0,320,200);g.fillStyle='#a33';g.fillRect(40,60,240,60);
+            const png=await new Promise(r=>c.toBlob(r)),of=(...f)=>{const d=new DataTransfer();f.forEach(x=>d.items.add(x));return d};
+            document.getElementById('say').dispatchEvent(new ClipboardEvent('paste',{clipboardData:of(new File([png],'image.png',{type:'image/png'})),bubbles:true,cancelable:true}));
+            document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:of(new File(['x is 1'],'需求.txt',{type:'text/plain'}),new File(['%s'],'env.txt')),bubbles:true,cancelable:true}))})()""" % KEY
+        b.evaluate(given)
+        b.wait_for("document.querySelectorAll('#files li').length===3 && document.querySelectorAll('#files .wait').length===0 && !!document.querySelector('#files img')")
+        self.assertIn("env.txt 里好像有密码或密钥", b.evaluate("document.querySelector('#files .warm').innerText"))
+        self.shot(b, "files")
+        b.evaluate("document.getElementById('box').requestSubmit()")                    # not while one is not taken
+        self.assertFalse(b.evaluate("document.getElementById('toast').hidden"))
+        b.evaluate("document.querySelector('#files [data-f=drop2]').click()")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        self.shot(b, "files-plan")
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=accept]')")
+        kept = sorted(p.name.split("-", 1)[1] for p in (self.work / ".ccx" / "attached").iterdir() if p.name != ".gitignore")
+        self.assertEqual((kept, b.evaluate("document.querySelectorAll('#files li').length")), (["image.png", "需求.txt"], 0))
+        self.assertIn("image.png", b.evaluate("document.querySelector('#job .mine').innerText"))
+        self.shot(b, "files-job")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_stop_during_the_review_is_seen_until_it_has_stopped(self):
+        b = self.page()
+        item, panel = "document.querySelector('.item').innerText", "document.getElementById('job').innerText"
+        b.evaluate(SAY % "Codex 写，Claude 审。在 a.py 里加上 x")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes("a.py=x = 1"), mock.patch.dict(os.environ, {"FAKE_REVIEW_HANG": "1", "FAKE_HANG_S": "8"}):
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for(f"({item}).includes('Claude 在审') && !!document.querySelector('#job [data-f=stop]') && {FREE}")
+            b.evaluate("document.querySelector('#job [data-f=stop]').click()")
+            b.wait_for(f"({item}).includes('正在停') && ({panel}).includes('正在停')")
+            self.shot(b, "stopping")
+            b.wait_for(f"({panel}).includes('停下了')")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_an_ai_that_asks_is_answered_on_the_page(self):
+        rid = self.made()["id"]
+        rec = ledger.load_run(self.p, rid)
+        asks = {**rec, "ok": False, "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}}
+        ledger.write_record(self.p.runs / rid, asks)
+        b = self.page()
+        b.wait_for("!!document.querySelector('.needs .item')")
+        b.evaluate("document.querySelector('.needs .item').click()")
+        b.wait_for("!!document.querySelector('#job [data-f^=own]')")
+        self.shot(b, "asks")
+        text = b.evaluate("document.getElementById('job').innerText")
+        self.assertTrue("Which zone?" in text and "ccx resume" not in text, text)                          # no line to type for what is answered here
+        self.assertFalse(b.evaluate("!!document.querySelector('#job .primary[data-f=accept]')"))         # its question comes first
+        b.evaluate("document.querySelector('#job [data-f^=own]').click()")
+        b.wait_for("document.activeElement.id==='words'")
+        with writes("a.py=x = 9"):
+            b.evaluate("(()=>{const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
+            b.wait_for(FREE)
+            b.evaluate("document.querySelector('[data-f=sendform]').click()")
+            b.wait_for("!document.querySelector('.needs') && !!document.querySelector('#job .primary[data-f=accept]')")
+        self.assertEqual((len(self.rounds()), (self.work / "a.py").read_text()), (2, "x = 9"))
+        # out of quota: nothing said here would be an answer
+        rec = max((ledger.load_run(self.p, x) for x in self.rounds()), key=lambda x: x["ts"])
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "kind": "quota", "ok": False})
+        b.evaluate("window.before=1")
+        b.call("Page.reload", {})
+        b.wait_for("!window.before && !!document.querySelector('.needs .item')")
+        b.evaluate("document.querySelector('.needs .item').click()")
+        b.wait_for("!!document.querySelector('#job .card.ask')")
+        self.assertFalse(b.evaluate("!!document.querySelector('#job [data-f^=own]')"))
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_question_of_the_queue_is_answered_on_the_page(self):
+        """One without a job: with a click where there are options, else in words that nothing redraws while they are written."""
+        for i, (name, question, *options) in enumerate((("pager", "Which one?", "--options", "old,new"), ("bell", "How loud?")), 1):
+            self.ccx("q", "add", name, "--brief", f"fix the {name}")
+            r = self.ccx("q", "hold", f"q{i}", "--question", question, *options)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        b = self.page()
+        b.wait_for("document.querySelectorAll('.needs .card').length===2")
+        self.assertEqual(b.evaluate("document.querySelectorAll('.needs [data-f^=own]').length"), 1)
+        b.evaluate("document.querySelector('.needs [data-f^=own]').click()")
+        b.wait_for("document.activeElement.id==='words'")
+        self.assertIn("How loud?", b.evaluate("document.getElementById('job').innerText"))
+        b.evaluate("(()=>{const w=document.getElementById('words');window.box=w;w.value='not at';w.dispatchEvent(new Event('input'))})()")
+        b.evaluate("[...document.querySelectorAll('.needs .opts button')].find(n=>n.innerText==='new').click()")
+        b.wait_for("document.querySelectorAll('.needs .card').length===1 && " + FREE)
+        self.assertTrue(b.evaluate("document.getElementById('words')===window.box && document.activeElement===window.box && box.value==='not at'"))
+        self.shot(b, "in-words")
+        # closed and opened again it is still there
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        self.assertTrue(b.evaluate("document.getElementById('job').hidden && document.activeElement.dataset.f.startsWith('own')"))
+        b.evaluate("document.activeElement.click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value+=' all';w.dispatchEvent(new Event('input'))})()")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for("!document.querySelector('.needs') && document.getElementById('job').hidden")
+        self.assertIn("not at all", self.ccx("q", "ls", "--long").stdout)
+        self.assertEqual(self.ask("look")["needs"], [])
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_what_was_undone_and_what_can_be_brought_back_is_said_as_it_is(self):
+        def said(row):
+            b.evaluate("window.before=1")
+            b.call("Page.reload", {})
+            b.wait_for("!window.before && !!document.querySelector('.item')")
+            b.evaluate(f"document.querySelector('[data-f=\"{row['id']}\"]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=raw]')")
+            return b.evaluate("document.getElementById('job').innerText")
+
+        def undo(row, rid):
+            row = self.ask("job", id=row["id"])["job"]
+            token = self.ask("undo", job=row["id"], seen=row["rev"], request_id=rid)["done"]["confirm"]["token"]
+            return self.ask("confirm", token=token)["done"]["job"]
+        b, row = self.page(), self.made("new.py=n = 1")
+        done = undo(row, "u1")
+        self.assertIn("点错了还能找回来", said(row))
+        back = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="b")["done"]["job"]
+        self.assertEqual(self.ccx("undo", back["id"], "--apply").returncode, 0)                 # that keeps nothing the page can bring back
+        text = said(row)
+        self.assertTrue("撤回了" in text and "找回来" not in text, text)
+        row = self.made("a.py=x = 2")                          # the person commits, another AI goes on, and that is taken back
+        for git in (["add", "a.py"], ["commit", "-qm", "the person"]):
+            subprocess.run(["git", *git], cwd=self.work, check=True, capture_output=True)
+        with writes("b.py=y = 1"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id="g")
+            self.ended(row["id"])
+        undo(row, "u2")
+        self.assertIn("只撤了最后那一段", said(row))
+        self.shot(b, "undone-in-part")
+
+    def shot(self, b, name):
+        if folder := os.environ.get("CHAT_SHOTS"):
+            import base64
+            (Path(folder) / f"{name}.png").write_bytes(base64.b64decode(b.call("Page.captureScreenshot", {"captureBeyondViewport": True})["data"]))

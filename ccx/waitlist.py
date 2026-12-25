@@ -81,7 +81,7 @@ def arm(p, got: dict) -> None:
         return
     mains, times = awake.on_mains(), {True: [], False: []}
     for e in entries(got):
-        at, later = (e[k] if ledger._is_finite_num(e.get(k)) else None for k in ("at", "wake"))
+        at, later = (e[k] if ledger.is_finite_num(e.get(k)) else None for k in ("at", "wake"))
         if at is not None:
             times[mains and not e.get("quiet")].append(at)
         if mains and later and 0 < later - time.time() < alarm.DAYS * 86400:

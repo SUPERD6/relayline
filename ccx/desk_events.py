@@ -40,7 +40,7 @@ def _unknown():
 
 
 def _stuck(reason, basis, since, now):
-    if not ledger._is_finite_num(since) or not 0 < since <= now:
+    if not ledger.is_finite_num(since) or not 0 < since <= now:
         return _unknown()
     return {"state": "stuck", "summary": reason, "stuck_reason": reason, "stuck_basis": basis, "stuck_since": since}
 

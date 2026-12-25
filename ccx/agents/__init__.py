@@ -430,6 +430,9 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
                "home": key, "binary": str(found), "installed": bool(found), "logged_in": logged,
                "login_state": "unknown" if logged is None else "logged_in" if logged else "not_logged_in",
                "ready": bool(found and logged), "source": source, "login_file_at": login_mtime}
+        said = cached.get("ts") if cached.get("source") == "doctor" and cached.get("logged_in") is True else cached.get("said_yes_at")
+        if type(said) in (int, float) and 0 < said <= now and cached.get("home") == key:       # too old to say yes now, but a refusal before it is settled
+            row["said_yes_at"] = said
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")

@@ -91,6 +91,7 @@ TABLE = {
     ("q", "nod"): (lambda a: "yes", False),                 # to take it back too: a piece added later would need no yes
     ("verify", None): (lambda a: (a.ok or a.dismiss or a.sample and not a.list) and "yes", False),     # --ok 0 says no
     ("held", None): (_yes("ok"), False),
+    ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
 
 

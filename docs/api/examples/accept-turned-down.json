@@ -1,0 +1,22 @@
+{
+ "call": "accept",
+ "asked": {
+  "job": "20261224-031000-d4e1",
+  "seen": "r700",
+  "ok": true,
+  "request_id": "w-1008",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": false,
+  "made_up": true,
+  "error": {
+   "code": "changed",
+   "say": "This job has gone on since you looked.",
+   "next": "Ask for the job again."
+  }
+ }
+}

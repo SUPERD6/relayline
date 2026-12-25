@@ -9,6 +9,7 @@ from pathlib import Path
 from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
+from .jsonfile import atomic_json, read_json
 
 
 def project_of(rec: dict) -> Path | None:
@@ -27,7 +28,35 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
-    return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
+    return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) in ("in", "out") else project
+
+
+def merged(run_dir: Path) -> bool:
+    """Did git merge its change into the project (autonomy.keep_merge)?"""
+    return (run_dir / "merge.json").exists()
+
+
+def merged_with(runs: Path, rid: str, of: str) -> None:
+    """The merge that is written down for run `of` took along what `rid` did in the same copy after it."""
+    said, _ = read_json(runs / of / "merge.json")
+    if of != rid and isinstance(said, dict) and not merged(runs / rid):
+        atomic_json(runs / rid / "merge.json", {**said, "with": of})
+
+
+CUT_OFF = "ccx was cut off while it moved these files into or out of the project folder: ask for it again on the chat page"
+
+
+def taken_in(run_dir: Path) -> str | None:
+    """Did the chat page put its change into the project folder, uncommitted (ccx/filemoves.py)? "in", "out" (it took it out
+    again), "unclear" (cut off meanwhile, or the note cannot be read), None: never. A later round of the job took it along: what is said there."""
+    along, _ = read_json(run_dir / "taken-with.json")
+    rid = along.get("run") if isinstance(along, dict) else None
+    for at in (*([run_dir.parent / rid] if isinstance(rid, str) and Path(rid).name == rid else []), run_dir):
+        state, why = read_json(at / "taken.json")
+        if state is not None or why:
+            known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool)
+            return "unclear" if not known else "in" if state["in"] else "out"
+    return None
 
 
 def snapshot(run_dir: Path) -> dict:

@@ -30,10 +30,15 @@ class Watch:
         wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
+        self.came, self.off = bool(came), False         # off: called off right after the alarm started it
         self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0)}
 
     def begin(self) -> None:
-        """This process holds the queue now."""
+        """This process holds the queue now. ValueError: it was called off since the alarm started it."""
+        with contextlib.suppress(OSError):
+            self.off = self.came and self.key not in waitlist.lists(self.p)
+        if self.off:
+            raise ValueError("this list was to go on by itself, and somebody stopped that at this very moment")
         self.begun = True
         if os.environ.get("CCX_PARENT_RUN"):            # inside a run, which itself does not go on by itself
             return

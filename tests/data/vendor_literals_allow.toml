@@ -704,6 +704,42 @@ kind = "own"
 why = "Claude Code reports one permission prompt through two hooks (PermissionRequest and Notification); only its pair is folded"
 
 [[allow]]
+file = "ccx/chatdesk_hear.py"
+code = '''dict keys 'claude', 'codex', 'antigravity''''
+kind = "later"
+why = "the words people use for each AI in a sentence; an adapter could carry its own"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
+code = '''dict keys 'claude', 'codex', 'antigravity''''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
+code = '''(('claude', 64, 71, 2.2), ('codex', 31, 55, 1.4), ('antigravity', 0, 20, 3.6))'''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
+code = '''a != 'antigravity''''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
+code = '''agent == 'antigravity''''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
+code = '''agent == 'claude''''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
 file = "ccx/stayin.py"
 code = '''cli == 'claude''''
 kind = "own"
