@@ -705,7 +705,7 @@ def _save_cursor(cf: Path, obj: dict, must: bool = False) -> None:
     except OSError:
         pass
     if must:
-        atomic_json(cf, obj, time.monotonic() + 0.5, cache=True)
+        atomic_json(cf, obj, time.monotonic() + 0.5, cache=True)     # shorter late in a hook
     else:
         tailread.write_json(cf, obj)
 

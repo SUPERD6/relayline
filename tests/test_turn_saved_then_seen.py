@@ -105,23 +105,68 @@ class TestTurn(Env):
         self.assertEqual(self.said(out), [NOTICE, DOCUMENT])
         self.assertIn("could not be shown (PermissionError)", out)
         self.assertEqual(self.said(self.turn(refuse)), [])
+        self.assertEqual(self.said(self.turn(refuse, "2")), [])     # all three waited for, within the usual limit
         self.assertEqual(self.said(self.turn()), [MESSAGE, NOTE])
         self.assertEqual(self.turn(), "")
 
-    def test_in_a_hook_a_mark_that_is_refused_gives_up_long_before_the_limit(self):
+    def test_in_a_hook_marks_that_are_refused_give_up_before_the_limit(self):
+        """Each waited up to 3 s: the turn was cut off with the text out and the mark not made, every time."""
+        now = [0.0]                                             # a clock of its own: no machine is too slow for this
+
+        def sleep(seconds):
+            now[0] += seconds
+        notes, later = project.ProjectPaths(self.work), []
+        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")), \
+                mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: now[0]), \
+                hookbudget.using(hookbudget.Budget(1, clock=lambda: now[0])):       # 1 s: the shortest limit there is
+            board.read(self.work, "claude:s1", later=later)
+            memory.delta(notes, "claude", later=later)
+            board.context_changes(self.work, "claude:s1", later=later)
+            later.append(lambda: context_share._save_cursor(self.work / ".ccx" / "seen" / "others.x.json", {}, must=True))
+            self.assertEqual(len(later), 4)
+            for mark in later:
+                with self.assertRaises(PermissionError):
+                    mark()
+                hookbudget.check()                              # still time to take it back
+        self.assertGreater(now[0], 0.5)
+
+    def test_a_cursor_file_of_another_shape_counts_as_nothing_read(self):
+        f = self.work / ".ccx" / "board.cursors.json"
+        for damaged in ("[]", '{"claude": null, "claude:s1": "x"}'):
+            f.write_text(damaged, encoding="utf-8")
+            self.assertIn(MESSAGE, [e["text"] for e in board.read(self.work, "claude:s1")])
+            self.assertEqual(board.read(self.work, "claude:s1"), [])
+
+    def test_nothing_unread_says_nothing_even_when_the_cursor_cannot_be_written(self):
+        board.read(self.work, "claude:s1")
+        board.post(self.work, "codex", "deepseek", "for somebody else")
+        with mock.patch.object(board, "atomic_json", side_effect=OSError(28, "disk full")):
+            self.assertNotIn("ccx board", board.turn_text(self.work, "claude:s1"))
+
+    def test_a_document_mark_that_fails_keeps_the_copy_it_had(self):
         later: list = []
-        board.read(self.work, "claude:s1", later=later)
-        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")), hookbudget.using(hookbudget.Budget(2)):
-            began = time.monotonic()
-            with self.assertRaises(PermissionError):
-                later[0]()
-        self.assertLess(time.monotonic() - began, 1.9)          # it waited 3 s: cut off, and said again at every turn
+        board.context_changes(self.work, "claude:s1", later=later)
+        copy = self.work / ".ccx" / "seen" / "context.claude.md"
+        with mock.patch("os.replace", side_effect=OSError(28, "disk full")), self.assertRaises(OSError):
+            later[0]()
+        self.assertEqual(copy.read_text(encoding="utf-8"), "first line\n")
 
     def test_what_was_taken_back_is_not_printed_by_a_cut_later_on(self):
         refused = "import ccx.board as b\ndef no(*a):\n    raise OSError('disk full')\nb._read_up_to = no\n"
         self.assertEqual(self.said(self.turn(refused + cut_in("project", "delta_text", before=True), "5")), [NOTICE])
         self.assertTrue((self.hub / "stood-still").exists())
         self.assertEqual(self.said(self.turn()), [MESSAGE, NOTE, DOCUMENT])
+
+    def test_the_log_of_a_cut_names_a_piece_that_was_taken_back(self):
+        budget = hookbudget.Budget(0)
+        with hookbudget.using(budget), mock.patch.object(memory, "_seen_up_to", side_effect=OSError(28, "disk full")), \
+                mock.patch.object(board, "context_changes", side_effect=hookbudget.Exhausted):
+            hookbudget.plan("board messages", "project notes", "shared document")
+            told, real = [], hookbudget.part
+            with mock.patch.object(hookbudget, "part", lambda name: (real(name), told.append(budget.left_out()))), \
+                    self.assertRaises(hookbudget.Exhausted):
+                board.turn_text(self.work, "claude:s1", save=hookbudget.checkpoint)
+        self.assertEqual(told[2], ["project notes", "shared document"])
 
     def test_my_own_notes_on_a_full_disk_do_not_fail_the_reader(self):
         notes = project.ProjectPaths(self.work)

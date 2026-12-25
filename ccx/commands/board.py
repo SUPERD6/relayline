@@ -324,6 +324,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                     except OSError as e:        # cannot be marked: not said, or every turn would say it (#2018)
                         hooktimeout.note(e, "the other tools' work")
                         hints(parts + late, agent)
+                        part("the other tools' work")               # left out, should this turn be cut off now
                 sync_in_background(root)                             # the private GitHub copy, when configured
                 check()
         parts.extend(late)

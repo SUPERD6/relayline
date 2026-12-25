@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import hookbudget
 from .logfile import replace, to_disk
 
 
@@ -39,7 +40,11 @@ def _text(value, small: bool) -> str:
 
 
 def atomic_text(path: Path, text: str, until: float | None = None, *, cache: bool = False) -> None:
-    """`atomic_json` for a record whose text its module makes itself."""
+    """`atomic_json` for a record whose text its module makes itself. In a hook a refused replace is asked again for 0.5 s
+    at most, and never past half of the time the hook has left: several files in use must not use up its limit (#2018)."""
+    if hookbudget.in_hook():
+        most = time.monotonic() + hookbudget.lock_wait(3.0)
+        until = most if until is None else min(until, most)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:

@@ -196,7 +196,7 @@ def load_cursors(p: Paths) -> dict:
 def _save_cursors(p: Paths, c: dict) -> None:
     try:
         tailread.save_json(_cursors(p), c)
-    except OSError as e:    # in use (Windows), a full disk: better the same notes once more than a note or a start lost
+    except PermissionError as e:      # in use (Windows): better the same notes once more than a note or a start lost
         hooktimeout.note(e, "memory cursor")
 
 
@@ -407,7 +407,12 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
             last = max(e["seq"] for e in es)
             if later is None or not new:        # nothing to say: nothing that could get lost
                 c[me] = last
-                _save_cursors(p, c)
+                try:
+                    _save_cursors(p, c)
+                except OSError as e:            # a full disk: not worth a start or a turn
+                    if later is None:
+                        raise
+                    hooktimeout.note(e, "memory cursor")
             else:
                 later.append(lambda: _seen_up_to(p, me, last))
     say_skipped("memory note", bad)         # outside the lock: recording it may wait for another one
