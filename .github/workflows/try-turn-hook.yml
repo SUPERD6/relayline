@@ -1,0 +1,27 @@
+# Not for main: the hook tests on three systems for a branch that has no pull request yet.
+name: try-turn-hook
+on:
+  push:
+    branches: ["try/turn-hook"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest tests/test_start_saved_then_seen.py tests/test_now.py tests/test_hooks_skills.py tests/test_hook_report_speed.py tests/test_hook_errors.py tests/test_incremental_hook.py tests/test_handoff_seen_timeout_1502.py tests/test_start_table_1589.py tests/test_takeover.py tests/test_os_locks_1526.py tests/test_waiting_share_1746.py tests/test_layers.py tests/test_memsuggest.py tests/test_ccx.py tests/test_turn_saved_then_seen.py tests/test_board.py tests/test_board_run.py tests/test_wake.py tests/test_wake_atomic.py tests/test_handoff_arrives.py tests/test_handoff_receipt_1499.py tests/test_hook_bad_records.py tests/test_leftover_files_824_825.py tests/test_tool_lists_1568.py tests/test_minimal_context.py tests/test_minimal_context_review.py tests/test_hook_step_raises_1555.py -n auto -q -rs
+        env:
+          PYTHONUTF8: "1"
