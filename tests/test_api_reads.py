@@ -169,6 +169,8 @@ class TestReads(AdapterEnv):
             row = self.row(rid)
             self.assertEqual((row["state"], row["lane"], row["review"], row["proof"]), ("said_done", "ended", review, "not_reviewed"), row)
             self.assertIn(why, self.ask("job", {"id": rid, "lang": "zh"})["job"]["proof_why"])
+        self.assertEqual(self.ask("job", {"id": both}).get("findings"), [])                  # somebody looked
+        self.assertNotIn("why_review", self.ask("job", {"id": both}))
         self.assertNotIn("reviewed", [s["what"] for s in self.ask("job", {"id": late}).get("steps", [])])
 
     def test_taken_before_it_was_reviewed(self):

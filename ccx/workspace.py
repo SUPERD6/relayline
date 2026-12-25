@@ -1592,17 +1592,17 @@ def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
     return False
 
 
-def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
+def run_snapshot(p: Paths, record: dict, depth: int = 5, stored: bool = False) -> dict | None:
     """The undo snapshot a run's changes count from: its own, or (a resume, a review fix round) the one of the
     run it continued, followed back a few links. None too for one of a folder without git, unless the caller reads its
-    copy (ccx/keptgit.py): to all others such a run is what it was, one git knows nothing of."""
+    copy (ccx/keptgit.py) or says that it knows of them (`stored`): to all others such a run is one git knows nothing of."""
     rec = record
     for _ in range(depth):
         f = p.runs / str(rec.get("run_id")) / "undo.json"
         try:
             if f.exists():
                 snap = json.loads(f.read_text(encoding="utf-8"))
-                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.active() else None
+                return snap if not (isinstance(snap, dict) and snap.get("store")) or stored or keptgit.active() else None
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")

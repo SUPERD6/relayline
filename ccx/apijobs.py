@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import filemoves, handdown, ledger, projects, viewdata, workbench
+from . import filemoves, handdown, keptgit, ledger, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
 from .lang import say
@@ -165,7 +165,7 @@ def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
     if len(wrote) < 2:
         return wrote
     by = {r["run_id"]: r for r in runs}
-    snaps = {i: s if isinstance(s := run_snapshot(p, r), dict) else {} for i, r in by.items()}
+    snaps = {i: s if isinstance(s := run_snapshot(p, r, stored=True), dict) else {} for i, r in by.items()}
 
     def begins(i: str) -> str:
         """The first run of its chain: named by its snapshot, or the one it goes on from when it has only that one's."""
@@ -503,12 +503,12 @@ class Facts:
             return "told_not_to"
         if self.review in ("passed", "issues"):
             return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else None
-        return {"not_independent": "same_company", "skipped": "small"}.get(self.review)
+        return {"not_independent": None if review_status(rec) == "mutual" else "same_company", "skipped": "small"}.get(self.review)
 
     def findings(self) -> list[dict] | None:
         """Problems the reviews and the last check found; None when nobody looked. `yes` only when a later review passed."""
         out, runs = [], self.job.runs
-        if self.check != "failed" and not any(review_status(r) in ("passed", "issues", "not-independent") for r in runs):
+        if self.check != "failed" and not any(review_word(r) in ("passed", "issues", "not_independent") for r in runs):
             return None
         for i, rec in enumerate(runs):
             review = _dict(rec.get("review"))
@@ -611,7 +611,9 @@ class Facts:
         if hold := holds.held(cwd, "git"):
             raise LookupError(holds.said(hold, "git"))
         try:
-            return clean(changes(cwd, run_snapshot(self.p, first))[1])
+            snap = run_snapshot(self.p, first, stored=True)
+            with keptgit.kept(snap):
+                return clean(changes(cwd, snap)[1])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc
 

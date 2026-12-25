@@ -314,6 +314,8 @@ class Does:
             if key != "taken_in":
                 raise
             raise Refused("unsure", self._say("in_not_noted", a, why=str(exc))) from None
+        if key == "taken_in" and (still := got.get("not_in_project")):
+            raise Refused("cannot", self._say("not_taken", a, why=clean(still.get("why"))))
         self._note(a, caller, job=f.job.id)
         return f, key, words
 
@@ -337,15 +339,19 @@ class Does:
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
         changes that are not committed."""
+        rid = f.work["run_id"]
         for root, q in self.reads.queues.items():
-            for it in q["items"].values():
-                if it.get("run") in f.job.ids and it.get("worktree"):
-                    if not it.get("merged"):
-                        got = self._ccx(f, caller, "q", "accept", it["id"], "--cwd", str(root))
-                        if it["id"] not in [x.get("id") for x in got.get("accepted") or []]:
-                            why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                            raise Refused("cannot", clean(why))
-                    return f.files() or 0
+            rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
+            if not rows:
+                continue
+            row = next((it for it in rows if it["run"] == rid), None)            # else of an earlier round: git merges what came since
+            if not (row and row.get("merged")):
+                name = row["id"] if row else rid
+                got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
+                if not got.get("accepted"):
+                    why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
+                    raise Refused("cannot", clean(why), f'ccx q accept {name} --cwd "{root}"')
+            return f.files() or 0
         with self._moving(a, "not_taken"):
             return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1])
 
@@ -471,7 +477,7 @@ class Does:
             return
         rid = f.work["run_id"]
         try:
-            repo = Path((workspace.run_snapshot(self.p, f.work) or {})["repo"])
+            repo = Path((workspace.run_snapshot(self.p, f.work, stored=True) or {})["repo"])
             out = workspace.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")

@@ -22,7 +22,7 @@ from .runners import git_exe, real_objects
 from .untracked import behind_link, untracked_by_run
 from .workspace import _names_of, full_tree, git_base, run_snapshot
 
-TAKEN, UNDONE = "taken.json", "undone.json"
+TAKEN, ALONG, UNDONE = "taken.json", "taken-with.json", "undone.json"          # ALONG: {run: the later round that took it in}
 WAS, NOW = "taken-was", "taken-now"        # folders in the run's own: what the project had, and what it has after a take
 NAMES = 200                                # names kept for the page
 INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
@@ -319,6 +319,10 @@ def take(p, runs: list[dict]) -> int:
                     _move(p, r, top, cut, cut["to"])
             base, made, tree, again = _made(p, copy, here)
             items = _stage(d, top, copy, base, made)
+            for r in reversed(here[:-1]):                  # what is in already is not a part of this
+                if taken(p, r).get("in"):
+                    break
+                atomic_json(p.runs / r["run_id"] / ALONG, {"run": rec["run_id"]})
             state = {"ts": time.time(), "files": len(items), "names": [n for n, _, _ in items[:NAMES]], "tree": tree, "in": False,
                      "again": again, "items": items}
         if not state["in"] or "to" in state:

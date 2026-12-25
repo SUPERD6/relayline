@@ -266,7 +266,7 @@ class Plans:
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         usd = (out.get("route") or {}).get("expected_usd")
         cost = {"usd": round(usd, 4)} if isinstance(usd, (int, float)) and 0 <= usd < float("inf") else {}
-        undo = "yes" if mode == "read" or project.get("git") else "no"
+        undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
         for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not cost)):

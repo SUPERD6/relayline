@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, events, filemoves, handoff_store, ledger, notin, queue, whochanged
+from ccx import adopt, events, filemoves, handoff_store, ledger, notin, owed, queue, whochanged
 from ccx.api import Api
 from test_api_starts import LINE, ME, Caller, Calls
 
@@ -239,15 +239,56 @@ class TestAccept(Writes):
         at, rec = self.p.runs / rid, lambda: ledger.load_run(self.p, rid)
         self.assertEqual(notin.waits(at, rec(), {"ok": True}), self.work.resolve())
         yes = self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="1")["done"]["job"]
-        self.assertEqual((rec()["verdict"]["who"], notin.waits(at, rec()), notin.taken_in(at)), ("page", None, True))
+        self.assertEqual((rec()["verdict"]["who"], notin.waits(at, rec()), notin.taken_in(at)), ("page", None, "in"))
         self.assertIn("commit them", adopt._row(self.p, self.work, self.work, queue.load(self.work), rid)[2])
         told = lambda: " ".join(json.dumps(whochanged.history(self.p, str(self.work / "b.py")), default=str).split())  # noqa: E731
         self.assertIn("project folder on the chat page", told())
+        self.assertFalse(owed.undone(self.p, rid))
+        (at / "undone.json").write_text('{"ts": 1}')       # `ccx undo` works in the copy: the folder still has it
+        self.assertIn("not committed", told())
+        (at / "undone.json").unlink()
+        note = json.loads((at / "taken.json").read_text())
+        for cut in ({**note, "in": False, "to": True}, {**note, "to": False}):
+            (at / "taken.json").write_text(json.dumps(cut))
+            self.assertEqual((notin.taken_in(at), owed.undone(self.p, rid), notin.waits(at, rec())), ("unclear", False, self.work.resolve()))
+            self.assertIn("cut off", told())
+            self.assertIn("cut off", adopt._row(self.p, self.work, self.work, queue.load(self.work), rid)[2])
+        (at / "taken.json").write_text(json.dumps(note))
         ask = self.ask("undo", job=rid, seen=yes["rev"], request_id="2")["done"]
         self.ask("confirm", token=ask["confirm"]["token"])
-        self.assertEqual((notin.waits(at, rec()), notin.taken_in(at)), (None, False))
+        self.assertEqual((notin.waits(at, rec()), notin.taken_in(at), owed.undone(self.p, rid)), (None, "out", True))
         self.assertIn("taken back", told())
         self.assertEqual(self.runs(), before)
+
+    def test_a_round_after_q_accept_comes_in_too(self):
+        """`ccx q accept` on the command line, then one more round, by the same AI or another, taken on the page."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        row = self.copied("b.py=y = 2")
+        said = self.ccx("q", "accept", row["id"], "--cwd", str(self.work))
+        self.assertTrue((self.work / "b.py").exists(), said.stdout + said.stderr)
+        for n, (to, text) in enumerate((({}, "y = 3"), ({"to": {"agent": "claude"}}, "y = 4"))):
+            row = self.ask("job", id=row["id"])["job"]
+            with writes("b.py=" + text):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="one more", request_id=f"g{n}", **to)
+                row = self.ended(row["id"])
+            self.assertEqual((row["in_folder"], "accept" in row["can"]), ("no", True), row)
+            got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id=f"a{n}")["done"]
+            self.assertEqual(((self.work / "b.py").read_text(), got["job"]["in_folder"]), (text, "yes"), got)
+
+    def test_a_round_that_another_took_along_waits_no_more(self):
+        """The first AI's round was judged right on the command line, another went on in its copy, and the page took both."""
+        row = self.copied("b.py=y = 2")
+        first = row["id"]
+        self.ccx("verify", first, "--ok", "1")
+        at = self.p.runs / first
+        self.assertEqual(notin.waits(at, ledger.load_run(self.p, first)), self.work.resolve())
+        row = self.ask("job", id=first)["job"]
+        with writes("c.py=z = 3"):
+            self.ask("go_on", job=first, seen=row["rev"], say="and c", to={"agent": "claude"}, request_id="g")
+            row = self.ended(first)
+        self.ask("accept", job=first, seen=row["rev"], ok=True, request_id="a")
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists()), (True, True))
+        self.assertEqual((notin.taken_in(at), notin.waits(at, ledger.load_run(self.p, first))), ("in", None))
 
     def test_a_copy_that_no_longer_fits_changes_nothing(self):
         row = self.copied("b.py=y = 2")
@@ -624,6 +665,26 @@ class TestUndo(Writes):
         self.no("not_allowed", "undo", Caller("ai", "claude", self.work), job=row["id"], seen=row["rev"], request_id="3")
         with mock.patch("ccx.apidoes.YES_FOR", -1):
             self.no("changed", "undo", job=row["id"], seen=row["rev"], request_id="4")
+
+
+class TestNoGit(Calls):
+    def test_there_and_back(self):
+        """With `[snapshots] no_git` ccx copies a folder that is not in git, and an undo on the page goes by that copy."""
+        (self.work / ".git").rename(self.work.parent / "git-was")
+        (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        self.ccx("config", "set", "snapshots.no_git", "true")
+        plan = self.ask("plan", wish={"task": "change a.py", "mode": "write", "to": {"agent": "codex"}})["plan"]
+        self.assertEqual(plan["can_undo"], "yes")
+        with writes("a.py=x = 1"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="s")["done"]["job"]["id"])
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+        self.assertIn("+x = 1", self.ask("text", id=row["id"], what="diff")["text"])
+        ask = self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]
+        done = self.ask("confirm", token=ask["confirm"]["token"])["done"]
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), done["job"]["undone"]), (True, "x = 0\n", True))
+        self.assertIn("bring_back", done["job"]["can"])
+        self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
 
 
 class TestAnswer(Writes):
