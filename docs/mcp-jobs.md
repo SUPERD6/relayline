@@ -8,7 +8,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 | Tool | What it does |
 |---|---|
-| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
+| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself (`to` is who starts: when that AI runs out of quota, is logged out or stops midway another may go on, [as in `ccx run`](features.md#quota-awareness). `only_to: true` keeps the others out: for a person who said "only this one", for a model that must not change (it may still climb to a stronger one of the same AI: `ccx run --no-escalate --no-fallback` keeps it, unless the account lacks it), and for now for a Codex they named, unless they said that another may go on. The plan and the start answer show it, and it stays so for what goes on from this job with `after`: to let others in again, start a new job), `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
 | `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
@@ -174,7 +174,7 @@ once with `--agree` to be the person who agrees. Both hold for the folder from t
 A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
 `needs the person` until you run `ccx autonomy set L2 --project NAME`. That also holds for a job that goes on from an
 earlier one. When the file with the projects' levels cannot be read, every job in such a project waits, one that only reads too:
-`ccx doctor` names the file to put right. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
+`ccx doctor` names the file to put right. When it is the catalog, every job waits until `ccx projects scan` has made it again. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
 you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the

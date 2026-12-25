@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -164,6 +164,28 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+
+    def test_a_named_ai_starts_and_only_to_keeps_the_others_out(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        for rule in ("another may go on when it stops", '"only this one"', "must not change", "Codex they named, unless they said"):
+            self.assertIn(rule, mcp_jobs.INSTRUCTIONS)
+        begun = c.call("run", task=long, to="claude", only_to=True)
+        self.assertTrue(begun["only_to"])
+        out = self.done(c, begun["id"])
+        self.assertEqual((out["state"], "moved" in out), ("failed", False), out)
+        self.assertIn("--no-fallback", out["not_moved"])
+        self.assertTrue(self.rec(out["id"])["no_fallback"])
+        for to in ("claude", "codex"):                                     # it stays so, in its session and with another AI
+            self.assertTrue(c.call("run", task="go on", after=out["id"], to=to, plan_only=True)["only_to"], to)
+        self.assertTrue(c.call("run", task=long, to="claude", only_to=True, plan_only=True)["only_to"])
+        self.assertNotIn("only_to", c.call("run", task=long, to="claude", plan_only=True))
+        after = c.call("run", task="go on", after=out["id"], to="codex")
+        self.assertTrue(after["only_to"], after)
+        self.done(c, after["id"])
+        self.assertTrue(self.rec(after["id"])["no_fallback"])
+        out = self.done(c, c.call("run", task=long, to="claude", only_to=False)["id"])
+        self.assertEqual((out["state"], out["moved"]), ("done", "claude -> codex"), out)
 
     def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
         long = "Compare how the three parsers treat broken input and list each difference"
@@ -1403,14 +1425,16 @@ class TestJobs(JobsEnv):
             ledger.write_record(d, {"run_id": rid, "state": "finished", "ok": False, "kind": "refused", "mode": "read"})
             return rid
         own, plain = held(request_id="auto-1"), held()
-        real = Path.write_text
+        real, asked = jsonfile.replace, []
 
-        def refused(path, *a, **k):
+        def refused(tmp, path):
             if path.name == mcp_jobs.REPLACED:
+                asked.append(path)
                 raise PermissionError("no")
-            return real(path, *a, **k)
-        with mock.patch.object(Path, "write_text", refused):
+            return real(tmp, path)
+        with mock.patch.object(jsonfile, "replace", refused):
             third = held()                                 # the call is not lost with the mark
+        self.assertTrue(asked)
         self.assertNotIn(third, (own, plain))
         shown = {rid: jobs._row("jobs", "run_id=?", rid) is not None for rid in (own, plain, third)}
         self.assertEqual(shown, {own: True, plain: False, third: True})

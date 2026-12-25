@@ -55,7 +55,7 @@ class TestWriteRecord(Base):
         self.assertEqual(got["attempts"], rec["attempts"])
         self.assertEqual(got["run_id"], "r1")
         self.assertEqual(under(got["result"]["extra"]), ledger.NESTED_NOTE)     # the deep part ends in the note
-        self.assertFalse((self.dir / "run.json.tmp").exists())
+        self.assertEqual(list(self.dir.glob("*.tmp")), [])
 
     def test_the_record_is_not_changed(self):
         rec = self.record(nested(DEEP))
