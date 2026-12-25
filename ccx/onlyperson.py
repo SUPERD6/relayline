@@ -94,12 +94,14 @@ TABLE = {
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
+    ("fresh", None): (lambda a: a.launch and "write", False),               # the same
     ("run", None): (_said_yes, False),
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),
     ("q", "nod"): (lambda a: "yes", False),                 # to take it back too: a piece added later would need no yes
     ("verify", None): (lambda a: (a.ok or a.dismiss or a.sample and not a.list) and "yes", False),     # --ok 0 says no
+    ("mem", "accept"): (lambda a: "yes", False),            # it waits on their list by itself
     ("held", None): (_yes("ok"), False),
     ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
@@ -156,8 +158,8 @@ def _who() -> str:
 
 
 def raised_cap(p, line: str) -> None:
-    """A job goes on with a higher cap than it had (jobcost.take_over): told as the commands above are. A sub-agent never
-    gets there, it can start no work."""
+    """A job goes on with a higher cap than it had, or begins with one above what is set (jobcost.take_over, over_usual): told
+    as the commands above are. A sub-agent never gets there, it can start no work."""
     if (who := _who()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 

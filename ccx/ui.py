@@ -2386,8 +2386,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, chat: bool = False, parse=None, api=None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None):
         self.p, self.project, self.days = p, project, days
+        self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
@@ -2608,6 +2609,8 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
+                    ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
                     if urlsplit(self.path).path == "/api/workbench/seen":
                         return self._seen()

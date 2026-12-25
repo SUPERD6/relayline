@@ -35,14 +35,17 @@ class TestWayMaxUsd(Base):
 
     def test_the_option_wins_over_the_config_and_zero_means_no_cap(self):
         self.conf("[run]\nmax_usd = 0.001\n")
-        out = self.go("--max-usd", "0", "change x to 2")                # the config would have stopped it
+        lead = {"CCX_LEAD": "claude"}                                   # an AI typed it: the person is told
+        out = self.go("--max-usd", "0", "change x to 2", env=lead)      # the config would have stopped it
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertFalse(self.doc(out["pipeline"])["max_usd"])
         self.assertFalse(self.doc(out["pipeline"])["max_usd_from"])    # no cap, so no source to name
-        out = self.go("--max-usd", "50", "change x to 3", env={"FAKE_WRITE_CODEX": f"{self.work / 'a.py'}=x = 3\n"})
+        out = self.go("--max-usd", "50", "change x to 3", env={**lead, "FAKE_WRITE_CODEX": f"{self.work / 'a.py'}=x = 3\n"})
         self.assertEqual(out["state"], "done", out.get("why"))
         progress = self.doc(out["pipeline"])
         self.assertEqual((progress["max_usd"], progress["max_usd_from"]), (50.0, SOURCE))
+        told = (self.hub / "ccx" / "only-person" / "done.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(x)["line"] for x in told], ["ccx way --max-usd 0", "ccx way --max-usd 50.0"])
 
     def test_without_the_option_the_config_cap_is_used_and_said_so(self):
         self.conf("[run]\nmax_usd = 0.001\n")

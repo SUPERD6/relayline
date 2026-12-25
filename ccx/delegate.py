@@ -338,12 +338,15 @@ def stall_seconds(cfg: dict) -> float:
     return minutes * 60 if minutes > 0 else 0.0
 
 
-def depth_guard(cfg: dict) -> None:
-    depth = int(os.environ.get("CCX_DEPTH", "0") or 0)
+def depth_guard(cfg: dict, p: Paths) -> None:
+    from . import nested                    # not for every command (#1686)
+    depth, said = int(os.environ.get("CCX_DEPTH", "0") or 0), ""
+    if depth <= 0 and (said := nested.inside_job(p, sure=True) or ""):      # by the processes above this one
+        depth = 1
     if depth >= int(cfg["defaults"].get("max_depth", 1)):
         raise PermissionError(
-            "ccx: refusing to delegate from inside a sub-agent (CCX_DEPTH="
-            f"{depth}). Do the work yourself or report it in open_questions.")
+            f"ccx: refusing to delegate from inside a sub-agent ({said or f'CCX_DEPTH={depth}'}). "
+            "Do the work yourself or report it in open_questions.")
 
 
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
@@ -1558,7 +1561,7 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
     dispatch_guard(p, parent)
-    depth_guard(cfg)
+    depth_guard(cfg, p)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
 
 

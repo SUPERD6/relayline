@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import ways
+from .. import jobcost, onlyperson, ways
 from ..config import load_config, paths
+from ..request import Request
 from .common import _caller, _out, auto_agents, human_tail, read_user_text
 
 
@@ -112,6 +113,8 @@ def _preset(a, p) -> int:
         _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok else {}), "next": f"nothing ran, $0: {why}"})
         return 1
     max_diff, note = _max_diff(cfg)
+    if over := jobcost.over_usual(p, Request(to="", brief="", max_usd=cap, caps_named=("max_usd",) if given else ())):
+        onlyperson.raised_cap(p, " ".join(["ccx way", *over]))
     print("\n".join([f"ccx way --preset {a.preset} (experimental), starting in {lineup.cwd}:"] +
                     [f"  {s['stage']:<7} {s['who']:<32} from {s['from']}"
                      + ("  [pays per token]" if s.get("pays_per_token") else "")
