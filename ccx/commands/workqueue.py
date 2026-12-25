@@ -919,6 +919,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                     raise wq.StartRefused(stop["stopped"])
                 if not batch.allows(current):
                     return False
+                if gone := [d for d in wq.waits_for(q, current) if not wq.accepted(q["items"].get(d, {}), q=q)]:
+                    raise wq.StartRefused(f"it waits for {', '.join(gone)} again")       # taken out, or judged, since the round began
                 return True
 
             note["can_start"] = can_start

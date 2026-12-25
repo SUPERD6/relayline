@@ -69,12 +69,8 @@ def _waited_for(q: dict, it: dict) -> list[dict]:
             take(part["id"])
         if not parts:
             out.append(items[i])
-    up, chain = it["id"], set()
-    while up in items and up not in chain:
-        chain.add(up)
-        for d in items[up].get("deps") or []:
-            take(d)
-        up = items[up].get("parent")
+    for d in wq.waits_for(q, it):
+        take(d)
     return out
 
 

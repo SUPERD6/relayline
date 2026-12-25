@@ -1191,21 +1191,25 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in deps and items[i].get("rejected")]
 
 
+def waits_for(q: dict, it: dict) -> list[str]:
+    """What this piece names, then what the piece it was split from does, and so on up."""
+    items, out, up, chain = q["items"], list(it.get("deps") or []), it.get("parent"), {it.get("id")}
+    while up in items and up not in chain:
+        chain.add(up)
+        out += items[up].get("deps") or []
+        up = items[up].get("parent")
+    return list(dict.fromkeys(out))
+
+
 def prerequisites(q: dict, item_id: str) -> set[str]:
     """Dependencies of this piece, including split parts and inherited dependencies."""
     items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
-        it = items.get(x) or {}
-        nxt = list(it.get("deps", []))
+        nxt = waits_for(q, items.get(x) or {})
         if x != item_id:
             nxt += [k["id"] for k in children(q, x)]
-        up, chain = it.get("parent"), {x}
-        while up in items and up not in chain:
-            chain.add(up)
-            nxt += items[up].get("deps", [])
-            up = items[up].get("parent")
         for d in nxt:
             if d not in seen:
                 seen.add(d)
@@ -1237,7 +1241,7 @@ def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and not open_question(items[i])
-            and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
+            and all(accepted(items.get(d, {}), gate, q) for d in waits_for(q, items[i]))
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
@@ -1249,7 +1253,7 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     out = []
     for i in q["order"]:
         it = items[i]
-        deps = [items.get(d, {}) for d in it.get("deps", [])]
+        deps = [items.get(d, {}) for d in waits_for(q, it)]
         if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]

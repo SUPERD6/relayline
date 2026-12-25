@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 from ccx import automerge, landed, listwake, nod, queue as wq, standby, takeout, ui, waitlist  # noqa: E402
 from ccx.config import Paths, load_config, paths  # noqa: E402
 from test_accept_later_runs import queued  # noqa: E402
+from test_accept_lock_1212 import wait_for  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_autonomy import L2, git, repo_with_run  # noqa: E402
 from test_undo_landed import DO, held, now_of, refused, undo  # noqa: E402
@@ -279,7 +281,7 @@ def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
     assert goes_on() == {two, other}, "it is there again"
 
 
-@pytest.mark.parametrize("of", ["q1", "q3"])
+@pytest.mark.parametrize("of", ["q1", "q3", "part"])
 def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: F811
     """A queue with the person's yes, its last piece cut off by a usage limit after it had begun from the work of `q1`."""
     p, one = Paths(proj.hub), queued(proj)["run_id"]
@@ -288,7 +290,10 @@ def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: 
     if of == "q3":                                                  # it waits on a piece that was split, q1 is a part of that
         proj.ccx("q", "add", "--to", "codex", "--mode", "write", "the whole")
         wq.put(proj.work, lambda q: [{"ev": "update", "id": "q3", "status": "done"}, {"ev": "update", "id": "q1", "parent": "q3", "depth": 1}])
-    last = json.loads(proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", of, "after it").stdout)["id"]
+    last = json.loads(proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", "q3" if of == "q3" else "q1", "after it").stdout)["id"]
+    if of == "part":                                                # the piece that waits was split itself: its parts name nothing
+        whole, title = proj.items()[last], {"title": "a part", "brief": "a part", "deps": []}
+        last, _ = wq.add_split(proj.work, whole, [title, {**title, "deps": [0]}])
     proj.run_it("open('later.txt','w').write('x')", "q", "run", "--max", "1")
     wq.put(proj.work, lambda q: [{"ev": "update", "id": last, "status": "todo", "resume": "limit", "verdict": None, "verified_run": None}])
     proj.ccx("q", "nod")
@@ -299,12 +304,35 @@ def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: 
         one = listwake._due(p, load_config(p), key, e, now, lambda root: lambda: False)
         return bool(one) and nod.due(p, proj.work, load_config(p))["ids"] == [last]
     assert proj.items()[last]["run"] and goes_on(), nod.due(p, proj.work, load_config(p))
-    assert taken(proj, one).get("built_on_it") == ([last] if of == "q1" else None) and not goes_on()      # by way of a split it is not named (#1985)
+    assert taken(proj, one)["built_on_it"] == [*([whole["id"]] if of == "part" else []), last] and not goes_on()
     proj.ccx("q", "run", "--max", "1")
     assert proj.items()[last]["status"] == "todo", "nor when a person starts the list"
+    assert last in proj.ccx("q", "ls").stdout and [w["on"] for w in wq.waiting(wq.load(proj.work)) if w["id"] == last] == [["q1"]]
     proj.git("revert", "--no-edit", "HEAD")
     proj.accept("q1", code=None)
     assert goes_on(), "it is there again"
+
+
+def test_what_is_next_in_a_round_does_not_start_when_it_is_taken_out_meanwhile(proj, tmp_path):  # noqa: F811
+    """`--lanes` settles on the pieces of a round before the first of them starts."""
+    one = queued(proj)["run_id"]
+    proj.ccx("q", "done", "q1", "--ok", "1")
+    proj.accept("q1")
+    for title in ("first", "second"):
+        proj.ccx("q", "add", "--to", "codex", "--mode", "read", "--dep", "q1", title)
+    proj.ccx("q", "nod")
+    at, go = tmp_path / "at", tmp_path / "go"
+    do = f"import time; open({str(at)!r}, 'w').close()\nfor _ in range(600):\n    if os.path.exists({str(go)!r}): break\n    time.sleep(.1)"
+    with ThreadPoolExecutor(1) as ex:
+        ran = ex.submit(proj.run_it, do, "q", "run", "--lanes", "1")
+        try:
+            wait_for(at.exists)
+            taken(proj, one)
+        finally:
+            go.touch()
+        out = ran.result()[0]
+    assert [proj.items()[i]["status"] for i in ("q3", "q4")] == ["done", "todo"], out
+    assert "it waits for q1 again" in json.dumps(out)
 
 
 def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
