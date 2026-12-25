@@ -292,8 +292,8 @@ def before_a_yes(p: Paths, cfg: dict, mode: str, no_copy: bool, cwd: Path, prev:
             if not (prev and _goes_on(p, p.runs / first, cwd, prev)[1]):
                 _copy(p, first, cwd, look=True)
     except NoCopy as e:
-        raise NoCopy(f"{e}. A one-time yes (`--grant`) that came with this was not used and is good until it expires; with "
-                     "`--no-copy` it is another command and needs a new one (一次性的同意没用掉，过期前还能用；"
+        raise NoCopy(f"{e}. A one-time yes (`--grant`) that came with this was not used now: if it was good, it is until it "
+                     "expires; with `--no-copy` it is another command and needs a new one (这次没有动用一次性的同意，它要是有效，过期前还能用；"
                      "加上 --no-copy 就是另一条命令，要重新要一个)") from e
 
 
