@@ -497,6 +497,7 @@ ccx 认识的一个项目。
 | `why` | `text` | 一句话说为什么 |
 | `fix` | `text`, 可能没有 | 你可以怎么办 |
 | `back_at` | `time`, 可能没有 | 几点恢复 |
+| `left_pct` | `number`, 可能没有 | ccx 会用的那些模型还剩百分之几，按最紧的那个窗口算；没有就是不知道 |
 | `quota` | `list:quota` | 空的是「不知道」，不是「没额度」 |
 | `models` | `list:text` | ccx 会用它的哪些模型 |
 | `doing` | `list:at_work` | 手上的活，含在审的 |
@@ -618,7 +619,11 @@ ccx 认识的一个项目。
 | `why_say` | `text`, 可能没有 | 同一个意思，写成一句带数字的话 |
 | `reviewer` | `worker`, 可能没有 | 谁审；没有就看 why_review |
 | `why_review` | `word:why_review` | 为什么由它审，或为什么不审 |
-| `cost` | `money` | 大概花多少 |
+| `cost` | `money` | 大概花多少，不算审查 |
+| `why_cost` | `word:why_cost` | 这个数怎么来的，或为什么没有 |
+| `cost_low` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个少 |
+| `cost_high` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个多 |
+| `cost_runs` | `number`, 可能没有 | why_cost 是 earlier 时：看的是最近几次；同一件活接着做算另一次 |
 | `can_undo` | `word:yes_no` | 做完能不能撤回 |
 | `notes` | `list:word:note` | 开工前要知道的 |
 | `until` | `time` | 过了这个时间要重新算 |
@@ -757,6 +762,17 @@ ccx 认识的一个项目。
 | `read` | 不改文件 |
 | `none_free` | 现在没有别家能审 |
 | `same_company` | 只有同一家能审，不算审过 |
+
+### `word:why_cost`
+
+大概花多少是怎么来的，或为什么没有。以后可能加词。
+
+| 词 | 意思 |
+|---|---|
+| `expected` | 按这件活的难度估的 |
+| `earlier` | 看这个模型最近几次花了多少 |
+| `too_few` | 这个模型以前干过的次数太少，看不出来 |
+| `no_price` | ccx 没有这个模型的单价 |
 
 ### `word:note`
 

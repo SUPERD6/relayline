@@ -651,6 +651,15 @@ class TestReads(AdapterEnv):
                     told.append(any(k == "agents" for _, k, _ in got["news"]))
         self.assertEqual(told, [True, True] + [False] * 6)
 
+    def test_what_is_left_is_told(self):
+        now = time.time()
+        r = {"agent": "antigravity", "installed": {"ok": True, "version": None}, "login": {"state": "yes", "source": "last_run"}, "usable": "yes", "why": "",
+             "models": {"list": ["gemini-pro"]}, "quota": [{"window": "5h", "group": "gemini", "used": .25, "at": now, "resets_at": now + 3600},
+                                                           {"window": "5h", "group": "3p", "used": 1.02, "at": now, "resets_at": now + 3600, "old": True}]}
+        with mock.patch.object(available, "survey", return_value={"agents": [r]}):
+            a, = apiread.Reads(self.p, shared=apiread.Shared())._now("en")["agents"]
+        self.assertEqual((a["left_pct"], [(q["left_pct"], q["old"]) for q in a["quota"]]), (75, [(75, False), (0, False)]))
+
     def test_two_languages_read_the_same_quota(self):
         """One that has just been read is not older news for whoever asks in another language."""
         self.record()

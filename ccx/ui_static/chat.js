@@ -141,7 +141,7 @@
   function agents() {
     const s = data.spend;
     return [h("ul", here().map(a => {
-      const known = (a.quota || []).filter(q => q.left_pct != null && !q.old), all = known.filter(q => !q.models), left = all.length ? Math.round(Math.min(...all.map(q => q.left_pct))) : null;
+      const known = (a.quota || []).filter(q => q.left_pct != null && !q.old), all = known.filter(q => !q.models), left = a.left_pct ?? null;
       const soon = left === 0 ? [] : [all, known.filter(q => q.models)].map(l => l.filter(gone).sort((a, b) => gone(a) - gone(b))[0]).filter(Boolean);
       const cls = left === 0 ? "out" : left <= 20 && left != null ? "low" : "", bar = h("i");
       bar.style.width = (left || 0) + "%";
@@ -248,15 +248,19 @@
       load();
     }
   }
+  function costs(p) {
+    if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
+    return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
+  }
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
-    const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), cost = p.cost?.usd;
+    const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first");
     const rev = p.reviewer ? t("rev_line", {who: "\u0000", why: word("rev_", p.why_review)}).split("\u0000") : null, because = p.why_say || word("why_", p.why);
     const also = [w.not_these?.length > 0 && t("without", {who: w.not_these.map(name).join(zh() ? "、" : ", ")}), w.pace && word("pace_", w.pace)].filter(Boolean);
     return h("section.card", h("p.task", h("b", t("heard")), w.task), h("p.line", p.by ? who(p.by, "change_who", "to") : t("unsure"), " ", t(reads ? "looks" : "does"), zh() ? `（${because}）。` : ` (${because}).`, sp,
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
         t(reads ? "touch_read" : p.can_undo === "yes" ? "touch_undo" : p.can_undo === "no" ? "touch_no_undo" : "touch_unsure", {p: p.project.name})),
-      also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", cost == null ? t("cost_unsure") : t("cost", {n: usd(cost)}), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
+      also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
       p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)),
       h("div.acts", h("button.primary", {"data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(first ? "tell_first" : "start")),
         !w.tell_first && !reads && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),

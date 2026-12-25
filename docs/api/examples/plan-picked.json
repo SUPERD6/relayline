@@ -37,6 +37,7 @@
     "why": "small",
     "why_review": "small",
     "cost": {},
+    "why_cost": "too_few",
     "can_undo": "yes",
     "notes": [
      "cost_unknown"

@@ -515,6 +515,7 @@ One AI on that computer.
 | `why` | `text` | Why, in one sentence |
 | `fix` | `text`, may be missing | What you can do about it |
 | `back_at` | `time`, may be missing | When it can work again |
+| `left_pct` | `number`, may be missing | What is left for the models ccx would use, 0 to 100: the tightest window that counts. Missing: not known |
 | `quota` | `list:quota` | Empty: nothing is known, not nothing left |
 | `models` | `list:text` | Models ccx would use |
 | `doing` | `list:at_work` | What it is at now, reviews too |
@@ -636,7 +637,11 @@ What would happen, before anything does.
 | `why_say` | `text`, may be missing | The same in a sentence with its numbers |
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
-| `cost` | `money` | Expected cost |
+| `cost` | `money` | Expected cost, without the review |
+| `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
+| `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
+| `cost_high` | `usd`, may be missing | With `earlier`: a quarter of those runs cost more |
+| `cost_runs` | `number`, may be missing | With `earlier`: how many runs, the latest ones; going on with a job is another run |
 | `can_undo` | `word:yes_no` | Can it be taken back afterwards |
 | `notes` | `list:word:note` | What you should know first |
 | `until` | `time` | Not valid after this |
@@ -775,6 +780,17 @@ Why this reviewer, or why nobody. Words may be added.
 | `read` | nothing is changed |
 | `none_free` | nobody else can review it now |
 | `same_company` | only the same company can: does not count as reviewed |
+
+### `word:why_cost`
+
+Where the cost comes from, or why there is none. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `expected` | estimated from how hard the task looks |
+| `earlier` | from what this model's last runs cost |
+| `too_few` | too few earlier runs of this model to tell |
+| `no_price` | ccx has no price for this model |
 
 ### `word:note`
 

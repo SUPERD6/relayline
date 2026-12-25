@@ -138,6 +138,7 @@ def test_one_models_limit_leaves_the_others(claude, evidence):
     whole = row("claude")
     assert whole["usable"] == "yes" and whole["models_stopped"] == ["opus"]
     assert claude("claude-opus-5-5")["usable"] == "no" and "quota" in claude("opus")["why"]
+    assert (available.left(whole), available.left(claude("opus"))) == (70, 0)
     assert claude("sonnet")["usable"] == "yes" and "models_stopped" not in claude("sonnet")
     got = {"agents": [whole], "refreshed": {}, "requests": []}
     assert "at a limit of their own: opus" in available.text(got, {"agent": None, "why": "", "usable": "no"})
