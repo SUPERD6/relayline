@@ -257,7 +257,7 @@ def test_three_applies_with_ccx_not_ignored_keep_every_copy_where_the_answer_say
         assert (root / "other.txt").read_text(encoding="utf-8") == f"v{i}\n"
         assert (root / "new.txt").read_text(encoding="utf-8") == f"n{i}\n"
     under = [f for f in (repo / ".ccx" / "undo").rglob("*") if f.is_file()]
-    assert len(under) == 6, under                          # nothing nested, nothing else
+    assert (repo / ".ccx/undo/.gitignore") in under and len(under) == 7, under      # nothing nested, nothing else but that note
     assert not [f for f in under if ".ccx" in f.relative_to(repo / ".ccx").parts or f.name.endswith(".ccx-tmp")]
 
 
