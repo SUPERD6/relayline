@@ -398,6 +398,10 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         more = f" and {len(left) - 5} more" if len(left) > 5 else ""
         raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
                           f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
+    if hidden := dry.get("hidden_from_git"):  # nor for these
+        raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
+                          f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
+                          f"`ccx undo {run_id}` in a terminal lists everything first")
     ignored = dry.get("left_ignored") or []
     if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
         more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
@@ -416,7 +420,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    mine = {fold(c["path"]) for c in own}
+    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []))}       # git shows no change in the latter
     touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:

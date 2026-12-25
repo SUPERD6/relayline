@@ -438,7 +438,8 @@
     "files": {"type": "number", "optional": true, "en": "How many files it changed", "zh": "改了几个文件"},
     "in_folder": {"type": "word:yes_no", "optional": true, "en": "Are all its changes in your project folder; `no`: the last ones are in a copy until you take it, or were taken back", "zh": "改动是不是都在你的项目文件夹里；no 就是最近的还在副本里，你收下才放进来，或者已经撤回"},
     "taken": {"type": "word:taken", "optional": true, "en": "What you said to it", "zh": "你收没收"},
-    "undone": {"type": "flag", "optional": true, "en": "You took its changes back, all of them: do not show them as there. Were some left, this stays away, `in_folder` stays `yes` and a step names them", "zh": "改动全部撤回了，别再显示成还在。有没撤掉的，这里就不写，in_folder 还是 yes，经过里写明剩下哪些"}
+    "undone": {"type": "flag", "optional": true, "en": "You took its changes back, all of them: do not show them as there. Were some left, this stays away, `in_folder` stays `yes` and a step names them", "zh": "改动全部撤回了，别再显示成还在。有没撤掉的，这里就不写，in_folder 还是 yes，经过里写明剩下哪些"},
+    "as_before": {"type": "flag", "optional": true, "en": "Goes with `undone`: nothing is left of the work, and every file that was put back was compared: it is byte for byte as it was before. Files that git ignores are not looked at. Without this flag do not say so; a step names files whose line ends may differ", "zh": "和 undone 一起出现：这件活什么都没留下，放回去的文件逐字节比过，和开工前一模一样；git 忽略的文件不看。没有它就别这么说，换行可能不同的文件，经过里会写"}
    }
   },
   "need": {

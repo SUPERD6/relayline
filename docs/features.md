@@ -2468,6 +2468,17 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   the project: they say that `ccx undo` in a terminal does it. What was merged or copied by hand ccx has no
   record of (until a `ccx verify RUN --ok 1` after a merge finds it): the copy is put back, and `still_in_project` names the
   files that the project's folder has as the run left them.
+- What it puts back is byte for byte what was there when the run started, whatever line ends git would write
+  (`core.autocrlf`, `eol=`), and it is read again to make sure. Files where ccx cannot say that are put back too and named
+  (`not_compared`): their text is back, their line ends are as git writes them. These are runs that an older ccx started,
+  files that a filter such as git-lfs writes, files that have both kinds of line ends in a project too big to read in 4 seconds,
+  files over 20 MB, files that git was told not to look at when the run started, repositories inside this one, and all of them when the whole folder could
+  not be copied at the start. Files that only got other line ends, which `git diff` does not show, are put back too; those whose
+  line ends were changed after the run stay (`line_ends_left`). A file that git was told to take for unchanged (`skip-worktree`,
+  `assume-unchanged`) is not put back; when the run changed it, it is named (`hidden_from_git`), and the page leaves that undo to
+  the terminal. Not seen on Windows: a file with CRLF that got LF in only some lines, by a program that then gave it its old time back.
+  Only an undo in the project folder or in a copy works like that. When merged work is taken out of the project with a new
+  commit (see above), git writes the files.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
   the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
   there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's

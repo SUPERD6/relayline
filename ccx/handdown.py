@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import ledger, queue as wq
+from . import happened, ledger, queue as wq
 from .assessment import NOT_YET, assess, review_word
 from .fence import block
 from .printed import one_line
@@ -109,7 +109,7 @@ def _undone(p, rid: str) -> str:
         return ""
     try:
         done = json.loads(f.read_text(encoding="utf-8"))
-        left = any(isinstance(v, list) and v for v in done.values())
+        left = any(done.get(k) for k in happened.UNDO_LISTS)
     except (OSError, ValueError, AttributeError, RecursionError):
         return "UNDONE, how far is not known"
     return "UNDONE IN PART: some of its changes were put back" if left else "UNDONE: its changes were put back"

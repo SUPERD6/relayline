@@ -578,6 +578,7 @@ One job as a row of the list.
 | `in_folder` | `word:yes_no`, may be missing | Are all its changes in your project folder; `no`: the last ones are in a copy until you take it, or were taken back |
 | `taken` | `word:taken`, may be missing | What you said to it |
 | `undone` | `flag`, may be missing | You took its changes back, all of them: do not show them as there. Were some left, this stays away, `in_folder` stays `yes` and a step names them |
+| `as_before` | `flag`, may be missing | Goes with `undone`: nothing is left of the work, and every file that was put back was compared: it is byte for byte as it was before. Files that git ignores are not looked at. Without this flag do not say so; a step names files whose line ends may differ |
 
 ### `need`
 

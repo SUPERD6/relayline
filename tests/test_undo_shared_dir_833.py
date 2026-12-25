@@ -111,7 +111,8 @@ def test_the_run_s_own_tracked_edit_is_copied_too_and_only_the_warning_and_backe
     assert not (repo / ".ccx").exists()
     out = undo(p, RID, apply=True)
     assert out["backed_up"] == ["mine.py"] and out["moved_to"] == str(repo / ".ccx" / "undo" / RID)
-    assert {k: v for k, v in out.items() if k not in ("backed_up", "moved_to", "warning", "verdict")} == {
+    assert {k: v for k, v in out.items() if k not in ("backed_up", "moved_to", "warning", "verdict",
+                                                "not_compared")} == {      # the last where git writes CRLF: no note of the start here
         "run_id": RID, "restore": ["mine.py"], "move_aside": [], "applied": True}
 
 
@@ -257,7 +258,7 @@ def test_three_applies_with_ccx_not_ignored_keep_every_copy_where_the_answer_say
         assert (root / "other.txt").read_text(encoding="utf-8") == f"v{i}\n"
         assert (root / "new.txt").read_text(encoding="utf-8") == f"n{i}\n"
     under = [f for f in (repo / ".ccx" / "undo").rglob("*") if f.is_file()]
-    assert len(under) == 6, under                          # nothing nested, nothing else
+    assert (repo / ".ccx/undo/.gitignore") in under and len(under) == 7, under      # nothing nested, nothing else but that note
     assert not [f for f in under if ".ccx" in f.relative_to(repo / ".ccx").parts or f.name.endswith(".ccx-tmp")]
 
 

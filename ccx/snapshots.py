@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import events, holds, ledger, oslock, recover
+from . import events, holds, ledger, lineends, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
@@ -47,7 +47,6 @@ PACKS_MAX = 50
 INDEX = "copy.index"                 # git's index of the copy a run started from, in the run's folder until the run ends
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
-_CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 
 
 class Failed(Exception):
@@ -155,7 +154,7 @@ def sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[byt
             continue
         if is_key(name):
             skip.append((raw, {**row, "why": "secret_name", **_stamp(top / name, st)}))       # not even a hash of it
-        elif getattr(st, "st_file_attributes", 0) & _CLOUD:
+        elif getattr(st, "st_file_attributes", 0) & lineends.CLOUD:
             skip.append((raw, {**row, "why": "not_local", **_stamp(top / name, st)}))
         elif st.st_size > BIG_BYTES and stat.S_ISREG(st.st_mode):
             skip.append((raw, {**row, "why": "too_big", **_stamp(top / name, st, budget)}))
@@ -203,9 +202,9 @@ def _new_keys(g: Git, head: str | None, tree: str | None = None) -> list[bytes]:
     return [n for n in names if is_key(os.fsdecode(n))]
 
 
-def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]]) -> dict:
-    """The whole folder as it is now -> {"tree", "exact"?}, or {"tree": None, "no_tree": why}. What is left out goes into
-    `skip`: [(name, its row in the record)]."""
+def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]], ends: bool = False) -> dict:
+    """The whole folder as it is now -> {"tree", "exact"?, "ends"? (asked for with `ends`: what ccx/lineends.py keeps)}, or
+    {"tree": None, "no_tree": why}. What is left out goes into `skip`: [(name, its row in the record)]."""
     top = g.store.top
     if keys := _new_keys(g, head):                  # staged, never committed: as new as one that was not staged
         g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(keys) + b"\0")
@@ -248,8 +247,12 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]])
         gone = set(missed)
         take = [n for n in take if n not in gone]
     tree = g.line("write-tree")
-    exact = _exact(g, tree, take, tmp)
-    return {"tree": tree, **({"exact": exact} if exact else {})}
+    how, odd = None, []
+    if ends:
+        with suppress(Failed, *lineends.FAILS):     # then `ccx undo` names what it cannot vouch for
+            how, odd = lineends.look(top, g.names("ls-tree", "-r", "-l", "-z", tree), tree, g.get)
+    exact = _exact(g, tree, list(dict.fromkeys(take + odd)), tmp)
+    return {"tree": tree, **({"exact": exact} if exact else {}), **({"ends": {**how, "exact": exact}} if how else {})}
 
 
 # ---- packs that git leaves alone ----
@@ -361,7 +364,7 @@ def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) ->
         aside = g.but(GIT_INDEX_FILE=str(tmp / "index"), GIT_OBJECT_DIRECTORY=str(own),
                       GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(objects), *([more] if more else [])]))
         try:
-            got = _folder(aside, tmp, head, skip)
+            got = _folder(aside, tmp, head, skip, bool(index))
         except Failed as e:                         # what the undo goes by is kept all the same
             got = {"tree": None, "no_tree": str(e)}
         rows = [row for _, row in skip]             # keys first: a line of events.jsonl has room for 200
@@ -424,6 +427,9 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
         if store is None:
             return None
         rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start", run_dir / INDEX)
+        if ends := rec.pop("ends", None):
+            with suppress(OSError):
+                atomic_json(run_dir / lineends.FILE, ends)
         # not in a worktree of its own: the person may have been at the same files meanwhile
         rec["in_copy"] = worktree_repo(cwd) is not None
         rec["head_log"] = len(_log(Git(store, COPY_S)))
