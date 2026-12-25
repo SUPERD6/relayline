@@ -272,9 +272,8 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
             f"the project has these files as the run left them, whoever put them there, and they stay (项目里这几个文件和它改完的"
             f"一样，不会被撤): {', '.join(some[:FILES_MAX])}{more}")}
     if page := sorted(i for i in runs if notin.taken_in(p.runs / i) in ("in", "unclear")):          # changed since, maybe
-        said = (f"the chat page put the work of {', '.join(page)} into the project folder, and `ccx undo` does not take it out of "
-                "there; that page can, as long as the files are as it put them and only one round was taken "
-                "(聊天页把它放进过项目，这里不会撤；文件没再改过、只收过一轮的，可以在聊天页里撤)")
+        said = (f"what the chat page moved into the project folder of the work of {', '.join(page)} is not touched here: that page "
+                "says how it stands, and whether it can still take it out (聊天页搬进项目的那些，这里不碰；现在怎么样、还能不能撤，看聊天页)")
         out["still_in_project_note"] = "; ".join(filter(None, (out.get("still_in_project_note"), said)))
     return out
 

@@ -157,6 +157,8 @@ class TestPlan(Calls):
             others = [x["agent"] for x in self.ask("look")["agents"] if x["agent"] != "demo"]
             self.assertIn("only when you name it", self.no("cannot", "plan", wish={**task, "not_these": others}))
             self.assertEqual(self.ask("plan", wish={**task, "to": {"agent": "demo"}})["plan"]["by"]["agent"], "demo")
+            plan = self.ask("plan", wish={**task, "not_these": [x for x in others if x != "claude"]})["plan"]
+            self.assertEqual((plan["by"]["agent"], plan["why"] == "only_one"), ("claude", False))          # demo could, too
             ask = self.ask("plan", wish={**task, "reviewer": {"agent": "claude"}, "not_these": [x for x in others if x != "claude"]})["ask"]
             self.assertIn("review:demo", [o["key"] for o in ask["options"]])
 

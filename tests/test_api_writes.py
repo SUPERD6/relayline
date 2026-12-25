@@ -251,7 +251,7 @@ class TestAccept(Writes):
         kept = (self.work / "b.py").read_bytes()
         (self.work / "b.py").write_bytes(kept + b"# mine\n")            # the person went on with that file
         dry = json.loads(self.ccx("undo", rid).stdout)
-        self.assertIn("chat page put the work of " + rid, dry["still_in_project_note"])
+        self.assertIn(f"of the work of {rid} is not touched here", dry["still_in_project_note"])
         self.assertNotIn("still_in_project", dry)
         (self.work / "b.py").write_bytes(kept)
         (at / "undone.json").write_text('{"ts": 1}')       # `ccx undo` works in the copy: the folder still has it
