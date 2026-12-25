@@ -33,7 +33,7 @@ def why(out):
 
 def names(out, piece):
     """Does this answer name the piece? A word of its own: the folder in it may be tmpb5r024q1 (#2015)."""
-    text = json.dumps(out, ensure_ascii=False).replace("\\n", "\n")
+    text = json.dumps(out, ensure_ascii=False).replace("\\n", "\n").replace("\\t", "\n")
     return re.search(rf"(?<![a-z0-9_]){piece}(?![a-z0-9_])", text) is not None
 
 

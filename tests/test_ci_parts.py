@@ -138,4 +138,5 @@ def test_a_merge_waits_for_every_job_and_the_time_limit_of_the_tests_stays():
     jobs = {job.split(":", 1)[0]: job for job in jobs if job.strip()}
     needs = re.search(r"(?m)^    needs: \[(.*)\]", jobs["ci-ok"])[1].split(", ")
     assert "test" in jobs and set(needs) == set(jobs) - {"ci-ok"}
-    assert re.findall(r"(?m)^    timeout-minutes: *(.*)$", jobs["test"]) == ["120"]
+    assert re.findall(r"(?m)^    timeout-minutes: *(.*?) *(?:#.*)?$", jobs["test"]) == ["120"]
+    assert not [name for name, job in jobs.items() if "continue-on-error" in job]       # it would pass red
