@@ -2,18 +2,21 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, settings, tighter
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, restored, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
+from ccx.sync import sync_all
 from ccx.transcript import redact
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +78,87 @@ def test_two_versions_in_turn_make_two_packs(hub, monkeypatch):
         monkeypatch.setattr(backup, "this_version", lambda n=n: str(n % 2))
         assert backup.before_upgrade(hub) is None
     assert len(found(hub)) == 2
+
+
+def test_another_commit_of_a_checkout_makes_a_pack_once_a_day(hub, monkeypatch, capsys):
+    def runs(version, later=0.0):
+        monkeypatch.setattr(backup, "this_version", lambda: version)
+        monkeypatch.setattr(backup, "time", SimpleNamespace(**{**vars(time), "time": lambda: time.time() + later}))
+        assert cli.main(["config", "set", "defaults.tradeoff", "save"]) == 0
+        assert capsys.readouterr().err == ""
+        return len(found(hub))
+    day = backup.DAY_S
+    assert runs("1") == 1 and runs("1@aaa") == 2, "the first time its commit counts"
+    assert runs("1@bbb") == 2 and runs("1@ccc", day / 2) == 2, "the last pack is younger than a day"
+    assert dict(doctor_rows(hub))["backup of ccx's data"][0] == "ok"
+    assert runs("1@ccc", day * 2) == 2, "it has written here already"
+    assert runs("1@ddd", day * 2) == 3 and runs("2@eee", day * 2) == 4, "another number is always packed for"
+    assert runs("2@fff", day) == 5, "the clock was put back"
+    Path(json.loads(backup._state(hub).read_text(encoding="utf-8"))["pack"]).unlink()
+    assert runs("2@ggg", day) == 5, "the last pack is gone"
+    assert len(json.loads(backup._state(hub).read_text(encoding="utf-8"))["seen"]) == 8
+
+
+def test_two_checkouts_with_different_numbers_in_turn_make_one_pack_each(hub, monkeypatch):
+    for n in range(12):
+        monkeypatch.setattr(backup, "this_version", lambda n=n: f"{n % 2}@{n}")
+        assert n < 2 or backup.status(hub)[0] == "ok"
+        assert backup.before_upgrade(hub) is None
+    assert len(found(hub)) == 2
+
+
+def test_what_the_last_pack_lacks_is_not_said_again_for_a_commit_that_needs_none(hub, monkeypatch):
+    with hub.ledger.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "test", "note": KEYS[0]}) + "\n")
+    monkeypatch.setattr(backup, "this_version", lambda: "1@aaa")
+    assert "ccx/ledger.jsonl" in backup.before_upgrade(hub)
+    state = json.loads(backup._state(hub).read_text(encoding="utf-8"))
+    backup._note(hub, {**state, "failed": {"version": "1@bbb", "at": 0, "why": "full"}})
+    monkeypatch.setattr(backup, "this_version", lambda: "1@ccc")
+    assert backup.before_upgrade(hub) is None and len(found(hub)) == 1
+    assert backup.status(hub)[0] == "WARN" and "ccx/ledger.jsonl" in backup.status(hub)[1], "ccx doctor says it, and not that one failed"
+
+
+def test_a_pack_that_failed_is_made_up_for_at_the_next_commit(hub, monkeypatch):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    real = packs.pack
+    monkeypatch.setattr(backup, "this_version", lambda: "1@aaa")
+    monkeypatch.setattr(packs, "pack", full)
+    assert "could not back up" in backup.before_upgrade(hub)
+    monkeypatch.setattr(packs, "pack", real)
+    monkeypatch.setattr(backup, "this_version", lambda: "1@bbb")
+    assert backup.before_upgrade(hub) is None and len(found(hub)) == 1
+
+
+def test_which_commit_is_checked_out(tmp_path, monkeypatch):
+    def git(at, *a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=at, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    top, more = tmp_path / "a", tmp_path / "b"
+    top.mkdir()
+    assert backup._commit(top) is None, "no repository"
+    git(top, "init", "-q", "-b", "side/main")
+    assert backup._commit(top) is None, "no commit yet"
+    git(top, "commit", "-q", "--allow-empty", "-m", "1")
+    first = git(top, "rev-parse", "HEAD")[:12]
+    assert backup._commit(top) == first
+    git(top, "pack-refs", "--all")
+    assert not (top / ".git/refs/heads/side/main").exists() and backup._commit(top) == first
+    git(top, "worktree", "add", "-q", "-b", "more", str(more))
+    git(more, "commit", "-q", "--allow-empty", "-m", "2")
+    second = git(more, "rev-parse", "HEAD")[:12]
+    assert (backup._commit(top), backup._commit(more)) == (first, second) and first != second
+    git(top, "checkout", "-q", "--detach", second)
+    assert backup._commit(top) == second
+    (top / "below").mkdir()
+    assert backup._commit(top / "below") is None, "a repository around it is not its own"
+    (top / ".git/HEAD").write_bytes(b"\xff\0")
+    assert backup._commit(top) is None
+    monkeypatch.setattr(backup, "__file__", str(more / "ccx" / "backup.py"))
+    assert backup.this_version() == f"{backup.__version__}@{second}"
+    (more / f"relayline-{backup.__version__}.dist-info").mkdir()
+    assert "@" not in backup.this_version() and "+" in backup.this_version(), "put there by pip"
 
 
 def test_two_first_commands_at_once_make_one_pack(hub):
@@ -230,7 +314,7 @@ def test_where_ccx_may_not_write_it_makes_no_pack_and_says_nothing(hub, monkeypa
         for _ in range(3):
             assert backup.before_upgrade(hub) is None
     assert len(tried) == 3 and capsys.readouterr().err == ""
-    assert not found(hub) and "could not write" in backup.status(hub)[1]
+    assert not found(hub) and "that may write into" in backup.status(hub)[1]
 
 
 def test_a_skill_folder_on_another_drive_is_named(hub, monkeypatch):
@@ -1100,3 +1184,139 @@ def test_every_name_below_the_state_folder_is_sorted():
     known = {*backup.FILES, *backup.FOLDERS}
     assert used - known - LEFT == set(), "new: put it into ccx/backup.py FILES / FOLDERS, or into LEFT here"
     assert not known & LEFT
+
+
+def restored_elsewhere(hub, capsys) -> list[str]:
+    """What is left to do after the restore on a computer that has the data and nothing around it."""
+    pack = backup.make(hub, "test")["pack"]
+    shutil.rmtree(hub.hub / "scripts", ignore_errors=True)
+    (hub.hub / "RULES.md").unlink(missing_ok=True)
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    return re.findall(r"^ +\d+\. (.*)$", capsys.readouterr().out, re.M)
+
+
+def test_what_the_settings_name_and_is_not_there_is_on_the_list(hub, capsys, tmp_path):
+    (hub.hub / "scripts").mkdir()
+    (hub.hub / "scripts" / "connect.py").write_text("print(1)", encoding="utf-8")
+    (hub.hub / "RULES.md").write_text("mine", encoding="utf-8")
+    lay(hub, snapshot="RULES.md", snapshot_mode="external", external_sync=f'"{sys.executable}" scripts/connect.py --all')
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"far": {"command": "npx", "args": ["-y", "@a/b", str(tmp_path / "gone.py")]},
+                                                        "near": {"command": sys.executable, "args": [str(tmp_path)]},
+                                                        "boxed": {"command": "docker", "args": ["run", "-v", "/gone/a.py"]}}}), encoding="utf-8")
+    said = restored_elsewhere(hub, capsys)
+    rules, servers, command, sync = said[-4:]
+    assert str(hub.hub / "RULES.md") in rules and "not in the backup" in rules
+    assert f"far ({tmp_path / 'gone.py'})" in servers and "near" not in servers and "boxed" not in servers
+    assert command.startswith("before `ccx sync --apply`") and "not on this computer: scripts/connect.py. " in command
+    assert sync.startswith("ccx sync ")
+    with pytest.raises(RuntimeError, match="external sync failed"):         # what the list keeps the person from
+        sync_all(hub, True, ["skills", "mcp"])
+
+
+def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
+    (hub.hub / "sync.py").write_text("print(1)", encoding="utf-8")
+    lay(hub, external_sync=f'"{sys.executable}" sync.py > out/log.txt')
+    assert not [x for x in restored_elsewhere(hub, capsys) if "external_sync" in x or "snapshot" in x or "MCP servers that" in x]
+
+
+@pytest.mark.parametrize("command, gone", [
+    ("python scripts/a.py --all", ["scripts/a.py"]), ("python tools/there.py", []), ("python there.py", ["there.py"]),
+    ("cd tools && python there.py", []), ("cd /d tools && python there.py", []), ("cd away && ./x.sh", ["away"]),
+    ('python "my tools/a b.py"', ["my tools/a b.py"]), ('bash -c "cd tools && python there.py; python gone.py"', ["gone.py"]),
+    (r"cmd /c D:\none\sync.bat /all", [r"D:\none\sync.bat"]), ("powershell -File gone.ps1 -Config=away/x.json", ["gone.ps1", "away/x.json"]),
+    ("python tools/there.py 2>> logs/err.txt >out.txt", []), ("python -m mine.sync", []), ("npx -y @me/sync https://x.example/a.json", []),
+    ("python $NOBODY_SET_THIS/a.py %NOR_THIS%/b.py", []), (r"python \\server\share\a.py //server/b.py", []),
+    ("python $CCX_TEST_KEY/a.py --key=$CCX_TEST_KEY", ["$CCX_TEST_KEY/a.py"]), (r"python /\server\share\a.py \/server/b.py --at=/\server\c.py", []),
+    (r'cmd /c "D:\my files\a.exe" x', [r"D:\my files\a.exe"]), (r'cmd /c ""D:\my files\a.bat" x"', [r"D:\my files\a.bat"]),
+    ('cmd /c "python gone.py"', ["gone.py"]), (r"""powershell -Command "& 'D:\my files\a.ps1'" """, [r"D:\my files\a.ps1"]),
+    ("""bash -ec 'python "my tools/a.py"'""", ["my tools/a.py"]), ("""python "tools/O'Brien/a.py" """, ["tools/O'Brien/a.py"]),
+    ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []),
+    ("uvx --from git+https://h.example/me/repo x && git pull git@h.example:me/repo.git && curl $CCX_TEST_URL/health", []),
+    ("python tools/there.py --config=/none/a.toml --at=C:/none/b.toml", ["/none/a.toml", "C:/none/b.toml"]), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
+    ('bash -c "/no/env tools/there.py"', ["/no/env"]), ('bash -lc "/no/env /none/a.py"', ["/no/env", "/none/a.py"]), ('bash -c "/no/b && /no/d.sh"', ["/no/b", "/no/d.sh"]),
+    ("cd $CCX_TEST_TOOLS && python there.py", []), ("cd $CCX_TEST_TOOLS && python gone.py", ["gone.py"]), ("cd %NOT_SET% && python gone.py", []),
+    (r"pushd \\server\share && python gone.py && python /none/a.py", ["/none/a.py"]), ("cd / && python opt/none.py", []),
+    ("""cmd /c python -c "open('a/b.py')" """, []), ("python tools/there.py https://h.example/s?dir=/none/a --url=https://h.example/s?dir=/none/a", []),
+    ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
+def test_the_files_a_command_names(tmp_path, monkeypatch, command, gone):
+    monkeypatch.setenv("CCX_TEST_KEY", "s3/cret")
+    monkeypatch.setenv("CCX_TEST_URL", "https://h.example/x")
+    monkeypatch.setenv("CCX_TEST_TOOLS", str(tmp_path / "tools"))
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "there.py").write_text("", encoding="utf-8")
+    assert restored.missing(command, tmp_path) == gone
+
+
+@pytest.mark.parametrize("registry", ["[]", "{", '{"servers": []}', '{"servers": {"a": 1, "b": {"command": 1, "args": "x"}}}'])
+def test_a_registry_that_does_not_read_ends_no_list(hub, registry):
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(registry, encoding="utf-8")
+    assert restored._servers(hub) == []
+
+
+def test_the_list_is_in_the_language_of_the_page_and_links_are_one_line(hub, capsys, tmp_path):
+    settings.set_setting(hub, "ui.lang", "zh")
+    settings.set_setting(hub, "run.max_usd", "9")
+    linked = True
+    for name in ("one", "two"):
+        try:
+            os.symlink(tmp_path, hub.skills / name, target_is_directory=True)
+        except OSError:
+            linked = False
+    lay(hub, external_sync="python scripts/connect.py")
+    pack = backup.make(hub, "test")["pack"]
+    settings.set_setting(hub, "run.max_usd", "2")
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    said = capsys.readouterr().out.partition("还剩这些要你来做：")[2].strip().splitlines()
+    assert len(said) >= 4 and all(re.search("[\u4e00-\u9fff]", x) and "{" not in x for x in said)
+    assert [x for x in said if "skills/one" in x] == [x for x in said if "skills/two" in x] and any("skills/one" in x for x in said) == linked
+
+
+def test_every_line_of_the_list_is_there_in_both_languages():
+    from ccx.lang import table
+    en, zh = ({k: v for k, v in table()[x].items() if k.startswith("back_")} for x in ("en", "zh"))
+    assert en.keys() == zh.keys()
+    holes = lambda words: {k: set(re.findall(r"{(\w+)}", v)) for k, v in words.items()}  # noqa: E731
+    assert holes(en) == holes(zh)
+    source = re.sub(r"\.get\([^)]*\)", "", Path(restored.__file__).read_text(encoding="utf-8"))
+    assert not [k for k in en if f'"{k.removeprefix("back_").removeprefix("why_")}"' not in source and k != "back_head"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows adds the .exe itself")
+def test_a_program_written_without_its_exe_is_there(hub, tmp_path):
+    program = str(Path(sys.executable).with_suffix(""))
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"a": {"command": program}}}), encoding="utf-8")
+    assert restored._servers(hub) == [] == restored.missing(f'"{program}" -V', tmp_path)
+    assert restored.missing(f'cmd /c "{program} {sys.executable}"', tmp_path) == []
+
+
+def test_notes_kept_outside_are_said_once(hub, capsys):
+    lay(hub, snapshot="../notes/RULES.md", snapshot_mode="external")
+    (hub.memory / "MEMORY.md").unlink()
+    pack = backup.make(hub, "test")["pack"]
+    (hub.state / "layout.toml").unlink()                # another computer
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert ["layout.snapshot was" in x for x in capsys.readouterr().out.splitlines() if "RULES.md" in x or "snapshot`" in x] == [True]
+
+
+@pytest.mark.parametrize("command, args, gone", [
+    ("bash", ["-lc", "{here} --stdio"], ""), ("bash", ["-lc", "{here} /none/a.py b.py"], "/none/a.py"),
+    ("cmd", ["/c", "{here} --stdio"], ""), ("cmd", ["/c", "D:/no files/a.exe"], "D:/no files/a.exe"), ("cmd", ["/c", "npx", "-y", "@a/b"], "")])
+def test_a_server_that_a_shell_starts(hub, tmp_path, command, args, gone):
+    (tmp_path / "run.py").write_text("", encoding="utf-8")
+    args = [x.replace("{here}", (tmp_path / "run.py").as_posix()) for x in args]
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"a": {"command": command, "args": args}}}), encoding="utf-8")
+    assert restored._servers(hub) == ([f"a ({gone})"] if gone else [])
+
+
+def test_linked_skills_are_one_line_where_the_folder_was_elsewhere_too(hub):
+    got = {"fill_in": [{"name": n, "why": "link"} for n in ("../mine/a", "../mine/b", "memory")], "yes_not_taken": [], "came": [],
+           "unread": [], "aside": None, "elsewhere": [("layout.skills", "../mine")]}
+    said = restored.left_for_you(hub, got, {})
+    assert "memory was not in the backup" in said[0] and "../mine/a, ../mine/b" in said[1] and "mine" not in "".join(said[:1] + said[3:])

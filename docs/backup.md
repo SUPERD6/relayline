@@ -8,8 +8,10 @@ The first command of another version of ccx packs ccx's own data into a zip file
 <hub>/ccx/backups/ccx-20261224-091500-upgrade.zip
 ```
 
-That takes well under a second, happens once per version (again when `pip` installs the same number anew; a checkout of the
-source counts by its version number alone), and needs nothing from you. pip replaces ccx without asking it, so the new
+That takes well under a second, happens once per version (again when `pip` installs the same number anew), and needs nothing from you.
+Where ccx runs from a checkout of its source, another commit counts as another version, but makes a pack at most once a day:
+whoever works on ccx has many commits a day, and ccx never deletes a pack. Changes that are not committed do not count, and a
+copy of the source without git (or with git's newer `reftable` storage) counts by its version number alone. pip replaces ccx without asking it, so the new
 version's first command is the earliest moment there is. Session hooks, what ccx starts by
 itself in the background (work it goes on with, late reviews), and sub-agents never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
 
@@ -25,7 +27,10 @@ itself in the background (work it goes on with, late reviews), and sub-agents ne
   (`ccx archive`), ccx's own copy of each work queue, and what waits for you, for a review or for a usage limit. On another
   computer a project that has a queue may ask you once whether the queue is yours (`ccx q confirm`);
 - links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
-  they are over 20 MB together.
+  they are over 20 MB together;
+- **your own files that a setting only names:** the script that `external_sync` in `ccx/layout.toml` starts, the memory file
+  you keep yourself (`snapshot` with `snapshot_mode = "external"`), the programs and scripts of your MCP servers. Without that
+  script `ccx sync --apply` stops with an error before it connects anything.
 
 What "seems to hold a key" means: the usual shapes of keys (`sk-...`, `ghp_...`, private key blocks) in any file; in
 settings and the MCP registry also a value whose name says so (`api_key`, `password`, `Authorization`), one in an argument or
@@ -89,14 +94,17 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    back where a permission, a provider or a role is a table and should be a value, or the other way round, in the pack or on
    this computer: it says which one.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
-   again, which of your project folders are not on this computer.
+   again, which of your project folders are not on this computer, and which of your own files that the settings name are
+   missing (it reads the paths it can see in a command: it may name one that the command only makes, and misses what is
+   behind a variable, on a network share, or used by the script itself). The list is in the
+   language of `ui.lang`.
 
 To go back to an older ccx, install that version; the data can stay as it is, since the format has not changed.
 
 ## Another computer
 
 1. Install ccx there and run `ccx setup`.
-2. Copy the newest pack over.
+2. Copy the newest pack over, and your own files that the settings name (see above); the list of step 3 names the missing ones it can see.
 3. `ccx setup --restore <pack>`, then go through the list it prints.
 
 Where your tools are already connected to ccx, they see the restored memory and skills at once; new MCP servers and new
@@ -105,4 +113,5 @@ a backup of your own. On Linux and macOS a skill's script is no longer marked as
 
 Evidence: **engineering checks** only (made-up data on GitHub's Windows, Linux and macOS, 2026-12-24: a pack from each put
 back on each; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
-**Unknown:** a real upgrade and a real move between two computers.
+One real pack, which an update of ccx had made by itself, was put into an empty folder on the same Windows computer (2026-12-25, 2.1 s, every row of the ledger there).
+**Unknown:** a real move between two computers.
