@@ -1511,6 +1511,7 @@ check = "python -m pytest -q tests/test_parser.py"
 `--check`。`--to` 显式指定另一家时，也解除原角色的模型限定；仍可用 `--model` 明确指定。
 argparse 接受的缩写（如 `--che`）具有相同优先级，`route.explicit_flags` 保存完整旗标名。
 `roles set/unset` 保持角色节之外的字节不变，包括 `[[tools]]`、`[[jobs]]` 等数组表。
+ccx 派出去的 AI 不能执行 `ccx roles set` 和 `ccx roles unset`；你用来主导的 AI 执行了，下次开工会告诉你。
 
 **项目文件只能让一次运行更严。** 它跟着仓库来，所以 `mode`、`review`、`worktree` 三项只采用不比你自己的默认值松的
 （你没设就和 ccx 不设时比）：`mode = "read"`，把审查从 `auto`、`off` 改成 `on`，`worktree = true`。更松的不采用：

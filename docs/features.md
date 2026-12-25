@@ -2583,6 +2583,8 @@ implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+An AI that ccx started cannot run `ccx roles set` or `ccx roles unset`; when the AI you lead with does, the next session's
+start tells you.
 
 **A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
 adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`
