@@ -17,6 +17,7 @@ from pathlib import Path
 from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
+from .jsonfile import read_json
 from .lang import say
 from .mcp_jobs import Jobs, _moved
 from .metering import cost_unknown
@@ -222,7 +223,8 @@ class Facts:
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
             self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
-            self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None}) if out else {}
+            self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
+                               "as_before": True if not self.copy.get("left") else None}) if out else {}
             if self.taken_from:
                 self.undo = {"undone": self.taken_from["ts"]}
         if self.state == "done" and self.proof != "checked":
@@ -376,6 +378,12 @@ class Facts:
     @property
     def undone(self) -> bool:
         return self.taken_out and not self.stays
+
+    @property
+    def as_before(self) -> bool:
+        """Was every file compared, in each part of the job that was undone on its own?"""
+        return self.undo.get("as_before") is True and (self.apart or all(
+            _dict(read_json(self.p.runs / r["run_id"] / filemoves.UNDONE)[0]).get("as_before") is True for r in self.parts[:-1]))
 
     @property
     def waits(self) -> bool:
@@ -533,7 +541,7 @@ class Facts:
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
             "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
-            "undone": True if self.undone else None, "can": [*(["answer"] if answers else []), *self.can()]})
+            "undone": True if self.undone else None, "as_before": True if self.undone and self.as_before else None, "can": [*(["answer"] if answers else []), *self.can()]})
 
     def title(self) -> str:
         first = self.job.runs[0]
@@ -618,10 +626,12 @@ class Facts:
             add("undone", "line", self.say("ev_undone_by_line", commit=gone["commit"][:12]), at=when(gone["ts"]), ok=False)
         if "undone" in self.undo:
             left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]
+            unsure = self.undo.get("undo_unsure")
             if self.taken_from:
                 add("undone", "line", self.say("ev_undone_by_line", commit=self.taken_from["commit"][:12]), at=when(self.undo["undone"]), ok=not self.stays)
                 return out
-            add("undone", self.who("undo", self.undo["undone"]), self.say("ev_undone_part", files=line(", ".join(left), 300)) if left else self.say("ev_undone"),
+            add("undone", self.who("undo", self.undo["undone"]), self.say("ev_undone_part", files=line(", ".join(left), 300)) if left
+                else self.say("ev_undone_unsure", files=line(", ".join(unsure), 300)) if unsure else self.say("ev_undone"),
                 at=when(self.undo["undone"]), ok=not left)
         return out
 

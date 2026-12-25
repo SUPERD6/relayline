@@ -153,6 +153,7 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
+    `undo_unsure`: files that are back, but maybe with other line ends; `as_before`: nothing is left and every file was compared;
     `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
     if rec.get("state") == "running" or rec.get("mode") != "write":
         return False, {}
@@ -176,7 +177,10 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
             left[f"{k}_n"] = len(v)
     if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
         left["group"] = True
-    return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
+    unsure = done.get("not_compared")
+    unsure = [n.encode("utf-8", "replace").decode("utf-8") for n in unsure if isinstance(n, str)][:UNDO_LIST_MAX] if isinstance(unsure, list) else []
+    return False, {"undone": float(ts), **({"undo_left": left} if left else {}), **({"undo_unsure": unsure} if unsure else {}),
+                   **({"as_before": True} if done.get("as_before") is True and not left else {})}
 
 
 def catalog_of(rd: Reader) -> dict[Path, dict]:

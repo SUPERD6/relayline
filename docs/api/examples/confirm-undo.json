@@ -50,7 +50,8 @@
       "go_on",
       "bring_back"
      ],
-     "undone": true
+     "undone": true,
+     "as_before": true
     }
    }
   },
