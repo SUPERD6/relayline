@@ -341,6 +341,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
+                                  ("cost_", "why_cost", {"expected"}),                       # the plain "About $…"
                                   ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
                                   ("rev_none_", "why_review", {"named", "big", "if_big", "always"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),

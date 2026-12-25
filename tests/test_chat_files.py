@@ -259,3 +259,33 @@ class TestTheAIs(Writes):
         first = self.go("plan", **ask)
         self.assertIn("as_typed", [o["key"] for o in first["ask"]["options"]])
         self.assertEqual(self.go("plan", **{**ask, "wish": first["wish"], "picked": "as_typed"})["plan"]["by"]["model"], "of-tomorrow")
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_is_left_and_what_it_may_cost(served, tmp_path):  # noqa: F811
+    real, costs = served.api.call, {"why_cost": "earlier", "cost": {"usd": .1}, "cost_low": .05, "cost_high": .3, "cost_runs": 12}
+
+    def call(name, asked):
+        out = real(name, asked)
+        for a in out.get("data", {}).get("agents", []):                       # a quota for each group of models, as Antigravity has
+            for q in a["quota"]:
+                q["models"] = "gemini"
+            if a["agent"] == "codex":
+                a.pop("left_pct")
+        if name == "plan":
+            out["data"]["plan"] = {**{k: v for k, v in out["data"]["plan"].items() if not k.startswith("cost")}, **costs}
+        return out
+    served.api.call = call
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("document.querySelectorAll('#agents li').length===3")
+        assert b.evaluate("[...document.querySelectorAll('#agents .name span:last-child')].map(x=>x.textContent)") in (
+            ["64% left", "quota unknown", "none left"], ["剩 64%", "额度说不准", "用完了"])
+        for more, said in (({}, "$0.05"), ({"why_cost": "no_price", "cost": {}, "cost_low": None}, "price|单价"), ({"why_cost": "too_few"}, "too few|太少")):
+            costs.update(more)
+            b.evaluate("(()=>{const s=document.getElementById('say');s.value='fix the footer, Claude does it';s.dispatchEvent(new Event('input'));"
+                       "document.getElementById('box').requestSubmit()})()")
+            b.wait_for(f"/{said.replace('$', '[$]')}/.test(document.getElementById('reply').innerText)")
+    finally:
+        b.close()

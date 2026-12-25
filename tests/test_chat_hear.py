@@ -39,7 +39,12 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     # at the beginning, with the task behind it: heard, and stays in the task
     ("你让 Codex 去把那个登录页的 bug 修了呗，Claude 审", BOTH, "你让 Codex 去把那个登录页的 bug 修了呗"),
     ("用 Codex 给设置页加深色模式，写完给 Claude 看看", BOTH, "用 Codex 给设置页加深色模式"),
-    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser, no review"),
+    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser"),
+    ("Claude 写，不用审。照附上的截图加一个按钮，别的不改。", {"to": "claude", "no_review": True}, "照附上的截图加一个按钮，别的不改。"),
+    ("修好导出按钮，不用审了，这次要快", {"no_review": True, "pace": "fast"}, "修好导出按钮，这次要快"),
+    ("新用户发帖，不用审，直接发出去", {"no_review": True}, "新用户发帖，不用审，直接发出去"),        # perhaps what is to be built
+    ("1. 新用户发帖\n2. 不用审\n3. 直接发出去", {"no_review": True}, "1. 新用户发帖\n2. 不用审\n3. 直接发出去"),
+    ("改首页标题，不用审。再改页脚", {"no_review": True}, "改首页标题，再改页脚"),
     ("让 Codex 审一下 app.py", {"to": "codex"}, "让 Codex 审一下 app.py"),
     ("让 Codex 改登录页，谢谢", {"to": "codex"}, "让 Codex 改登录页，谢谢"),
     ("让 Codex 检查一下代码", {"to": "codex"}, "让 Codex 检查一下代码"),
@@ -136,6 +141,7 @@ def test_a_change_of_mind_can_be_followed():
         got = understand(text)
         assert got["ask"]["about"] == "changed" and choices(got["wish"], got["ask"], AGENTS) == ["0/not:codex", "0/as_said"], text
     assert _said("Claude 审，改首页标题，不用审了") == {"reviewer": "claude", "ask": ["no_review"]}
+    assert hear("Claude 审，改首页标题，不用审了")["wish"]["task"] == "改首页标题，不用审了"       # it is asked about, so it stays
     text = "Claude 审，改首页标题，算了不用 Claude 审了"
     got = understand(text)
     assert got["ask"]["about"] == "unclear" and "0/no_review" in choices(got["wish"], got["ask"], AGENTS)
