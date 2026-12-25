@@ -21,7 +21,7 @@ def begin(p, a) -> dict | None:
     if not getattr(a, "after", None):
         return None
     from .. import fixrounds, ledger
-    from ..recover import sweep
+    from ..snapshots import sweep
     if Path(a.after).name != a.after or a.after == "..":
         raise ValueError(f"--after {a.after}: that is no run id")
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run

@@ -252,7 +252,7 @@ def a_yes(home, kind, argv):
     return gid
 
 
-@pytest.mark.parametrize("kind", ["cli_dispatch", "write_mode", "resume"])
+@pytest.mark.parametrize("kind", ["cli_dispatch", "cli_dispatch in the background", "write_mode", "resume"])
 def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
     """The folder could not be copied, nothing started: the same yes is good for the next try (#1971)."""
     monkeypatch.setenv("CCX_CODEX_BIN", str(home.agent))
@@ -264,6 +264,7 @@ def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
         argv = ("resume", home.run_it("open('a.py','w').write('agent')")[0]["run_id"], "go on")
         home.put({"a.py": b"mine, later\n"})                       # so it needs a copy of its own
         home.called.unlink()
+    kind, _, back = kind.partition(" in the ")
     gid, folder, aside = a_yes(home, kind, argv), Paths(home.hub).state / "folders", Paths(home.hub).state / "aside"
 
     def state():
@@ -275,8 +276,15 @@ def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
     if folder.exists():
         folder.rename(aside)
     folder.write_text("mine", encoding="utf-8")
-    r = home.run_it(EDITS, *with_yes)[1]
-    assert r.returncode and not home.called.exists() and "--no-copy" in r.stdout + r.stderr, r.stdout + r.stderr
+    if back:
+        rid = home.run_it(EDITS, *with_yes, "--bg")[0]["run_id"]
+        said = home.ccx("show", rid, "--wait", "30").stdout                     # ends at once, with why
+        runs = {*runs, rid}
+    else:
+        r = home.run_it(EDITS, *with_yes)[1]
+        said = r.stdout + r.stderr
+        assert r.returncode, said
+    assert not home.called.exists() and "--no-copy" in said and "was not used" in said, said
     assert state() == was and all_runs() == runs
     folder.unlink()
     if aside.exists():
@@ -284,12 +292,23 @@ def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
     before = everything(home.work)
     rec, r = home.run_it(EDITS, *with_yes)
     assert rec and rec["ok"] and home.called.exists() and state() == "done", r.stdout + r.stderr
-    assert not list(folder.glob("*/runs/look-*")) and "look-" not in home.git("for-each-ref").decode()
+    assert not list(folder.glob("*/runs/look-*"))
     home.undo(rec["run_id"])
     assert {k: v for k, v in everything(home.work).items() if v is not None} == {k: v for k, v in before.items() if v is not None}
     called = home.called.read_text()
     home.run_it(EDITS, *with_yes)
     assert home.called.read_text() == called, "once"
+
+
+@pytest.mark.parametrize("name, limit", [("FILES_MAX", 3), ("BYTES_MAX", 2000)])
+def test_a_look_says_what_the_copy_would(home, name, limit):
+    """Too large is known without copying: nothing of the folder is in the store, and a look that is content leaves nothing."""
+    p, cfg = Paths(home.hub), {"snapshots": {"no_git": True}}
+    folders.before_a_yes(p, cfg, "write", False, home.work)
+    with mock.patch.object(sn, name, limit), pytest.raises(folders.NoCopy, match="over"):
+        folders.before_a_yes(p, cfg, "write", False, home.work)
+    folders.before_a_yes(p, cfg, "write", True, home.work), folders.before_a_yes(p, cfg, "read", False, home.work)
+    assert not home.objects() and not list(home.store()[0].glob("runs/*")) and not (home.store()[0] / "index").exists()
 
 
 def test_no_copy_is_said_first_and_undo_says_why(home):
