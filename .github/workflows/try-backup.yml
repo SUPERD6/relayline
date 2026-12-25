@@ -1,0 +1,27 @@
+# Not for main: the backup tests on three systems for a branch that has no pull request yet.
+name: try-backup
+on:
+  push:
+    branches: ["try/backup-commits"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest tests/test_backup.py tests/test_doctor.py tests/test_layers.py -n auto -q -rs
+        env:
+          PYTHONUTF8: "1"
