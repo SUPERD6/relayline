@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import holds, landing, ledger, nested
-from .gitpaths import _unquote, worktree_repo
+from .gitpaths import unquoted, worktree_repo
 from .jsonfile import atomic_json
 from .logfile import replace
 from .runners import git_exe, real_objects
@@ -248,7 +248,7 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
         raise Cannot("ccx cannot read the names of the files it left")
     diff = _changes(copy, after["tree"], tree)
     there = {n: c for n, c in diff.items() if n in new and c[0] == "000000"}
-    texts = {_unquote(n): blob for n, blob in texts.items()}
+    texts = {unquoted(n): blob for n, blob in texts.items()}
     edited = [n for n, c in diff.items() if n not in there and c[0] != "000000"
               and not (c[1] == "000000" and (any(x.startswith(n + "/") for x in new)       # git's own note missed that it became a folder,
                                              or any(up.as_posix() in new for up in Path(n).parents)))]                # or its folder a link

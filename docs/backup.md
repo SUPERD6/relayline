@@ -1,0 +1,86 @@
+# A backup before every upgrade, and moving to another computer
+
+English · [中文](backup.zh.md)
+
+The first command of another version of ccx packs ccx's own data into a zip file, before it does anything else:
+
+```
+<hub>/ccx/backups/ccx-20261224-091500-upgrade.zip
+```
+
+That takes well under a second, happens once per version (again when `pip` installs the same number anew; a checkout of the
+source counts by its version number alone), and needs nothing from you. pip replaces ccx without asking it, so the new
+version's first command is the earliest moment there is. Session hooks, what ccx starts by
+itself in the background (work it goes on with, late reviews), and sub-agents never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
+
+**What is in it:** the ledger, shared memory, settings, model tables, learned routing, the MCP registry and your skills.
+**What is not:**
+
+- the folders of the runs (`ccx/runs/`) and the copies of folders without git from before a run (`ccx/folders/`): large, and a new version does not rewrite them;
+- **any file that seems to hold a key or a password.** The whole file stays out and is named; logins are not in the hub in
+  the first place;
+- what you had allowed (grants, a project's level, how a page is started for `ccx walk`): an old backup must not bring back
+  a yes you took back;
+- what belongs to folders and conversations on this computer: which projects are closed, which conversations were put away
+  (`ccx archive`), ccx's own copy of each work queue, and what waits for you, for a review or for a usage limit. On another
+  computer a project that has a queue may ask you once whether the queue is yours (`ccx q confirm`);
+- links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
+  they are over 20 MB together.
+
+What "seems to hold a key" means: the usual shapes of keys (`sk-...`, `ghp_...`, private key blocks) in any file; in
+settings and the MCP registry also a value whose name says so (`api_key`, `password`, `Authorization`), one in an argument or
+an address, and a long random string; in a skill's scripts a value given to such a name; and files named like one (`.env`,
+`id_rsa`). `$MY_TOKEN`, `MY_API_KEY` or `~/.ssh/id_rsa`, which only say where the key is, are not one. **A password written into a note in plain
+words is not recognized**, so treat a pack as private.
+
+Only you can read a pack (on Windows: whoever may read the hub). ccx never deletes one. `ccx doctor` says how many there
+are and what is not in the last one. If your hub is in a synced folder, so are its backups; git ignores them.
+
+**When it cannot be made** (a full disk, say), ccx says so once, goes on, and tries again an hour later: versions so far
+do not change the format of the data. One that does will not touch the data without a pack that has all of it, and says why.
+
+Off: `ccx config set backup.before_upgrade false`.
+
+## Putting it back
+
+```
+ccx setup --restore <pack>          # shows what would be replaced, asks, then does it
+```
+
+It shows first what in the pack can start programs here: the skills, the MCP servers, the settings that change.
+
+1. It refuses while a run is at work, and a pack that is damaged, holds anything that does not belong, or is from a newer
+   ccx whose data this one does not know.
+2. What is there now goes into a pack of its own. If that fails, nothing is touched.
+3. Each file of the pack takes the place of the one that is there, of which a copy goes to `backups/replaced-<time>/`. A
+   file the pack does not have stays. If one cannot be replaced, all are put back; if the power goes in the middle, the
+   next command of ccx finishes what was going on and says so. A file you or a tool changed in between is copied to
+   `backups/replaced-<time>-later/` first; rows of the ledger go into the ledger
+   (into that folder where there was no ledger before and the restore could not be finished).
+4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
+   merged: it says which file has the later ones, and where it is.
+5. Eight settings let ccx do more by itself or go on for money: `autonomy.level`, `policy.picked`, `check.plan_commands`,
+   `routing.auto_paid`, `relay.enabled`, `review.late`, `run.go_on`, `quota.paid_overflow`. They come back only as far as the pack and this computer both allow. The other
+   ones only you change (limits on spending, `security.*` and the like) stay as they are where you set them on this computer,
+   and come back where you did not, or where the file with them is damaged. It names each one it did not take. So it does
+   with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
+   a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
+   the whole pack is refused otherwise.
+6. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
+   again, which of your project folders are not on this computer.
+
+To go back to an older ccx, install that version; the data can stay as it is, since the format has not changed.
+
+## Another computer
+
+1. Install ccx there and run `ccx setup`.
+2. Copy the newest pack over.
+3. `ccx setup --restore <pack>`, then go through the list it prints.
+
+Where your tools are already connected to ccx, they see the restored memory and skills at once; new MCP servers and new
+skills only after `ccx sync --apply`. The settings count at once, and they can name programs and web addresses: restore only
+a backup of your own. On Linux and macOS a skill's script is no longer marked as a program (`chmod +x` it again).
+
+Evidence: **engineering checks** only (made-up data on GitHub's Windows, Linux and macOS, 2026-12-24: a pack from each put
+back on each; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
+**Unknown:** a real upgrade and a real move between two computers.

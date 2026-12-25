@@ -35,6 +35,13 @@ def said(cfg: dict) -> dict[str, str]:
     return out
 
 
+def both(here: dict, there: dict) -> list[str]:
+    """What holds after settings from elsewhere came in: a yes to go on only where both say it; of the rest, this computer's
+    word, else an "on" from there. `here`, `there`: {"quota.paid_overflow": ...}."""
+    a, b = (said({"quota": {"paid_overflow": x.get(KEY)}}) for x in (here, there))
+    return [f"{k}={v}" for k, v in {**b, **a}.items() if v == "on" or k in a and (v == "off" or b.get(k) == v)]
+
+
 def subscription(cfg: dict, agent: str) -> bool:
     """A tool on a plan whose quota ccx can read. The others are counted per token, or nothing says what is left."""
     from . import agents

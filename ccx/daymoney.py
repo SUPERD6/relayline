@@ -198,7 +198,8 @@ def left(p, cfg: dict, agent: str, mine: dict | None = None) -> tuple[float | No
         return None, ""
     rest, why, dead, _ = _least(p, cfg, held_to, agent, mine)
     if dead:                                      # what it cost can be read back, and the rest of its part is free again
-        from .recover import being_closed, sweep
+        from .recover import being_closed
+        from .snapshots import sweep
         sweep(p)
         rest, why, dead, _ = _least(p, cfg, held_to, agent, mine)
         end = time.monotonic() + CLOSING

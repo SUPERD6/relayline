@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -972,6 +972,13 @@ def _run_task(a, admission, held) -> int:
         project = proj["name"] if proj else None
         op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
                          mode=mode["mode"], brief=text)
+        if a.grant is not None and not a.bg:
+            try:
+                folders.before_a_yes(p, cfg, mode["mode"], a.no_copy, Path(a.cwd or os.getcwd()).resolve())
+            except diskroom.NotStarted as e:
+                with suppress(OSError):
+                    _bg_refused(p, a, caller, str(e), next_step="see the error; the yes was not used")
+                raise
         refusal = dispatch_grant(p, a, op, person_proposal)
         if refusal:
             _bg_refused(p, a, caller, refusal["why"], next_step="check the grant and command before retrying")
@@ -1778,8 +1785,8 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import pipeline_resume
-    from ..stop import lift, stop_all, stop_for_cli
+    from .. import oslock, pipeline_resume
+    from ..stop import NOT_RUNNING, lift, not_by_itself, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
         raise ValueError("--yes requires --lift")
@@ -1788,16 +1795,31 @@ def cmd_stop(a) -> int:
     if a.lift:
         _out(lift(p, a.yes))
         return 0
+
+    def called_off(out: dict, run_id: str | None = None) -> dict:
+        try:
+            return not_by_itself(p, run_id)
+        except (oslock.Busy, OSError) as e:
+            out["go_on"] = f"it may still go on by itself, run this command again: {e}"
+            return {}
+
     if a.all:
         out = stop_all(p, a.wait)
+        called_off(out)
         _out(out)
-        return 2 if out["stop_unknown"] else 0
+        return 2 if out["stop_unknown"] or "go_on" in out else 0
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
         if a.abandon:
             raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
     else:
         out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
+        waited = called_off(out, a.run_id).get(a.run_id)
+        if waited and out.get("why") == NOT_RUNNING:
+            if new := waited.get("new"):
+                out["why"] = f"It had already ended, and goes on by itself right now: ccx stop {new}"
+            else:
+                out.update(stopped=True, why="It had already ended. It will not go on by itself any more.")
     _out(out)
     if out.get("status") == "abandoned":
         return 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -124,3 +125,21 @@ def runner(root: Path) -> dict | None:
         else:
             return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
         time.sleep(0.05)
+
+
+def asked_to_stop(p, root: Path, *, gone: bool = False) -> list[Path]:
+    """`ccx stop` on this queue that its runner has not noted on the queue: the request files. `gone`: only of runners that are
+    not there any more and left it behind. PermissionError: a record is refused, whose it is is not known."""
+    from .runners import same_process
+    out = []
+    for f in (p.state / "queue-runs").glob("q-*.stop"):
+        try:
+            rec = ledger.read_record(f.with_suffix(".json"))
+            if (rec["host"] == socket.gethostname() and canonical(rec["root"]) == canonical(root)
+                    and not (gone and pid_alive(rec["pid"]) and same_process(rec["pid"], rec.get("pid_start")))):
+                out.append(f)
+        except PermissionError:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue                                        # the runner is through, and noted it; or no record of one
+    return out

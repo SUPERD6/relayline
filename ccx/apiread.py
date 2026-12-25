@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, jobcost, ledger, livecap, projects, queue, review_tests, viewdata, waiting
+from . import agents, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -224,6 +224,7 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
+        listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
@@ -231,9 +232,28 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
+                if not (f := good[job.id]).running:
+                    f.listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and f.goes_on_by_itself(rid)), None)
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
+
+    def _held(self, root: Path) -> dict[str, str]:
+        """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
+        done (once more) and of those cut off under a yes. The earlier tries of a piece it is at work on are not gone on with either."""
+        q, out = self.queues[root], {}
+        yes = nod.standing(q)
+        for it in q["items"].values():
+            if it["status"] in ("todo", "doing"):
+                last = it.get("run") if it["status"] == "todo" else it.get("live") if yes else None
+                runs = [rid for rid in (last, *(t.get("run") for t in it.get("tries") or ())) if rid]
+                out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
+        return out
+
+    @staticmethod
+    def list_goes_on(root: Path, yes, it: dict) -> str:
+        """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
+        return f"ccx q{in_folder(root)} {'nod' if yes and not yes.allows(it) else 'run'}"
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
@@ -287,7 +307,7 @@ class Reads:
     def _neutral(f: Facts | None, row: dict) -> dict:
         """The row without its sentences, which two callers may read in two languages; with what they are made from."""
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
-        return unsaid(rest) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
+        return unsaid(rest) | ({"list": f.listed} if f and f.listed else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
     def _projects(self, good, rows) -> list[dict]:
         last, open_, roots = {}, {}, {}
@@ -412,7 +432,9 @@ class Reads:
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
-            elif asked := f._asks():
+            elif f.listed and f.asks():
+                continue                                   # its list has that question, or the answer
+            elif asked := f.asks():
                 goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
@@ -447,7 +469,7 @@ class Reads:
         if what == "answer":
             return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
         if what == "go_on":
-            return say("api_do_go_on", self.p, lang=lang, cmd=cmd)
+            return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
         flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
         there = ""

@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import diskroom, holds, oslock, snapshots, untracked, workspace
@@ -148,8 +148,9 @@ def _new_files(g: snapshots.Git, store: Path, top: Path) -> tuple[list[bytes], l
     return [n for n in names if os.fsdecode(n) not in behind], rows
 
 
-def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
-    """Bring the index up to the folder as it is -> (its tree, the files left out). Raises Failed."""
+def _whole(g: snapshots.Git, store: Path, top: Path, look: bool = False) -> tuple[str, list[dict]]:
+    """Bring the index up to the folder as it is -> (its tree, the files left out). Raises Failed. `look`: only see whether
+    it can be done."""
     new, rows = _new_files(g, store, top)
     gone = set(g.names("ls-files", "-z", "--deleted"))
     other = [n for n in dict.fromkeys(g.names("ls-files", "-z", "--modified")) if n not in gone]
@@ -168,6 +169,8 @@ def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
         raise Failed(f"there are {total >> 20} MB to copy, over {snapshots.BYTES_MAX >> 20}")
     if total + ROOM > (free := shutil.disk_usage(store).free):
         raise Failed(f"not enough space: {total >> 20} MB to copy, {free >> 20} MB free")
+    if look:
+        return "", []
     if out := [*gone, *(raw for raw, _ in skip if raw in set(other))]:
         g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(out) + b"\0")
     if take:
@@ -175,22 +178,25 @@ def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
     return g.line("write-tree"), rows + [row for _, row in skip]
 
 
-def _copy(p: Paths, run_dir: Path, cwd: Path) -> tuple[dict, dict]:
-    """Copy the whole folder -> (the snapshot for undo.json, the record for events.jsonl)."""
+def _copy(p: Paths, run_dir: Path, cwd: Path, look: bool = False) -> tuple[dict, dict]:
+    """Copy the whole folder -> (the snapshot for undo.json, the record for events.jsonl); with `look` two empty ones, and
+    nothing is copied."""
     git_exe(cwd)                                    # an OSError that names it
     top = canonical(cwd)
     if top.is_relative_to(canonical(p.state)):
         raise Failed("it is where ccx keeps its own records")
     store = _store(p, top)
     own = store / "runs" / run_dir.name
+    done = None
     try:
-        return _copy_into(p, own, store, top, run_dir.name)
-    except BaseException:                           # nothing of half a copy stays, least of all on a full disk
-        snapshots.wipe(own)
-        raise
+        done = _copy_into(p, own, store, top, run_dir.name, look)
+        return done
+    finally:
+        if look or not done:                        # nothing of half a copy stays, least of all on a full disk
+            snapshots.wipe(own)
 
 
-def _copy_into(p: Paths, own: Path, store: Path, top: Path, run: str) -> tuple[dict, dict]:
+def _copy_into(p: Paths, own: Path, store: Path, top: Path, run: str, look: bool) -> tuple[dict, dict]:
     objects = own / "objects"                       # moved to the others when all are written
     (objects / "info").mkdir(parents=True)
     for name, text in {"commondir": "../..\n", "HEAD": f"ref: refs/ccx/{run}\n",
@@ -204,7 +210,9 @@ def _copy_into(p: Paths, own: Path, store: Path, top: Path, run: str) -> tuple[d
         g = snapshots.Git(Store(top), WHOLE_S)
         if g.run("update-index", "-q", "--refresh")[0] not in (0, 1):       # damaged: 1 only says that files changed
             (own / "index").unlink(missing_ok=True)
-        tree, left_out = _whole(g, store, top)
+        tree, left_out = _whole(g, store, top, look)
+        if look:
+            return {}, {}
         commit = g.line("commit-tree", tree, "-m", f"before ccx run {run}")
     for f in objects.glob("[0-9a-f][0-9a-f]/*"):
         to = store / "objects" / f.parent.name / f.name
@@ -269,20 +277,49 @@ def _started_without(p: Paths, prev: str | None) -> bool:
     return bool(prev and (snapshots.copies(p.runs / prev)[0] or {}).get("no_copy"))
 
 
+def _wanted(cfg: dict, mode: str, cwd: Path) -> bool:
+    return bool(mode == "write" and (cfg.get("snapshots") or {}).get("no_git") and not in_git(cwd))
+
+
+def before_a_yes(p: Paths, cfg: dict, mode: str, no_copy: bool, cwd: Path, prev: str | None = None) -> None:
+    """Before a one-time yes is spent on a run that `begin` will copy the folder for: raise its NoCopy now, for all that can
+    be known without copying (git, the size, the space, the place for it). Not the copy itself: the yes could expire meanwhile."""
+    if not _wanted(cfg, mode, cwd) or no_copy or _started_without(p, prev):
+        return
+    first = Path(f"look-{os.getpid()}-{time.time_ns()}")            # the name of no run
+    try:
+        with _or_no_copy(p, cwd):
+            if not (prev and _goes_on(p, p.runs / first, cwd, prev)[1]):
+                _copy(p, first, cwd, look=True)
+    except NoCopy as e:
+        raise NoCopy(f"{e}. A one-time yes (`--grant`) that came with this was not used now: if it was good, it is until it "
+                     "expires; with `--no-copy` it is another command and needs a new one (这次没有动用一次性的同意，它要是有效，过期前还能用；"
+                     "加上 --no-copy 就是另一条命令，要重新要一个)") from e
+
+
 def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) -> dict | None:
     """Before anything of a write run is sent: copy the folder -> the record of the copy; None where there is nothing to
     do (the switch is off, a run that only reads, a project in git). Raises NoCopy. `prev`: the run it goes on from."""
-    if req.mode != "write" or not (cfg.get("snapshots") or {}).get("no_git") or in_git(cwd):
+    if not _wanted(cfg, req.mode, cwd):
         return None
     if req.no_copy or _started_without(p, prev):
         return snapshots.write_down(run_dir, "start", {"store": "ccx", "no_copy": True})
-    try:
+    with _or_no_copy(p, cwd):
         snap, rec = _goes_on(p, run_dir, cwd, prev) if prev else ({}, None)
         if not rec:
             broken = snap
             snap, rec = _copy(p, run_dir, cwd)
             snap.update(broken)
         workspace.keep_snapshot(run_dir, snap)
+    rec = snapshots.write_down(run_dir, "start", rec)
+    snapshots.tell_left_out(rec)
+    return rec
+
+
+@contextmanager
+def _or_no_copy(p: Paths, cwd: Path):
+    try:
+        yield
     except holds.Held:
         raise
     except Exception as e:                          # noqa: BLE001 — whatever it is: without a copy nothing starts
@@ -291,9 +328,6 @@ def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) 
             f"Folder: {canonical(cwd)}; the copies are kept in {p.state / 'folders'}. Without the copy nothing the run changes "
             "could be undone. To run it all the same: `--no-copy` with `ccx run` or `ccx resume` "
             "(没开工：这个文件夹没用 git，开工前的副本没存成；确定不要副本就加 --no-copy)") from e
-    rec = snapshots.write_down(run_dir, "start", rec)
-    snapshots.tell_left_out(rec)
-    return rec
 
 
 def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None) -> dict:

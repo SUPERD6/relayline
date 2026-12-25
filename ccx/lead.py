@@ -6,7 +6,7 @@ import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-BEHIND = "CCX_CAUSED_BY"             # who had this command started, told by the ccx that starts it: hand_on, `page` for a button, `ai:NAME` from the MCP server
+BEHIND = "CCX_CAUSED_BY"             # who had this command started, told by the ccx that starts it: hand_on, `page` (a button), `ai:NAME` (MCP), `ccx` (its alarm)
 _handed_on = os.environ.pop(BEHIND, None)              # taken out: what this command starts was not asked for by anybody
 _for: ContextVar[dict | None] = ContextVar("ccx_for", default=None)
 
@@ -75,8 +75,8 @@ def a_person() -> bool:
 
 def caused_by() -> str:
     """Whoever is behind this command, in the words of events.jsonl (events.WHO). A note for later, never a permission."""
-    if _handed_on == "page":
-        return "page"
+    if _handed_on in ("page", "ccx"):
+        return _handed_on
     if (_handed_on or "").startswith("ai:") or lead_identity() != "user":
         return "ai"
     return "line" if a_person() or _handed_on == "line" else "unknown"

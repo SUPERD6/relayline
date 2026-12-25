@@ -30,7 +30,7 @@ class TestNotify(unittest.TestCase):
         self.p = _p(Path(self.tmp.name))
         (self.p.runs / RID).mkdir(parents=True)
         self.sent = []
-        real = mock.patch.object(wake, "_trial_hub", return_value=False)      # as a hub outside the temporary folder
+        real = mock.patch.object(wake, "trial_hub", return_value=False)      # as a hub outside the temporary folder
         real.start()
         self.addCleanup(real.stop)
 
@@ -147,9 +147,9 @@ class TestTrialHub(unittest.TestCase):
 
     def test_only_the_temporary_folder_counts(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "gettempdir", return_value=d):
-            self.assertTrue(wake._trial_hub(_p(Path(d) / "a" / "hub")))
-            self.assertFalse(wake._trial_hub(_p(Path(d + "-other") / "hub")))
-            self.assertFalse(wake._trial_hub(_p(Path.home() / ".ccx-hub")))
+            self.assertTrue(wake.trial_hub(_p(Path(d) / "a" / "hub")))
+            self.assertFalse(wake.trial_hub(_p(Path(d + "-other") / "hub")))
+            self.assertFalse(wake.trial_hub(_p(Path.home() / ".ccx-hub")))
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name != "nt", "a Unix socket inbox (macOS / Linux)")
@@ -345,7 +345,7 @@ class TestQueueLine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.p = _p(Path(self.tmp.name))
         self.sent = []
-        real = mock.patch.object(wake, "_trial_hub", return_value=False)
+        real = mock.patch.object(wake, "trial_hub", return_value=False)
         real.start()
         self.addCleanup(real.stop)
 

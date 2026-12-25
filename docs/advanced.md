@@ -108,6 +108,17 @@ Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. 
 `answer_conflict`. Run `ccx q run` again to send the question and answer when the piece is ready.
 While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with `q decide` before using `q done`.
 
+`ccx q nod` is one yes to every piece that is open now, and to the parts one of them is split into. `ccx q run --bg` then
+works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
+with a note of what was tried, up to `defaults.queue_failure_limit` times (3), and not again after the same error twice
+running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
+and after `ccx q decide` and `ccx q run` it goes on in the same conversation. A usage limit counts as no try. The answer of
+`ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
+the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
+keeps its yes and goes on after `ccx stop --lift`. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
+at L0, changing files. Experimental: run with fake CLIs only.
+
 ### Maintenance (`ccx -h --all` lists names only)
 
 | Command | What it is for | Label |
@@ -155,7 +166,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
 --budget --request-id --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
---into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
+--into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `q nod` (`--off`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
 --turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 
@@ -250,6 +261,8 @@ say why.
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
+| `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
+| `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
 | `run.paid_daily_usd` (0) | real money: what all agents billed per token may cost together per day, beside each account's `daily_usd`; 0 = no total | Experimental (fake CLIs only) |
@@ -263,6 +276,7 @@ say why.
 | `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |
 | `tidy.auto` (`false`) | once a day, in the background after a session start, old handoffs, reports and printed output go into packs that can be opened again ([tidying up](tidy.md)); env `CCX_NO_START_ARCHIVE=1` stops it too | Experimental (tests only, not run on a real machine) |
 | `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
+| `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |
 | `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |
