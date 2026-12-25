@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, awake, jobcost, ledger, paidreview, waitlist
+from . import alarm, awake, jobcost, ledger, notin, paidreview, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
 from .gitpaths import unquoted
@@ -280,6 +280,9 @@ def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | No
         return f"its folder {cwd} is not there"
     if rec.get("mode") != "read" and (what := _changed(p, rid, cwd, since)):
         return f"{what} since it stopped, so somebody has worked there"
+    if project := notin.project_of(rec):
+        from .stillthere import not_wanted_back                    # here: every run loads this module
+        return not_wanted_back(p, project, [rid], f"ccx verify {rid} --ok 0")
     return None
 
 

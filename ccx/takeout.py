@@ -175,19 +175,16 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
     return None, f"{nothing}git did not put it on (什么也没动): {said[-300:]}"
 
 
-def _wait_no_more(p, runs: list[str]) -> list[str]:
-    """The later runs in the same copy that waited for a usage limit to go on by themselves (docs/go-on.md): not any more,
-    it would be with what was just taken out, and nobody would be there."""
+def _waited(p, runs: list[str]) -> list[str]:
+    """The later runs in the same copy that wait for a usage limit. They would do more of what was just taken out, with nobody
+    there: when their time comes, standby._not_any_more sees that and leaves them."""
     def copy(rid):
         rec = ledger.look_record(p.runs / rid / "run.json")[0] or {}
-        return canonical(rec["cwd"]) if rec.get("cwd") and rec.get("state") != "running" else None
-    try:
-        here = {copy(i) for i in runs} - {None}
-        for rid in (later := [i for i in waitlist.listed(p) if copy(i) in here]):
-            waitlist.settled(p, rid)
-        return [i for i in later if i not in waitlist.listed(p)]
-    except OSError:                                             # then nothing goes on by itself either
-        return []
+        return canonical(rec["cwd"]) if rec.get("cwd") else None
+    here = {copy(i) for i in runs} - {None}
+    with contextlib.suppress(OSError):
+        return [i for i, e in waitlist.listed(p).items() if e.get("at") and copy(i) in here]
+    return []
 
 
 def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, wrong: bool = False) -> dict:
@@ -206,8 +203,7 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
     def lines(q: dict) -> list[dict]:
         mine = [i for i, it in q["items"].items() if it.get("worktree") and set(runs) & set(own_runs(it))]
         build.extend(i for i in q["order"] if i not in mine and set(mine) & accept.waited_on(q, i)
-                     and (q["items"][i]["status"] in ("doing", "done", "unverified")
-                          or q["items"][i]["status"] in ("todo", "blocked") and q["items"][i].get("run")))      # cut off, or it asks
+                     and (q["items"][i]["status"] == "doing" or q["items"][i].get("run")))
         return [{"ev": "update", "id": i, "merged": None, "verified_run": q["items"][i].get("run"),
                  **(wq.verdict_fields(q["items"][i], False) if wrong else {})} for i in mine
                 if q["items"][i].get("merged") or wq.accepted(q["items"][i])]      # also a yes to a part that was had back
@@ -217,7 +213,7 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
                 out["queue_not_updated"] = "it waits for `ccx q confirm`"
         except (OSError, ValueError, RuntimeError) as e:
             out["queue_not_updated"] = f"{e}: `ccx undo` again writes it down"
-    waited = _wait_no_more(p, [run_id, *runs])
+    waited = _waited(p, [run_id, *runs])
     return {**out, **({"built_on_it": build} if build else {}), **({"will_not_go_on": waited} if waited else {})}
 
 
