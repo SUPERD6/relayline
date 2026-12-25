@@ -189,8 +189,9 @@ def _paid(root: Path, cfg: dict) -> str | None:
 
 # ---------------------------------------------------------------- the alarm rang
 def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
-    """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has started. One
-    that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody works on it.
+    """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has
+    started. One that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody
+    works on it.
     `left_alone(root)`: for nod.due."""
     now, go = time.time(), []
     for k, e in waitlist.lists(p).items():

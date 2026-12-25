@@ -473,6 +473,9 @@ NAMED_ELSEWHERE = {
     ("commands/board.py", "board.jsonl"): "asks only whether the project has a board, on every prompt",
     ("project.py", "board.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
     ("queuecopy.py", "queue.jsonl"): "queue.load asks it for the lines, queue.journal for the file they are in",
+    ("backup.py", "ledger.jsonl"): "a file that goes into a pack, by its name",
+    ("backup.py", "ccx/ledger.jsonl"): "a restore puts the rows of two copies together byte for byte (backup._join), damaged "
+                                       "ones too; of a row it reads only which one it is and whether it is whole",
     ("project.py", "queue/queue.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
 }
 

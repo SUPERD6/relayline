@@ -221,8 +221,8 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
 
 # ---------------------------------------------------------------- the alarm rang
 def due(p, cfg: dict, failed, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
-    """([{"key": its id, "rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
-    anew: hours or days have passed. `failed(run id)`: a context that keeps what goes wrong with one from the others."""
+    """([{"key": its id, "rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything
+    is looked at anew: hours or days have passed. `failed(run id)`: a context that keeps what goes wrong with one from the others."""
     now, go, never = now or time.time(), [], {}
     verdicts = ledger.read_verdicts(p)
     for rid, e in waitlist.listed(p).items():

@@ -75,7 +75,7 @@ def test_processes_never_hold_the_memory_lock_together(tmp_path):
     log = tmp_path / "inside.log"
     code = (f"import time\nfrom ccx import memory\nfrom ccx.config import paths\np = paths()\n"
             f"for i in range(15):\n"
-            f"    with memory._lock(p, timeout=60):\n"
+            f"    with memory.locked(p, timeout=60):\n"
             f"        open({str(log)!r}, 'a').write('%s:in ' % NAME)\n"
             f"        time.sleep(0.01)\n"
             f"        open({str(log)!r}, 'a').write('%s:out ' % NAME)\n")
@@ -121,17 +121,17 @@ def test_threads_never_hold_the_board_or_routing_lock_together(tmp_path, which):
 def test_a_killed_holder_does_not_block_the_next_one(tmp_path):
     p = paths()
     kid = _child("import time\nfrom ccx import memory\nfrom ccx.config import paths\n"
-                 "with memory._lock(paths()):\n    print('held', flush=True)\n    time.sleep(120)\n")
+                 "with memory.locked(paths()):\n    print('held', flush=True)\n    time.sleep(120)\n")
     try:
         _wait_line(kid, "held")
         with pytest.raises(memory.Busy):          # really held by the child
-            with mock.patch.object(hookbudget, "lock_wait", lambda w: 0.2), memory._lock(p):
+            with mock.patch.object(hookbudget, "lock_wait", lambda w: 0.2), memory.locked(p):
                 pass
     finally:
         kid.kill()                                 # our own child, by its handle
         kid.wait(30)
     t0 = time.monotonic()
-    with memory._lock(p, timeout=5):
+    with memory.locked(p, timeout=5):
         pass
     assert time.monotonic() - t0 < 2
 
@@ -140,14 +140,14 @@ def test_a_hook_cut_off_by_its_time_limit_leaves_no_lock_behind(tmp_path):
     """The issue's case: the start hook leaves with os._exit while its worker holds the memory lock."""
     p = paths()
     kid = _child("import sys, time\nfrom ccx import hooktimeout, memory\nfrom ccx.config import paths\np = paths()\n"
-                 "def fn():\n    with memory._lock(p):\n        sys.__stdout__.write('held\\n'); sys.__stdout__.flush()\n"
+                 "def fn():\n    with memory.locked(p):\n        sys.__stdout__.write('held\\n'); sys.__stdout__.flush()\n"
                  "        time.sleep(120)\n"
                  "hooktimeout.run('mem delta', fn, p, timeout=1.0)\n")
     _wait_line(kid, "held")
     assert kid.wait(30) == 0                      # os._exit(0) at the limit
     assert hooktimeout.log_file(p).exists()
     t0 = time.monotonic()
-    with memory._lock(p, timeout=5):
+    with memory.locked(p, timeout=5):
         pass
     assert time.monotonic() - t0 < 2
     assert not (p.state / "memory.lock").exists()    # the old name is not made

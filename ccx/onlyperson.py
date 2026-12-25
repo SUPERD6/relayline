@@ -23,6 +23,7 @@ from .tailread import write_json
 
 FOLDER = "only-person"
 DAYS = 3                    # an answer that did not come in this time is a no, as for a job put off (putoff.DAYS)
+LOOKED = -1                 # what a command of TABLE returns that only showed something: nothing is done, and it ends with 0
 MOST = 50                   # requests kept: an AI that asks without end does not fill the list
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
@@ -40,6 +41,10 @@ def _setting(a) -> str:
     return "cap" if a.key.startswith(CAPS) else "write" if a.key.startswith(RIGHTS) else "settings"
 
 
+def a_yes(key: str) -> bool:
+    return key.startswith((*CAPS, *RIGHTS)) or key.endswith("_usd")         # `providers.<name>.daily_usd`, by hand only
+
+
 def _hub(a) -> bool:
     """Would `ccx init` make this machine use other settings than now: another hub, with other limits?"""
     return bool(a.hub or a.snapshot or a.external_sync or a.force)
@@ -49,7 +54,7 @@ def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
 
-_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok")
+_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok", "no_copy")     # no_copy: it cannot be undone then
 
 
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
@@ -63,12 +68,13 @@ TABLE = {
     # the piece keeps the amount; both at once: `through` looks at the yes first
     **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
        for x in ("run", "resume")},
-    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
+    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None else _said_yes(a), True),     # a
+    # pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", lambda a: a.hub),
+    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
@@ -171,12 +177,12 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and (who := lead_identity()) != "user":
+        if tell and not again and code != LOOKED and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:
                 _note(p, row, who, code == 0)
-    return code
+    return 0 if code == LOOKED else code
 
 
 def did(line: str, ok: bool = True) -> None:
@@ -200,13 +206,16 @@ def _request(a, argv: list[str], what: str) -> dict:
             if x == "--cwd":
                 next(rest, None)
             continue
-        words.append(x)
+        # what the pack brings is shown to them first (argparse takes `--ye` for it too)
+        if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
+            words.append(x)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
-    elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
+    elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
+            _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are

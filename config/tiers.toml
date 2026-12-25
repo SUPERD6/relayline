@@ -120,6 +120,12 @@ plan_commands = []
 [git]
 auto_stage_resolved = false # experimental: parent stages marker-free resolved conflicts; never commits
 
+[snapshots]
+end = false               # also keep a copy of the files as a write run left them, in the project's git folder
+                          # the copy from before the run, which `ccx undo` goes by, is always kept (ccx/snapshots.py)
+no_git = false            # a folder that is not in git: copy it (into the hub) before a write run, so `ccx undo` works there
+                          # too; when the copy fails the run does not start, unless it has --no-copy (ccx/folders.py)
+
 [worktree]
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)
 # inside = <repo>/.ccx/worktrees/<run_id>; ignore .ccx/ in the project's .gitignore
@@ -565,6 +571,10 @@ level = "L1"
 max_lines = 80          # L2 自动合并的上限：改动行数（加 + 删，含新文件）
 max_files = 5           # 和文件数
 protected = ["main", "master", "trunk", "release/*"]
+
+[backup]
+# 换了 ccx 版本，第一条命令先把 ccx 自己的数据打一包再干活（ccx/backup.py，docs/backup.md）。没打成照常干活，ccx doctor 写原因；包从不自动删。
+before_upgrade = true
 
 [hooks]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，

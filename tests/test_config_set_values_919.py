@@ -150,6 +150,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),
     "git.auto_stage_resolved": on_off("git.auto_stage_resolved"),
+    "snapshots.end": on_off("snapshots.end"),
+    "snapshots.no_git": on_off("snapshots.no_git"),
     "worktree.location": choice("worktree.location", "sibling or inside", "sibling", "inside"),
     "worktree.fetch": on_off("worktree.fetch"),
     "worktree.fetch_timeout": (
@@ -215,6 +217,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
     "hooks.antigravity_start": on_off("hooks.antigravity_start"),
+    "backup.before_upgrade": on_off("backup.before_upgrade"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }

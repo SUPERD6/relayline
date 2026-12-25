@@ -944,6 +944,7 @@ def refresh_later(p, cfg: dict) -> bool:
     guard = p.state / "projects.scanning"
     guard.parent.mkdir(parents=True, exist_ok=True)
     guard.write_text(str(int(time.time())), encoding="utf-8")
-    subprocess.Popen([*ccx_argv(), "projects", "scan"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "projects", "scan"], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **flags)
     return True

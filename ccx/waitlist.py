@@ -2,10 +2,10 @@
 is there while something is on the list, none otherwise. It only says where to look: {"runs": {run id: {"at": when to look
 at it, or null while it works, "idle": tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when
 it went down under this run, "new": the run that was started to go on with it, "errors": how often ccx itself failed at its
-time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to wake
-the computer for, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "cwd" and "session": how its
-`ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as registered}. Whether one may go on is told from its own record, at that moment: nothing in
-this file makes ccx start something."""
+time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to
+wake the computer for, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "cwd" and
+"session": how its `ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as registered}. Whether one
+may go on is told from its own record, at that moment: nothing in this file makes ccx start something."""
 from __future__ import annotations
 
 import contextlib

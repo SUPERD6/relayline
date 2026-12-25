@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import sys
 
-from . import daymoney, ledger, livecap, onlyperson
+from . import daymoney, happened, ledger, livecap, onlyperson
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -90,7 +90,7 @@ def _carried(rec: dict) -> str | None:
 def _load(p, rid) -> dict | None:
     try:
         rec = ledger.load_run(p, rid)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return {**rec, "run_id": rid} if isinstance(rec, dict) else None
 
@@ -103,15 +103,33 @@ def when(r: dict) -> tuple:
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
     """The last run of ccx's in this conversation, begun before the run `until`: what `--carry-on` goes on with."""
+    last = _last_id(p, session, until)
+    return _load(p, last) if last else None
+
+
+def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
     rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
             and (until is None or when(r) < when(until))] if session else []
-    return _load(p, max(rows, key=when)["run_id"]) if rows else None
+    return max(rows, key=when)["run_id"] if rows else None
 
 
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
-    up = _up(rec)
-    return up, _load(p, up) if up else last_in(p, _carried(rec), rec)
+    up = _up(rec) or _last_id(p, _carried(rec), rec)
+    return up, _load(p, up) if up else None
+
+
+def _on_the_job(rec: dict) -> bool:
+    """Work that went on from another run's; a message answered in its session is none."""
+    return bool(rec.get("resume_chain") or rec.get("review_of") or _carried(rec))
+
+
+def _from(p, rid: str, rec: dict | None) -> str | None:
+    """The run this one went on from: by its record, or by events.jsonl and its row when that is gone or cannot be read."""
+    if rec is not None:
+        return _before(p, rec)[0]
+    row = next((r for r in ledger.rows(p) if r.get("run_id") == rid and not r.get("type")), {})
+    return happened.after(p.runs / rid) or _last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
 
 
 def root(p, rec: dict) -> str | None:
@@ -147,12 +165,28 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
         if name in rows and not rows[name].get("resume_chain") and not rows[name].get("carried_on"):
             continue
         rec = _load(p, name) or {}
-        if rec.get("resume_chain") or rec.get("review_of") or _carried(rec):
-            others[name], (said, old) = rec, _before(p, rec)
-            up[name] = said or (old or {}).get("run_id")
+        if _on_the_job(rec):
+            others[name], up[name] = rec, _from(p, name, rec)
     while more := {n: r for n, r in others.items() if n not in found and up[n] in found}:
         found.update(more)
     return found, first_ones
+
+
+def past_damaged(p, found: dict, up: list[str]) -> dict:
+    """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
+    and events.jsonl says what it went on from. up: what the first ones went on from."""
+    found = dict(found)
+    while up:
+        if (rid := up.pop()) not in found:
+            found[rid] = _load(p, rid)
+            up += [x for x in [_from(p, rid, found[rid])] if x]
+    first, rows = min(found)[:15], {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    recs = {d.name: _load(p, d.name) for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found
+            and (d.name not in rows or rows[d.name].get("resume_chain") or rows[d.name].get("carried_on"))}
+    later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec)}
+    while more := [rid for rid, came in later.items() if came in found and rid not in found]:
+        found.update({rid: recs[rid] for rid in more})
+    return found
 
 
 def before(p, prev: dict, job=None) -> dict:
@@ -166,7 +200,7 @@ def before(p, prev: dict, job=None) -> dict:
             continue
         if str(r.get("label") or "").startswith("review:"):
             reviews.setdefault(str(r["label"])[7:], []).append(r)
-        elif r.get("resume_chain"):
+        elif r.get("resume_chain") or r.get("carried_on"):
             chained.add(r.get("run_id"))
 
     def add(usd, tokens, reads, unknown, unread):

@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, diskroom, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
+from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
@@ -843,7 +843,7 @@ class Jobs:
         env = {k: v for k, v in os.environ.items()
                if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
         env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
-                **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({"CCX_NO_NOTES": "1"} if private else {}),
+                **({"CCX_ASKED_BY": self.actor} if self.program else {lead.BEHIND: f"ai:{self.actor}"}), **({"CCX_NO_NOTES": "1"} if private else {}),
                 **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}
         r = subprocess.run([*config.ccx_argv(), *argv], cwd=self.where[0], env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
@@ -1031,8 +1031,8 @@ class Jobs:
     # ---- reading ----
 
     def _sweep(self) -> None:
-        from . import recover
-        recover.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
+        from . import snapshots
+        snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
