@@ -18,6 +18,7 @@ FULL = re.compile(r"~|[\\/]|[a-z]:[\\/]", re.I)       # of either system: the pa
 QUOTED = r"\"[^\"]*\"|'[^']*'"
 WORD = re.compile(rf"(?:{QUOTED}|[^\s\"'&|;<>()])+")
 SHELL = re.compile(r"(?:.*[\\/])?(?:(?:ba|z|da|k)?sh|cmd|powershell|pwsh)(?:\.exe)?", re.I)
+RUNS_CODE = re.compile(r"(?:.*[\\/])?(?:python|py|node|perl|ruby|php)[\d.]*w?(?:\.exe)?", re.I)
 ITS_COMMAND = re.compile(r"-\w{0,3}c|-command|/[ck]", re.I)              # after a shell: the next word is a command
 HOME_OF = re.compile(r"((?:--?[\w-]+=)?)(\$\w+|\$\{\w+\}|%\w+%)(?=[\\/])")
 WHY = ("key", "big", "link", "twice", "unread", "outside")                # of backup.WHY
@@ -46,7 +47,7 @@ def _path_in(bare: str, full: bool = False) -> tuple[str, str] | None:
     behind the sign. Of the variables only the one a path begins with is filled in, and never shown so."""
     word = HOME_OF.sub(lambda m: m[1] + os.path.expandvars(m[2]), bare, count=1) if HOME_OF.match(bare) else bare
     word = word if FULL.match(word) else word.rpartition("=")[2]
-    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.match(r"\w{2,}:", word)
+    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.match(r"\w{2,}:", bare) or re.match(r"\w{2,}:", word)
             or word.replace("\\", "/").startswith("//")                 # on another computer: nobody is asked over the network
             or re.fullmatch(r"/\w+(?::\w+)?", word) and not there(word)):       # `/c` of cmd
         return None
@@ -55,26 +56,34 @@ def _path_in(bare: str, full: bool = False) -> tuple[str, str] | None:
     return word, bare if "$" in bare or "%" in bare else word
 
 
-def missing(command: str, at: Path) -> list[str]:
-    """The files that the shell command, started in `at`, names and that are not there. What it writes to is not one."""
-    out, before, shell = [], "", False
+def missing(command: str, at: Path | None) -> list[str]:
+    """The files that the shell command, started in `at`, names and that are not there. What it writes to is not one.
+    Where the command goes to a folder that is not known here (at: None), only whole paths are looked at."""
+    out, before, shell = [], "", ""
     command = re.sub(r"""(\s/[ck]\s+)"(".*)"\s*$""", r"\1\2", command, flags=re.I)         # cmd /c ""a b.bat" c"
     for raw in WORD.findall(re.sub(rf"\d?>>?\s*(?:{QUOTED}|[^\s&|;]+)", " ", command)):
         bare = re.sub(QUOTED, lambda m: m[0][1:-1], raw)
         path = _path_in(bare)
-        if ITS_COMMAND.fullmatch(before) and not (path and FULL.match(path[0]) and SCRIPT.search(path[0]) and not re.search(r"\.\w+\s", bare)):
+        if ITS_COMMAND.fullmatch(before) and not (before in ("/c", "/k") and path and _one_path(path[0], at)):
             out += missing(bare, at) if shell else []           # the text after `python -c` is no command
         elif before in ("cd", "pushd"):
             if bare.lower() == "/d":
                 continue
-            if (folder := path or re.fullmatch(r"[\w. ][^\\/:]*", bare) and _path_in("./" + bare)) and there(folder[0], at):
-                at /= Path(folder[0]).expanduser()
-            elif folder:
-                out.append(path[1] if path else bare)
-        elif before != "-m" and path and not _found(path[0], at) and (re.search(r"[\\/]", path[0]) or not which(path[0])):
+            path = _path_in(bare.rstrip("\\/") + "/")
+            if path and at and not there(path[0], at):
+                out.append(bare)
+            at = at / Path(path[0]).expanduser() if path and at and there(path[0], at) else None
+        elif before != "-m" and path and (at or FULL.match(path[0])) and not _found(path[0], at or Path()) and (
+                re.search(r"[\\/]", path[0]) or not which(path[0])):
             out.append(path[1])
-        shell, before = shell or bool(SHELL.fullmatch(bare)), bare.lower()
+        shell = bare if SHELL.fullmatch(bare) else "" if RUNS_CODE.fullmatch(bare) else shell
+        before = bare.lower()
     return list(dict.fromkeys(out))
+
+
+def _one_path(text: str, at: Path | None) -> bool:
+    """Is the text after `cmd /c` one path with spaces in it, not a program and what it is given?"""
+    return bool(FULL.match(text) and SCRIPT.search(text)) and (_found(text) or not _found(text.split()[0]))
 
 
 def _servers(p: Paths) -> list[str]:
@@ -87,9 +96,15 @@ def _servers(p: Paths) -> list[str]:
     out = []
     for name, s in servers:
         words = [s.get("command"), *(s.get("args") if isinstance(s.get("args"), list) else ())] if isinstance(s, dict) else [""]
-        if re.search(r"(?:^|[\\/])(?:docker|podman)(?:\.exe)?$", str(words[0])):
+        words = [w for w in words if isinstance(w, str)] or [""]
+        if re.search(r"(?:^|[\\/])(?:docker|podman)(?:\.exe)?$", words[0]):
             words = words[:1]                                   # paths inside the container are among the others
-        paths = [x[1] for w in words if isinstance(w, str) and (x := _path_in(w, full=True)) and not _found(x[0])]
+        paths = []
+        for before, w in zip(["", *words], words):
+            if SHELL.fullmatch(words[0]) and ITS_COMMAND.fullmatch(before):
+                paths += missing(f'{words[0]} {before} "{w}"' if before in ("/c", "/C") and '"' not in w else w, None)
+            elif (x := _path_in(w, full=True)) and not _found(x[0]):
+                paths.append(x[1])
         if paths:
             out.append(f"{name} ({', '.join(dict.fromkeys(paths))})")
     return out
@@ -106,7 +121,8 @@ def left_for_you(p: Paths, got: dict, logged_out: dict[str, str]) -> list[str]:
     def said(value, nothing: str = "unset") -> str:
         return line(nothing) if value is None else plain(json.dumps(value, ensure_ascii=False, default=str))
 
-    links = [x["name"] for x in got["fill_in"] if x["why"] == "link" and x["name"].startswith(Path(p.layout["skills"]).as_posix() + "/")]
+    skills = tuple(Path(x).as_posix() + "/" for x in (p.layout["skills"], dict(got["elsewhere"]).get("layout.skills")) if x)
+    links = [x["name"] for x in got["fill_in"] if x["why"] == "link" and x["name"].startswith(skills)]
     todo = [line("not_in", why=line("why_" + x["why"]) if x["why"] in WHY else plain(str(x["why"])), name=plain(x["name"]))
             for x in got["fill_in"] if x["name"] not in links]
     if links:

@@ -1221,7 +1221,7 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
 
 @pytest.mark.parametrize("command, gone", [
     ("python scripts/a.py --all", ["scripts/a.py"]), ("python tools/there.py", []), ("python there.py", ["there.py"]),
-    ("cd tools && python there.py", []), ("cd /d tools && python there.py", []), ("cd away && ./x.sh", ["away", "./x.sh"]),
+    ("cd tools && python there.py", []), ("cd /d tools && python there.py", []), ("cd away && ./x.sh", ["away"]),
     ('python "my tools/a b.py"', ["my tools/a b.py"]), ('bash -c "cd tools && python there.py; python gone.py"', ["gone.py"]),
     (r"cmd /c D:\none\sync.bat /all", [r"D:\none\sync.bat"]), ("powershell -File gone.ps1 -Config=away/x.json", ["gone.ps1", "away/x.json"]),
     ("python tools/there.py 2>> logs/err.txt >out.txt", []), ("python -m mine.sync", []), ("npx -y @me/sync https://x.example/a.json", []),
@@ -1231,9 +1231,14 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
     ('cmd /c "python gone.py"', ["gone.py"]), (r"""powershell -Command "& 'D:\my files\a.ps1'" """, [r"D:\my files\a.ps1"]),
     ("""bash -ec 'python "my tools/a.py"'""", ["my tools/a.py"]), ("""python "tools/O'Brien/a.py" """, ["tools/O'Brien/a.py"]),
     ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
+    ('bash -c "/usr/bin/env tools/there.py"', []), ('bash -lc "/usr/bin/env /none/a.py"', ["/none/a.py"]), ('bash -c "/no/b && /no/d.sh"', ["/no/b", "/no/d.sh"]),
+    ("cd $CCX_TEST_TOOLS && python there.py", []), ("cd $CCX_TEST_TOOLS && python gone.py", ["gone.py"]), ("cd %NOT_SET% && python gone.py", []),
+    (r"pushd \\server\share && python gone.py && python /none/a.py", ["/none/a.py"]), ("cd / && python opt/none.py", []),
+    ("""cmd /c python -c "open('a/b.py')" """, []), ("python tools/there.py https://h.example/s?dir=/none/a", []),
     ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
 def test_the_files_a_command_names(tmp_path, monkeypatch, command, gone):
     monkeypatch.setenv("CCX_TEST_KEY", "s3/cret")
+    monkeypatch.setenv("CCX_TEST_TOOLS", str(tmp_path / "tools"))
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "there.py").write_text("", encoding="utf-8")
     assert restored.missing(command, tmp_path) == gone
@@ -1281,6 +1286,7 @@ def test_a_program_written_without_its_exe_is_there(hub, tmp_path):
     hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
     hub.mcp_registry.write_text(json.dumps({"servers": {"a": {"command": program}}}), encoding="utf-8")
     assert restored._servers(hub) == [] == restored.missing(f'"{program}" -V', tmp_path)
+    assert restored.missing(f'cmd /c "{program} {sys.executable}"', tmp_path) == []
 
 
 def test_notes_kept_outside_are_said_once(hub, capsys):
@@ -1290,4 +1296,22 @@ def test_notes_kept_outside_are_said_once(hub, capsys):
     hub.memory_index.unlink(missing_ok=True)
     capsys.readouterr()
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
-    assert [x for x in capsys.readouterr().out.splitlines() if "RULES.md" in x or "`snapshot`" in x][0].count("layout.snapshot was")
+    assert ["layout.snapshot was" in x for x in capsys.readouterr().out.splitlines() if "RULES.md" in x or "snapshot`" in x] == [True]
+
+
+@pytest.mark.parametrize("command, args, gone", [
+    ("bash", ["-lc", "{here} --stdio"], ""), ("bash", ["-lc", "{here} /none/a.py b.py"], "/none/a.py"),
+    ("cmd", ["/c", "{here} --stdio"], ""), ("cmd", ["/c", "D:/no files/a.exe"], "D:/no files/a.exe"), ("cmd", ["/c", "npx", "-y", "@a/b"], "")])
+def test_a_server_that_a_shell_starts(hub, tmp_path, command, args, gone):
+    (tmp_path / "run.py").write_text("", encoding="utf-8")
+    args = [x.replace("{here}", (tmp_path / "run.py").as_posix()) for x in args]
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"a": {"command": command, "args": args}}}), encoding="utf-8")
+    assert restored._servers(hub) == ([f"a ({gone})"] if gone else [])
+
+
+def test_linked_skills_are_one_line_where_the_folder_was_elsewhere_too(hub):
+    got = {"fill_in": [{"name": n, "why": "link"} for n in ("../mine/a", "../mine/b", "memory")], "yes_not_taken": [], "came": [],
+           "unread": [], "aside": None, "elsewhere": [("layout.skills", "../mine")]}
+    said = restored.left_for_you(hub, got, {})
+    assert "memory was not in the backup" in said[0] and "../mine/a, ../mine/b" in said[1] and "mine" not in "".join(said[:1] + said[3:])
