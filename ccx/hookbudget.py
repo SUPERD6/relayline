@@ -23,12 +23,14 @@ class Budget:
         self.parts: tuple = ()      # `plan`: what this hook says, in order
         self.begun = -1             # `part`: the last of them that began, and whether its text is in `ready`
         self.begun_saved = False
+        self.taken_back: set = set()        # `take_back`: said, then taken out of `ready` again
 
     def left_out(self) -> list[str] | None:
         """The parts that are not in `ready`: not begun, or cut off half-way. None: this hook named no parts."""
         if not self.parts:
             return None
-        return list(self.parts[self.begun + 1 if self.begun_saved else max(self.begun, 0):])
+        first = self.begun + 1 if self.begun_saved else max(self.begun, 0)
+        return [name for i, name in enumerate(self.parts) if i >= first or name in self.taken_back]
 
     def take(self) -> str:
         """`ready` for printing at the hard limit; no later `checkpoint` saves anything after this (#1509)."""
@@ -93,6 +95,14 @@ def part(name: str) -> None:
                 b.begun_saved, b.begun = False, b.parts.index(name)
 
 
+def take_back(name: str) -> None:
+    """The text of this part is about to be saved over without it: the log says it is left out (see `plan`)."""
+    if (b := getattr(_local, "budget", None)) and name in b.parts:
+        with b.lock:
+            if not b.closed:
+                b.taken_back.add(name)
+
+
 def checkpoint(text, on_saved=None):
     """Save `text` as what a cut-off hook prints; `on_saved` runs once it is saved, before the deadline check, so
     what it marks as shown (#1509) is marked only when the text is sure to be printed. Once the hook runner has
@@ -143,13 +153,17 @@ def note(error, step: str) -> None:
         _note(error, step)
 
 
+def time_left() -> float | None:
+    """What is left of the running hook's time; None outside a hook, and in one without a limit."""
+    b = getattr(_local, "budget", None)
+    return None if b is None or b.deadline is None else max(0.0, b.deadline - b.clock())
+
+
 def lock_wait(wait: float) -> float:
     """How long a lock may be waited for: `wait` outside a hook; inside one at most HOOK_LOCK_WAIT_S, and never more
     than half of what is left of the hook's time, so a busy lock costs a skipped step, not the whole hook."""
     if not in_hook():
         return wait
     wait = min(wait, HOOK_LOCK_WAIT_S)
-    b = getattr(_local, "budget", None)
-    if b is not None and b.deadline is not None:
-        wait = min(wait, max(0.0, (b.deadline - b.clock()) / 2))
-    return wait
+    left = time_left()
+    return wait if left is None else min(wait, left / 2)

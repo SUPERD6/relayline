@@ -40,9 +40,9 @@ def _text(value, small: bool) -> str:
 
 
 def atomic_text(path: Path, text: str, until: float | None = None, *, cache: bool = False) -> None:
-    """`atomic_json` for a record whose text its module makes itself. In a hook a refused replace is asked again for 0.5 s
-    at most, and never past half of the time the hook has left: several files in use must not use up its limit (#2018)."""
-    if hookbudget.in_hook():
+    """`atomic_json` for a record whose text its module makes itself. In a hook with a time limit a refused replace is
+    asked again for 0.5 s at most, and never past half of the time left: several files in use must not use it up (#2018)."""
+    if hookbudget.time_left() is not None:
         most = time.monotonic() + hookbudget.lock_wait(3.0)
         until = most if until is None else min(until, most)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,9 +60,9 @@ def atomic_text(path: Path, text: str, until: float | None = None, *, cache: boo
                     os.replace(tmp, path)
                     break
                 except PermissionError:
-                    if time.monotonic() >= until:
+                    if (left := until - time.monotonic()) <= 0:
                         raise
-                    time.sleep(0.05)
+                    time.sleep(min(0.05, left))
     except BaseException:                   # a full disk too: the file there stays, half of a new one does not
         try:
             tmp.unlink()

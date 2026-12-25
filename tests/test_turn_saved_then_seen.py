@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import ROOT, Env  # noqa: E402
 from test_incremental_hook import DeltaBase  # noqa: E402
 
-from ccx import board, context_share, hookbudget, hooktimeout, memory, project, wake  # noqa: E402
+from ccx import board, context_share, hookbudget, hooktimeout, jsonfile, memory, project, wake  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 MESSAGE, NOTE, DOCUMENT, NOTICE = "a message for claude", "a note of codex", "a new line in the document", "run x ended"
@@ -105,7 +105,9 @@ class TestTurn(Env):
         self.assertEqual(self.said(out), [NOTICE, DOCUMENT])
         self.assertIn("could not be shown (PermissionError)", out)
         self.assertEqual(self.said(self.turn(refuse)), [])
-        self.assertEqual(self.said(self.turn(refuse, "2")), [])     # all three waited for, within the usual limit
+        out = self.turn(refuse, "4")                                # all three waited for, within a limit
+        self.assertEqual(self.said(out), [])
+        self.assertIn("could not be shown (PermissionError)", out)
         self.assertEqual(self.said(self.turn()), [MESSAGE, NOTE])
         self.assertEqual(self.turn(), "")
 
@@ -162,11 +164,20 @@ class TestTurn(Env):
         with hookbudget.using(budget), mock.patch.object(memory, "_seen_up_to", side_effect=OSError(28, "disk full")), \
                 mock.patch.object(board, "context_changes", side_effect=hookbudget.Exhausted):
             hookbudget.plan("board messages", "project notes", "shared document")
-            told, real = [], hookbudget.part
-            with mock.patch.object(hookbudget, "part", lambda name: (real(name), told.append(budget.left_out()))), \
-                    self.assertRaises(hookbudget.Exhausted):
+            with self.assertRaises(hookbudget.Exhausted):
                 board.turn_text(self.work, "claude:s1", save=hookbudget.checkpoint)
-        self.assertEqual(told[2], ["project notes", "shared document"])
+        self.assertEqual(budget.left_out(), ["project notes", "shared document"])
+
+    def test_without_a_limit_a_refused_file_is_waited_for_as_outside_a_hook(self):
+        """The upkeep behind a start runs without one: giving up early there would only lose its work."""
+        now, f = [0.0], self.work / "x.json"
+
+        def sleep(seconds):
+            now[0] += seconds
+        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")), mock.patch("time.sleep", sleep), \
+                hooktimeout.recording("start", Paths(self.hub)), self.assertRaises(PermissionError):
+            jsonfile.atomic_json(f, {})
+        self.assertGreater(now[0], 2.5)
 
     def test_my_own_notes_on_a_full_disk_do_not_fail_the_reader(self):
         notes = project.ProjectPaths(self.work)
