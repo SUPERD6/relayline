@@ -2412,7 +2412,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   where the work is (`in_project`), and `take_out` has the git commands that take it out again when ccx can tell which merge
   it was: they take out all that this merge brought, and the answer names the other runs in it. `--apply` ends with exit
   code 2 then; so do a grant and `--wrong`, and the page's Undo says the same. What was merged or copied by hand ccx has no
-  record of: the copy is put back, and `still_in_project` names the files that the project has as the run left them.
+  record of (until a `ccx verify RUN --ok 1` after a merge finds it): the copy is put back, and `still_in_project` names the
+  files that the project's folder has as the run left them.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
   the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
   there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's

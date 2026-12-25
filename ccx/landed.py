@@ -3,16 +3,18 @@ copy, which takes nothing out of the project: so when its work was put there, th
 out, and nothing is changed. Every `ccx undo` goes through here: the command, a grant and the page."""
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, queue as wq, workspace
+from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
 from .stillthere import merge_tree
 
 PUT = ("merged", "by_hand")
+FILES_MAX = 20                  # named in an answer
 
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
@@ -95,7 +97,11 @@ def _put(p, copy: str, run: str) -> list[dict]:
             rows = wq.load(worktree_repo(copy))["items"].values()
         except (OSError, wq.QueueUnreadable):
             rows = []
-        out = [{} for it in rows if it.get("merged") and run in (it.get("run"), it.get("latest_run"), it.get("verdict_run"))]
+        for it in rows:                                                         # done again: the piece's first run has the records
+            if it.get("merged") and run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")):
+                first = _put(p, "", it["run"]) if it.get("run") not in (None, run) else []
+                began = _began(p, run)
+                out += [x for x in reversed(first) if x.get("ts", began) >= began] if first else [{}]
     return [{k: v for k, v in x.items() if v and isinstance(v, (int, float) if k == "ts" else str)} for x in reversed(out)]
 
 
@@ -104,18 +110,14 @@ def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False) ->
     the same copy, which took it along; the times, newest first, [] when none says so; the later runs). `where`: copies().
     `covered`: also the earlier ones that `ccx undo` of it takes back too."""
     copy = where.get(run_id) or ""
-    if own := _put(p, copy, run_id):
-        return run_id, own, []
     same = [i for i, x in where.items() if copy and x == copy and i != run_id]
-    if not same:
-        return run_id, [], []
-    began, mine, back = {i: _began(p, i) for i in same}, _began(p, run_id), _taken_back(p, run_id, same)
+    began, mine, back = {i: _began(p, i) for i in same}, _began(p, run_id), _taken_back(p, run_id, same) if copy else 0
     later = sorted((i for i in same if not began[i] or began[i] >= mine), key=began.get)
     group = notin.undo_group(p.runs / run_id)
     earlier = [i for i in same if i not in later and notin.undo_group(p.runs / i) == group] if covered else []
-    for who in (*later, *earlier):
+    for who in (run_id, *later, *earlier):
         if puts := [x for x in _put(p, copy, who) if not back or x.get("ts", 0) <= back]:     # what was put in after that
-            return who, puts, later                                                           # did not have it any more
+            return who, puts, [] if who == run_id else later                                  # did not have it any more
     return run_id, [], later
 
 
@@ -141,29 +143,34 @@ def _branches(project: Path, sha: str, copy: Path) -> list[str]:
 
 
 def _changed(project: Path, a: object, b: object) -> dict[str, str]:
-    """{file: its mode and id in `b`, zeros when it is gone} of what differs between two commits or trees."""
+    """{file: the id of its text in `b`, zeros when it is gone} of what differs between two commits or trees."""
     rc, out = _git(project, "diff-tree", "-r", "-z", "--no-renames", str(a), str(b)) if a and b else (1, "")
     parts = out.split("\0") if rc == 0 else []
-    return {name: f"{m[1]} {m[3]}" for meta, name in zip(parts[::2], parts[1::2]) if len(m := meta.split()) == 5}
+    return {name: m[3] for meta, name in zip(parts[::2], parts[1::2]) if len(m := meta.split()) == 5 and m[2] != m[3]}
 
 
-def _still_there(p, project: Path, run_id: str) -> list[str]:
-    """The run's files that the project has as the run left them, whoever put them there (merged or copied by hand, say); not
-    one that it had like that before, which the run only put back."""
-    snap = notin.snapshot(p.runs / run_id)
-    after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
-    tree = after.get("tree")
+def _left(project: Path, run_dir: Path) -> dict[str, str]:
+    """{file: the id of its text, zeros when it is gone} as the run left what it changed, without what the project had like
+    that before and the run only put back."""
+    snap = notin.snapshot(run_dir)
+    tree = snap["after"].get("tree") if isinstance(snap.get("after"), dict) else None
     ours = _changed(project, workspace.git_base(snap) if snap else None, tree)
     rc, fork = _git(project, "merge-base", str(snap.get("head")), "HEAD")
     if rc == 0:
         apart = _changed(project, fork, tree)
         ours = {n: x for n, x in ours.items() if n in apart}
     new = snap.get("end_blobs")
-    ours |= {n: x for n, x in new.items() if n not in (snap.get("untracked") or [])} if isinstance(new, dict) else {}
-    rc, out = _git(project, "ls-tree", "-r", "-z", "HEAD") if ours else (1, "")
-    has = {n: m.split() for m, _, n in (x.partition("\t") for x in out.split("\0")) if n}
-    return [n for n, x in ours.items() if rc == 0 and (
-        not x.replace("0", "").strip() if n not in has else x in (has[n][2], f"{has[n][0]} {has[n][2]}"))]
+    return ours | ({n: x for n, x in new.items() if n not in (snap.get("untracked") or [])} if isinstance(new, dict) else {})
+
+
+def _still_there(p, project: Path, runs: set[str]) -> list[str]:
+    """The files that are in the project's folder now as one of these runs left them, whoever put them there: merged or copied
+    by hand, say."""
+    out = set()
+    for ours in (_left(project, p.runs / i) for i in runs):
+        has = untracked.blobs(project, sorted(ours)) if ours else {}
+        out |= {n for n, x in ours.items() if has.get(n) == x or not x.strip("0") and not os.path.lexists(project / n)}
+    return sorted(out)
 
 
 def _merge_of(project: Path, x: dict) -> str | None:
@@ -254,13 +261,16 @@ def _copy_of(p, run_id: str) -> str:
 
 
 def _said(p, run_id: str, copy: str, out: dict) -> dict:
-    """The answer of an undo in a copy: that only the copy is put back, and which of the run's files the project has."""
+    """The answer of an undo in a copy: that only the copy is put back, and which of the files the project has."""
+    group = notin.undo_group(p.runs / run_id)
+    runs = {run_id, *(out.get("also_undone") or []), *(d.name for d in p.runs.iterdir() if notin.undo_group(d) == group)}
     out["only_its_copy"] = (f"this is about the run's own copy, {copy}: nothing in the project is touched "
                             "(只动它自己的副本，项目里的不碰)")
-    if some := _still_there(p, worktree_repo(copy), run_id):
-        out |= {"still_in_project": some[:20], "still_in_project_note": (
-            "the project has these files as this run left them, whoever put them there, and they stay "
-            "(项目里这几个文件和它改完的一样，不会被撤)")}
+    if some := _still_there(p, worktree_repo(copy), runs):
+        more = f" and {len(some) - FILES_MAX} more" if len(some) > FILES_MAX else ""
+        out |= {"still_in_project": some[:FILES_MAX], "still_in_project_note": (
+            f"the project has these files as the run left them, whoever put them there, and they stay (项目里这几个文件和它改完的"
+            f"一样，不会被撤): {', '.join(some[:FILES_MAX])}{more}")}
     return out
 
 

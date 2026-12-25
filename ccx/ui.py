@@ -348,6 +348,9 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
+UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note")      # whole lines of the confirm box
+
+
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
@@ -385,9 +388,6 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(dry["git_error"])
     if dry.get("in_project"):
         raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
-    if some := dry.get("still_in_project"):   # the confirm box has no place to say it: terminal
-        raise LookupError(f"undo would put back only the run's own copy, and the project has some of its files as it left them "
-                          f"({', '.join(some[:5])}). `ccx undo {run_id}` in a terminal lists them first")
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
     if dry.get("also_undone"):                # #890: the page would undo more than the run it shows
@@ -430,7 +430,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
-            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in ("cannot_undo", "not_checked") if k in dry}}
+            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in UNDO_SAYS if k in dry}}
 
 
 def merge_preview(p: Paths, argv: list[str]) -> None:
@@ -3057,8 +3057,7 @@ class UI:
         details = self._save_preview("act", job, enabled == "verify")
         if "undo_hash" in job:
             plan = details["target"]["preview"]
-            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from", "cannot_undo",
-                                                          "not_checked")}
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from", *UNDO_SAYS)}
         return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:

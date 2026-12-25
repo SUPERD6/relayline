@@ -1,6 +1,7 @@
 """`ccx undo` of a run whose work is in the project already: it does not say that it was taken back, touches nothing, and says
 where the work is, with the command that takes it out. Real git, the real command line, a fake sub-agent."""
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +10,10 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import queue as wq, ui  # noqa: E402
+from ccx import landed, queue as wq, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.grants import content_hash  # noqa: E402
+from test_accept_later_runs import queued  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything  # noqa: E402
 
@@ -87,7 +90,7 @@ def test_taken_back_before_a_later_run_was_put_in(proj):  # noqa: F811
 
 
 @pytest.mark.parametrize("how, left", [("merge", ["a.txt", "new.txt"]), ("squash", ["a.txt", "new.txt"]), ("changed since", ["new.txt"]),
-                                       ("copied", ["a.txt"]), ("reverted", None), ("no end", None)])
+                                       ("copied", ["a.txt"]), ("not committed", ["a.txt", "new.txt"]), ("reverted", None), ("no end", None)])
 def test_put_in_by_hand(proj, how, left):  # noqa: F811
     """No record says it: the copy is put back, and the answer says that the project is not, and what it still has."""
     proj.git("config", "user.name", "t"), proj.git("config", "user.email", "t@t")
@@ -95,6 +98,8 @@ def test_put_in_by_hand(proj, how, left):  # noqa: F811
     run, copy = rec["run_id"], Path(rec["cwd"])
     if how == "copied":
         proj.commit({"a.txt": "two\n"})
+    elif how == "not committed":
+        [shutil.copy(copy / x, proj.work / x) for x in ("a.txt", "new.txt")]
     else:
         proj.git("add", "a.txt", "new.txt", cwd=copy), proj.git("commit", "-qm", "theirs", cwd=copy)
         proj.git("merge", "-q", "--squash" if how == "squash" else "--no-ff", f"ccx/{run}")
@@ -108,13 +113,15 @@ def test_put_in_by_hand(proj, how, left):  # noqa: F811
         f = proj.runs / run / "undo.json"
         f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k not in ("after", "end_blobs")}))
     before = proj.state()
-    if left:
-        with pytest.raises(LookupError, match="put back only the run's own copy"):
-            ui.undo_preview(Paths(proj.hub), run)
+    if how in ("copied", "not committed"):              # the page says the same, and so does a grant
+        said = ui.undo_preview(Paths(proj.hub), run)
+        assert "only_its_copy" in said and all(x in said.get("still_in_project_note", "") for x in left or ())
+        page = ui.undo_preview(Paths(proj.hub), run, full=True)
+        assert content_hash({}, page) == content_hash({}, landed.preview(Paths(proj.hub), run, wrong=False))
     for args in ((), ("--apply",)):
         code, out = undo(proj, run, *args)
         assert code == 0 and "in_project" not in out and str(copy.name) in out["only_its_copy"], out
-        assert out.get("still_in_project") == left and ("and they stay" in out.get("still_in_project_note", "")) == bool(left)
+        assert out.get("still_in_project") == left and ("they stay" in out.get("still_in_project_note", "")) == bool(left)
     assert (out["applied"] or how == "no end") and proj.state() == before, out
     assert how == "no end" or "taken back in its own copy" in now_of(proj, "a.txt")
 
@@ -154,8 +161,8 @@ def test_an_accept_under_way(proj):  # noqa: F811
     assert undo(proj, run, "--apply")[1]["applied"]
 
 
-def now_of(proj, name):
-    (job,) = json.loads(proj.ccx("show", str(proj.work / name)).stdout)["jobs"]
+def now_of(proj, name, run=None):
+    (job,) = [x for x in json.loads(proj.ccx("show", str(proj.work / name)).stdout)["jobs"] if not run or run in x["runs"]]
     return job["now"]
 
 
@@ -200,6 +207,41 @@ def test_what_the_merge_brought_besides_is_named(proj):  # noqa: F811
     assert f"with the work of {one}" in out["in_project"] and "2 commit(s)" in out["in_project"], out
 
 
+def test_the_whole_chain_is_compared_with_the_project(proj):  # noqa: F811
+    one = proj.give(DO, "change a")
+    proj.give("open('a.txt','w').write('three\\n'); open('b.txt','w').write('b')", "and more", after=one["run_id"])
+    for x in ("a.txt", "b.txt", "new.txt"):
+        shutil.copy(Path(one["cwd"]) / x, proj.work / x)
+    out = undo(proj, one["run_id"], "--apply")[1]
+    assert out["applied"] and out["still_in_project"] == ["a.txt", "b.txt", "new.txt"], out
+
+
+def test_more_files_than_are_named(proj):  # noqa: F811
+    rec = proj.give("[open(f'f{i}.txt','w').write('x') for i in range(25)]", "many")
+    for i in range(25):
+        shutil.copy(Path(rec["cwd"]) / f"f{i}.txt", proj.work)
+    out = undo(proj, rec["run_id"])[1]
+    assert len(out["still_in_project"]) == 20 and out["still_in_project_note"].endswith("and 5 more")
+
+
+@pytest.mark.parametrize("undone", [False, True])
+def test_a_piece_done_again_and_put_in(proj, undone):  # noqa: F811
+    """The merge is written down with the first run of the piece."""
+    one = queued(proj)["run_id"]
+    assert proj.ccx("verify", one, "--ok", "0").returncode == 0
+    if undone:
+        assert undo(proj, one, "--apply")[1]["applied"]
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    assert proj.ccx("verify", two, "--ok", "1").returncode == 0
+    proj.accept("q1")
+    assert not (proj.runs / two / "merge.json").exists() and (proj.work / "b.txt").exists()
+    assert refused(proj, two)["merge"] == proj.git("rev-parse", "HEAD")
+    if undone:
+        assert "taken back" in now_of(proj, "a.txt", one) and "in_project" not in undo(proj, one)[1]
+    else:
+        assert "was put into work" in now_of(proj, "a.txt", one) and refused(proj, one)["take_out"]
+
+
 def test_what_only_puts_back_is_not_in_the_project(proj):  # noqa: F811
     rec = proj.give("open('a.txt','w').write('two\\n')", "change a")
     (Path(rec["cwd"]) / "mine.txt").write_text("the lead's")                            # breaks the chain
@@ -230,9 +272,6 @@ def test_the_copy_took_in_a_commit_that_shares_a_file_with_it(proj, end):  # noq
         f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k not in ("after", "end_blobs")}))
     out = undo(proj, rec["run_id"])[1]
     assert "in_project" not in out and out.get("still_in_project") == (["new.txt"] if end else None), out
-    if end:
-        with pytest.raises(LookupError, match="put back only the run's own copy"):
-            ui.undo_preview(Paths(proj.hub), rec["run_id"])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no executable bit there")

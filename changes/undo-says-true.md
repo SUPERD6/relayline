@@ -3,7 +3,7 @@
   along with a later run of the same copy), it changes nothing, says where the work is (`in_project`) and gives the git
   commands that take it out (`take_out`); `--apply` ends with exit code 2. The same for a grant and the page's Undo. Work that
   was merged or copied by hand has no record: the copy is put back and `still_in_project` names the files that the project
-  has as the run left them (the page sends to the terminal then). No option was added or removed; a run that is not in the
+  has as the run left them; the page says both before you confirm. No option was added or removed; a run that is not in the
   project, or that worked in the project folder itself, is undone as before.
 - `ccx show FILE` no longer says for certain that a change is still in its own copy when the record of a later run of that
   copy cannot be read: it looks for the accept in that run's `events.jsonl`, and otherwise says that it cannot tell. It also
