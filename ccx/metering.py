@@ -130,7 +130,7 @@ def used_tokens_unpriced(attempt: dict) -> bool:
 # keyword match, and a first match over the others), "capacity" (an overloaded model can answer after some work),
 # "error", "timeout", "over_budget", "user_stopped", "killed", "interrupted" (a run was cut), "ok", "split",
 # "needs_write", "env" (a result came back). Gaps: for each kind in it, a refusal that came after the CLI had worked
-# for a while, whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
+# for a while (over ACP one after a tool call is marked `usage_partial`), whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
 # kind judged wrong from the keywords counts a run that ran with no usage as known (#1153).
 REFUSED_ON_THE_SPOT = ("quota", "auth")
 
@@ -200,7 +200,8 @@ def amount(v) -> float:
 
 def day_part(record) -> dict:
     """The part of the day's money a run took (ccx/daymoney.py): `usd` for the agents `with`, `base`: what its attempts had
-    cost before, `n`: how many there were, `held` while an attempt works, `till`: when that ended, `lost`: see day_lost."""
+    cost before, `n`: how many there were, `held` while an attempt works, `till`: when that ended, `lost`: see day_lost,
+    `module`: the one at work, when it is a module, and `unknown_usd`: what it counts as when it does not say what it used."""
     part = record.get("day_part") if isinstance(record, dict) else None
     ok = isinstance(part, dict) and isinstance(part.get("with"), list) and all(isinstance(x, str) for x in part["with"])
     return part if ok else {}
@@ -216,14 +217,22 @@ def day_rest(record: dict) -> float:
     return max(0.0, amount(part.get("usd")) + amount(part.get("base")) - day_known(record, part["with"])) if part else 0.0
 
 
+def _silent(attempt: dict) -> bool:
+    """A module's attempt that got its task and came back without usage: also when it says that its quota is used up."""
+    return bool(attempt.get("started_at")) and not attempt.get("usage")
+
+
 def day_lost(record: dict, at_work: bool = False) -> list[dict]:
     """What of a run's parts counts as spent though no attempt says so, each for the account it was of ({"with", "usd"}): all
-    that was left of one when an attempt ended whose cost is unknown, or when the run was closed with its agent still `at_work`."""
+    that was left of one when an attempt ended whose cost is unknown, or when the run was closed with its agent still `at_work`.
+    A module's (`module`) is what the settings said then; daymoney._unsaid asks them again."""
     part, atts = day_part(record), attempts_of(record)
+    module = part.get("module")
     lost = part["lost"] if isinstance(part.get("lost"), list) else []
-    if part.get("held") and (at_work or len(atts) > amount(part.get("n")) and cost_unknown(atts[-1])
+    if part.get("held") and (at_work or len(atts) > amount(part.get("n")) and (cost_unknown(atts[-1]) or module and _silent(atts[-1]))
                              and atts[-1].get("agent") in part["with"]) and (rest := day_rest(record)):
-        return [*lost, {"with": part["with"], "usd": round(rest, 6)}]
+        its = {"usd": amount(part.get("unknown_usd")), "module": module} if module else {"usd": round(rest, 6)}
+        return [*lost, {"with": part["with"], **its}]
     return lost
 
 

@@ -27,7 +27,7 @@ def cmd_selftest(a) -> int:
     p = paths()
     cfg = load_config(p)
     agents = [x.strip() for x in a.agents.split(",")] if a.agents else auto_agents(cfg, installed_agents(), tier="T1")
-    from ..agents import own_model
+    from ..agents import get, own_model
     cheapest = {ag: tier_spec_safe(cfg, "T1", ag) or own_model(ag) for ag in agents}
     jobs = [(ag, cheapest[ag], None) for ag in agents]
     if a.provider:              # every model of that provider, through its agent CLI, instead of the agents' own
@@ -57,7 +57,12 @@ def cmd_selftest(a) -> int:
                             "session": bool(rec.get("session_id")), "tokens": c["tokens"],
                             "ae_usd": (rec["attempts"][-1] or {}).get("ae_usd"),
                             "seconds": round(time.time() - t0, 1), "summary": (c.get("summary") or "")[:160]})
-    _out({"selftest": results, "all_ok": all(r["ok"] for r in results)})
+    # one billed per token works only when a person names it
+    left_out = [] if a.agents or a.provider else [x for x in installed_agents() if get(x).pay_per_token]
+    hint = {"left_out": left_out, "hint": f"billed per token, tried only when named: ccx selftest --agents {','.join(left_out)}"} if left_out else {}
+    _out({"selftest": results, "all_ok": bool(results) and all(r["ok"] for r in results), **hint})
+    if not results:
+        return 2
     # the exit code keeps its old rule (a blocked answer still exits 0); "ok" above is the same as `ccx run`'s
     return 0 if all(r.get("exit_ok", r["ok"]) for r in results) else 2
 
@@ -374,7 +379,7 @@ def register(sub) -> None:
     iml = ims.add_parser("list"); iml.add_argument("--all", action="store_true")
     im.set_defaults(fn=cmd_improve)
     stt = sub.add_parser("selftest", help="tiny real run per installed agent (login, parsing, start-up tokens)")
-    stt.add_argument("--agents", help="comma list, default: every installed agent")
+    stt.add_argument("--agents", help="comma list, default: every installed agent that is not billed per token")
     stt.add_argument("--provider", help="test each model of this provider instead (e.g. deepseek; needs its key)")
     stt.set_defaults(fn=cmd_selftest)
     s = sub.add_parser("sync", help="link skills/memory/hooks/MCP into both tools (dry run unless --apply)")

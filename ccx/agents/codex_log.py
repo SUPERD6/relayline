@@ -223,3 +223,17 @@ def rate_windows(payload: dict) -> list[tuple] | None:
         return [("?", None, None, None)]
     return [(n, w.get("used_percent"), w.get("window_minutes"), w.get("resets_at")) if isinstance(w, dict) else
             (n, None, None, None) for n in names if (w := limits.get(n)) is not None]
+
+
+def paid_overflow(payload: dict) -> bool | None:
+    """Would Codex go on for money once the plan is used up? It uses the credits the account has by itself, with no switch
+    of its own (help.openai.com/articles/12642688, read 2026-12-24). `credits` of the payload's quota snapshot, as the
+    session files (has_credits) and the app-server (hasCredits, codex-cli 0.180.0 `generate-ts`) spell it; None: not given."""
+    limits = payload.get("rate_limits", payload)          # or that snapshot itself
+    credits = limits.get("credits") if isinstance(limits, dict) else None
+    if not isinstance(credits, dict):
+        return None
+    has = credits.get("has_credits", credits.get("hasCredits"))
+    if has is True or credits.get("unlimited") is True:
+        return True
+    return False if has is False else None

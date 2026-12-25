@@ -243,10 +243,11 @@ class TestNotPickedWithoutAModel(OnPath):
 
 # What the four older agents got before #609 (recorded on main at 4334d9de), by (installed, caller):
 # others, `ccx way` candidates, `ccx discuss` participants, reviewers
+# `way` and `ccx selftest` had dsh too: since 2026-12-24 one billed per token works only when a person names it.
 BEFORE = {
-    ("codex claude gemini dsh", "codex"): ("claude gemini", "claude gemini dsh codex", "codex claude gemini",
+    ("codex claude gemini dsh", "codex"): ("claude gemini", "claude gemini codex", "codex claude gemini",
                                            "claude gemini claude"),
-    ("codex claude gemini dsh", "claude"): ("codex gemini", "codex gemini dsh claude", "codex claude gemini",
+    ("codex claude gemini dsh", "claude"): ("codex gemini", "codex gemini claude", "codex claude gemini",
                                             "codex gemini codex"),
     ("codex claude", "codex"): ("claude", "claude codex", "codex claude", "claude claude"),
     ("codex claude", "user"): ("codex claude", "codex claude", "codex claude", "codex claude claude codex"),
@@ -265,7 +266,7 @@ class TestOlderAgentsUnchanged(OnPath):
                     cfg = self.on_path(*names, *extra)
                     got = self.picks(cfg, caller, [*names, "antigravity"])
                     self.assertEqual(tuple(" ".join(got[k]) for k in ("others", "way", "talk", "review")), expected)
-                    self.assertEqual(got["selftest"], names)
+                    self.assertEqual(got["selftest"], [n for n in names if n != "dsh"])
                     self.doCleanups()
 
 
@@ -279,7 +280,7 @@ class TestNothingInstalled(OnPath):
         (hub / "tiers.toml").write_text('[quota]\nrouting = "off"\n', encoding="utf-8")
         with mock.patch.object(learn, "three_way", return_value=None) as seen:
             _route(parse(["route", "--lead", "codex:gpt-6.1-sol:high", "--b", "5", "implement parser"]))
-        self.assertEqual(sorted(seen.call_args.args[3]), ["claude", "codex", "dsh", "gemini"])
+        self.assertEqual(sorted(seen.call_args.args[3]), ["claude", "codex", "gemini"])       # dsh: billed per token, only named
 
 
 class TestNamedStillRuns(Env):

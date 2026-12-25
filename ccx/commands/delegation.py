@@ -19,8 +19,9 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_listed, require_installed,
-                        require_space, run)
+from ..available import why_not_paid
+from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+                        require_installed, require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -32,7 +33,7 @@ from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
-from ..plan import DayUsedUp, routing_mode
+from ..plan import NoRungLeft, routing_mode
 from ..subagents import parse_spec as subagents_spec
 
 
@@ -944,6 +945,8 @@ def _run_task(a, admission, held) -> int:
         route["carried_on"] = {k: carried[k] for k in ("from", "session", "before", "tests", "began", "began_unsure") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
+    # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
+    person_proposal = a.proposal if not preauth and not tier_self else None
     if kw is not None:
         _check_reviewer(p, a, cfg, caller, mode["mode"], kw.get("provider") or kw["to"], a.reviewer, a.review)
         if a.fork:
@@ -952,11 +955,18 @@ def _run_task(a, admission, held) -> int:
                                  "only be copied within the same tool); other directions get the context via the brief")
             fork = os.environ["CLAUDE_CODE_SESSION_ID"]
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+        # all that decides where the run starts, for the look below and for the run itself
+        asked = dict(mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=Path(a.cwd or os.getcwd()), caller=caller,
+                     escalate=False if a.no_escalate else None, label=f"seat:{a.seat}" if a.seat else (a.label or ""),
+                     fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
+                     risk=a.risk, given=given, **kw)
         if not dry_run:
-            require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
+            to = kw.get("provider") or kw["to"]
+            require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-    # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
-    person_proposal = a.proposal if not preauth and not tier_self else None
+            first = Request(brief=text, **asked)
+            can_start(first, to, cfg)
+            check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
     if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
         project = proj["name"] if proj else None
@@ -1027,28 +1037,27 @@ def _run_task(a, admission, held) -> int:
             prev = None
     if proj:
         text = f"{proj['header']}\n\n{text}"
-    req = Request(brief=text, user_task=_user_task(a) if before else user_task, mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=cwd, caller=caller,
-                  worktree=a.worktree, worktree_base=getattr(a, "base", None), escalate=False if a.no_escalate else None,
-                  label=f"seat:{a.seat}" if a.seat else (a.label or ""),
-                  fallback=not a.no_fallback, task=a.task, step=a.step, mcp=True if a.mcp else None,
-                  lead_session=lead, resume_run=prev, continued=bool(prev and not before), handover=bool(before), fork_lead=fork,
+    req = Request(brief=text, user_task=_user_task(a) if before else user_task,
+                  worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
+                  lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
-                  allow_subagents=not a.no_subagents, check=a.check, review=a.review, reviewer=a.reviewer, risk=a.risk,
-                  namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
+                  allow_subagents=not a.no_subagents, namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
                   subagents=subagents, budget_usd=a.budget,
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   before_start=admission.start if admission else None,
-                  progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
+                  progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
             check_listed(req, p, cfg)
-        except ModelNotAllowed as e:
-            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+            check_left(req, p, cfg, spends_yes=True)
+        except (ValueError, OSError) as e:
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
+                         next_step=NOT_LISTED_NEXT if isinstance(e, ModelNotAllowed) else str(e))
             raise
         # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
         # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
@@ -1175,6 +1184,9 @@ def cmd_send(a) -> int:
         return 0
     text = " ".join(a.message) if a.message else sys.stdin.read()
     dispatch_guard(paths())
+    if why := why_not_paid(paths(), load_config(paths()), "codex"):      # the message starts a turn there
+        _out({"ok": False, "thread": a.thread, "why": why})
+        return 2
     if not a.force:
         # don't cut in while the person is working in that conversation (OpenRig's typing guard)
         import time as _t
@@ -1218,7 +1230,12 @@ def cmd_ask(a) -> int:
     # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
     # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
     to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
-    to = to or _target(a.to, caller, _fit_to_answer(p, cfg) if a.to == "auto" else None)
+    fit = _fit_to_answer(p, cfg) if a.to == "auto" else None
+    to = to or _target(a.to, caller, fit)
+    first = to
+    passed_over = why_not_paid(p, cfg, to) if a.to == "auto" and not pinned else ""
+    if passed_over:                      # another one, if there is one
+        to = _target("auto", caller, [x for x in fit or auto_pool(cfg)[0] if not why_not_paid(p, cfg, x)] or fit)
     if pinned:
         model = pinned
         effort = a.effort or default_effort(cfg, to, "low")
@@ -1246,14 +1263,18 @@ def cmd_ask(a) -> int:
     note = (f"same vendor as you: no other tool --to auto can use is installed, so this opinion is {to}'s own, "
             "not another vendor's" if a.to == "auto" and not pinned and caller in NAMES and same_vendor(to, caller, cfg)
             else None)
+    if passed_over:
+        own = same_vendor(to, caller, cfg) if caller in NAMES and to != first else False
+        note = passed_over + (f". This opinion is {to}'s own, not another vendor's" if own else "")
     if note:
         print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
     c = compact(rec)
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "takeover", "needs_login", "changed_meanwhile",
+                                   "stay_in_folder",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                   "disk_full", "offline", "not_saved")
+                                  "disk_full", "offline", "not_saved", "paid_overflow", "agent_not_proven")
              if k in c or k in always},
           **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
@@ -1851,6 +1872,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except ModuleHeld as e:                  # ... that is off, or not started in this folder
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "module"})
+            continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
@@ -1927,8 +1951,8 @@ def cmd_batch(a) -> int:
             if rec.get("offline"):
                 no_net.append(rec["run_id"])
             return rec
-        except (holds.Held, diskroom.NotStarted, DayUsedUp) as e:      # #1656: an earlier piece's doing, no space (#1876),
-            # no copy, no money left today: the others' receipts are still given
+        except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
+            # no copy, no budget or quota left for it: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
@@ -1945,13 +1969,14 @@ def cmd_batch(a) -> int:
 
 
 def _absent(skipped: list[dict]) -> bool:
-    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
+    """A task of the plan was left out because its agent's program is not on this machine (#1658), or is a module not to start."""
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused, "module") for s in skipped)
 
 
 def _why(e: Exception) -> str:
-    """For a receipt; what a person has to do, about held git settings (#1656) or a run that did not start, is not cut off."""
-    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, DayUsedUp)) else f"{type(e).__name__}: {e}"[:300]
+    """For a receipt; what a person has to do, about held git settings (#1656), a used-up quota or a run that did not start,
+    is not cut off."""
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

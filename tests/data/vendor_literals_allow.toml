@@ -738,3 +738,9 @@ file = "ccx/chatdesk_sample.py"
 code = '''agent == 'claude''''
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/stayin.py"
+code = '''cli == 'claude''''
+kind = "own"
+why = "stay_in_folder is made of Claude Code's own allow rules and settings"

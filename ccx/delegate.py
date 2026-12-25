@@ -32,13 +32,13 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn
+from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, subagents, walk)
+               recover, repofiles, snapshots, stayin, subagents, walk)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
-from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
@@ -47,7 +47,7 @@ from .rungs import split_rung
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, named_write_tools, no_shell,
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
@@ -705,6 +705,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
     for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
         env.pop(k, None)
+    off_names = set((MODULES.get(to) or {}).get("env_off") or ())     # they would undo the permissions ccx starts it with
+    env = {k: v for k, v in env.items() if k.upper() not in off_names}
     if to == "claude" and not provider and (off := off_provider_lead(env, cfg)) is not None:
         before, env = env, off
         scrubbed = "lead_on_provider", before, dict(env)
@@ -812,6 +814,39 @@ def _reviewer_rungs_text(req: Request) -> str:
     return f"fix round: {', '.join(req.reviewer_rungs or [])} left out of the plan ({who})"
 
 
+def _module_refused(req: Request, to: str, cwd: Path, cfg: dict, record: dict | None = None) -> str | None:
+    """Why a module is not started in `cwd`: the person's own settings let it do more than ccx asks for, or (a writing task)
+    the project tracks a link that leads out of it. Also when nobody can tell. `record`: the run's, which then says so."""
+    why = _module_held(req, to, cwd, cfg) if to in MODULES else None
+    if why and record is not None:
+        record["not_started"] = {"agent": to, "why": why}
+    return why
+
+
+def _module_held(req: Request, to: str, cwd: Path, cfg: dict) -> str | None:
+    if why := repofiles.opened(MODULES[to], req.mode, cwd, list(cfg["permissions"][to][req.mode])):
+        return why
+    if req.mode != "write":
+        return None
+    try:
+        out = gitstate.links_out(cwd)
+    except (ValueError, OSError) as e:         # OSError: no git on this machine
+        return f"{to} gets no writing task here: whether a link leads out of this project cannot be told ({e})"
+    return (f"{to} would write through a link that leads out of this project ({'; '.join(out[:3])}): its own limit goes by "
+            "the name of a path. Remove the link, or give this to another agent") if out else None
+
+
+class ModuleHeld(NoRungLeft):
+    """The agent asked for is a module that is off, or that is not started in this folder. Nothing was started."""
+
+
+def can_start(req: Request, to: str, cfg: dict) -> None:
+    """Raise when `to` was a module and is off now (a queued task, a role or a script may still name it), or is one that is
+    not started in this folder."""
+    if why := agents.gone(to, cfg) or _module_refused(req, to, Path(req.cwd), cfg):
+        raise ModuleHeld(why)
+
+
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
     """(rungs to try, routing's first rung, cheap-first dispatch on, provider envs, rungs before the budget): the steps run() takes before
     anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379).
@@ -819,6 +854,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     rungs ccx adds itself that it does not allow are left out of the plan, and req.allowlist_note says which. With no
     list set, nothing below the `allow` lines does anything."""
     childenv.check(cfg)
+    stayin.check(cfg)
     allow = allowlist.predicate(cfg)         # a list that cannot be read stops here, before anything starts
     req.allowlist_note = None
     if req.provider:
@@ -831,6 +867,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
         if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
             req.route["fallback"] = back
+    can_start(req, req.to, cfg)
     plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
@@ -880,8 +917,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     req.rungs_not_installed = [x["rung"] for x in gone]
     plan = [x for x in plan if x not in gone]
     if not plan:
-        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
-                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget "
+                           f"or quota, or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
@@ -924,23 +961,59 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
-    every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
+    every refusal. Otherwise leave other refusals to the real call, except a setting or a module that starts nothing here. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
+    stayin.check(cfg)
+    can_start(req, req.provider or req.to, cfg)
     if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
         raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
-        # first_plan writes into the route, which a resume shares with the run's record
-        route = {"route": dict(req.route)} if req.route is not None else {}
-        first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
+        _try_plan(req, p, cfg)
     except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError as e:
         if req.before_start or req.reviewed_by and isinstance(e, NoRungLeft):
             raise
+
+
+def check_left(req: Request, p: Paths, cfg: dict, *, spends_yes: bool = False) -> None:
+    """Raise when no agent of `req` has budget or quota left to start with, going by a fresh reading. For a caller that
+    makes a folder before run(), or uses up a one-time yes (`spends_yes`): then whatever else would stop the first plan."""
+    from . import available, quotaprobe
+    from .agents import own_model
+    to = req.provider or req.to
+    quotaprobe.maybe_refresh(p, cfg, [to], (req.route or {}).get("quota"))
+    if spends_yes or daymoney.limits(cfg, to) or available.paid_hold(p, cfg, to, (own_model(to) or {}).get("model")):
+        try:
+            _try_plan(req, p, cfg)
+        except (NoRungLeft, NotInstalled):
+            raise
+        except (ValueError, OSError):          # run() refuses it itself, and keeps a record of it
+            if spends_yes:
+                raise
+        if spends_yes:
+            holds.free(req.cwd, "git")
+
+
+def note_paid(p: Paths, cfg: dict, record: dict) -> None:
+    """Say on the record when the run went, or may have gone, on for real money past a plan."""
+    from .available import paid_note
+    try:
+        if note := paid_note(p, cfg, record["attempts"]):
+            record["paid_overflow"] = note
+    except Exception:  # noqa: BLE001 — a note, never a reason to lose the result
+        pass
+
+
+def _try_plan(req: Request, p: Paths, cfg: dict) -> None:
+    """Raise what first_plan would, and change nothing."""
+    # first_plan writes into the route, which a resume shares with the run's record
+    route = {"route": dict(req.route)} if req.route is not None else {}
+    first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
 
 
 class NotInstalled(FileNotFoundError):
@@ -1061,12 +1134,35 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
+    """As daymoney.start, for the next agent of the ladder whose plan is nearly used up by now and would go on for money.
+    The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
+    from . import quotaprobe
+    from .available import paid_hold, paid_why, why_not_paid
+    if not record["attempts"] or record["attempts"][-1].get("agent") == spec["agent"] or daymoney.limits(cfg, spec["agent"]):
+        return None                             # the first one was looked at in the plan, and one paid per token has no plan
+    quota.read_again(p, spec["agent"])          # the attempts before it may have taken hours
+    quotaprobe.maybe_refresh(p, cfg, [spec["agent"]])
+    if not (why := why_not_paid(p, cfg, spec["agent"], spec["model"])):
+        return None
+    skip = next((n for n, x in enumerate(later) if x["agent"] != spec["agent"]), None)
+    if skip is None:
+        record["not_started"] = {"agent": spec["agent"], "why": why}
+    elif (held := paid_hold(p, cfg, spec["agent"], spec["model"])) and (
+            said := f"{spec['agent']} was passed over: {paid_why(held)}") not in record.setdefault("passed_over", []):
+        record["passed_over"].append(said)          # another one goes on: nothing for the lead to do
+    last = record["attempts"][-1].get("kind")
+    return None, {"why": why, "kind": last if last not in (None, "ok") else "error", "skip": skip}
+
+
 def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
     """What a run ends with that may not start its next attempt (daymoney.start). An answer that was fine stays."""
     if oc and oc.ok:
         return oc
     last = f"; the last attempt: {oc.error}" if oc and oc.error else ""
-    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400])
+    same = bool(oc) and oc.kind == unpaid["kind"]           # it says how the last attempt ended: then with its details
+    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400],
+                   stalled=same and oc.stalled, auth_problem=same and oc.auth_problem)
 
 
 def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: dict, *said: str) -> bool:
@@ -1317,8 +1413,15 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
 
 def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
     """`ccx resume --bg` before it detaches (#1215): raise NothingToResume as the run itself would."""
+    _agent_is_there(prev, load_config(p))
     if not continued and not prev.get("session_id"):
         _restart_brief(p, prev, "")
+
+
+def _agent_is_there(prev: dict, cfg: dict) -> None:
+    why = agents.gone(prev.get("to"), cfg)
+    if why:
+        raise ValueError(why)
 
 
 def _branch(cwd: Path) -> str | None:
@@ -1468,6 +1571,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     not_held = None
     if prev:
+        if not req.handover:                 # another agent takes the job over: the one before need not be there
+            _agent_is_there(prev, cfg)
         # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
         hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
@@ -1564,6 +1669,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     jobcost.usual(req, cfg)
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
+    check_left(req, p, cfg)      # nor for one that has no budget or quota left
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
     if req.before_start:
@@ -1586,12 +1692,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stale_base = None
     base_info = {}
     if req.worktree and req.mode == "write" and not prev:
-        try:              # a worktree starts from a commit: say so when the project has work it will not see
-            from . import gitstate
-            if gitstate.in_git(cwd) and not gitstate.clean(cwd):
-                stale_base = gitstate.BASE_NOTE
-        except Exception:  # noqa: BLE001 — a note only; never stops the run
-            stale_base = None
+        stale_base = gitstate.base_note(cwd)
         cwd = make_worktree(cwd, run_id, base_info=base_info, base=req.worktree_base)
         if stale_base and base_info.get("worktree_base") == "upstream":
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
@@ -1732,8 +1833,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
-    from . import quota, quotaprobe
-    quotaprobe.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
         from .roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
@@ -2050,6 +2149,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         to = spec["agent"]
+        if why := _module_refused(req, to, cwd, cfg, record):      # again: this may be a worktree, or another agent than the one asked for
+            oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why       # the last attempt's kind stays, as above
+            _write_record(run_dir, record)
+            break
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
         foreign = provider_of(cfg, to) is not None  # ... whether or not it has an env table (#954)
         record.pop("subagent_tools", None)
@@ -2105,7 +2208,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
-        day, unpaid = daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
+        day, unpaid = _past_plan(p, cfg, spec, record, plan[i + 1:]) or daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
         if (run_dir / "final.lock").exists():       # given up while it waited for that
             return _closed_by_another(p, run_id, run_dir)
         if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
@@ -2204,20 +2307,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         git_env_on = shell_off = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
-                # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
-                # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
-                # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named_tools = named_write_tools(perm)
-                add_disallowed(perm, READ_DENIED_TOOLS)
+                deny_write_tools(perm, record)
                 if shell_off := "--bare" in perm:
                     no_shell(perm, run_dir, cwd)
-                record["read_deny_write_tools"] = ("on" if not named_tools else
-                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
-                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
-                    record["read_deny_write_tools_warned"] = named_tools
-                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
-                          "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
-                          "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
             readmcp.deny(perm, cfg)            # #778 (experimental): the user's own MCP deny rules; none, no change
@@ -2245,6 +2337,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
                       "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+        kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
+                               lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         from .timeouts import deadline_prompt
         sent = prompt
         # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
@@ -2265,6 +2359,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
+        inv.argv[:] = repofiles.watched(inv.argv, cli, cwd)
         mcp_warned = readmcp.launched(record, inv, cli, req.mode, cfg, mcp_warned)   # mcp_off, #778 read_mcp_tools
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
@@ -2335,6 +2430,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
         record.update(to=to, session_id=session)
+        agents.note_proof(record, to)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
                              "tier": spec.get("tier"),
@@ -2472,7 +2568,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             timeout_detail = timeout_context(cli, so, run_snapshot(p, record))
         if cli == "claude" and not foreign and "rate_limit_event" in so:
             try:                       # Claude's quota windows only show up here: keep them for pacing
-                from . import quota
                 quota.save_claude(p, quota.rate_limit_events(so))
             except Exception:  # noqa: BLE001
                 pass
@@ -2602,7 +2697,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
-                from . import quota
                 evidence = quota.stop_evidence(cli, so, se, oc.error)
                 record["attempts"][-1]["quota_stop"] = evidence
                 record["quota_stop"] = {"agent": to, "resets_at": oc.retry_after, **evidence}
@@ -2965,6 +3059,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stalled"] = True
     if stop_file.exists():
         record["stop_requested"] = True
+    note_paid(p, cfg, record)
     check_passed = None
     # a write run that says done/partial but left the tree as it found it (no edit, no new file, no commit of its
     # own): measured before ccx's check runs on this attempt (the in-loop check's own measure when it ran there),
