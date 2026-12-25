@@ -46,7 +46,7 @@
 | [intake](intake.zh.md) | 用手机给主导派任务，或把 issue 当收件箱 |
 | [board](board.zh.md) | 同一项目里打开的 Claude Code、Codex 和 DeepSeek 会话互相写消息 |
 | [shared-context](shared-context.zh.md) | 一份简短的「这个会话最近在做什么」摘要，不用读对方的窗口就能传给其他工具 |
-| [relay](relay.zh.md) | 实验性的额度接力：一边用完额度，换另一边接着做 |
+| [relay](relay.zh.md) | 额度接力（实验性，不推荐：改用 `ccx run --carry-on`，也是实验性的）：一边用完额度，换另一边接着做 |
 | [relay-demo](relay-demo.zh.md) | 手动触发的接力演示（不是真的撞到额度） |
 | [quota-event-log](quota-event-log.zh.md) | 记录一次真实额度事件的模板和步骤 |
 | [demo-script](assets/demo-script.zh.md) | 自己录一段真实派活用的 60 秒录屏脚本 |

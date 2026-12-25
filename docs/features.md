@@ -3,7 +3,7 @@
 English · [中文](features.zh.md) · back to the [README](../README.md)
 
 Experimental, off by default: [carry original user wording to sub-agents](user-words.md).
-Also experimental and off by default: [quota handoff and explicit cross-vendor continuation](relay.md).
+Not recommended, off by default: [quota handoff](relay.md); use `ccx run --carry-on` instead (experimental too).
 
 Receipts also report [pending Git steps](git-pending.md); optional parent-side conflict staging is experimental
 and off by default.
@@ -1123,7 +1123,9 @@ when:
 Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
-`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs, and once each on a real
+Claude Code and a real Antigravity session whose process was ended on purpose; not at a real quota limit, and not yet on
+a real Codex session that was cut off.
 
 **State files are written in one step.** Each JSON file ccx keeps is written next to its place and then put in place, so a
 killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk
@@ -1910,7 +1912,10 @@ one that would go on for money is passed over (`passed_over` in the receipt) or,
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
-on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one" or that the model must not change (then `--no-escalate` too), and for now when they named Codex themselves and did not say that another may go on. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one", or "only this model, or wait" (then `--no-escalate` too). `--no-escalate` alone
+is for "X only with this model": no stronger one and no more effort after a failure (say it again on
+`ccx resume`), and another agent may still go on. Neither stops the swap of a model the account lacks;
+`security.allowed_models` says which may be used at all. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
 

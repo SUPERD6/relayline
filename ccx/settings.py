@@ -273,7 +273,8 @@ SETTINGS = {
                                  "ccx ask, ccx discuss, ccx run --mode read, mem, board", choices=("auto", "off")),
     "routing.default": Setting(str, "auto | self_first: experimental self-first delegation gate; auto keeps existing "
                                     "behavior", choices=("auto", "self_first")),
-    "relay.enabled": (_bool, "true | false: experimental quota capture and explicit continuation (default false)"),
+    "relay.enabled": (_bool, "true | false: not recommended (use `ccx run --carry-on`): experimental quota capture and explicit "
+                             "continuation (default false)"),
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
     "routing.auto_paid": (_bool, "true | false: `--to auto` may also pick an agent that costs money per token, when its key "
                                  "is set (default false: such an agent works only when you name it, or as a "

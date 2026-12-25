@@ -108,7 +108,8 @@ def command(a) -> int:
 
 
 def register(sub) -> None:
-    ap = sub.add_parser("relay", help="experimental opt-in quota handoff (no transparent takeover)")
+    hlp = "not recommended (use `ccx run --carry-on` instead): experimental opt-in quota handoff, no transparent takeover"
+    ap = sub.add_parser("relay", help=hlp, description=hlp)
     actions = ap.add_subparsers(dest="relay_cmd", required=True)
     capture = actions.add_parser("capture", help="capture workspace metadata; no private transcript is read")
     capture.add_argument("--hook", action="store_true", help="read Claude StopFailure JSON on stdin")
