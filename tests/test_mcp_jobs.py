@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
 from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -971,6 +971,11 @@ class TestJobs(JobsEnv):
         out = c.call("run", task="add half.py", to="codex")
         self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", HOW), out)
         self.assertIn("is not there", out["why"])
+        listed.write_text(good, encoding="utf-8")
+        job, first, real = self._jobs(), [({}, "")], projects.look         # it is back a moment after it was read
+        with mock.patch.object(projects, "look", lambda p: first.pop() if first else real(p)):
+            self.assertEqual(job._consent("read", None).get("only_the_person"), HOW)
+        listed.unlink()
         (Paths(self.hub).state / "autonomy.json").unlink()
         self.assertEqual(c.call("run", task="add third.py", to="codex")["state"], "running")     # as where there never was one
 

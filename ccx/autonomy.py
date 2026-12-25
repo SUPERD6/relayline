@@ -121,12 +121,13 @@ HOW = ("`ccx projects scan` lists them again; if it says there are no roots, set
        '"DIR;DIR"`, the folders your projects are in')
 
 
-def gone(p: Paths, names: list[str] | None = None) -> str:
+def gone(p: Paths, names: list[str] | None = None, cat: dict | None = None) -> str:
     """What it means that there is no catalog, and what to do; "" when there is one, or when there never was one as far as
     can be told: no level set for a project. `names`: whose levels count for that reason. (One that is there and cannot be
-    read makes every level L0: `projects.problem`.)"""
+    read makes every level L0: `projects.problem`.) `cat`: the catalog the caller goes by, read a moment ago."""
     data, unread = hub_levels(p)
-    if not names and (projects.load(p) or projects.problem(p) or not (data.get("projects") or unread)):
+    there = (projects.load(p) or projects.problem(p)) if cat is None else cat
+    if not names and (there or not (data.get("projects") or unread)):
         return ""
     of = ", ".join(shown(n) for n in (names or [])[:5]) + (" ..." if len(names or []) > 5 else "")
     return (f"{projects.store(p)} is not there, so ccx does not know which folder is which project"

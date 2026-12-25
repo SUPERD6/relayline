@@ -528,8 +528,9 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
                 + "".join(f"; {r['file']}:{r['line']}" for r in quoted[:2])
                 for who, x, quoted in asked if who and (x["level"] != "L2" or not x["auto_merge"] or quoted)]
         if not known:
-            said.append(f"the list of projects has neither the repository of this run ({repo}) nor one around it: add the folder "
-                        "it is in to projects.roots, then `ccx projects scan`")
+            said.append(autonomy.gone(p, cat=cat) or
+                        f"the list of projects has neither the repository of this run ({repo}) nor one around it: add the "
+                        "folder it is in to projects.roots, then `ccx projects scan`")
         elif not named:
             said.append("the repository of this run is not in the list of projects itself: add "
                         f"--project \"{around['name']}\", the listed one it goes by")

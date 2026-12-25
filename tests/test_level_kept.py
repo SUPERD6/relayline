@@ -612,6 +612,12 @@ def test_what_is_wrong_is_said_also_when_the_list_is_back_meanwhile(pet, monkeyp
     assert (wrong or "ccx projects scan") in autonomy.hub_level(paths(), autonomy.in_folder(None, pet), None)["problem"]
 
 
+def test_what_is_missing_goes_by_the_list_that_was_read(pet):
+    older(**{"desk-pet": {"level": "L0"}})
+    assert autonomy.gone(paths()) == autonomy.gone(paths(), cat=projects.load(paths())) == ""
+    assert "ccx projects scan" in autonomy.gone(paths(), cat={})
+
+
 @pytest.mark.parametrize("state, source", [("gone", autonomy.LOST), ("cut", autonomy.NO_CATALOG)])
 def test_run_and_queue_stop_and_say_what_to_do(pet, tmp_path, state, source):
     older(**{"desk-pet": {"level": "L0"}})

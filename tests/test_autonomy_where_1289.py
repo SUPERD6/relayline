@@ -448,3 +448,14 @@ def test_a_list_that_cannot_be_read_is_the_reason_given(tmp_path, capsys, named)
     assert "ccx projects scan" in said and "cannot be read" in said and "projects.roots" not in said and "no single" not in said
     _, out = merge_asking(paths(), RUN, load_config(paths()), flag="L2")
     assert not out["merged"] and "cannot be read" in out["why_not"][0]
+
+
+def test_a_list_that_is_gone_is_the_reason_given(tmp_path, capsys):
+    repo = _init(tmp_path / "repo", "work")
+    _listed(repo)
+    _run(repo)
+    autonomy.set_level(paths(), "L2", project="repo", auto_merge=True)
+    projects.store(paths()).unlink()
+    _, out = merge_asking(paths(), RUN, load_config(paths()))
+    said = " ".join(out["why_not"])
+    assert not out["merged"] and "is not there" in said and "projects.roots" in said and "has neither" not in said
