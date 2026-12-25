@@ -281,7 +281,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
     from ..lead_slim import minimal_context_on
     minimal = minimal_context_on(paths())
     from .. import context, context_share, learn, project
-    from ..hookbudget import check, hints, part
+    from ..hookbudget import check, hints, part, take_back
     check()
     parts = []
     lead = not int(os.environ.get("CCX_DEPTH", "0") or 0)       # a ccx sub-agent's turn is not the lead's
@@ -323,8 +323,8 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                         parts.append(did)
                     except OSError as e:        # cannot be marked: not said, or every turn would say it (#2018)
                         hooktimeout.note(e, "the other tools' work")
+                        take_back("the other tools' work")
                         hints(parts + late, agent)
-                        part("the other tools' work")               # left out, should this turn be cut off now
                 sync_in_background(root)                             # the private GitHub copy, when configured
                 check()
         parts.extend(late)

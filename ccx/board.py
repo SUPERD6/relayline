@@ -497,8 +497,8 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
             keep("\n\n".join(parts), lambda: [mark() for mark in later])
         except Exception:
             parts.pop()
+            hookbudget.take_back(name)
             keep("\n\n".join(parts), lambda: None)      # a cut from here on does not print it either
-            hookbudget.part(name)                               # and its log says that this is left out
             raise
     hookbudget.part("board messages")
     try:
