@@ -43,7 +43,7 @@ class Writes(Calls):
         with writes(what):
             row = self.ended(self.begin("add y to b.py"))
         self.ask("stop", job=first, request_id="free")
-        self.ended(first)                                  # on a busy machine it may still be stopping, and is in the way so long
+        self.assertEqual(self.ended(first)["state"], "stopped")        # until then it is in the way
         self.assertEqual((row["in_folder"], (self.work / "b.py").exists()), ("no", False))
         return row
 
