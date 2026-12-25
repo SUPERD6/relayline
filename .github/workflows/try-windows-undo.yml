@@ -13,12 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.13", "3.11"]
-        part: [0]
+        python: ["3.11"]
+        part: [0, 1, 2]
     env:
       PYTHONUTF8: "1"
-      FILES: >-
-        tests/test_undo_in_project.py tests/test_undo_landed.py tests/test_api_writes.py tests/test_filemoves.py tests/test_who_changed.py
+      FILES: tests/test_diag_tmp.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,4 +27,4 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install pytest pytest-xdist
-      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::1]]))"
+      - run: python -m pytest -q -n auto tests/test_diag_tmp.py
