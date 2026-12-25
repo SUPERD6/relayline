@@ -125,6 +125,7 @@ on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
 
 - **Autonomy level**: L0 only suggests, L1 (default) has the lead stop before a write run until you approve it, L2
   dispatches and may merge small checked branches. These bind a lead that follows ccx's output, not a steered one. `ccx autonomy set L0 --project NAME`; a project can pin itself lower in `.ccx/autonomy.toml`.
+  A level that cannot be read, or whose folder ccx cannot tell, counts as the strictest it could be; the refusal and `ccx doctor` say how to put it right.
 - **`--mode read`**: read-only sandbox / tool list, for review and analysis.
   For Claude it is an allow-list (Read/Grep/Glob, `git status|diff|log`, `ls`) plus two checks against commands that write or run programs, such as `git diff --output=<file>` (#650).
   First, a PreToolUse hook (`ccx/readguard.py`, #706) that splits each Bash command by bash's rules (quotes, backslashes, `;`/`&&`/`|`, subshells;
