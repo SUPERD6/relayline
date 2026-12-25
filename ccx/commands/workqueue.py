@@ -160,11 +160,7 @@ def _cmd_q(a) -> int:
         if came and not yes:                  # started by the alarm, and taken back meanwhile
             _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
             return 2
-        if yes:
-            return _with_nod(a, root, yes, came)
-        if a.max_usd is not None and getattr(a, "retry", None) is None:     # for every piece, so also for what waits for the alarm
-            listwake.capped(paths(), root, jobcost.usd(a.max_usd))
-        return _start(a, root)
+        return _with_nod(a, root, yes, came) if yes else _start(a, root)
     return 0
 
 

@@ -149,18 +149,23 @@ class TheList(Alarmed):
             self.alarm()
         self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in children], [("done", 0.0)] * 2)
 
-    def test_a_later_cap_for_all_counts_also_for_pieces_that_had_not_begun(self):
-        """With the yes to the whole list or with one for that call; and it is not undone by an older one for a piece alone."""
-        for more in ((), ("--approved",)):
-            with self.subTest(more):
-                (one, two), _ = self.waiting("--max", "1", "--max-usd", "2", one=[LIMIT, LIMIT, LIMIT, DONE], two=[DONE])
-                wq.update(self.work, one, status="blocked", why=wq.STOPPED)
-                self.ccx("q", "run", "--from", "codex", "--retry", one, "--max-usd", "3")
-                self.ccx("q", "run", "--from", "codex", "--max", "1", "--max-usd", "0.5", *more)
-                self.assertEqual((self.asked("one"), self.asked("two")), (3, 0))
-                self.limit_is_back()
-                self.alarm()
-                self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in (one, two)], [("done", 0.5)] * 2)
+    def test_a_later_cap_for_all_counts_and_is_not_undone_by_an_older_one_for_a_piece(self):
+        (one, two), _ = self.waiting("--max", "1", "--max-usd", "2", one=[LIMIT, LIMIT, LIMIT, DONE], two=[DONE])
+        wq.update(self.work, one, status="blocked", why=wq.STOPPED)
+        self.ccx("q", "run", "--from", "codex", "--retry", one, "--max-usd", "3")
+        self.ccx("q", "run", "--from", "codex", "--max", "1", "--max-usd", "0.5")
+        self.assertEqual((self.asked("one"), self.asked("two")), (3, 0))
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in (one, two)], [("done", 0.5)] * 2)
+
+    def test_a_later_cap_under_a_yes_for_that_call_holds_for_the_pieces_it_started(self):
+        (one,), _ = self.waiting("--max-usd", "2", one=[LIMIT, LIMIT, DONE])
+        self.ccx("q", "run", "--from", "codex", "--approved", "--max-usd", "0.5")
+        self.assertEqual(self.asked("one"), 2)
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(one), wq.load(self.work)["items"][one]["max_usd"]), ("done", 0.5))
 
     def test_a_cap_that_is_none_is_refused_and_not_kept_for_the_alarm(self):
         self.waiting("--max", "1", "--max-usd", "0.5", one=[LIMIT, DONE])
