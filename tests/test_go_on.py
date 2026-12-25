@@ -19,9 +19,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from test_available import claude_quota  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_modules import put  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, overflow, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
@@ -62,7 +64,7 @@ class Ended:
         return 0
 
 
-class GoesOn(Env):
+class Alarmed(Env):
     def setUp(self):
         super().setUp()
         for k in [k for k in os.environ if k not in self.env]:
@@ -107,7 +109,7 @@ class GoesOn(Env):
         self.err = err.getvalue()
         return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
-    def detach(self, args, log, env):
+    def detach(self, args, log, env, cwd=None):
         self.resumed.append(args)
         with mock.patch.dict(os.environ, env), mock.patch.object(lead, "_handed_on", env[lead.BEHIND]):
             try:
@@ -149,6 +151,12 @@ class GoesOn(Env):
         self.assertIsNone(self.refused)
         return max((self.rec(f.parent.name) for f in self.p.runs.glob("*/run.json")), key=lambda r: r["ts"])
 
+    def boots(self, up=HOUR, down=99 * HOUR):
+        now = time.time()
+        return mock.patch.multiple(standby, clock_base=lambda: now - up, _last_shutdown=lambda: now - down)
+
+
+class GoesOn(Alarmed):
     # ------------------------------------------------------------ a usage limit
     def test_a_run_its_limit_stopped_goes_on_when_the_limit_is_back(self):
         rid, got = self.stopped()
@@ -478,6 +486,51 @@ class GoesOn(Env):
             self.ccx("stop", "--all")
             self.ccx("stop", "--lift", "--yes")
 
+    def test_a_tool_that_would_go_on_for_money_waits_for_its_reset(self):
+        """Also where the person agreed to that money: with nobody there it is not spent."""
+        for said in "", "claude=ok":
+            with self.subTest(said):
+                self.ccx("config", "set", "quota.paid_overflow", said)
+                rid, _ = self.stopped()
+                claude_quota(0.95, resets_in_h=30, window="seven_day", minutes=10080, age_min=0, paid=True)
+                self.rings()
+                self.assertEqual((self.resumed, len(self.waits()), self.windows.waker), ([], 1, None))
+                self.assertNotIn(overflow.ALONE, os.environ)
+                claude_quota(0.95, resets_in_h=-0.01, window="seven_day", minutes=10080, age_min=0, paid=True)
+                self.rings()
+                self.assertEqual((len(self.resumed), self.waits()), (1, {}))
+                self.resumed.clear()
+
+    def test_so_it_does_when_only_the_new_run_finds_out(self):
+        """It reads the quota anew before it starts; the last reading may be hours old."""
+        rid, _ = self.stopped()
+        f = self.p.state / "go-on.json"
+        got = json.loads(f.read_text(encoding="utf-8"))
+        got["runs"][rid]["idle"] = standby.TRIES - 1        # that is no try which got nowhere
+        f.write_text(json.dumps(got), encoding="utf-8")
+        real = self.detach
+
+        def reads_it_anew(*a, **k):
+            claude_quota(0.95, resets_in_h=30, window="seven_day", minutes=10080, age_min=0, paid=True)
+            return real(*a, **k)
+        with mock.patch.object(common, "detach", reads_it_anew):
+            self.rings()
+        self.assertEqual((len(self.resumed), len(self.waits()), self.last()["run_id"]), (1, 1, rid))
+        self.assertGreater(self.waits()[rid]["at"], time.time() + go_on.AGAIN_S - 60)
+        claude_quota(0.95, resets_in_h=-0.01, window="seven_day", minutes=10080, age_min=0, paid=True)
+        self.rings()
+        self.assertEqual((len(self.resumed), self.waits(), self.last()["resumed_from"]), (2, {}, rid))
+
+    def test_the_alarm_knows_the_modules_of_its_own_ccx_folder(self):
+        """Which are billed per token, say: also where CCX_HUB was set in one window only."""
+        put(self.hub / "modules")
+        self.ccx("config", "set", "modules.on", "demo")
+        code = ("import runpy, sys\nsys.argv = ['x', sys.argv[1]]\ntry:\n    runpy.run_path(%r, run_name='__main__')\n"
+                "except SystemExit:\n    pass\nfrom ccx import config\nprint([*config.MODULES])" % go_on.__file__)
+        env = {k: v for k, v in os.environ.items() if k != "CCX_HUB"}
+        got = subprocess.run([sys.executable, "-c", code, str(self.hub)], env=env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(got.stdout.strip(), "['demo']", got.stderr)
+
     def test_a_stop_on_the_page_calls_it_off(self):
         for n, which in enumerate(("job", "project", "all")):
             with self.subTest(which):
@@ -707,11 +760,11 @@ class GoesOn(Env):
     def test_work_that_may_be_reviewed_for_money_does_not_go_on(self):
         rid, _ = self.stopped()
         rec, cfg = {**self.rec(rid), "review_mode": "auto"}, standby.load_config(self.p)
-        self.assertIsNone(standby._paid(rec, cfg), "as shipped nothing is")
-        self.assertIn("dsh", standby._paid({**rec, "reviewer": "dsh:x:high"}, cfg))
+        self.assertIsNone(standby.paid(rec, cfg), "as shipped nothing is")
+        self.assertIn("dsh", standby.paid({**rec, "reviewer": "dsh:x:high"}, cfg))
         cfg["review"] = {**cfg["review"], "also": ["dsh:x:high"]}
-        self.assertIn("dsh", standby._paid(rec, cfg))
-        self.assertIsNone(standby._paid({**rec, "review_mode": "off"}, cfg))
+        self.assertIn("dsh", standby.paid(rec, cfg))
+        self.assertIsNone(standby.paid({**rec, "review_mode": "off"}, cfg))
 
     def test_a_verdict_of_something_else_asks_windows_nothing(self):
         """It may be under the queue's lock, which others take over after ten seconds."""
@@ -914,10 +967,6 @@ class GoesOn(Env):
         (self.p.state / "go-on.json").write_text(json.dumps({"fmt": 1, "runs": {rid: {"at": None, "idle": 0}},
                                                              "set": {"at": None, "wake": True, "made": 0}}), encoding="utf-8")
         return rid
-
-    def boots(self, up=HOUR, down=99 * HOUR):
-        now = time.time()
-        return mock.patch.multiple(standby, clock_base=lambda: now - up, _last_shutdown=lambda: now - down)
 
     def test_after_a_power_cut_the_run_goes_on_at_sign_in(self):
         rid = self.cut()

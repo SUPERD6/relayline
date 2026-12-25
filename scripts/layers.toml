@@ -200,6 +200,7 @@ work = [
     "latereview",
     "leadmodel",
     "leadview",
+    "listwake",
     "livecap",
     "jobcost",
     "merge",

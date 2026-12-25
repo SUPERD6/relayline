@@ -1,6 +1,7 @@
 """What the alarm starts (ccx/alarm.py): go on with the work whose time has come, then set the next alarm or none. Windows
-starts it without a window; it is no command to type. Each piece goes on through an ordinary `ccx resume`, with nobody
-there to say yes: the caps, permissions and approvals of that moment hold, and what needs a person is refused."""
+starts it without a window; it is no command to type. A run goes on through an ordinary `ccx resume`, a queue through
+`ccx q run`, with nobody there to say yes: the caps, permissions and approvals of that moment hold, and what needs a person is
+refused."""
 from __future__ import annotations
 
 import contextlib
@@ -41,16 +42,34 @@ def _start(p, one: dict):
         raise
 
 
-def _not_now(p, cfg: dict, rec: dict) -> str | None:
-    """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
+def _start_list(p, one: dict):
+    """The same for the queue of a folder: its `ccx q run`, as `--bg` starts it."""
+    import json
+
+    from ccx import lead, listwake, queue as wq, unattended
+    from ccx.commands.common import detach
+    from ccx.commands.workqueue import BG
+    if not (got := listwake.starts(p, one)):
+        return None
+    e, came = got
+    env = {BG: "1", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
+    log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
+    here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
+    return str(log), detach(["q", "run", "--cwd", e["root"], *e.get("args", [])], log, env, cwd=here)
+
+
+def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
+    """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts.
+    `tool`: whose service is looked for; for one that is not named, or a module that is off now, another's."""
     from ccx import awake, backup, diskroom, folderhold, netlook
+    from ccx.agents import NAMES
+    tool = tool if tool in NAMES else NAMES[0]
     from ccx.delegate import require_space
     end = time.monotonic() + NET_S
-    while awake.on_mains() and netlook.offline(rec.get("agent") or rec["to"], os.environ):
+    while awake.on_mains() and netlook.offline(tool, os.environ):
         if time.monotonic() > end:
             return "no network"
         time.sleep(5)
-    cwd = Path(rec["cwd"])
     try:
         require_space(cfg, p, cwd)
     except diskroom.DiskFull:
@@ -66,7 +85,9 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, snapshots, standby, waitlist
+    from ccx import folderhold, ledger, listwake, snapshots, standby, waitlist
+    from ccx.available import why_not_paid
+    from ccx.commands.workqueue import left_alone
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     broke: list[str] = []
@@ -80,7 +101,9 @@ def go(p) -> None:
             _keep(p)
             broke.append(rid)
     snapshots.sweep(p)
-    works, later, looked = {}, [], 0.0       # run id -> (its working tree, the id of the run that goes on with it, process)
+    waits: set[str] = set()                  # runs not to be started again now
+    works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
+                                             # with it or the log, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):
             if proc.poll() is None:
@@ -88,27 +111,41 @@ def go(p) -> None:
             del works[rid]
             looked = 0.0
             if rid in waitlist.listed(p):                   # taken over by the new run otherwise, as its first act
+                with failed(rid):
+                    rec = ledger.load_run(p, rid)
+                    if why_not_paid(p, load_config(p), rec.get("agent") or rec["to"], rec.get("model")):
+                        standby.not_started(p, rid)         # its quota was read anew by then: it waits
+                        waits.add(rid)
+                if rid in waits or rid in broke:
+                    waits.add(rid)
+                    continue
                 waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
+            elif listwake.refused(p, rid):
+                standby.stumbled(p, time.time() + AGAIN_S, [rid])
         if not looked or time.monotonic() - looked >= LOOK_S:
             looked, cfg = time.monotonic(), load_config(p)
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
             go_now, never = standby.due(p, cfg, failed)
+            lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S, left_alone)
             later = []
-            for one in go_now:
-                rec, rid = one["rec"], one["rec"]["run_id"]
+            for one in go_now + lists:
+                rec, rid = one.get("rec"), one["key"]
                 if rid in works:
                     continue
                 with failed(rid):
-                    here = folderhold.tree(Path(rec["cwd"]))
-                    if no := _never(p, cfg, rec):
+                    cwd = Path(rec["cwd"]) if rec else one["root"]
+                    here = folderhold.tree(cwd)
+                    if rec and (no := _never(p, cfg, rec)):
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
-                          or any(folderhold.shared(here, tree) for tree, *_ in works.values()) or _not_now(p, cfg, rec)):
+                          or any(folderhold.shared(here, tree) for tree, *_ in works.values())
+                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd)
+                          or rid in waits or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
-                    elif started := _start(p, one):
+                    elif started := _start(p, one) if rec else _start_list(p, one):
                         works[rid] = here, *started
                     else:
                         looked = 0.0                        # `due` says why not
@@ -136,7 +173,7 @@ def _keep(p) -> None:
 def main(hub: str) -> int:
     import threading
 
-    from ccx import awake, oslock
+    from ccx import awake, oslock, overflow
     from ccx.config import Paths
     p = Paths(Path(hub))
     if not p.state.is_dir():                                # ccx's folder was moved or deleted: the entry goes too
@@ -149,6 +186,7 @@ def main(hub: str) -> int:
             over = threading.Event()        # a computer that was woken goes back to sleep within minutes otherwise
             threading.Thread(target=awake.keep, args=(over,), daemon=True).start()
             try:
+                os.environ[overflow.ALONE] = "1"            # also for what it starts
                 go(p)
             except Exception:  # noqa: BLE001 — looked at again later
                 from ccx import standby
@@ -156,6 +194,7 @@ def main(hub: str) -> int:
                 standby.stumbled(p, time.time() + AGAIN_S)
             finally:
                 over.set()
+                del os.environ[overflow.ALONE]
     except oslock.Busy:
         pass                                                # the one at work sets the next alarm
     return 0
@@ -166,5 +205,6 @@ if __name__ == "__main__":
     if (_exe := Path(sys.executable).with_name("python.exe")).is_file():
         sys.executable = str(_exe)                          # what this starts has its output in a file, and no window
     os.chdir(Path(__file__).anchor)                         # not in the way of a folder somebody wants to move
+    os.environ["CCX_HUB"] = sys.argv[1]                     # before the first import: the modules of that hub count, too
     import ccx  # noqa: F401 — no window for what it starts
     sys.exit(main(sys.argv[1]))

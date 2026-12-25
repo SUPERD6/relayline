@@ -94,7 +94,8 @@ def queue_runs(p: Paths, qid: str) -> bool:
 
 @contextmanager
 def queue_runner(p: Paths, qid: str, root: Path):
-    """A queue has a local project lock. Publish its identity in the hub too, even between pieces."""
+    """A queue has a local project lock. Publish its identity in the hub too, even between pieces. A stop that came while it
+    was ending, or that it could not note, is noted here; failing that it is left for nod.note_stop."""
     request = queue_request(p, qid)
     path = request.with_suffix(".json")
     mine = {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),

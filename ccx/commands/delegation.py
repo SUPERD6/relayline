@@ -1785,7 +1785,7 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import oslock, pipeline_resume
+    from .. import listwake, oslock, pipeline_resume
     from ..stop import NOT_RUNNING, lift, not_by_itself, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
@@ -1802,6 +1802,8 @@ def cmd_stop(a) -> int:
         except (oslock.Busy, OSError) as e:
             out["go_on"] = f"it may still go on by itself, run this command again: {e}"
             return {}
+        finally:
+            listwake.called_off(p)
 
     if a.all:
         out = stop_all(p, a.wait)
