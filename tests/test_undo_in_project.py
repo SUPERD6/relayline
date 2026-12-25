@@ -2,6 +2,7 @@
 brought and nothing else, or nothing at all, said with the reason. Real git, the real command line, a fake sub-agent, folders
 with a space and Chinese in their names."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -293,7 +294,7 @@ def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: 
     last = json.loads(proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", "q3" if of == "q3" else "q1", "after it").stdout)["id"]
     if of == "part":                                                # the piece that waits was split itself: its parts name nothing
         whole, title = proj.items()[last], {"title": "a part", "brief": "a part", "deps": []}
-        last, _ = wq.add_split(proj.work, whole, [title, {**title, "deps": [0]}])
+        one_part, last = wq.add_split(proj.work, whole, [title, {**title, "deps": [0]}])
     proj.run_it("open('later.txt','w').write('x')", "q", "run", "--max", "1")
     wq.put(proj.work, lambda q: [{"ev": "update", "id": last, "status": "todo", "resume": "limit", "verdict": None, "verified_run": None}])
     proj.ccx("q", "nod")
@@ -304,29 +305,43 @@ def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: 
         one = listwake._due(p, load_config(p), key, e, now, lambda root: lambda: False)
         return bool(one) and nod.due(p, proj.work, load_config(p))["ids"] == [last]
     assert proj.items()[last]["run"] and goes_on(), nod.due(p, proj.work, load_config(p))
-    assert taken(proj, one)["built_on_it"] == [*([whole["id"]] if of == "part" else []), last] and not goes_on()
+    assert taken(proj, one)["built_on_it"] == [*([one_part] if of == "part" else []), last] and not goes_on()
     proj.ccx("q", "run", "--max", "1")
     assert proj.items()[last]["status"] == "todo", "nor when a person starts the list"
-    assert last in proj.ccx("q", "ls").stdout and [w["on"] for w in wq.waiting(wq.load(proj.work)) if w["id"] == last] == [["q1"]]
+    row = next(x for x in proj.ccx("q", "ls").stdout.splitlines() if x.startswith(last))
+    assert re.search(rf" after (q\d,)*{'q3' if of == 'q3' else 'q1'}\b", row), row
+    assert [w["on"] for w in wq.waiting(wq.load(proj.work)) if w["id"] == last] == [["q1"]]
     proj.git("revert", "--no-edit", "HEAD")
     proj.accept("q1", code=None)
     assert goes_on(), "it is there again"
 
 
-def test_what_is_next_in_a_round_does_not_start_when_it_is_taken_out_meanwhile(proj, tmp_path):  # noqa: F811
+def test_the_parts_say_what_they_wait_for_when_it_was_wrong(proj):  # noqa: F811
+    one = queued(proj)["run_id"]
+    proj.ccx("q", "done", "q1", "--ok", "1")
+    proj.accept("q1")
+    proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", "q1", "after it")
+    part, = wq.add_split(proj.work, proj.items()["q3"], [{"title": "a part", "brief": "a part", "deps": []}])
+    taken(proj, one, "--wrong")
+    assert json.loads(proj.ccx("q", "run").stdout)["dep_blocked"] == {part: ["q1"]}
+
+
+@pytest.mark.parametrize("nod_first", [True, False])
+def test_what_is_next_in_a_round_does_not_start_when_it_is_taken_out_meanwhile(proj, tmp_path, nod_first):  # noqa: F811
     """`--lanes` settles on the pieces of a round before the first of them starts."""
     one = queued(proj)["run_id"]
     proj.ccx("q", "done", "q1", "--ok", "1")
     proj.accept("q1")
     for title in ("first", "second"):
         proj.ccx("q", "add", "--to", "codex", "--mode", "read", "--dep", "q1", title)
-    proj.ccx("q", "nod")
+    if nod_first:
+        proj.ccx("q", "nod")
     at, go = tmp_path / "at", tmp_path / "go"
     do = f"import time; open({str(at)!r}, 'w').close()\nfor _ in range(600):\n    if os.path.exists({str(go)!r}): break\n    time.sleep(.1)"
     with ThreadPoolExecutor(1) as ex:
         ran = ex.submit(proj.run_it, do, "q", "run", "--lanes", "1")
         try:
-            wait_for(at.exists)
+            assert wait_for(at.exists)
             taken(proj, one)
         finally:
             go.touch()

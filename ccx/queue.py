@@ -1198,7 +1198,12 @@ def waits_for(q: dict, it: dict) -> list[str]:
         chain.add(up)
         out += items[up].get("deps") or []
         up = items[up].get("parent")
-    return list(dict.fromkeys(out))
+    return [d for d in dict.fromkeys(out) if d != it.get("id")]                 # `q add --parent` takes any id
+
+
+def not_accepted(q: dict, it: dict, gate: bool = False) -> list[str]:
+    """What this piece still waits for."""
+    return [d for d in waits_for(q, it) if not accepted(q["items"].get(d, {}), gate, q)]
 
 
 def prerequisites(q: dict, item_id: str) -> set[str]:
@@ -1241,7 +1246,7 @@ def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and not open_question(items[i])
-            and all(accepted(items.get(d, {}), gate, q) for d in waits_for(q, items[i]))
+            and not not_accepted(q, items[i], gate)
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
@@ -1323,7 +1328,7 @@ def stuck_on(q: dict) -> dict[str, list[str]]:
         if i not in memo:
             memo[i] = []                        # a guard; add() and add_plan never make a cycle
             out = []
-            for d in items.get(i, {}).get("deps", []):
+            for d in waits_for(q, items.get(i, {})):
                 st = items.get(d, {}).get("status")
                 if st in STUCK or (st == "todo" and items[d].get("failures")):
                     out.append(d)

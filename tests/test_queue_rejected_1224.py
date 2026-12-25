@@ -202,6 +202,9 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertEqual(self.ready(), [b])
         self.assertEqual(self.items()[a]["latest_run"], new)
         self.assertNotIn("rejected", self.items()[a])
+        self.q("nod")
+        self.q("run", "--max", "1")
+        self.assertEqual(self.items()[b]["status"], "done")
 
     def test_a_redo_that_did_not_finish_the_work_keeps_holding(self):
         a, b, _, new = self.redone(FAKE_STATUS="blocked")

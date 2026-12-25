@@ -484,8 +484,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" waits on {','.join(on_unverified[i])} (unverified: see its line)"
             if others := [x for x in it.get("deps", []) if x not in on_unverified[i]]:
                 row += f", after {','.join(others)}"
-        elif st == "todo" and it.get("deps"):
-            row += f" after {','.join(it['deps'])}"
+        elif st == "todo" and (after := list(dict.fromkeys([*it.get("deps", []), *wq.not_accepted(q, it, gate)]))):
+            row += f" after {','.join(after)}"
         if st == "todo" and it.get("uses"):                  # #1259: a port, database or file someone else has
             said = resources.words(p, root, q, it, wq)
             if said:
@@ -910,20 +910,18 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
-        if batch:
-            def can_start(q, current):
-                if current["status"] != it["status"]:
-                    raise wq.StartRefused("piece status changed, check ccx q ls")
-                if stop := _budget_stop(q, batch):              # it also looks at a standing yes anew
-                    got["stop"] = stop
-                    raise wq.StartRefused(stop["stopped"])
-                if not batch.allows(current):
-                    return False
-                if gone := [d for d in wq.waits_for(q, current) if not wq.accepted(q["items"].get(d, {}), q=q)]:
-                    raise wq.StartRefused(f"it waits for {', '.join(gone)} again")       # taken out, or judged, since the round began
-                return True
 
-            note["can_start"] = can_start
+        def can_start(q, current):
+            if batch and current["status"] != it["status"]:
+                raise wq.StartRefused("piece status changed, check ccx q ls")
+            if batch and (stop := _budget_stop(q, batch)):              # it also looks at a standing yes anew
+                got["stop"] = stop
+                raise wq.StartRefused(stop["stopped"])
+            if gone := wq.not_accepted(q, current) and wq.not_accepted(wq.judged(p, q), current):    # taken out since the round began
+                raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
+            return not batch or batch.allows(current)
+
+        note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
