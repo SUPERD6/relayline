@@ -28,9 +28,9 @@ WORDS = {"merge": "land work in the project's branch", "cap": "change what may b
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
 # Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked, review.late: work
-# starts unasked. avoid_above, quota.routing: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
-        "quota.routing", "defaults.max_escalations", "defaults.tradeoff", "board.max_machine_turns")
+# starts unasked. quota.: also how full a window may get before other tools are asked, and how fresh the reading of it is.
+CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.", "defaults.max_escalations",
+        "defaults.tradeoff", "board.max_machine_turns")
 # What an AI may do or start, who looks at its work, what leaves this machine for GitHub, and what a start says.
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.", "review.", "escalate.on_self_checked",
           "codex_subagent.", "claude_subagent.", "modules.", "acp.agents", "defaults.crash_fallback",

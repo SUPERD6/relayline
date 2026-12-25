@@ -632,8 +632,9 @@ def test_other_commands_load_none_of_it():
     ("review.late", "cap"),
     ("check.plan_commands", "write"), ("acp.agents", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
     ("codex_subagent.write_reach", "write"), ("claude_subagent.stay_in_folder", "write"), ("review.mode", "write"),
-    ("modules.on", "write"), ("ui.agent_friendly", "write"), ("quota.routing", "cap"), ("lead.slim_context", "write"),
-    ("ui.lang", "settings"), ("quota.probe_timeout", "settings")])
+    ("modules.on", "write"), ("ui.agent_friendly", "write"), ("quota.routing", "cap"), ("quota.probe_timeout", "cap"),
+    ("quota.auto_refresh_min", "cap"), ("lead.slim_context", "write"),
+    ("ui.lang", "settings"), ("prompt.slim", "settings")])
 def test_which_settings_are_a_yes_of_the_person(key, what):
     a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # some are still in pull requests
     assert onlyperson.asked(a) == (what, what != "settings")
@@ -646,8 +647,8 @@ PLAIN = set("""
     defaults.timeout_sec delegate.user_words delegate.user_words_max_chars dispatch.cheap_first git.auto_stage_resolved
     handoff.auto_wake hooks.takeover intake.label lanes.default lanes.max_blocks lanes.max_tokens lead.claude lead.codex
     lead.model_by_task lead.now_inject lead.route_map lead.slim_small memory.by_kind memory.start_scene
-    memory.suggest_expire_days output.lead projects.exclude projects.roots prompt.slim quota.auto_refresh_min
-    quota.probe_timeout routing.cold_start routing.default routing.find_models routing.require_ready routing.self_check
+    memory.suggest_expire_days output.lead projects.exclude projects.roots prompt.slim routing.cold_start
+    routing.default routing.find_models routing.require_ready routing.self_check
     routing.small_self routing.small_self_by routing.small_self_files routing.small_self_overhead_usd
     routing.small_self_quota routing.small_self_run routing.strict_escalate sessions.archive sessions.auto_archive_hours
     snapshots.end snapshots.no_git tidy.auto ui.lang wake.enabled worktree.base worktree.fetch worktree.fetch_timeout
