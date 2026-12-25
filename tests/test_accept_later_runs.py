@@ -2,6 +2,7 @@
 was given or says why not, and what was judged right stays in every list until it is in. Real git, a fake sub-agent."""
 import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -28,6 +29,12 @@ def listed(e, run):
 
 def why(out):
     return out["refused"][0]["why"]
+
+
+def names(out, piece):
+    """Does this answer name the piece? A word of its own: the folder in it may be tmpb5r024q1 (#2015)."""
+    text = json.dumps(out, ensure_ascii=False).replace("\\n", "\n")
+    return re.search(rf"(?<![a-z0-9_]){piece}(?![a-z0-9_])", text) is not None
 
 
 def queued(e):
@@ -71,7 +78,7 @@ def test_before_there_is_a_row_the_run_is_called_by_its_id(proj):  # noqa: F811
     assert out["next"] == f"ccx q accept {run}" and out["plan"][0]["id"] == run and not proj.items()
     proj.git("switch", "-q", "-c", "elsewhere", cwd=rec["cwd"])
     out = proj.accept(run, code=2)
-    assert f"ccx verify {run} --ok 1" in why(out) and "q1" not in json.dumps(out) and not proj.items()
+    assert f"ccx verify {run} --ok 1" in why(out) and not names(out, "q1") and not proj.items()
 
 
 def test_an_unjudged_run_dismissed_after_a_conflict_is_settled(proj):  # noqa: F811
