@@ -2475,7 +2475,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   files over 20 MB, repositories inside this one, and all of them when the whole folder could
   not be copied at the start. Files that only got other line ends, which `git diff` does not show, are put back too; those whose
   line ends were changed after the run stay (`line_ends_left`). A file that git was told to take for unchanged (`skip-worktree`,
-  `assume-unchanged`) is not put back; when it is not as before, it is named (`hidden_from_git`).
+  `assume-unchanged`) is not put back; when the run changed it, it is named (`hidden_from_git`), and the page leaves that undo to
+  the terminal. Not seen on Windows: a file with CRLF that got LF in only some lines, by a program that then gave it its old time back.
   Only an undo in the project folder or in a copy works like that. When merged work is taken out of the project with a new
   commit (see above), git writes the files.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as

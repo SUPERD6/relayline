@@ -3,6 +3,7 @@ compared. Real git, the real command line, a fake sub-agent."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -195,9 +196,36 @@ def test_a_hidden_file_that_is_gone(proj):  # noqa: F811
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
 def test_a_file_that_the_run_hid_from_git(proj, flag, then):  # noqa: F811
     start(proj)
-    out, note = undo(proj, write(proj, f"import os, subprocess; subprocess.run(['git', 'update-index', '{flag}', 'one line.txt'], check=True); "
-                                       f"{then}; open('index.html', 'ab').write(b'x')"))
-    assert out["hidden_from_git"] == ["one line.txt"] and "one line.txt" in out["warning"] and note["as_before"] is False
+    run = write(proj, f"import os, subprocess; subprocess.run(['git', 'update-index', '{flag}', 'one line.txt'], check=True); "
+                      f"{then}; open('index.html', 'ab').write(b'x')")
+    out, note = undo(proj, run)
+    assert out["hidden_from_git"] == note["not_restored"] == ["one line.txt"] and "one line.txt" in out["warning"]
+    assert note["as_before"] is False and "one line.txt" in json.loads(proj.ccx("undo", run, "--apply").stdout)["nothing_to_undo"]
+
+
+HIDE = "import subprocess; subprocess.run(['git', 'update-index', '--skip-worktree', 'one line.txt'], check=True); "
+
+
+def test_only_a_file_that_the_run_hid_from_git(proj):  # noqa: F811
+    start(proj)
+    run = proj.run_it(HIDE + "open('one line.txt', 'wb').write(b'other')", *RUN)[0]["run_id"]
+    for args in ((), ("--apply",), ("--apply", "--wrong")):
+        out = json.loads(proj.ccx("undo", run, *args).stdout)
+        assert "one line.txt" in out["nothing_to_undo"] and "after it ended" not in out["nothing_to_undo"] and not out["applied"]
+    assert out["verdict"] and not (proj.runs / run / "undone.json").exists()
+    with pytest.raises(LookupError, match="one line.txt"):
+        ui.undo_preview(Paths(proj.hub), run)
+
+
+def test_a_file_hidden_from_git_that_the_person_changed_later(proj):  # noqa: F811
+    start(proj)
+    proj.git("update-index", "--assume-unchanged", "one line.txt")
+    time.sleep(2.2)                                 # a file written less than 2 seconds before a run may be the run's work
+    run = write(proj, "open('index.html', 'ab').write(b'x')")
+    (proj.work / "one line.txt").unlink()
+    assert "hidden_from_git" not in ui.undo_preview(Paths(proj.hub), run)
+    out, note = undo(proj, run)
+    assert "hidden_from_git" not in out and "not_restored" not in note and note["as_before"] is False
 
 
 def test_line_ends_changed_with_the_old_time_put_back(proj):  # noqa: F811
@@ -246,7 +274,7 @@ def test_a_file_that_cannot_be_written(proj, monkeypatch):  # noqa: F811
     monkeypatch.setattr(lineends, "_write", busy)
     out = workspace.undo(Paths(proj.hub), run, True)
     assert set(out["not_restored"]) == {"index.html", "win.txt", "mixed.txt"} and "not_compared" not in out
-    assert "could not be written" in out["warning"] and "safe copy" not in out["warning"]
+    assert "could not be read or written" in out["warning"] and "safe copy" not in out["warning"]
 
 
 def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: F811

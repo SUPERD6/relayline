@@ -398,6 +398,10 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         more = f" and {len(left) - 5} more" if len(left) > 5 else ""
         raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
                           f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
+    if hidden := dry.get("hidden_from_git"):  # nor for these
+        raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
+                          f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
+                          f"`ccx undo {run_id}` in a terminal lists everything first")
     ignored = dry.get("left_ignored") or []
     if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
         more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
