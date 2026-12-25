@@ -1,7 +1,6 @@
 """`ccx undo` of a run whose work is in the project already: it does not say that it was taken back, touches nothing, and says
 where the work is, with the command that takes it out. Real git, the real command line, a fake sub-agent."""
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -87,27 +86,37 @@ def test_taken_back_before_a_later_run_was_put_in(proj):  # noqa: F811
     assert "in_project" not in undo(proj, one)[1] and "in_project" in undo(proj, two)[1]
 
 
-@pytest.mark.parametrize("how", ["merge", "squash", "changed since", "copy gone", "branch left", "more in the copy", "no end"])
-def test_merged_by_hand(proj, how):  # noqa: F811
+@pytest.mark.parametrize("how, left", [("merge", ["a.txt", "new.txt"]), ("squash", ["a.txt", "new.txt"]), ("changed since", ["new.txt"]),
+                                       ("copied", ["a.txt"]), ("reverted", None), ("no end", None)])
+def test_put_in_by_hand(proj, how, left):  # noqa: F811
+    """No record says it: the copy is put back, and the answer says that the project is not, and what it still has."""
+    proj.git("config", "user.name", "t"), proj.git("config", "user.email", "t@t")
     rec = proj.give(DO, "change a")
-    proj.git("add", "a.txt", "new.txt", cwd=rec["cwd"])
-    proj.git("commit", "-qm", "theirs", cwd=rec["cwd"])
-    proj.git("merge", "-q", *(["--squash"] if how == "squash" else ["--no-ff"]), f"ccx/{rec['run_id']}")
+    run, copy = rec["run_id"], Path(rec["cwd"])
+    if how == "copied":
+        proj.commit({"a.txt": "two\n"})
+    else:
+        proj.git("add", "a.txt", "new.txt", cwd=copy), proj.git("commit", "-qm", "theirs", cwd=copy)
+        proj.git("merge", "-q", "--squash" if how == "squash" else "--no-ff", f"ccx/{run}")
     if how == "squash":
         proj.git("commit", "-qm", "squashed")
-    if how != "merge":
-        proj.commit({"mine.txt": "x"} if how == "squash" else {"a.txt": "three\n"})
-    if how == "copy gone":
-        shutil.rmtree(rec["cwd"])
-    if how == "branch left":
-        proj.git("checkout", "-q", "-b", "feature", "HEAD~2")
-    if how == "more in the copy":
-        proj.commit({"more.txt": "x"}, cwd=rec["cwd"])
+    if how == "changed since":
+        proj.commit({"a.txt": "three\n"})
+    if how == "reverted":
+        proj.git("revert", "--no-edit", "-m", "1", "HEAD")
     if how == "no end":
-        f = proj.runs / rec["run_id"] / "undo.json"
+        f = proj.runs / run / "undo.json"
         f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k not in ("after", "end_blobs")}))
-    out = refused(proj, rec["run_id"])
-    assert "has the changes of run" in out["in_project"] and "log --graph" in out["in_project"] and "take_out" not in out
+    before = proj.state()
+    if left:
+        with pytest.raises(LookupError, match="put back only the run's own copy"):
+            ui.undo_preview(Paths(proj.hub), run)
+    for args in ((), ("--apply",)):
+        code, out = undo(proj, run, *args)
+        assert code == 0 and "in_project" not in out and str(copy.name) in out["only_its_copy"], out
+        assert out.get("still_in_project") == left and ("and they stay" in out.get("still_in_project_note", "")) == bool(left)
+    assert (out["applied"] or how == "no end") and proj.state() == before, out
+    assert how == "no end" or "taken back in its own copy" in now_of(proj, "a.txt")
 
 
 @pytest.mark.parametrize("bad", ["merge.json", "events.jsonl", "both"])
@@ -243,16 +252,6 @@ def test_an_earlier_run_that_it_takes_back_too_was_put_in(proj):  # noqa: F811
     assert f"the work of run {one}, which an undo of run {two} takes back too, was put into work" in said
 
 
-def test_merged_by_hand_and_reverted(proj):  # noqa: F811
-    proj.git("config", "user.name", "t"), proj.git("config", "user.email", "t@t")
-    rec = proj.give(DO, "change a")
-    proj.git("add", "a.txt", "new.txt", cwd=rec["cwd"]), proj.git("commit", "-qm", "theirs", cwd=rec["cwd"])
-    proj.git("merge", "-q", "--no-ff", f"ccx/{rec['run_id']}")
-    assert "in_project" in undo(proj, rec["run_id"])[1]
-    proj.git("revert", "--no-edit", "-m", "1", "HEAD")
-    assert not {"in_project", "still_in_project"} & set(undo(proj, rec["run_id"])[1])
-
-
 def test_a_later_run_that_only_its_merge_record_tells_of(proj):  # noqa: F811
     one = proj.give(DO, "change a")["run_id"]
     two = proj.give("open('a.txt','w').write('three\\n')", "a again", after=one)["run_id"]
@@ -271,14 +270,6 @@ def test_took_over_what_the_project_had_since(proj):  # noqa: F811
     two = proj.give("import subprocess as s; s.run(['git','merge','-q','work']); " + DO, "merge, then a", after=rec["run_id"])["run_id"]
     code, out = undo(proj, two, "--apply")
     assert code == 0 and out["applied"], out
-
-
-def test_one_file_of_it_was_copied_by_hand(proj):  # noqa: F811
-    run = proj.give(DO, "change a")["run_id"]
-    proj.commit({"a.txt": "two\n"})
-    assert undo(proj, run)[1]["still_in_project"] == ["a.txt"]
-    code, out = undo(proj, run, "--apply")
-    assert code == 0 and out["applied"] and out["still_in_project"] == ["a.txt"], out
 
 
 def test_its_own_snapshot_is_lost(proj):  # noqa: F811
