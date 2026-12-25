@@ -218,7 +218,8 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     a.nod, a.gate, a.ended, a.came = yes, bool(getattr(a, "gate", False)) or yes.gate, False, came
     a.before = nod.begins(p, root, load_config(p), yes, a.gate)
     lead = _caller(a.caller)
-    how = [x for k, v in (("--from", lead), ("--max", a.max), ("--lanes", a.lanes)) if v is not None for x in (k, str(v))]
+    how = [x for k, v in (("--from", lead), ("--max", a.max), ("--lanes", a.lanes), ("--max-usd", a.max_usd)) if v is not None
+           for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
     a.watch = listwake.Watch(p, root, {"args": how, "cwd": os.getcwd(), "session": a.lead_session}, came, bool(a.once))
 

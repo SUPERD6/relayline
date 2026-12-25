@@ -1669,7 +1669,7 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import oslock, pipeline_resume, waitlist
+    from .. import listwake, oslock, pipeline_resume, waitlist
     from ..stop import call_off, lift, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
@@ -1686,7 +1686,9 @@ def cmd_stop(a) -> int:
             if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
                 call_off(p.runs / run_id)
         try:
-            return waitlist.clear(p, run_id)
+            gone = waitlist.clear(p, run_id)
+            listwake.called_off(p)
+            return gone
         except (oslock.Busy, OSError) as e:
             out["go_on"] = f"it may still go on by itself, run this command again: {e}"
             return {}

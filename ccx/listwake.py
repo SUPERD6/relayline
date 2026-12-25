@@ -111,6 +111,14 @@ def tidy(p, where) -> None:
             _put(p, "", None)                           # `standby.look` in it takes them off
 
 
+def called_off(p) -> None:
+    """After a `ccx stop`: a list whose yes it ended needs no alarm, also when its `q run` was gone and could not see to it.
+    OSError, oslock.Busy: it could not be written down."""
+    for k, e in waitlist.lists(p).items():
+        if (root := Path(e["root"])).is_dir() and not _agreed(root):
+            _put(p, k, None, e)
+
+
 def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
     """That list as it is now, None: off it; and the alarm that this needs. `seen`: nothing, if it does not stand there
     like that any more. False: it may not go on by itself now, so it is off."""

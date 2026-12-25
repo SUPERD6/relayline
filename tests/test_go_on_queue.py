@@ -4,6 +4,7 @@ import contextlib
 import json
 import ntpath
 import os
+import socket
 import sys
 import time
 import unittest
@@ -106,6 +107,18 @@ class TheList(Alarmed):
         self.assertTrue(self.windows.none(), "nothing is left behind")
         self.assertEqual([f.name for f in self.p.state.glob("list-*")] + list(self.lists()), [])
 
+    def test_the_cap_named_for_the_list_holds_when_it_goes_on(self):
+        """Also for a piece that had not begun, which knows nothing of it yet."""
+        for usd in ("0.5", "0"):
+            with self.subTest(usd):
+                self.ccx("config", "set", "run.max_usd", "2")
+                (one, two), _ = self.waiting("--max", "1", "--max-usd", usd, one=[LIMIT, DONE], two=[DONE])
+                self.assertEqual((self.status(two), self.asked("two")), ("todo", 0))
+                self.limit_is_back()
+                self.alarm()
+                self.assertEqual([wq.load(self.work)["items"][i]["max_usd"] for i in (one, two)], [float(usd)] * 2)
+                self.assertEqual((self.status(two), self.windows.none()), ("done", True))
+
     def test_the_next_limit_is_waited_for_too_and_counted(self):
         (one,), _ = self.waiting(one=[LIMIT, LIMIT, DONE])
         self.limit_is_back()
@@ -193,6 +206,21 @@ class TheList(Alarmed):
         with mock.patch.object(queueruns, "pid_alive", lambda pid: False), mock.patch.object(listwake, "runner", lambda root: None):
             self.alarm()
         self.assertEqual((self.resumed, self.asked("one"), self.lists()), ([], 1, {}))
+
+    def test_a_stop_of_a_runner_that_is_gone_takes_the_alarm_away_at_once(self):
+        self.waiting(one=[LIMIT, DONE])
+        batch = self.gone_runner()
+        self.ccx("stop", batch, "--wait", "0")
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def gone_runner(self):
+        """What a `q run` that was killed leaves in the hub -> its id."""
+        batch, where = "q-" + "a" * 32, self.p.state / "queue-runs"
+        where.mkdir(exist_ok=True)
+        (where / f"{batch}.json").write_text(json.dumps({
+            "run_id": batch, "pid": 2 ** 22 + 1, "pid_start": None, "host": socket.gethostname(), "parent_run": None,
+            "root": str(self.work)}), encoding="utf-8")
+        return batch
 
     def test_a_question_waits_for_the_person(self):
         (one,), got = self.waiting(one=[{"status": "blocked", "summary": "stuck", "open_questions": ["Which currency?"]}, DONE])
@@ -348,6 +376,14 @@ class TheList(Alarmed):
             self.alarm()
         self.assertEqual((self.status(one), self.windows.none(), self.lists()), ("done", True, {}))
         self.assertIn("the computer had gone down", self.ccx("q", "ls", "--long")[1]["last_run"]["went_on"])
+
+    def test_a_stop_nobody_could_note_before_the_power_cut_counts_at_sign_in(self):
+        one = self.cut()
+        (self.p.state / "queue-runs" / f"{self.gone_runner()}.stop").touch()
+        with self.boots():
+            self.alarm()
+        self.assertEqual((self.status(one), self.resumed, self.lists(), self.windows.none()), ("todo", [], {}, True))
+        self.assertIn("was stopped", nod.due(self.p, self.work, load_config(self.p))["say"])
 
     def test_it_goes_on_although_it_had_to_wait_after_the_restart(self):
         one = self.cut()
