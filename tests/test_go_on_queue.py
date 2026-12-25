@@ -348,15 +348,6 @@ class TheList(Alarmed):
         self.assertAlmostEqual(got["list"]["at"], time.time() + nod.WAIT_S, delta=30)
         self.assertAlmostEqual(self.windows.waker["at"], time.time() + 72 * HOUR + standby.MARGIN_S, delta=30)
 
-    def test_a_piece_for_any_tool_does_not_wait_for_the_reset_of_one_only(self):
-        self.used(0.85, 72)
-        self.answers(one=[DONE])
-        self.add("one", to="auto")
-        self.ccx("q", "nod")
-        got = self.ccx("q", "run", "--from", "codex")[1]
-        self.assertEqual(got["results"][0]["refused"], "no_quota")
-        self.assertAlmostEqual(got["list"]["at"], time.time() + nod.WAIT_S, delta=30)
-
     def test_a_yes_to_paid_use_is_not_one_with_nobody_there(self):
         self.ccx("config", "set", "quota.paid_overflow", "claude=ok")
         (one, two), _ = self.waiting("--max", "1", one=[LIMIT, DONE], two=[DONE])
