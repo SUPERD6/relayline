@@ -7,6 +7,8 @@ import ast
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -733,3 +735,10 @@ def test_what_another_thread_waits_is_not_counted(tmp_path):
     finally:
         done.set()
         t.join(30)
+
+
+def test_what_subprocess_waits_for_a_program_is_not_counted(tmp_path):
+    """One that has said all it has to say, and ends a moment later."""
+    with refused(tmp_path / "run.json") as seen:
+        r = subprocess.run([sys.executable, "-c", "import os, time; os.close(1); os.close(2); time.sleep(0.5)"], capture_output=True, timeout=60)
+    assert r.returncode == 0 and seen.waited == 0
