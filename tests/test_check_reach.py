@@ -1,6 +1,7 @@
 """Did the check test what was changed: real Git and commands in disposable repositories, fake agent CLIs."""
 import os
 import sys
+from unittest import mock
 
 import pytest
 
@@ -46,14 +47,11 @@ def looked(repo, files, cmd=f"{PY} tests/test_new.py", *, setting="reach", cwd=N
     snap = workspace.undo_snapshot(cwd)
     write(repo, files)
     then()
-    env = os.environ.get("PYTHONPATH")
-    os.environ["PYTHONPATH"] = "."
-    try:
+    # Python goes by size and whole seconds: a file written twice in one second would run as compiled the first time
+    with mock.patch.dict(os.environ, PYTHONPATH=".", PYTHONDONTWRITEBYTECODE="1"):
         checks = check_baseline.Checks({"defaults": {}, "check": {"sensitivity": setting}}, cwd, run_dir, record, runner, True,
                                        reach=lambda: check_reach.before(checks, cwd, snap), **more)
         return checks(cmd), checks
-    finally:
-        os.environ.pop("PYTHONPATH") if env is None else os.environ.update(PYTHONPATH=env)
 
 
 NEW_TEST = {"tests/test_new.py": TEST.format(3, 5)}
