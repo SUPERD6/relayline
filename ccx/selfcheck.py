@@ -31,6 +31,7 @@ from .settings import toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
 START_EVERY_S = 600        # one that fails to finish is not started again at each session
+CLOCK_STEP_S = 5           # on Windows a file just written can be a few ms ahead of time.time(); much further: the clock was set back
 RUN_S = 120
 PROGRAMS_KEPT = 3          # of one tool: two installations, one or the other first on the path
 STOP_S = 10
@@ -58,7 +59,7 @@ def check_later(p, cfg: dict) -> bool:
         return False
     stamp = p.state / "cli-check.stamp"
     try:
-        if 0 <= now - stamp.stat().st_mtime < START_EVERY_S:
+        if -CLOCK_STEP_S <= now - stamp.stat().st_mtime < START_EVERY_S:
             return False
     except OSError:
         pass
