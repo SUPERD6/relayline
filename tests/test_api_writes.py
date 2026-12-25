@@ -248,6 +248,12 @@ class TestAccept(Writes):
         self.assertFalse(owed.undone(self.p, rid))
         dry = json.loads(self.ccx("undo", rid).stdout)     # and says that the project keeps them
         self.assertEqual((dry["still_in_project"], "in_project" in dry), (["b.py"], False))
+        kept = (self.work / "b.py").read_bytes()
+        (self.work / "b.py").write_bytes(kept + b"# mine\n")            # the person went on with that file
+        dry = json.loads(self.ccx("undo", rid).stdout)
+        self.assertIn("chat page put the work of " + rid, dry["still_in_project_note"])
+        self.assertNotIn("still_in_project", dry)
+        (self.work / "b.py").write_bytes(kept)
         (at / "undone.json").write_text('{"ts": 1}')       # `ccx undo` works in the copy: the folder still has it
         self.assertIn("commits nothing", told())
         (at / "undone.json").unlink()

@@ -20,6 +20,7 @@ from .apiread import Caller, Reads, Refused
 from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .modes import infer_mode
+from .pickable import auto_agents
 from .plan import reasons_text
 from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, with_room_first
 from .transcript import COMMAND_SECRETS, redact
@@ -177,6 +178,7 @@ class Plans:
         The keys of its options say what `_picked` does with the wish."""
         barred, rows = wish.get("not_these") or [], {x["agent"]: x for x in agents if x["installed"] and x["signed_in"] != "no"}
         free = [x for x in rows if rows[x]["usable"] != "no" and x in NAMES and x not in barred]
+        alone = auto_agents(self.reads.rd.cfg(), free)     # the options name all of `free`: a person picks from them
         does, reviews = wish.get("to") or {}, wish.get("reviewer") or {}
         writes = not wish.get("tell_first") and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write"
         unreviewed = [] if caller.kind == "ai" else ["no_review"]          # that is the person's to say
@@ -191,7 +193,7 @@ class Plans:
             other = [f"{part}:{x}" for x in free if x != (reviews if part == "do" else does).get("agent")]
             if who and who["agent"] not in rows:
                 return ask("gone", [*other, *(["any"] if part == "do" else unreviewed)], names=who["agent"])
-        if reviews and writes and not wish.get("no_review") and reviews["agent"] in ([does["agent"]] if does else free if len(free) == 1 else []):
+        if reviews and writes and not wish.get("no_review") and reviews["agent"] in ([does["agent"]] if does else alone if len(alone) == 1 else []):
             return ask("same", [*(f"review:{x}" for x in free if x != reviews["agent"]), *unreviewed], names=reviews["agent"])
         for part, who in (("do", does), ("review", reviews)):          # last: `as_typed` is no part of the wish
             listed = rows[who["agent"]]["models"] if who.get("model") and not as_typed else []
@@ -247,7 +249,7 @@ class Plans:
             a["reviewer"] = self.reviewer(wish["reviewer"], lang)
         if barred:
             a["flags"].append("--no-fallback")             # else one of them could take over
-        free = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]
+        free = auto_agents(cfg, [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES])
         out = jobs.dry(a)
         judge = wish["reviewer"]["agent"] if a.get("reviewer") and not wish.get("to") else None          # it does not judge its own work
         if out["to"] in (*barred, judge):

@@ -7,11 +7,12 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import apispec, ledger, projects, quota
+from ccx import apispec, apistart, config, ledger, modules, projects, quota
 from ccx.api import Caller
 from ccx.config import Paths
 from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
+from test_modules import on, plugin, put
 
 SPEC = apispec.load()
 ME, LINE = Caller("person"), Caller("line")
@@ -144,6 +145,20 @@ class TestPlan(Calls):
             with self.subTest(who):
                 plan = self.ask("plan", wish={"task": "fix the pager in list.py", "not_these": [who]})["plan"]
                 self.assertNotIn(who, (plan["by"]["agent"], plan.get("reviewer", {}).get("agent")))
+
+    def test_what_only_a_person_picks_is_not_picked(self):
+        """A module nobody tried with a real account, turned on: named it does the work, else ccx says that nobody is left."""
+        put(self.hub / "modules")
+        self.env["CCX_DEMO_BIN"] = str(FAKES / "fake_acp.py")
+        self.assertEqual(self.ccx("config", "set", "modules.on", "demo").returncode, 0)
+        task = {"task": "fix the pager in list.py"}
+        with mock.patch.dict(os.environ, {"CCX_DEMO_BIN": self.env["CCX_DEMO_BIN"]}), on(modules.check(plugin(), "demo", set(), "0.8.2")), \
+                mock.patch.object(apistart, "NAMES", (*apistart.NAMES, "demo")), mock.patch.object(config, "DELEGATE_AGENTS", (*config.DELEGATE_AGENTS, "demo")):
+            others = [x["agent"] for x in self.ask("look")["agents"] if x["agent"] != "demo"]
+            self.assertIn("nobody can work now", self.no("cannot", "plan", wish={**task, "not_these": others}))
+            self.assertEqual(self.ask("plan", wish={**task, "to": {"agent": "demo"}})["plan"]["by"]["agent"], "demo")
+            ask = self.ask("plan", wish={**task, "reviewer": {"agent": "claude"}, "not_these": [x for x in others if x != "claude"]})["ask"]
+            self.assertIn("review:demo", [o["key"] for o in ask["options"]])
 
     def test_no_review_and_pace(self):
         plan = self.ask("plan", wish={"task": "fix the pager in list.py", "no_review": True, "pace": "best"})["plan"]

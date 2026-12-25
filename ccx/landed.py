@@ -271,6 +271,10 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
         out |= {"still_in_project": some[:FILES_MAX], "still_in_project_note": (
             f"the project has these files as the run left them, whoever put them there, and they stay (项目里这几个文件和它改完的"
             f"一样，不会被撤): {', '.join(some[:FILES_MAX])}{more}")}
+    if page := sorted(i for i in runs if notin.taken_in(p.runs / i) in ("in", "unclear")):          # changed since, maybe
+        said = (f"the chat page put the work of {', '.join(page)} into the project folder, and there it stays: take it out on "
+                "that page (聊天页把它放进了项目，这里不会撤，要在聊天页里撤)")
+        out["still_in_project_note"] = "; ".join(filter(None, (out.get("still_in_project_note"), said)))
     return out
 
 
