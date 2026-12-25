@@ -93,6 +93,16 @@ def after_cache(env):
     return repo, p, snap
 
 
+def stays(repo, p, rid, *names):
+    """A run whose file was changed again since: nothing is touched, nothing is recorded as undone, and the answer names the file."""
+    before = {f: f.read_bytes() for f in repo.rglob("*") if f.is_file() and ".git" not in f.parts}
+    out = undo(p, rid, apply=True)
+    assert out["applied"] is False and out["changed_since"] == [*names, "mine.py"] and "mine.py" in out["refused"] and "also_undone" not in out
+    assert before == {f: f.read_bytes() for f in repo.rglob("*") if f.is_file() and ".git" not in f.parts}
+    assert not (p.runs / rid / "undone.json").exists()
+    return out
+
+
 # ---- the record --------------------------------------------------------------------------------------------------
 def test_the_resume_stays_broken_and_records_what_was_added(env):
     repo, p, snap = after_cache(env)
@@ -199,12 +209,10 @@ def test_wrong_is_recorded_for_the_run_asked_about_only(env):
     assert not (p.runs / SECOND / "run.json").read_text(encoding="utf-8").count('"verdict"')
 
 
-def test_a_file_changed_after_the_resume_ended_is_left_whole(env):
+def test_a_file_changed_after_the_resume_ended_and_nothing_is_undone(env):
     repo, p, _ = after_cache(env)
     put(repo / "mine.py", "the lead, afterwards\n")
-    out = undo(p, FIRST, apply=True)
-    assert out["also_undone"] == [SECOND] and out["left_alone"] == ["mine.py"]
-    assert text(repo / "mine.py") == "the lead, afterwards\n" and text(repo / "helpers.py") == "orig\n"
+    stays(repo, p, FIRST)
 
 
 def test_a_file_another_session_put_down_in_between_is_not_touched_or_undone(env):
@@ -275,8 +283,8 @@ def test_a_resume_with_a_verdict_from_the_lead_is_not_taken_along(env):
     cache(repo)
     resume(repo, p, SECOND, FIRST, verdict={"ok": True, "ts": time.time(), "note": "looks right"})
     dry = undo(p, FIRST)
-    assert "also_undone" not in dry and dry["left_alone"] == [
-        "__pycache__/mine.cpython-311.pyc", "helpers.py", "mine.py", "resume_b.py"]
+    assert "also_undone" not in dry and dry["changed_since"] == ["mine.py"] and dry["left_alone"] == [
+        "__pycache__/mine.cpython-311.pyc", "helpers.py", "resume_b.py"]
     assert "went on from this one" in json.dumps(dry)
 
 
@@ -307,7 +315,7 @@ def test_a_resume_without_an_end_record_is_not_taken_along(env):
     cache(repo)
     resume(repo, p, SECOND, FIRST, finish=False)                         # killed, or still running
     dry = undo(p, FIRST)
-    assert "also_undone" not in dry and "mine.py" in dry["left_alone"]
+    assert "also_undone" not in dry and dry["changed_since"] == ["mine.py"]
 
 
 def test_a_link_of_the_resumes_chain_without_an_end_record_keeps_the_whole_group_out(env):
@@ -352,15 +360,15 @@ def test_records_without_chain_gap_behave_as_before(env):
     f.write_text(json.dumps(old), encoding="utf-8")
     dry = undo(p, FIRST)
     assert "also_undone" not in dry and "also_undone" in with_gap
-    assert dry["restore"] == [] and dry["move_aside"] == ["new_a.py"]
-    assert dry["left_alone"] == ["__pycache__/mine.cpython-311.pyc", "helpers.py", "mine.py", "resume_b.py"]
-    msg = dry["warning"]
+    assert dry["restore"] == dry["move_aside"] == [] and dry["changed_since"] == ["mine.py"]
+    assert dry["left_alone"] == ["__pycache__/mine.cpython-311.pyc", "helpers.py", "resume_b.py"]
+    msg = dry["apply_blocked"]
     assert f"run(s) {SECOND} went on from this one but count on their own" in msg
     assert msg.index(f"ccx undo {SECOND} --apply") < msg.index(f"ccx undo {FIRST} --apply")
 
 
-# ---- a partial undo, finished in the order the answer gives ---------------------------------------------------------
-def test_a_partial_undo_is_finished_in_the_order_the_answer_gave(env):
+# ---- not before the run that went on from it: the order the answer gives ---------------------------------------------------------
+def test_the_order_that_the_answer_gives_takes_it_all_back(env):
     repo, p = env
     first_run(repo, p)
     cache(repo)
@@ -368,17 +376,12 @@ def test_a_partial_undo_is_finished_in_the_order_the_answer_gave(env):
     put(repo / "other.txt", "the lead's edit\n")                           # a tracked file: the next one breaks, no gap
     third = resume(repo, p, THIRD, SECOND)
     assert third["chain_broken"] and "chain_gap" not in third
-    out = undo(p, FIRST, apply=True)
-    assert out["also_undone"] == [SECOND] and out["applied"] is True
-    assert "mine.py" in out["left_alone"] and "resume_c.py" in out["left_alone"]
-    warning = out["warning"]
-    assert f"run(s) {THIRD} went on from this one" in warning
-    assert warning.index(f"ccx undo {THIRD} --apply") < warning.index(f"ccx undo {FIRST} --apply")
-    second = json.loads((p.runs / SECOND / "undone.json").read_text(encoding="utf-8"))
-    assert second["undone_with"] == FIRST and "mine.py" in second["not_undone"]         # not clean, and it says so
+    why = stays(repo, p, FIRST, "helpers.py")["refused"]
+    assert f"run(s) {THIRD} went on from this one" in why
+    assert why.index(f"ccx undo {THIRD} --apply") < why.index(f"ccx undo {FIRST} --apply")
     assert undo(p, THIRD, apply=True)["applied"] is True                    # the order the answer gave
     again = undo(p, FIRST, apply=True)
-    assert again["also_undone"] == [SECOND]                                 # still part of it, though marked undone
+    assert again["also_undone"] == [SECOND]
     assert text(repo / "mine.py") == "orig\n" and text(repo / "helpers.py") == "orig\n"
     assert text(repo / "other.txt") == "the lead's edit\n"                  # the lead's own edit stays
     assert not (repo / "resume_b.py").exists() and not (repo / "resume_c.py").exists()
@@ -449,7 +452,7 @@ def test_a_chain_gap_whose_names_are_not_all_strings_joins_nothing_and_does_not_
     f.write_text(json.dumps(rec), encoding="utf-8")
     dry = undo(p, FIRST)
     assert "also_undone" not in dry and "went on from this one" in json.dumps(dry)
-    assert undo(p, FIRST, apply=True)["applied"] is True                        # undoing the first run still works
+    stays(repo, p, FIRST)
 
 
 # C-quoted forms that cannot be read back: not UTF-8, a broken \x escape, a trailing backslash (#949)
@@ -466,7 +469,7 @@ def test_a_chain_gap_name_that_cannot_be_decoded_joins_nothing_and_does_not_fail
     dry = undo(p, FIRST)
     assert "also_undone" not in dry and "went on from this one" in json.dumps(dry)
     assert "__pycache__/mine.cpython-311.pyc" in dry["left_alone"]
-    assert undo(p, FIRST, apply=True)["applied"] is True
+    stays(repo, p, FIRST)
 
 
 @pytest.mark.parametrize("bad", UNDECODABLE)
@@ -504,7 +507,7 @@ def test_an_undone_with_that_is_not_a_run_id_keeps_the_run_out_and_does_not_fail
         json.dumps({"ts": time.time(), "wrong": False, "undone_with": with_run}), encoding="utf-8")
     dry = undo(p, FIRST)
     assert "also_undone" not in dry
-    assert undo(p, FIRST, apply=True)["applied"] is True
+    stays(repo, p, FIRST)
 
 
 @pytest.mark.parametrize("content", ["{not json", "", "[]", "null", "\"a string\""])
@@ -512,38 +515,7 @@ def test_a_damaged_undone_json_keeps_the_run_out_and_does_not_fail(env, content)
     repo, p, _ = after_cache(env)                                                # (#943)
     (p.runs / SECOND / "undone.json").write_text(content, encoding="utf-8")
     assert "also_undone" not in undo(p, FIRST)
-    assert undo(p, FIRST, apply=True)["applied"] is True
-
-
-def test_the_group_lists_in_a_taken_along_record_say_they_are_the_groups(env):
-    repo, p = env
-    first_run(repo, p)
-    cache(repo)
-    resume(repo, p, SECOND, FIRST)
-    put(repo / "mine.py", "the lead, afterwards\n")                              # left alone: a not_undone list exists
-    undo(p, FIRST, apply=True)
-    first = json.loads((p.runs / FIRST / "undone.json").read_text(encoding="utf-8"))
-    second = json.loads((p.runs / SECOND / "undone.json").read_text(encoding="utf-8"))
-    assert first["not_undone"] == second["not_undone"] == ["mine.py"]
-    assert "lists_scope" not in first and second["lists_scope"] == "group"      # #943: whose list it is
-
-
-def test_after_a_complete_redo_both_records_have_no_not_undone(env):
-    repo, p = env                                                                # (#943)
-    first_run(repo, p)
-    cache(repo)
-    resume(repo, p, SECOND, FIRST)
-    put(repo / "other.txt", "the lead's edit\n")                                # the next resume breaks, no gap
-    resume(repo, p, THIRD, SECOND)
-    undo(p, FIRST, apply=True)
-    for rid in (FIRST, SECOND):                                                  # the first pass left things behind
-        assert "mine.py" in json.loads((p.runs / rid / "undone.json").read_text(encoding="utf-8"))["not_undone"]
-    assert undo(p, THIRD, apply=True)["applied"] is True
-    assert undo(p, FIRST, apply=True)["also_undone"] == [SECOND]
-    for rid in (FIRST, SECOND):                                                  # now everything is back: clean
-        done = json.loads((p.runs / rid / "undone.json").read_text(encoding="utf-8"))
-        assert not done.get("not_undone") and not done.get("not_moved") and "lists_scope" not in done
-    assert text(repo / "mine.py") == "orig\n" and text(repo / "helpers.py") == "orig\n"
+    stays(repo, p, FIRST)
 
 
 def test_files_the_resume_said_it_changed_count_as_named(env):

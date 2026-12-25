@@ -255,7 +255,7 @@ def test_a_staged_new_file_edited_after_the_run_ended_is_left_whole(env):
     end(repo, p, run_dir, ["new.txt"])
     write(repo / "new.txt", "from the run\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["new.txt"] and "unstage" not in dry and dry["move_aside"] == []
+    assert dry["changed_since"] == ["new.txt"] and "unstage" not in dry and dry["move_aside"] == []
     undo(p, RID, apply=True)
     assert read(repo / "new.txt") == "from the run\nyours, after it\n" and "new.txt" in index(repo)
 
@@ -308,9 +308,9 @@ def test_a_name_made_again_and_edited_after_the_run_is_left_whole(env):
     end(repo, p, run_dir, ["mine.py", "b.txt"])
     write(repo / "mine.py", "RECREATED\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["mine.py"] and "mine.py" not in dry["restore"] + dry["move_aside"]
+    assert dry["changed_since"] == ["mine.py"] and dry["restore"] == dry["move_aside"] == []
     undo(p, RID, apply=True)
-    assert read(repo / "mine.py") == "RECREATED\nyours, after it\n" and not (repo / "b.txt").exists()
+    assert read(repo / "mine.py") == "RECREATED\nyours, after it\n" and read(repo / "b.txt") == "orig\n"
 
 
 def test_with_diff_renames_set_in_the_config_the_old_name_is_still_listed(env):
@@ -409,9 +409,9 @@ def test_a_case_only_git_mv_edited_after_the_run_keeps_the_edit(env):
     write(repo / "Mine.py", "yours, after the run\n")
     dry = undo(p, RID)
     if case_insensitive(repo):                # one file: left whole, its index entry too
-        assert dry["left_alone"] == ["Mine.py", "mine.py"] and "nothing_to_undo" in dry
-    else:                                     # two files: the gone old name comes back, the edited one stays
-        assert dry["left_alone"] == ["Mine.py"] and dry["restore"] == ["mine.py"]
+        assert dry["changed_since"] == ["Mine.py", "mine.py"]
+    else:                                     # two files: the old name does not come back alone
+        assert dry["changed_since"] == ["Mine.py"] and dry["restore"] == []
     undo(p, RID, apply=True)
     assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "yours, after the run\n"
     assert "Mine.py" in index(repo)

@@ -66,7 +66,7 @@ def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monk
 
 
 @pytest.mark.parametrize("how", ["add", "commit"])
-def test_a_new_file_of_the_run_added_to_git_later_is_recorded(env, how):
+def test_a_new_file_of_the_run_that_was_only_given_to_git_later_goes_too(env, how):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -76,11 +76,10 @@ def test_a_new_file_of_the_run_added_to_git_later_is_recorded(env, how):
     if how == "commit":
         _git(repo, "commit", "-qm", "lead")
     out = undo(p, RID, apply=True)
-    assert out["left_alone"] == ["new é.py"] and (repo / "new é.py").exists()
-    done = record(p)
-    assert done["new_left"] == ["new é.py"] and "not_undone" not in done
+    assert out["move_aside"] == ["new é.py"] and "left_alone" not in out and not (repo / "new é.py").exists()
+    assert not {"new_left", "not_undone"} & set(record(p))
     pc = piece(p, run_dir)
-    assert pc["undone"] and pc["undo_left"] == {"new_left": ["new é.py"], "new_left_n": 1}
+    assert pc["undone"] and "undo_left" not in pc
 
 
 def test_files_the_run_did_not_make_are_not_in_new_left(env):
@@ -98,9 +97,9 @@ def test_files_the_run_did_not_make_are_not_in_new_left(env):
     assert pc["undone"] and "undo_unreadable" not in pc and "undo_left" not in pc
 
 
-def test_a_changed_tracked_file_stays_in_not_undone_only(env):
-    """The run took mine.py out of the index (it is untracked at its end), someone added it again afterwards: its
-    change is already listed as not undone, it is not a new file of the run."""
+def test_a_changed_tracked_file_keeps_the_rest_as_it_is_too(env):
+    """The run took mine.py out of the index (it is untracked at its end), someone added it again afterwards,
+    with other text: nothing is undone, and nothing is recorded."""
     repo, p, run_dir = env
     start(repo, run_dir)
     _git(repo, "rm", "-q", "--cached", "mine.py")
@@ -109,9 +108,8 @@ def test_a_changed_tracked_file_stays_in_not_undone_only(env):
     end(repo, p, run_dir, ["mine.py", "other.txt"])
     (repo / "mine.py").write_text("later\n", encoding="utf-8")
     _git(repo, "add", "mine.py")
-    undo(p, RID, apply=True)
-    done = record(p)
-    assert done["not_undone"] == ["mine.py"] and "new_left" not in done
+    assert undo(p, RID, apply=True)["changed_since"] == ["mine.py"]
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "by agent\n" and not (run_dir / "undone.json").exists()
 
 
 def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, monkeypatch):

@@ -104,7 +104,8 @@ def cmd_undo(a) -> int:
     if a.apply and a.wrong:
         from ..ability import after_verdict
         after_verdict(paths())
-    return 0
+    # done, but something of the run is still in the project, and the answer names it
+    return 2 if a.apply and any(out.get(k) for k in ("not_restored", "not_moved", "hidden_from_git", "cannot_undo")) else 0
 
 
 class RunWaiter:

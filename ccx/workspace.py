@@ -2542,6 +2542,8 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     # a path in both lists (removed from the index, then made again) is late if either says so: never checked out
     gone = {n for n in restore if n in (changed or ()) and kind[n] == "gone"
             and (keptgit.active() or any(isinstance(s.get("wrote"), dict) and s["wrote"].get(n) != [] for s in seen))}
+    if gone:                                     # a repository inside: what the run left there is in no list
+        gone -= {row.partition("\t")[2] for row in _git_z(repo, "ls-tree", "--full-tree", base, "--", *sorted(gone))[1] if row.startswith("160000 ")}
     tracked = [n for n in restore if n in gone or kind[n] in ("file", "other") and (n in (changed or ()) or n in new)]
     ran: set[str] = set()
     for e in ends:
@@ -2689,6 +2691,30 @@ def _same_as_left(repo: Path, names: list[str], ends: list[dict]) -> set[str]:
     return {n for n in names if n not in later and any((e.get("end_blobs") or {}).get(n, "") == index.get(n) for e in ends)}
 
 
+def _not_put_back(names: list[str], copies: set, index: set, stage_only: set, conflicts: list, stuck: list) -> str:
+    """Why these files are not put back, each of them once."""
+    told = {*copies, *index, *stage_only, *conflicts, *stuck}
+    rows = (("working file or backup changed", sorted(copies)), ("staged version changed or could not be read", sorted(index)),
+            ("staged edits have no working copy", sorted(stage_only)),
+            ("the file could not be read or written; only its line ends are not as before", stuck),
+            ("because a safe copy could not be made first", [x for x in names if x not in told]),
+            ("because checkout would remove a git index entry", conflicts))
+    return ". ".join(f"NOT put back, {why}: {_names(list(dict.fromkeys(files)))}" for why, files in rows if files)
+
+
+def _wrong_anyway(p: Paths, run_id: str, out: dict, wrong: bool) -> str:
+    """What is said of the verdict when no file is touched. `--wrong` is about the work, not the files: it is still recorded."""
+    if not wrong:
+        return f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
+    if _hard_verdict(ledger.load_run(p, run_id)):
+        return "No file was changed; the run already has a verdict, which stays"
+    judged = verify(p, run_id, False, note="ccx undo --wrong (no file was changed)", reason="wrong")
+    out["verdict"] = "recorded as wrong (undo --wrong)"
+    if judged.get("learn_skipped"):
+        out["learn_skipped"] = judged["learn_skipped"]
+    return "No file was changed, but the run is recorded as wrong"
+
+
 def _not_apart(p: Paths, run_id: str, mixed: list[str], why: str, left: list[str], apply: bool, wrong: bool, piece: str | None) -> dict:
     """The answer when this run cannot be undone as a whole and without touching what came after it: nothing is done."""
     out = {"run_id": run_id, "restore": [], "move_aside": [], "applied": False, "changed_since": mixed}
@@ -2698,15 +2724,16 @@ def _not_apart(p: Paths, run_id: str, mixed: list[str], why: str, left: list[str
         out["piece"] = piece
     done = _json_or_none(p.runs / run_id / "undone.json")
     if isinstance(done, dict) and done.get("ts") and not any(done.get(k) for k in happened.UNDO_LISTS):
+        said = f". {_wrong_anyway(p, run_id, out, wrong)}" if apply and wrong else ""
         return {**out, "nothing_to_undo": (f"this run was undone already, and these files were changed after that: {_names(mixed)}. They are "
-                                           "left as they are (已经撤过了；这几个文件是后来才变的，没有动)")}
+                                           "left as they are (已经撤过了；这几个文件是后来才变的，没有动)" + said)}
     if not apply:
         return {**out, "apply_blocked": f"--apply is refused now: {why}"}
-    return {**out, "refused": f"not applied, nothing was changed: {why}",
-            **({"next": f"no verdict was recorded: `ccx verify {run_id} --ok 0` does that"} if wrong else {})}
+    said = _wrong_anyway(p, run_id, out, wrong) if wrong else ""
+    return {**out, "refused": f"not applied, nothing was changed: {why}" + (f". {said}" if said else "")}
 
 
-def _changed_since( names: list[str], later: str, base: str, ends: list[dict]) -> str:
+def _changed_since(names: list[str], later: str, base: str, ends: list[dict]) -> str:
     """Why nothing of this run is undone: what it changed was changed again."""
     said = (f"these files were changed again after this run had worked on them: {_names(names)}. Undoing it would take that away "
             "too, or leave half of this run in, so nothing is touched (它改过的这几个文件后来又变了，撤它会带走后来的改动或者只撤一半，"
@@ -3397,23 +3424,13 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                             f"{base[:12]}): the lists above may be incomplete")
     elif not (restore or new_files or unstage or loose) and (left or left_ends or hidden or "cannot_undo" in no_copy):
         # everything that differs came after the run, or git was told not to look at it: no file is touched, and the run is not recorded as undone.
-        # --wrong is about the work, not the files: it is still recorded
         del out["warning"]
         out.pop("also_undone", None)             # nothing is touched, so nothing is undone with it
         msg = ("nothing to put back or move: " + ("what differs from before the run appeared or changed after it ended and "
                f"is left as it is: {_names([*left, *left_ends])}. " if left or left_ends else "")
                + (not_looked_at + ". " if hidden else "") + (one_file + ". " if one_file else "")
                + "".join(x + ". " for x in (_ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
-        if not (apply and wrong):
-            msg += f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
-        elif _hard_verdict(ledger.load_run(p, run_id)):
-            msg += "No file was changed; the run already has a verdict, which stays"
-        else:
-            judged = verify(p, run_id, False, note="ccx undo --wrong (no file was changed)", reason="wrong")
-            out["verdict"] = "recorded as wrong (undo --wrong)"
-            if judged.get("learn_skipped"):
-                out["learn_skipped"] = judged["learn_skipped"]
-            msg += "No file was changed, but the run is recorded as wrong"
+        msg += _wrong_anyway(p, run_id, out, apply and wrong)
         out["nothing_to_undo"] = msg
         if apply and (hidden or "cannot_undo" in no_copy):         # asked to, and it left something that stays
             out["refused"] = f"not applied, nothing was changed: {msg}"
@@ -3452,7 +3469,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     check_recovery = bool(needs_recovery) and (apply or grant_preview)
     if check_recovery and (obstacles := blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
+    if cannot := [*unknown, *folders, *sorted(stage_only)]:
+        why.append(f"{_not_put_back(cannot, set(), set(), stage_only, [], [])}. Undoing the rest alone would leave that part of this run in")
     if (apply or grant_preview) and why:
+        if cannot:
+            out["not_restored"] = cannot
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
         return out
     if apply:
@@ -3463,7 +3484,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         current = _kinds(repo, [*candidates, *gone])
         copyable = _copyable(repo, candidates, current)
         can_copy = set(copyable)
-        not_restored = [*unknown, *folders, *sorted(stage_only)]
+        not_restored: list[str] = []
         # A file moved after preview may have its only surviving version in the index.
         not_restored.extend(r for r in candidates if r not in can_copy and r not in stage_only
                             and (current[r] != "gone" or kind[r] != "gone"))
@@ -3522,9 +3543,6 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         changed_kind = [x for x in working if working[x] != kind[x]]
         if changed_kind:
             not_restored.extend(changed_kind)
-            kept_as_is = [x for x in kept_as_is if x not in changed_kind]
-            new_files = [x for x in new_files if x not in changed_kind]
-            out["move_aside"] = new_files
         # A case-only rename relied on the tracked spelling for its backup. Recheck after copying:
         # a missing working file can leave the index as the only remaining copy.
         saved = set(backed_up)
@@ -3588,8 +3606,12 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                     retained_entries.update(index_at_plan.keys() - set(planned))
                 conflicts.extend(_index_conflicts(todo, retained_entries))
                 not_restored.extend(conflicts)
-                todo = [x for x in todo if x not in conflicts]
                 copies = f"; the copies made before it are in {trash}" if backed_up else ""
+            if not_restored:                      # the last look before anything is written: all of it, or nothing
+                why = _not_put_back(not_restored, changed_copies, changed_index, set(), conflicts, [])
+                return {**out, "not_restored": not_restored, **({"backed_up": backed_up} if backed_up else {}), "refused": f"not applied, no file was put back or moved: undoing only a part would leave the rest of this run in. "
+                                          f"{why}. Run {again} once that is dealt with"
+                                          + (f". The copies already made are in {trash}" if backed_up else "")}
             if loose:                             # all of them or none
                 try:
                     back.do()
@@ -3697,20 +3719,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             out["backed_up"] = backed_up
         if not_restored:
             out["not_restored"] = not_restored
-            if changed_copies:
-                out["warning"] += f". NOT put back, working file or backup changed: {_names(sorted(changed_copies))}"
-            if changed_index:
-                out["warning"] += f". NOT put back, staged version changed or could not be read: {_names(sorted(changed_index))}"
-            if stage_only:
-                out["warning"] += f". NOT put back, staged edits have no working copy: {_names(sorted(stage_only))}"
-            retained = changed_copies | changed_index | stage_only
-            if stuck:
-                retained |= {*stuck}
-                out["warning"] += f". NOT put back, the file could not be read or written; only its line ends are not as before: {_names(stuck)}"
-            if failed := [x for x in not_restored if x not in conflicts and x not in retained]:
-                out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
-            if conflicts:
-                out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"
+            out["warning"] += ". " + _not_put_back(not_restored, changed_copies, changed_index, set(), [], stuck)
             if len(drop) < len(unstage):
                 left_in_index = [x for x in unstage if x not in drop]
                 entries = _undo_index(repo, left_in_index)
