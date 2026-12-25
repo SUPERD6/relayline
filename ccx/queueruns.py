@@ -62,7 +62,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
 
 def _by_start(recs: list[dict]) -> list[dict]:
     """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
-    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    seconds and, in an id of an older ccx, 4 random digits, so a first run and its fix round begun in the same second came out in either order.
     Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
     by_id = {r.get("run_id"): r for r in recs}
 
