@@ -200,6 +200,10 @@ class TestRunIds(unittest.TestCase):
             ids = [ledger.new_run_id(p) for _ in range(100)]
         self.assertEqual(ids, sorted(ids))
         self.assertEqual(len({x[:15] for x in ids}), 1)
+        with mock.patch("time.time", side_effect=[1.8e9 + .999, 1.8e9 + 1]):
+            self.assertLess(ledger.new_run_id(p), last := ledger.new_run_id(p))
+        import time
+        self.assertEqual((ids[0][:15], last[:15]), tuple(time.strftime("%Y%m%d-%H%M%S", time.localtime(1.8e9 + n)) for n in (0, 1)))
         self.assertRegex(ids[0], r"^\d{8}-\d{6}-[0-9a-f]{4}$")
         with mock.patch("time.time", return_value=1.8e9 + 5):                            # a clock that stands still
             self.assertEqual(len({ledger.new_run_id(p) for _ in range(400)}), 400)

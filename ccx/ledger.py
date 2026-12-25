@@ -98,7 +98,7 @@ def _are_tokens(use, unknown: bool = False) -> bool:
 
 def _run_id(in_order: bool = True) -> str:
     """YYYYMMDD-HHMMSS-xxxx: the last four are the part of the second in 1/256 and two drawn ones, so that of two runs of a
-    job that begin in the same second the later one has the larger id (#1975)."""
+    job that begin in the same second the later one has the larger id (#1975), a tick of the clock apart (16 ms on Windows)."""
     import uuid
     now, drawn = time.time(), uuid.uuid4().hex[:4]
     return time.strftime("%Y%m%d-%H%M%S-", time.localtime(now)) + (f"{int(now % 1 * 256):02x}{drawn[:2]}" if in_order else drawn)
