@@ -25,7 +25,7 @@ def claude_schema() -> dict:
     return s
 
 
-def _extra_settings() -> dict:
+def extra_settings() -> dict:
     """Opt-in settings every Claude sub-agent gets on top of ccx's own: CCX_CLAUDE_SETTINGS names a JSON file (or
     is a JSON object). An evaluation uses it to switch off hooks and auto-memory and to deny reads of the person's
     real homes; unset (the default) it adds nothing. A file that cannot be read is an error, not a silent no-op:
@@ -111,8 +111,9 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
                       cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False,
                       read_guard_allow: tuple[str, ...] = (), read_guard_seen: Path | None = None,
-                      repo_settings: bool = True) -> Invocation:
-    """cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
+                      repo_settings: bool = True, stay_in: tuple[Path, ...] | None = None) -> Invocation:
+    """stay_in: [claude_subagent] stay_in_folder is on (ccx/stayin.py); the folders that count as inside besides cwd.
+    cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
     -p runs, needs Claude Code v2.1.242+; local version 2.1.309)."""
@@ -144,12 +145,17 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
         # opt-in (an evaluation's clean room): which settings layers load, e.g. "project,local" leaves out the
         # user's ~/.claude/settings.json and its hooks (claude 2.1.309 --help: --setting-sources user,project,local)
         argv += ["--setting-sources", sources]
+    for folder in stay_in or ():
+        argv += ["--add-dir", str(folder)]
     if "--settings" not in argv:
         # ultracode (standing dynamic workflows) is session-scoped, set by the desktop app or --settings; a
         # sub-run must not inherit it or opt in through the keyword in a brief (checked against 2.1.309)
-        settings = {**_extra_settings(), "ultracode": False, "workflowKeywordTriggerEnabled": False}
+        settings = {**extra_settings(), "ultracode": False, "workflowKeywordTriggerEnabled": False}
         if cache_ttl in ("5m", "1h"):
             settings["promptCacheTtl"] = cache_ttl
+        if stay_in is not None:
+            own = settings.get("permissions")
+            settings["permissions"] = {**(own if isinstance(own, dict) else {}), "blockWritesOutsideWorkingDirectories": True}
         if read_guard:
             # read mode (#706): a PreToolUse hook checks each Bash command on its parsed arguments (ccx/readguard.py)
             # --settings sits above project and local settings, so a repo's `disableAllHooks: true` cannot switch
@@ -336,6 +342,23 @@ def model_limit(stop: dict) -> str | None:
     return said.group(1).lower() if said else None
 
 
+# Paid use past the plan ("extra usage", claude.ai Settings > Usage) in a rate_limit_event. The values are those of
+# SDKRateLimitInfo in the Agent SDK's types (0.3.353, read 2026-12-24); of these only "rejected" with "org_level_disabled"
+# was seen on a real run (tests/data/real_signals). Refused for another reason than "off" says nothing for sure, and
+# without money left it goes on as soon as there is some.
+_PAID_OFF = {"overage_not_provisioned", "org_level_disabled", "org_service_level_disabled", "seat_tier_level_disabled",
+             "member_level_disabled", "seat_tier_zero_credit_limit", "group_zero_credit_limit", "member_zero_credit_limit"}
+
+
+def paid_overflow(info: dict) -> bool | None:
+    """Would it go on for money once the plan is used up? None: the event does not say."""
+    status, why = info.get("overageStatus"), info.get("overageDisabledReason")
+    if (any(info.get(k) is True for k in ("isUsingOverage", "overageInUse", "overageEnabled"))
+            or status in ("allowed", "allowed_warning") or why == "out_of_credits"):
+        return True
+    return False if info.get("overageEnabled") is False or status == "rejected" and isinstance(why, str) and why in _PAID_OFF else None
+
+
 # Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
 # list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
 # no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
@@ -357,6 +380,7 @@ ADAPTER = Adapter(
     live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS, model_limit=model_limit, stand_in="ccx.agents.standin_claude:TOOL",
+    paid_where="claude.ai, Settings > Usage",
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
     services=("https://api.anthropic.com",),
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)

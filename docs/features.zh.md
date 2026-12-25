@@ -872,7 +872,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了，到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1099,6 +1099,30 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
 `routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
+#### 用完套餐接着付费
+
+有的订阅用完套餐不会停：Claude 的 extra usage、Codex 的 credits、Antigravity 的 AI credits 会接着扣真钱，也不报错。
+所以某家的这个开关开着、或者不知道开没开时，只要它的型号用的那份额度有一个窗口超过 `quota.avoid_above`
+（0.8，就是剩不到两成），ccx 就不再派新活给它。`--to auto`、换人接手和审查会换一家；点名派给它的活、`discuss`、`relay`、`send` 不开工并说明原因
+（一批或队列里的那一件跳过，其余照做）。`--force` 和 `quota.routing = "off"` 都打不开这一条。开关是关着的，照旧用到完。
+一份额度读数都没有的不拦：没有依据说它快用完了。
+
+| 哪家 | ccx 从哪里读（不碰密钥和登录文件） |
+|---|---|
+| Claude Code | 它自己跑活时输出的 `rate_limit_event` 里的 `overageStatus` 和 `overageDisabledReason`。真运行里只见过其中一种值，其余照 Agent SDK 的类型定义（0.3.353） |
+| Codex | 会话文件和 `codex app-server` 的额度快照里的 `credits`（照 codex-cli 0.180.0 的类型定义）。Codex 有 credits 就会自己用，所以有就算开着 |
+| Antigravity | `~/.gemini/antigravity-cli/settings.json` 里的 `useG1Credits`；没有这一项就是关，这是它的默认；没有这个文件算不知道。桌面应用另有一个开关。派活前会先问它的额度（`agy usage`，不调模型） |
+
+ccx 读不到的，在你看过之前都当它开着。`ccx setup` 会说是哪几家、去哪里看，`ccx agents --now` 显示每家现在的状态。看过以后一条命令说完：
+
+```bash
+ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
+```
+
+`off` / `on`：你看过开关。两边不一致时按严的算：你说 `on` 就算开着；ccx 读到开着，你说 `off` 也不算。`ok`：一直可以接着花真钱。写日期：到那天结束为止可以；
+拒绝派活时给的就是这种写法，日期填重置那天。这个同意只由你来给：ccx 派出去的 AI 打这条命令，不会生效，会留着等你看（[威胁模型](threat-model.zh.md)）。正在做的活不会在过线时掐断：
+结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。升级到另一家更强的型号时，轮到它了会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
+
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
 只有人说了「只用它」，或者型号不许变（这时再加 `--no-escalate`），主导才加 `--no-fallback`（MCP 里是 `only_to`）；人自己点名 Codex、又没说别家可以接的，暂时照旧加。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
@@ -1127,8 +1151,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮：突然断掉时，写的那家写了名字才换，也只换给写了名字的；额度用完时换给上面说的会问的任何一家（`false` 时都不换）。
   审过这件活的那家排到最后：活不断比审查先到位要紧。真轮到它接时，它那次审查不算数了（`review_void`），改完的由没写过的那家来审，没有就算没审。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
-  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
-  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh`、`[providers.*]`
+  里的各家和按量付费的模块从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
   它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
   派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
   给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。
@@ -1183,7 +1207,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
   不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。ccx 派的活和你自己的对话各撞到一种限额时，按较晚重置的那个算（两边的重置时间都知道时）。
   被拒的说法 ccx 认不出时算 `unknown`；这种和「因登录被拒」只有那个对话里在它之前最近一次回答来自 Claude 型号时才算数，因为 Claude Code 背后也可能接着别家的型号。
-  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
+  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。`paid_overflow`：
+  用完套餐会不会接着扣真钱（[见上](#用完套餐接着付费)）；会或不知道的，过了这条线就是 `no`。
 - 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
@@ -1380,7 +1405,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - `ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理，启动记录里记同样两个字段（[接力](relay.zh.md)）。
 - `security.env_pass` 写要照样传下去的变量名：`ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`（整个名单被替换；只写变量名，不支持通配符；对所有子智能体生效；`env_scrub = false` 时 `env_pass` 不起作用，那时本来就按原来的方式继承）。接第三方模型的运行和第三方主导起的 Claude，拿不到这样放行的 Claude / OpenAI 登录和地址。子智能体里的任务或 MCP 服务器要别家的 key（比如在 Claude 子智能体里跑调 OpenAI 的测试）就写在这里；不写的话，这类测试可能静默跳过。
 - 验收命令（`--check`）一家的 AI 登录都不带，干活那家的也不带：它跑的是子智能体刚写的代码。地址、`GH_TOKEN` 和名单外的变量照旧。验收没过、输出又提到登录，或者过了但输出点到其中某个变量名时，回执会说明这一点和怎么放行（`check.login_hint`），免得当成代码坏了；验收记录里有去掉的变量名（`env_withheld`）；输出点到变量名的，留存的输出里多一行，说是 ccx 去掉的。验收真要调 AI 服务的，把变量名写进 `security.env_pass`；没有密钥就跳过的测试，现在在这里也会跳过，验收可能少了它们照样通过。只用假密钥验过。
-- 验收以你的权限运行。跑完后 ccx 自己的设置、暂停记录或批准记录和跑之前不一样（比哪些文件见 `ccx/own_files.py`），这次结果就不算（`check_broken`，`check.own_files_changed` 点名文件）；活不用重做，只要再跑一遍验收；期间多出来的批准会提一句（`check.own_files_longer`）。这是发现得了，不是防得住（[威胁模型](threat-model.zh.md)）。不是 pytest / unittest 的验收，回执会列出子智能体写过或改过、验收又可能跑到的文件：命令里点名的、命令背后的 `Makefile` 或 `package.json`，以及测试。
+- 验收以你的权限运行。跑完后 ccx 自己的设置、暂停记录、批准记录或排队记录和跑之前不一样（比哪些文件见 `ccx/own_files.py`），这次结果就不算（`check_broken`，`check.own_files_changed` 点名文件）；活不用重做，只要再跑一遍验收；期间多出来的批准会提一句（`check.own_files_longer`）。这是发现得了，不是防得住（[威胁模型](threat-model.zh.md)）。不是 pytest / unittest 的验收，回执会列出子智能体写过或改过、验收又可能跑到的文件：命令里点名的、命令背后的 `Makefile` 或 `package.json`，以及测试。
 - 原生 Codex 还会拿到你的 Codex `config.toml`（`CODEX_HOME` 下，没设则 `~/.codex`）里任一 provider 的、或它命令行上的 `env_key` / `env_http_headers` 指到的变量；选用 Amazon Bedrock 时拿到 `AWS_BEARER_TOKEN_BEDROCK`。不读：任务目录的 `.codex/config.toml`、相对路径的 `CODEX_HOME`、profile 文件，以及用 `--ignore-user-config` 启动 Codex 的运行（低推理强度）里的用户配置。解析不了的配置什么都不额外放行，并给一行告警。已知代价：只在单独的 profile 文件（`<名>.config.toml`，用 `--profile` 选）里选了 Bedrock 时，要自己把 `AWS_BEARER_TOKEN_BEDROCK` 写进 `security.env_pass`；回执不会点名它。
 - 没做完的运行（额度、超时这类除外）在回执里点名扣掉的 Gemini 和各 provider 的 key，从不点名 Claude / OpenAI 登录：原生子智能体给出 `security.env_pass` 的完整命令；接第三方模型的运行在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器；别把你自己的 Anthropic 或 OpenAI 登录写进去）。`ccx config set security.env_scrub false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。只用假 CLI 验过。
 
