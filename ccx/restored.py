@@ -47,7 +47,7 @@ def _path_in(bare: str, full: bool = False) -> tuple[str, str] | None:
     behind the sign. Of the variables only the one a path begins with is filled in, and never shown so."""
     word = HOME_OF.sub(lambda m: m[1] + os.path.expandvars(m[2]), bare, count=1) if HOME_OF.match(bare) else bare
     word = word if FULL.match(word) else word.rpartition("=")[2]
-    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.search(r"(?:^|=)\w{2,}:", bare)
+    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or "://" in word or re.search(r"(?:^|=)[\w.+@-]{2,}:", bare)
             or word.replace("\\", "/").startswith("//")                 # on another computer: nobody is asked over the network
             or re.fullmatch(r"/\w+(?::\w+)?", word) and not there(word)):       # `/c` of cmd
         return None

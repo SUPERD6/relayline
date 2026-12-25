@@ -1230,7 +1230,9 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
     (r'cmd /c "D:\my files\a.exe" x', [r"D:\my files\a.exe"]), (r'cmd /c ""D:\my files\a.bat" x"', [r"D:\my files\a.bat"]),
     ('cmd /c "python gone.py"', ["gone.py"]), (r"""powershell -Command "& 'D:\my files\a.ps1'" """, [r"D:\my files\a.ps1"]),
     ("""bash -ec 'python "my tools/a.py"'""", ["my tools/a.py"]), ("""python "tools/O'Brien/a.py" """, ["tools/O'Brien/a.py"]),
-    ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
+    ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []),
+    ("uvx --from git+https://h.example/me/repo x && git pull git@h.example:me/repo.git && curl $CCX_TEST_URL/health", []),
+    ("python tools/there.py --config=/none/a.toml --at=C:/none/b.toml", ["/none/a.toml", "C:/none/b.toml"]), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
     ('bash -c "/no/env tools/there.py"', ["/no/env"]), ('bash -lc "/no/env /none/a.py"', ["/no/env", "/none/a.py"]), ('bash -c "/no/b && /no/d.sh"', ["/no/b", "/no/d.sh"]),
     ("cd $CCX_TEST_TOOLS && python there.py", []), ("cd $CCX_TEST_TOOLS && python gone.py", ["gone.py"]), ("cd %NOT_SET% && python gone.py", []),
     (r"pushd \\server\share && python gone.py && python /none/a.py", ["/none/a.py"]), ("cd / && python opt/none.py", []),
@@ -1238,6 +1240,7 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
     ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
 def test_the_files_a_command_names(tmp_path, monkeypatch, command, gone):
     monkeypatch.setenv("CCX_TEST_KEY", "s3/cret")
+    monkeypatch.setenv("CCX_TEST_URL", "https://h.example/x")
     monkeypatch.setenv("CCX_TEST_TOOLS", str(tmp_path / "tools"))
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "there.py").write_text("", encoding="utf-8")
