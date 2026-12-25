@@ -26,6 +26,7 @@ from test_ccx import FAKES
 
 ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
+PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # its answer to a start waits for the record of the job (#2033)
 
 
 class Client:
@@ -138,7 +139,7 @@ class JobsEnv(AdapterEnv):
         self.assertFalse(still, f"{rid} has not ended")
 
     def client(self, level="write", *flags, actor="claude", **env):
-        c = Client([*SERVER, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
+        c = Client([*PATIENT, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
                    {**self.env, **env})
         self.clients.append(c)
         return c
@@ -2014,7 +2015,7 @@ class TestJobs(JobsEnv):
         self.state = self.top / "state2"
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(inner), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="20")
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")        # both are stopped below
         two = [c.call("run", task=f"add part {i}", to="codex") for i in range(2)]
         self.assertIn("own_copy", two[1])
         for x in two:
