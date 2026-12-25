@@ -41,9 +41,9 @@ def marks(p: Paths) -> dict[str, dict]:
     "chats"}}. OSError when the file is there and cannot be read; what is no such mark in it is left out."""
     out = {}
     for k, v in tailread.read_json(_marks_file(p)).items():
-        if isinstance(v, dict) and ledger._is_finite_num(v.get("at")) and 0 <= v["at"] < 1e10:     # a date there is
+        if isinstance(v, dict) and ledger.is_finite_num(v.get("at")) and 0 <= v["at"] < 1e10:     # a date there is
             since = v.get("since")
-            out[k] = {"at": v["at"], "since": since if ledger._is_finite_num(since) else v["at"],
+            out[k] = {"at": v["at"], "since": since if ledger.is_finite_num(since) else v["at"],
                       **{x: [i for i in v.get(x) or () if isinstance(i, str)] if isinstance(v.get(x), list) else []
                          for x in ("runs", "chats")}}
     return out
