@@ -20,10 +20,11 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, diskroom, gitconfig, handdown, holds, ledger, nested, putoff, runners
+from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .takeover_run import last_move, went_through
 
@@ -35,7 +36,8 @@ LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
 DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
-          "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
+          "stopped", "interrupted", "not started", "not reviewed yet")
+# of a job; docs/mcp-jobs.md says what each means. Add at the end, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
@@ -414,7 +416,6 @@ class Jobs:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
         one that another AI takes over (`ccx run` alone looks at them only for `--project`)."""
         from . import autonomy, projects
-        from .commands.delegation import plain_l0, set_around
         cfg, places = config.load_config(self.p), [self.project]
         if last and Path(last["cwd"]).resolve() != self.project:   # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
@@ -434,7 +435,7 @@ class Jobs:
                 return _held(holds.said(hold, "git"))
             entry, bound = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
-            if home != place and (why := autonomy.lost(self.p)):   # it may be one, with rules and a level of its own
+            if home != place and (why := autonomy.gone(self.p)):   # it may be one, with rules and a level of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
             rules = projects.approval_rules(entry) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
@@ -443,7 +444,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (*set_around(self.p, place, home), *infos, plain_l0(self.p, cfg, place)):
+            for info in (*autonomy.set_around(self.p, place, home), *infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
@@ -511,7 +512,7 @@ class Jobs:
             yield given_up
         for rid, request in given_up.items():
             with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
-                (self.p.runs / rid / REPLACED).write_text(json.dumps(request), encoding="ascii")
+                atomic_json(self.p.runs / rid / REPLACED, request)
 
     def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
@@ -845,7 +846,7 @@ class Jobs:
         env = {k: v for k, v in os.environ.items()
                if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
         env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
-                **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({"CCX_NO_NOTES": "1"} if private else {}),
+                **({"CCX_ASKED_BY": self.actor} if self.program else {lead.BEHIND: f"ai:{self.actor}"}), **({"CCX_NO_NOTES": "1"} if private else {}),
                 **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}
         r = subprocess.run([*config.ccx_argv(), *argv], cwd=self.where[0], env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
@@ -864,14 +865,14 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import HOW, LOST, UNREADABLE
+        from .autonomy import HOW, LOST, NO_CATALOG, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
                     os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
-                        "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else HOW if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
@@ -1034,8 +1035,8 @@ class Jobs:
     # ---- reading ----
 
     def _sweep(self) -> None:
-        from . import recover
-        recover.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
+        from . import snapshots
+        snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
@@ -1056,7 +1057,7 @@ class Jobs:
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
         named, db = not AUTO.fullmatch(request), self._db()
@@ -1241,6 +1242,8 @@ class Jobs:
             return "stopped"
         if rec.get("git_held") and rec.get("kind") == "env":       # #1656: whatever its AI said, it was not checked
             return "failed"
+        if owed.is_owed(rec) and (rec.get("result") or {}).get("status") == "done":
+            return "not reviewed yet"                      # changes by itself once somebody could review it
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
@@ -1286,7 +1289,11 @@ class Jobs:
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
+               {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
+            "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
@@ -1374,7 +1381,9 @@ class Jobs:
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":
             check = rec.get("check") or {}
-            text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
+            text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
+            text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
+            text += check.get("tail") or ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
@@ -1463,6 +1472,15 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
+            if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
+                out = self._ccx("stop", rec["run_id"], "--wait", "10")
+                gone = out.get("stopped")
+                what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
+                return self._short(a["id"], *self._record(a["id"])) | {
+                    "stop": what + (" is not known to have stopped" if out.get("status") == "stop_unknown" else
+                                    " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
+                                    " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
+                                    " was stopped" if gone else " was told to stop")}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")

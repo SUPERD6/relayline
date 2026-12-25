@@ -83,7 +83,7 @@ def test_an_accept_there_keeps_it_out(layout):
 def test_undo_and_accept_take_the_same_lock_there(layout, monkeypatch):
     project, _, _ = layout
     wt = _run(project)
-    names = {landing._landing_name(accept._top(project)), landing._landing_name(autonomy._repo_of(wt)),
+    names = {landing._landing_name(accept._top(project)), landing._landing_name(autonomy.repo_of(wt)),
              landing._landing_name(workspace.Path(undo_snapshot(project)["repo"]))}
     assert len(names) == 1
 
@@ -94,12 +94,12 @@ def test_an_ordinary_checkout_is_found_as_before(tmp_path, monkeypatch, location
     monkeypatch.setattr(workspace, "worktree_location", lambda cfg: location)
     wt = _run(project)
     assert (".ccx" in wt.relative_to(tmp_path).parts) == (location == "inside")
-    assert autonomy._repo_of(wt) == workspace.canonical(project)
+    assert autonomy.repo_of(wt) == workspace.canonical(project)
 
 
 def test_a_run_given_inside_another_run_s_worktree_goes_there(tmp_path):
     outer = make_worktree(_init(tmp_path / "proj", "work"), "20261024-000000-aaaa")
-    assert autonomy._repo_of(_run(outer)) == workspace.canonical(outer)
+    assert autonomy.repo_of(_run(outer)) == workspace.canonical(outer)
 
 
 @pytest.mark.parametrize("now", ["gone", "another repository", "no repository"])
@@ -197,9 +197,9 @@ def _listed(*folders):
         autonomy.set_level(paths(), "L2", x.name, auto_merge=True)
 
 
-def _given_in(at):
+def _asked_in(at):
     f = paths().runs / RUN / "run.json"
-    f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"given_in": str(at)}), encoding="utf-8")
+    f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"asked_in": str(at)}), encoding="utf-8")
 
 
 def _asked(capsys, *named):
@@ -277,7 +277,7 @@ def test_a_package_in_a_repository(tmp_path, capsys, no, later):
     _keep("pkg")
     p = paths()
     _run(mono)
-    _given_in(mono / "pkg")
+    _asked_in(mono / "pkg")
     if later:
         out = _asked(capsys, "--project", "pkg")
     else:
@@ -297,7 +297,7 @@ def test_all_are_asked_whatever_became_of_the_package(tmp_path, capsys, no, sinc
     main, mono = mono, tmp_path / "linked"
     git(main, "worktree", "add", "-q", "-b", "feature", str(mono))
     _run(mono)
-    _given_in(mono / "libs" / "pkg")
+    _asked_in(mono / "libs" / "pkg")
     _listed(pkg, libs, main)
     if since == "a repository":
         git(mono / "libs" / "pkg", "init", "-q")
@@ -384,11 +384,11 @@ def test_the_run_says_which_package_it_was_given_for(tmp_path):
     code, out = run_ccx(env, *worktree_run(mono / "pkg"))
     assert code == 0, out
     rid = out["run_id"]
-    assert load_run(paths(), rid)["given_in"] == str((mono / "pkg").resolve())
+    assert load_run(paths(), rid)["asked_in"] == str((mono / "pkg").resolve())
     code, out = run_ccx(env, "autonomy", "merge", rid, "--apply")
     assert code == 2 and any("pkg: L1" in x for x in out["why_not"]), out
     code, out = run_ccx(env, "resume", rid, "go on")
-    assert load_run(paths(), out["run_id"])["given_in"] == str((mono / "pkg").resolve()), out
+    assert load_run(paths(), out["run_id"])["asked_in"] == str((mono / "pkg").resolve()), out
 
 
 @pytest.mark.parametrize("no", [None, *SAYS_NO])

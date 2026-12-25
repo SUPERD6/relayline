@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import diskroom, merge  # noqa: E402
+from ccx import diskroom, events, folders, merge  # noqa: E402
 from ccx.plan import DayUsedUp  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -279,6 +279,8 @@ class TestBatchMerge(AdapterEnv):
         dry = json.loads(self.ccx("undo", run_id, "--piece", "p0").stdout)
         self.assertEqual((dry["restore"], dry["piece"]), (["a.txt"], "p0"))
         done = json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)
+        told = [r["data"].get("piece") for r in events.read(Paths(self.hub).runs / run_id)[0] if r["kind"] == "undo"]
+        self.assertEqual(told, ["p0"])
         self.assertTrue(done["applied"])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "old a")
         self.assertEqual((self.work / "b.txt").read_text(encoding="utf-8"), "new b")
@@ -342,11 +344,14 @@ def test_review_fix_reuses_original_snapshot_for_passing_sensitivity_piece(tmp_p
         seen.append(start)
         return {"status": "Fail", "seconds": 0.25, "check": {"exit": 1, "failed_cases": ["t::requirement"]}}
     monkeypatch.setattr(check_baseline, "run_baseline", before)
+    kept = {}
+    monkeypatch.setattr("ccx.ledger.write_record", lambda d, r: kept.update({d.name: r.get("checks_of")}))
     out = merge.finish(fixed, [req("a", check="acceptance")], [{}], config.Paths(tmp_path),
                        {"defaults": {}, "check": {"baseline": "off", "sensitivity": mode}})
     assert seen == [original]
     assert out["results"][0]["check"]["sensitivity"] == "sensitive"
     assert not fake.started and len(fixed["check_baselines"]) == 1
+    assert kept == {"fixed": None, "first": "fixed"}                # whose checks they are: happened.py tells them once
 
 
 def test_a_review_turning_down_the_whole_diff_holds_for_every_piece(monkeypatch):
@@ -383,7 +388,8 @@ def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
     assert [rid for rid, _ in fake.started] == ["R1", "R2"] and out["offline"] == "R2"
 
 
-@pytest.mark.parametrize("why", [diskroom.DiskFull("not started: 60 MB more must be free"), DayUsedUp("not started: 60 MB more ... today")])
+@pytest.mark.parametrize("why", [diskroom.DiskFull("not started: 60 MB more must be free"), folders.NoCopy("not started: 60 MB more ... no copy"),
+                                 DayUsedUp("not started: 60 MB more ... today")])
 @pytest.mark.parametrize("nth", [1, 2])                             # the follow-up; a piece on its own
 def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, why):
     fake = _Fake(monkeypatch, [False] * 9, [(None, "")] * 3)

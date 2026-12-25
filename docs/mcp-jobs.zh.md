@@ -55,7 +55,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 |---|---|
 | `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
 | `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工。如果是之前的活改了会让 git 启动程序的设置，要输入的命令在 `why` 的末尾，这件活就像等项目规则那样，留着自己的编号等 |
-| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。没有别家的 AI 能审时，由干活那家另开一段对话来审；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么 |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。验收过了以后，`check_reached` 说它有没有测到这次的改动：`yes`、`no`、`unknown`（没看也写 `unknown`，[怎么看的](check-baseline.zh.md#检查有没有测到这次的改动实验性默认关闭)）。没有别家的 AI 能审时，由干活那家另开一段对话来审（打开 `review.late` 后见 `not reviewed yet`）；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么 |
 | `partial` | 干活的 AI 说只做了一部分 |
 | `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
@@ -64,6 +64,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
+| `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒），`being_reviewed` 表示正有人在补审；这时 `stop` 只停补审，活还是原来那样。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
 
 要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工。派活的 AI 会告诉你；在那个项目里运行 `ccx now`、
@@ -144,8 +145,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 
 登记在 ccx 项目目录里的项目照它自己的级别来：默认 L1，会改文件的活先回答 `needs the person`，等你运行
 `ccx autonomy set L2 --project 名字`。接着做一件旧活也一样。
-存级别的文件读不出时，这些项目里的活都先等着，只读的也一样：`ccx doctor` 会指出要修好哪个文件。
-项目清单本身读不出时，所有的活都先等着，运行 `ccx projects scan` 重建清单就好。
+存级别的文件读不出时，这些项目里的活都先等着，只读的也一样：`ccx doctor` 会指出要修好哪个文件。读不出的是项目目录时，所有活都先等着，运行 `ccx projects scan` 重新扫一遍就好。
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
 这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。活改了会让 git 启动程序的设置，

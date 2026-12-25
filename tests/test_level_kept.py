@@ -10,7 +10,7 @@ from test_autonomy_plain_run import RUN, both_stop, calls, queue_one  # noqa: E4
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
 from ccx import autonomy, projects  # noqa: E402
-from ccx.commands.delegation import plain_l0  # noqa: E402
+from ccx.autonomy import plain_l0  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 
@@ -18,6 +18,7 @@ STATES = {"gone": None, "cut": "{bad", "empty": "", "list": "[]", "number": "3",
           "odd-list": '{"projects": 3}',
           "odd-entry": '{"projects": [{"name": "desk-pet"}]}', "odd-path": '{"projects": [{"name": "desk-pet", "path": 3}]}',
           "odd-alias": '{"projects": [{"name": "desk-pet", "path": "/x", "aliases": [3]}]}', "deep": "[" * 100_000}
+GONE = ("gone", "no-list")          # no catalog; in any other of these states it is there, cannot be read, and all is L0
 
 
 @pytest.fixture
@@ -51,8 +52,9 @@ def test_the_level_is_kept(pet, tmp_path, state):
     autonomy.set_level(paths(), "L0", "desk-pet")
     leave(STATES[state])
     assert seen(pet)["level"] == seen(pet / "src")["level"] == "L0"
-    assert seen(new) is None and seen(pet.parent / "notes-site") is None         # nothing was set for these
-    assert "ccx projects scan" in autonomy.problem(paths())
+    for other in (new, pet.parent / "notes-site"):                              # nothing was set for these
+        assert seen(other) is None if state in GONE else seen(other)["source"] == autonomy.NO_CATALOG
+    assert "ccx projects scan" in (autonomy.problem(paths()) or projects.problem(paths()))
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -61,22 +63,24 @@ def test_without_a_folder_beside_it_the_strictest_counts(pet, tmp_path, state):
     assert seen(tmp_path) is None and autonomy.problem(paths()) == ""
     leave(STATES[state])
     got = seen(pet)
-    assert (got["level"], got["source"], got["auto_merge"]) == ("L0", autonomy.LOST, False), got
-    why = autonomy.gate(got, "read", False, {})["why"]
-    assert str(projects.store(paths())) in why and "ccx projects scan" in why and "desk-pet" in why
-    assert "ccx projects scan" in autonomy.problem(paths())
+    lost = autonomy.LOST if state in GONE else autonomy.NO_CATALOG
+    assert (got["level"], got["source"], got["auto_merge"]) == ("L0", lost, False), got
+    if state in GONE:
+        why = autonomy.gate(got, "read", False, {})["why"]
+        assert str(projects.store(paths())) in why and "ccx projects scan" in why and "desk-pet" in why
+    assert "ccx projects scan" in (autonomy.problem(paths()) or projects.problem(paths()))
     projects.refresh(paths(), {}, roots=[str(tmp_path / "ws")])                   # what it says to do
     assert seen(pet)["source"] == "hub project" and seen(tmp_path) is None and autonomy.problem(paths()) == ""
 
 
-@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("state", GONE)
 @pytest.mark.parametrize("rows", [None, {}, {"desk-pet": {"level": "L1"}, "notes-site": {"level": "L2"}}, {"desk-pet": {}}])
 def test_who_set_nothing_strict_is_not_stopped(pet, tmp_path, state, rows):
     if rows is not None:
         older(**rows)
     leave(STATES[state])
     assert seen(pet) is None and seen(tmp_path) is None
-    assert bool(autonomy.lost(paths())) == bool(rows or STATES[state] is not None)
+    assert bool(autonomy.gone(paths())) == bool(rows)
 
 
 def test_an_entry_or_a_file_of_levels_that_is_odd_as_well(pet):
@@ -203,7 +207,7 @@ def test_a_name_nothing_was_set_for_is_refused(pet):
 
 def test_a_linked_worktree_has_the_level_of_its_repository(tmp_path):
     from test_autonomy_plain_run import repo
-    from ccx.commands.delegation import set_around
+    from ccx.autonomy import set_around
     import subprocess
     p, main, wt = paths(), repo(tmp_path / "roots" / "tool"), tmp_path / "copies" / "wt"
     subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
@@ -266,7 +270,7 @@ def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
 
 
 def test_a_worktree_listed_without_its_repository_has_that_ones_level_too(tmp_path):
-    from ccx.commands.delegation import set_around
+    from ccx.autonomy import set_around
     from test_autonomy_plain_run import repo
     import subprocess
     p, main, wt = paths(), repo(tmp_path / "roots" / "tool").resolve(), (tmp_path / "copies").resolve() / "wt"
@@ -360,7 +364,7 @@ def test_an_entry_on_another_name_only_makes_it_stricter(pet, tmp_path):
 
 def test_leave_for_a_project_holds_in_all_of_it(tmp_path):
     """L0 for everything else: the project's own L2 counts in its folders, its linked worktree and a repository inside it."""
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     from test_autonomy_plain_run import repo
     import subprocess
     p, main, wt = paths(), repo(tmp_path / "tool"), tmp_path / "copies" / "wt"
@@ -384,7 +388,7 @@ def test_leave_for_a_project_holds_in_all_of_it(tmp_path):
 
 @pytest.mark.parametrize("listed", [False, True])
 def test_a_folder_inside_a_project_keeps_its_own(tmp_path, listed):
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     from test_autonomy_plain_run import repo
     p, main = paths(), repo(tmp_path / "tool")
     pkg = main / "pkg"
@@ -411,7 +415,7 @@ def test_a_folder_inside_a_project_keeps_its_own(tmp_path, listed):
 def test_a_folder_inside_a_project_that_is_called_like_another_name(tmp_path):
     """A repository that was renamed, with a package of the old name in it: an older level goes by the project, a level
     that was set for the package itself is kept, and what a refusal says to give changes that one."""
-    from ccx.commands.delegation import plain_l0, set_around
+    from ccx.autonomy import plain_l0, set_around
     from test_autonomy_plain_run import repo
     p, main = paths(), repo(tmp_path / "my-tool").resolve()
     pkg = main / "mytool"
@@ -462,7 +466,7 @@ def test_a_folder_set_without_a_level_or_by_a_move_leaves_the_strictest(pet):
 
 
 def test_two_older_levels_and_the_name_in_the_list_counts(tmp_path):
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     p, at = paths(), tmp_path / "w" / "x"
     at.mkdir(parents=True)
     projects.save(p, catalog_of(at, "w/x"))
@@ -475,7 +479,7 @@ def test_two_older_levels_and_the_name_in_the_list_counts(tmp_path):
 
 
 def test_the_nearest_folder_counts(tmp_path):
-    from ccx.commands.delegation import set_around
+    from ccx.autonomy import set_around
     from test_autonomy_plain_run import repo
     p, r = paths(), repo(tmp_path / "r").resolve()
     (r / "a" / "b").mkdir(parents=True)
@@ -600,26 +604,19 @@ def test_another_name_of_a_folder_that_leads_elsewhere_now(pet):
     assert seen(site)["level"] == "L0" and seen(pet) is None
 
 
-def test_one_odd_entry_costs_only_its_own(pet, tmp_path):
-    p, cat = paths(), projects.load(paths())
+@pytest.mark.parametrize("wrong", ["", "x cannot be read"])
+def test_what_is_wrong_is_said_also_when_the_list_is_back_meanwhile(pet, monkeypatch, wrong):
     older(**{"desk-pet": {"level": "L0"}})
-    projects.save(p, {**cat, "projects": [{"name": e["name"]} if e["name"] == "desk-pet" else e for e in cat["projects"]]})
-    assert seen(pet)["source"] == autonomy.LOST and len(projects.load(p)["projects"]) == len(cat["projects"]) - 1
-    projects.save(p, {"roots": cat["roots"], "projects": [{"name": "x"}]})
-    assert projects.refresh(p, {})["projects"] and seen(pet)["source"] == "hub project"        # it still knows the roots
+    real, first = projects.look, [({}, wrong)]
+    monkeypatch.setattr(projects, "look", lambda p: first.pop() if first else real(p))
+    assert (wrong or "ccx projects scan") in autonomy.hub_level(paths(), autonomy.in_folder(None, pet), None)["problem"]
 
 
-def test_what_is_wrong_is_said_also_when_the_list_is_back_meanwhile(pet, monkeypatch):
+@pytest.mark.parametrize("state, source", [("gone", autonomy.LOST), ("cut", autonomy.NO_CATALOG)])
+def test_run_and_queue_stop_and_say_what_to_do(pet, tmp_path, state, source):
     older(**{"desk-pet": {"level": "L0"}})
-    real, first = projects.read, [({}, "ValueError: x")]
-    monkeypatch.setattr(projects, "read", lambda p: first.pop() if first else real(p))
-    assert "ValueError: x" in autonomy.hub_level(paths(), autonomy.in_folder(None, pet), None)["problem"]
-
-
-def test_run_and_queue_stop_and_say_what_to_do(pet, tmp_path):
-    older(**{"desk-pet": {"level": "L0"}})
-    leave("{bad")
-    both_stop(tmp_path, pet, autonomy.LOST)
+    leave(STATES[state])
+    both_stop(tmp_path, pet, source)
 
 
 def test_a_first_run_goes_on(tmp_path):

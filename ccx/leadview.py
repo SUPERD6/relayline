@@ -32,6 +32,7 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "files_before_error",       # ... or that could not be told
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
+             "copies",                   # something of this run that cannot be undone
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "read_guard_unchecked",     # its shell commands, when nothing shows that ccx's check looked at them
              "needs_login",              # an agent that had this job looked logged out: only the person can log in
@@ -224,7 +225,7 @@ def receipt_notes(res: dict) -> list[str]:
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
-        notes.append(f"review not run ({why})")
+        notes.append(why if review.get("owed") else f"review not run ({why})")
     missed = res.get("namecheck_not_checked")       # #1188: the recap is all a `tail` or a wake-up shows
     if missed:
         n = missed.get("count")

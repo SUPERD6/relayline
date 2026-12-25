@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from unittest import mock
 
+from _own_sleep import own_sleep
 from ccx import ledger, verdicts
 from ccx.config import Paths
 from ccx.verify_list import matches, pending
@@ -171,7 +172,7 @@ class TestVerifyList(Env):
             return real_read(path, *args, **kwargs)
 
         counts = {}
-        with mock.patch.object(Path, "read_text", transient_read), mock.patch("ccx.ledger.time.sleep") as sleep:
+        with mock.patch.object(Path, "read_text", transient_read), mock.patch("ccx.ledger.time.sleep", own_sleep(sleep := mock.Mock())):
             self.assertEqual([r["run_id"] for r in pending(p, days=0, counts=counts)], ["waiting"])
             self.assertEqual(counts["unreadable"], 0)
             sleep.assert_called_once_with(0.05)

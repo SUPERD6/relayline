@@ -18,7 +18,6 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import socket
@@ -27,7 +26,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners
+from . import happened, lead, ledger, oslock, owed, recover, runners, snapshots
 from .assessment import review_word, task_program
 from .config import Paths
 from .jsonfile import atomic_json
@@ -115,9 +114,9 @@ def _left_json(pid: int, rec: dict, left=None) -> dict:
 def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
     running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
-    from .fixrounds import _fix_round
+    from .fixrounds import fix_round
     try:
-        fix = _fix_round(p, rec)
+        fix = fix_round(p, rec)
     except (OSError, ValueError, KeyError):
         return None
     return fix if fix and fix.get("state") == "running" else None
@@ -135,9 +134,13 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
         return False
 
 
+def _fix_may_come(p: Paths, rec: dict) -> bool:
+    return _fix_round_pending(p, rec) or owed.being_made(p, rec["run_id"])
+
+
 def _request(run_dir, host: str) -> None:
-    (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
-                                          encoding="utf-8")
+    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
+    ledger.keep_told(run_dir)               # now: the next one to ask writes over it
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -294,9 +297,12 @@ def _abandon(p: Paths, run_id: str) -> dict:
     why = "Abandoned without stopping the process. It may still be running."
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
-        rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
-                                  claim_guard=record_guard(p.runs / run_id, required=True))
-               or ledger.load_run(p, run_id))
+        asked, behind = time.time(), lead.behind()
+        closed = recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
+                                    claim_guard=record_guard(p.runs / run_id, required=True))
+        if closed:
+            happened.note(p.runs / run_id, closed, "stop", {"abandoned": True, "ts": asked}, behind)
+        rec = closed or ledger.load_run(p, run_id)
     out = {"run_id": run_id, "stopped": False, "killed": False, "state": rec.get("state"), "kind": rec.get("kind")}
     if rec.get("state") == "abandoned":
         out.update(status="abandoned", why=why)
@@ -331,6 +337,10 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
 def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str], dict]:
     """Index the hub by dispatch parent, including finished intermediates. Never follow a plain resume."""
     queues, running, children = {}, set(), {}
+    try:                         # the late review of a finished run (ccx/latereview.py): it is stopped, the run is not touched
+        late = f"review:{root}" if root and owed.is_owed(ledger.read_record(p.runs / root / "run.json")) else None
+    except (OSError, ValueError, RecursionError):
+        late = None
     # A stop from inside a worker must live long enough to stop the others and return their evidence.
     protected = set(_ancestors(p, os.environ.get("CCX_PARENT_RUN"))) if root is None else set()
     for folder, queue in ((p.state / "queue-runs", True), (p.runs, False)):
@@ -353,7 +363,7 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                 if rec.get("review_round") and rec.get("resumed_from"):
                     parent = rec["resumed_from"]
                 label = rec.get("label")
-                if root is None and isinstance(label, str) and label.startswith("review:"):
+                if isinstance(label, str) and (label == late or root is None and label.startswith("review:")):
                     parent = label[7:]  # stop reviewers before waiting for their owners during --all
                 if isinstance(parent, str):
                     children.setdefault(parent, []).append(rid)
@@ -443,6 +453,9 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
             raise ValueError(f"No running queue {run_id}. Check `ccx q ls --long`.")
         out = rows.pop()
     else:
+        late = owed.ask_to_stop(p, run_id)         # a finished run whose late review is being made: that is ended
+        if late and not _running_fix_round(p, ledger.load_run(p, run_id)):
+            return _stop_late(p, run_id, wait)
         out = _single(p, run_id, wait)
         # a followed fix round (#847) is `out` itself, not also one of its children: asked twice, a check that takes
         # longer than a moment to end made the same accepted request `stop_unknown`, exit 2 (#1864)
@@ -458,6 +471,36 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
     return out
 
 
+def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
+    """The reviewer first, then a look at whether the fix came all the same: that one may have changed files."""
+    from .fixrounds import fix_round
+    rows = _stop_members(p, run_id, wait)
+    out = _single(p, run_id, wait)
+    if "followed_from" not in out:
+        fix = fix_round(p, ledger.load_run(p, run_id)) or {}
+        mine = next((r for r in rows if r["run_id"] == fix.get("run_id")), None)
+        if mine:
+            rows.remove(mine)
+            out = {**mine, "followed_from": run_id,
+                   "why": f"{run_id} had already ended; the fix after its late review, {mine['run_id']}, had just begun "
+                          "and was told to stop" + (f": {mine['why']}" if mine.get("why") else "")}
+        elif fix and out.get("status") != "stop_unknown":
+            out.update(fix_run=fix["run_id"], why="not running: nothing to stop. Its late review found problems, and the "
+                                                  f"fix, {fix['run_id']}, has ended")
+        elif out.get("status") != "stop_unknown":
+            gone = all(r["stopped"] for r in rows) and not owed.being_made(p, run_id)
+            waits = owed.is_owed(ledger.load_run(p, run_id))
+            out.update({"stopped": gone, **({} if gone else {"requested": True}), **({} if waits else {"had_ended": True}),
+                        "why": "the work had ended and is as it was; its late review " + (
+                            "was told to stop and starts nothing more" if not gone else
+                            "was stopped" if waits else "had just ended too, and nothing more is started")})
+    unknown = next((r for r in rows if not r["stopped"]), None)
+    if unknown:
+        out.setdefault("status", "stop_unknown")
+        out.setdefault("hint", unknown["hint"])
+    return {**out, **({"children": rows} if rows else {})}
+
+
 def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
          close_unidentified: bool = True) -> dict:
     run_dir = p.runs / run_id
@@ -471,7 +514,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if _no_record_yet(p, run_id):
         # #1049: the id is handed out before run.json is written (--bg prints it, `ccx q ls` shows it as `live`). The
         # run looks for the request before it starts the sub-agent, so leave it; there is no record to close
-        _request(run_dir, host)
+        if not (run_dir / "stop.request").exists():         # there is no record yet to tell of the first one who asked
+            _request(run_dir, host)
         # looked at again after the request went in: still no record means the run has not looked for one yet. A
         # record that appeared meanwhile is handled below like any other
         if not (run_dir / "run.json").exists():
@@ -510,7 +554,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                 out["resume"] = way_on(rec)
             return out
         fix = _running_fix_round(p, rec)
-        pending = not fix and _fix_round_pending(p, rec)
+        pending = not fix and _fix_may_come(p, rec)
         if pending:
             # the fix round's run.json appears some time after its parent ends (not a few ms: fixrounds.FIX_ROUND_GRACE):
             # look for it for as long as ccx stop waits anyway
@@ -518,7 +562,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             while time.time() < end:
                 time.sleep(0.2)
                 fix = _running_fix_round(p, rec)
-                if fix or not _fix_round_pending(p, rec):
+                if fix or not _fix_may_come(p, rec):
                     break
         if fix:
             # the run itself ended when its review found problems; ccx is now running the fix round as a run of its own
@@ -625,6 +669,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                                         "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
         except Exception as e:  # noqa: BLE001 — #1132: a record that cannot be closed (Ctrl+C is not caught): answer as
             closed, failed = None, e                         # before, with the old fields, and say so
+        if closed:
+            snapshots.late(p, run_id)
         rec = closed or ledger.load_run(p, run_id)
         why = type(failed).__name__ + ("" if isinstance(failed, OSError) else
                                        "; its run.json may have a field of an unexpected shape")

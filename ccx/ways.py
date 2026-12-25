@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files
+from .jsonfile import atomic_json
 from .plan import DayUsedUp
 
 if TYPE_CHECKING:
@@ -419,6 +420,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     `label` goes on the build runs (e.g. eval-... so H9 and probable verdicts leave an evaluation out)."""
     import uuid
     from . import review
+    from .review_task import name_edit_of_run, rules_of_run
     if runner is None:
         from .delegate import Request, run as delegate_run
 
@@ -501,7 +503,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             diff = _diff(p, build, failed=(failed := []))
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
                                      max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text)
+                                     plan=plan_text, static=rules_of_run(p, build))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
@@ -511,6 +513,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
                                                   by=roles["planner"], usd=round(_usd(acc), 6))
+            name_edit_of_run(p, build, build["review"])
             out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
                                  **v, "by": roles["planner"], "round": rnd}
             _save_record(p, build)
@@ -533,7 +536,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                 out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
                            next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
                 break
-            except (diskroom.DiskFull, DayUsedUp) as e:           # the same: no space, or no money left today
+            except (diskroom.NotStarted, DayUsedUp) as e:         # the same: no space or copy, or no money left today
                 out.update(state="failed", error=f"what the planner found is not fixed: {e}",
                            next=f"ccx resume {build['run_id']} --brief-file FILE")
                 break
@@ -610,7 +613,5 @@ def _done(p: Paths, out: dict, ids: list[str]) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
     out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
     out.update(_whole(p, ids, out["steps"]))
-    d = p.state / "ways"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(p.state / "ways" / f"{out['id']}.json", out)
     return out

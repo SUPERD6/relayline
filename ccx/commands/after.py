@@ -42,5 +42,5 @@ def begin(p, a) -> dict | None:
 
 def whole(p, prev: dict, words: str) -> str:
     """The task as it was first given, and what is asked now: "go on" alone says nothing about how hard the job is."""
-    from ..relaypack import _task_text
-    return "\n\n".join(x for x in (_task_text(p, prev), words.strip()) if x)
+    from ..relaypack import task_text
+    return "\n\n".join(x for x in (task_text(p, prev), words.strip()) if x)

@@ -211,6 +211,15 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertIs(self.rec(new)["verdict"]["ok"], True)
         self.assertEqual(self.ready(), [b])
 
+    def test_a_redo_that_two_companies_reviewed_for_each_other_waits_for_the_person(self):
+        a, b, _, new = self.redone()
+        f = self.hub / "ccx" / "runs" / new / "run.json"
+        f.write_text(json.dumps({**self.rec(new), "review": {"verdict": "pass", "mutual": True, "independent": False}}), encoding="utf-8")
+        self.assertEqual(self.ready(), [])
+        self.assertIn("only reviewed by each other", self.row(a))
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), [b])
+
     def test_a_rejected_redo_holds(self):
         a, b, _, new = self.redone()
         self.verdict(new, False)

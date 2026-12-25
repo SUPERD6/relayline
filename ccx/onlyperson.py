@@ -27,9 +27,9 @@ MOST = 50                   # requests kept: an AI that asks without end does no
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
-# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked: work of that tier starts
-# unasked. avoid_above: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
+# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked, review.late: work
+# starts unasked. avoid_above: how full a window may get before other tools are asked.
+CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
         "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
@@ -49,7 +49,7 @@ def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
 
-_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok")
+_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok", "no_copy")     # no_copy: it cannot be undone then
 
 
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
@@ -63,7 +63,8 @@ TABLE = {
     # the piece keeps the amount; both at once: `through` looks at the yes first
     **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
        for x in ("run", "resume")},
-    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
+    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None else _said_yes(a), True),     # a
+    # pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -73,6 +74,7 @@ TABLE = {
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
+    ("project", "close"): (lambda a: a.apply and "delete", False),
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
@@ -103,9 +105,9 @@ def _lifts(a) -> bool:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
         usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        have = [usual if it.get("max_usd") is None else it["max_usd"]
-                for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
-        return any(cap and not 0 < a.max_usd <= cap for cap in have)
+        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, alone=bool(one)))
+                for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
+        return any(cap and not 0 < typed <= cap for cap, typed in have)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
 
@@ -260,7 +262,7 @@ def _keep(p, row: dict, why: str) -> bool:
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
             rec = ledger.read_record(p.runs / run / "run.json")
             agent = rec.get("agent") or rec.get("to")
-    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""})
+    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""}, cache=False)
     return _file(p, row["id"]).is_file()
 
 
