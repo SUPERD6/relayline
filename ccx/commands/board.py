@@ -290,7 +290,8 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
     if lead:                                                     # taken first: a small folder, cheap, and what a slow
         part("finished runs")
         from .. import wake                                      # step below must not make this turn lose; shown
-        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()))   # where it was
+        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()),   # where it was
+                         save=lambda lines, then: hints(lines, agent, then))
         hints(late, agent)
     try:
         if lead:
@@ -311,12 +312,14 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                         hooktimeout.busy("person's turn mark", e)
                 part("board messages and project notes")
                 if not minimal:
-                    parts.append(board.turn_text(root, reader))
+                    parts.append(board.turn_text(
+                        root, reader, save=lambda text, then: hints([*parts, text, *late], agent, then)))
                     hints(parts + late, agent)
                 part("the other tools' work")
                 if not minimal and context_share.setting(load_config(paths()), "turn", True):
-                    parts.append(context_share.turn_delta(paths(), root, reader))   # what the other tools just did
-                    hints(parts + late, agent)
+                    seen: list = []
+                    parts.append(context_share.turn_delta(paths(), root, reader, later=seen))   # what they just did
+                    hints(parts + late, agent, lambda: [mark() for mark in seen])
                 sync_in_background(root)                             # the private GitHub copy, when configured
                 check()
         parts.extend(late)

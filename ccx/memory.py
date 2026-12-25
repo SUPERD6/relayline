@@ -386,9 +386,9 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
 
 
 def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) -> list[dict]:
-    """Entries the other side wrote that `me` has not seen yet. With `later` (the session-start hook) nothing is marked
-    as seen here: the step that does it is added to `later`, for `mark_seen` once the text is in the hook's saved
-    output. A hook cut off before that says the notes at the next start instead of never (#2016)."""
+    """Entries the other side wrote that `me` has not seen yet. With `later` (the session hooks) they are not marked as
+    seen here: the step that does it is added to `later`, to run once the text is in the hook's saved output
+    (`mark_seen` at a start). A hook cut off before that says the notes next time instead of never (#2016, #2018)."""
     if not p.memory.exists():
         return []
     with locked(p):
@@ -405,7 +405,7 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
                 bad.append(type(err).__name__)
         if advance and es:
             last = max(e["seq"] for e in es)
-            if later is None:
+            if later is None or not new:        # nothing to say: nothing that could get lost
                 c[me] = last
                 _save_cursors(p, c)
             else:
