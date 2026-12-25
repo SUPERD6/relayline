@@ -1125,7 +1125,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
-只有人说了「只用它」，或者型号不许变（这时再加 `--no-escalate`），主导才加 `--no-fallback`（MCP 里是 `only_to`）；人自己点名 Codex、又没说别家可以接的，暂时照旧加。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
+只有人说了「只用它」，或「只许这个型号做，不行就等」（这时再加 `--no-escalate`），主导才加 `--no-fallback`（MCP 里是 `only_to`）。「某家只用这个型号」只加 `--no-escalate`：失败了不升到更强的型号，也不加大思考强度（`ccx resume` 时要再写一次），别家照样可以接。账号用不了那个型号时，两种写法都还是会换；到底许用哪些型号，由 `security.allowed_models` 定。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
 没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
 
 - **每家轮一次。** 接手的那家额度也用完、程序断掉或型号满载时，再换下一家，直到有一家做完，或者都轮过了；轮过的不再接，返修那一轮也算在内。

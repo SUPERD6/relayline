@@ -127,7 +127,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      一句话建议，不自己去记；
    - 用户钉了型号或推理强度，或说「只准 X 做」：队列只保留「哪一家」（#941），它停了会让别家接着做（Codex 也一样），要说明这一点和型号由路由定。只有不和别的块共用文件、也没有块等它的那一块，
      才可以放到队列外：表里照列、注明在队列外，但交给队列的计划里拿掉它（不拿掉会跑两次）；用
-     `ccx run --to <那家> --model <m> --effort <e> --worktree --bg --check "CMD"` 跑（「只准 X 做」再加 `--no-fallback`，型号不许变再加 `--no-escalate --no-fallback`），查过后按 `commit_state.next` 提交、
+     `ccx run --to <那家> --model <m> --effort <e> --worktree --bg --check "CMD"` 跑（「只准 X 做」再加 `--no-fallback`，「X 只用这个型号」再加 `--no-escalate`，宁可停下等、也只许这个型号做就两个都加），查过后按 `commit_state.next` 提交、
      合并它的分支 `ccx/<run_id>`，再 `ccx verify <run_id> --ok 1|0`。只钉推理强度、不钉型号做不到；
    - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`depends_on` 指向被审的块，简报写「按 <那块的任务> 审
      <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且
