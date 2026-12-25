@@ -660,7 +660,7 @@ def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
     # the next start tells of these when an AI changes them, and they are no yes: the backup's comes back
     ("defaults.tradeoff", "fast", "save", "fast"), ("lead.slim_context", True, False, True),
     ("review.contract_diag", True, False, True), ("hooks.timeout_s", 3.0, 2.0, 3.0),
-    # what an AI may do, and whether its work is looked at: no further than here
+    # how fresh the reading of a plan is, what an AI may do, who looks at its work and how: as it is here
     ("quota.auto_refresh_min", 0, 60, 60), ("quota.probe_timeout", 0.01, 15.0, 15.0),
     ("quota.routing", "off", "on", "on"), ("review.mode", "off", "read", "read"), ("review.min_lines", 500, 50, 50),
     ("review.max_diff_chars", 900, 12000, 12000),
