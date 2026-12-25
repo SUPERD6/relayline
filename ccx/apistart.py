@@ -12,8 +12,9 @@ import time
 import uuid
 from contextlib import closing
 from pathlib import Path
+from statistics import quantiles
 
-from . import handoff_store, holds, lead, projects, review_tests, viewdata
+from . import handoff_store, holds, lead, learn, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
 from .apiread import Caller, Reads, Refused
@@ -28,6 +29,7 @@ from .transcript import COMMAND_SECRETS, redact
 VALID = 900                  # seconds a plan can be started
 KEPT = 86400                 # seconds it is known at all
 ASKED = 5                    # projects to choose from
+PAST = 50                    # earlier jobs that say what the next one may cost
 PLACES = ("page", "line")    # where a call of the person's comes from, as the records name who asked
 SAY_FIRST = {"en": "Say what you mean to do and how, and what you are unsure about. Change nothing yet.",
              "zh": "先说说你打算怎么做、哪里拿不准。现在什么都不要改。"}
@@ -266,12 +268,11 @@ class Plans:
         bare = {**a, "flags": list(a["flags"])}
         reviewer, why_review = self._reviewer(a, out, wish, barred, cfg)
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
-        usd = (out.get("route") or {}).get("expected_usd")
-        cost = {"usd": round(usd, 4)} if isinstance(usd, (int, float)) and 0 <= usd < float("inf") else {}
+        costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
         for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
-                              ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not cost)):
+                              ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
             if applies:
                 notes.append(name)
         tier = (out.get("route") or {}).get("tier")
@@ -282,12 +283,24 @@ class Plans:
             "id": "plan-" + uuid.uuid4().hex[:10], "project": project,
             "title": line(next((x for x in wish["task"].splitlines() if x.strip()), ""), 80), "mode": mode, "by": by, "why": why,
             "why_say": line(reasons_text(out.get("rung_why") or {}), 400) if said_in != "zh" else None, "reviewer": reviewer, "why_review": why_review,
-            "cost": cost, "can_undo": undo, "notes": notes, "until": round(now + VALID)})
+            **costs, "can_undo": undo, "notes": notes, "until": round(now + VALID)})
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
                 {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred]})))
         return plan
+
+    def _costs(self, by: dict, mode: str, usd) -> dict:
+        """`cost` and where it comes from: what routing expects; else what most earlier jobs of this model cost; else why nobody can tell."""
+        if isinstance(usd, (int, float)) and 0 <= usd < float("inf"):
+            return {"cost": {"usd": round(usd, 4)}, "why_cost": "expected"}
+        model = f"{by['agent']}:{by.get('model') or ''}"
+        ran = [x for x in pipeline.past_runs(self.p).get((model, mode), []) if x > 0][-PAST:]
+        if len(ran) >= pipeline.MIN_PAST_RUNS:
+            low, mid, high = (round(x, 4) for x in quantiles(ran, n=4, method="inclusive"))
+            return {"cost": {"usd": mid}, "why_cost": "earlier", "cost_low": low, "cost_high": high, "cost_jobs": len(ran)}
+        priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
+        return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 
     def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict) -> tuple[dict | None, str]:
         """Who would review, and why, as ccx/review.py picks. Puts into `a` what keeps those out who take no part."""

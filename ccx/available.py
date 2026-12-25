@@ -858,23 +858,25 @@ def row_for(p, cfg: dict, agent: str, model: str) -> dict:
     return rows(p, cfg, [agent])[0]
 
 
+def counted(r: dict) -> list[dict]:
+    """The quota windows of a row that its models use; all of them for a tool with one quota, or when nobody knows its model."""
+    mine = _groups(r["agent"], r["models"]["list"])
+    return [q for q in r["quota"] if not mine or q.get("group") in mine]
+
+
 def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:
     """The rows of the tools that can take work, best first, in groups: quota left and read lately, worked just now,
     not known, tight; inside a group official tools, then the one with most quota left. Whoever also weighs price or
     models does so inside a group, so that a cheap one with little quota left never goes before one with room."""
     now, max_age = time.time(), _max_age(cfg) * 60
 
-    def read(r) -> list[dict]:                             # only the quotas its models use
-        mine = _groups(r["agent"], r["models"]["list"])
-        return [q for q in r["quota"] if not mine or q.get("group") in mine]
-
     def group(r) -> tuple:
-        current = bool(read(r)) and all(q["used"] is not None and now - q["at"] <= max_age for q in read(r))
+        current = bool(counted(r)) and all(q["used"] is not None and now - q["at"] <= max_age for q in counted(r))
         return bool(r.get("tight")), r["usable"] != "yes", not current
 
     def order(r) -> tuple:
         return (*group(r), agents.get(r["agent"]).support != "official",
-                max((q["used"] for q in read(r) if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
+                max((q["used"] for q in counted(r) if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
     return [list(g) for _, g in groupby(sorted((r for r in rows_ if r["usable"] != "no"), key=order), key=group)]
 
 

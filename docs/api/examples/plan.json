@@ -75,6 +75,10 @@
     "cost": {
      "usd": 0.77
     },
+    "why_cost": "earlier",
+    "cost_low": 0.41,
+    "cost_high": 1.2,
+    "cost_jobs": 23,
     "can_undo": "yes",
     "notes": [
      "quota_low"

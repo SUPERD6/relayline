@@ -29,6 +29,16 @@
     "same_company": {"en": "only the same company can: does not count as reviewed", "zh": "只有同一家能审，不算审过"}
    }
   },
+  "why_cost": {
+   "en": "Where the cost comes from, or why there is none",
+   "zh": "大概花多少是怎么来的，或为什么没有",
+   "words": {
+    "expected": {"en": "estimated from how hard the task looks", "zh": "按这件活的难度估的"},
+    "earlier": {"en": "what most earlier jobs of this model cost", "zh": "看这个模型以前干的活多半花多少"},
+    "too_few": {"en": "too few earlier jobs of this model to tell", "zh": "这个模型以前干的活太少，看不出来"},
+    "no_price": {"en": "ccx has no price for this model", "zh": "ccx 没有这个模型的单价"}
+   }
+  },
   "note": {
    "en": "What you should know before it starts",
    "zh": "开工前要知道的",
@@ -369,6 +379,7 @@
     "why": {"type": "text", "en": "Why, in one sentence", "zh": "一句话说为什么"},
     "fix": {"type": "text", "optional": true, "en": "What you can do about it", "zh": "你可以怎么办"},
     "back_at": {"type": "time", "optional": true, "en": "When it can work again", "zh": "几点恢复"},
+    "left_pct": {"type": "number", "optional": true, "en": "What is left for the models ccx would use, 0 to 100: the tightest window that counts. Missing: not known", "zh": "ccx 会用的那些模型还剩百分之几，按最紧的那个窗口算；没有就是不知道"},
     "quota": {"type": "list:quota", "en": "Empty: nothing is known, not nothing left", "zh": "空的是「不知道」，不是「没额度」"},
     "models": {"type": "list:text", "en": "Models ccx would use", "zh": "ccx 会用它的哪些模型"},
     "doing": {"type": "list:at_work", "en": "What it is at now, reviews too", "zh": "手上的活，含在审的"},
@@ -483,7 +494,11 @@
     "why_say": {"type": "text", "optional": true, "en": "The same in a sentence with its numbers", "zh": "同一个意思，写成一句带数字的话"},
     "reviewer": {"type": "worker", "optional": true, "en": "Who reviews; missing: nobody, `why_review` says why", "zh": "谁审；没有就看 why_review"},
     "why_review": {"type": "word:why_review", "en": "Why this one, or why nobody", "zh": "为什么由它审，或为什么不审"},
-    "cost": {"type": "money", "en": "Expected cost", "zh": "大概花多少"},
+    "cost": {"type": "money", "en": "Expected cost, without the review", "zh": "大概花多少，不算审查"},
+    "why_cost": {"type": "word:why_cost", "en": "Where that comes from, or why it is missing", "zh": "这个数怎么来的，或为什么没有"},
+    "cost_low": {"type": "usd", "optional": true, "en": "With `earlier`: a quarter of those jobs cost less", "zh": "why_cost 是 earlier 时：四分之一的活比这个少"},
+    "cost_high": {"type": "usd", "optional": true, "en": "With `earlier`: a quarter of those jobs cost more", "zh": "why_cost 是 earlier 时：四分之一的活比这个多"},
+    "cost_jobs": {"type": "number", "optional": true, "en": "With `earlier`: how many jobs, the latest ones", "zh": "why_cost 是 earlier 时：看的是最近几件"},
     "can_undo": {"type": "word:yes_no", "en": "Can it be taken back afterwards", "zh": "做完能不能撤回"},
     "notes": {"type": "list:word:note", "en": "What you should know first", "zh": "开工前要知道的"},
     "until": {"type": "time", "en": "Not valid after this", "zh": "过了这个时间要重新算"}
