@@ -704,6 +704,47 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
     assert (load_config(hub)["run"]["max_usd"], load_config(hub)["review"]["late"]) == (9, False)
 
 
+@pytest.mark.parametrize("key, value, shipped", [
+    ("security.env_scrub", False, True), ("security.env_pass", ["MY_KEY"], []), ("codex_subagent.write_reach", "network", "project"),
+    ("run.min_free_mb", 0, 100), ("run.keep_awake", True, False), ("review.skip_max_lines", 500, 49), ("quota.avoid_above", 0.1, 0.8),
+    # stricter by itself, and yet more may be done or spent with it: the reading of a plan is older, another reviewer, `forbidden` rules
+    ("quota.probe_timeout", 0.01, 15), ("security.credential_guard", True, False), ("security.allowed_models", ["claude:opus"], []),
+    ("run.paid_daily_usd", 5, 0), ("defaults.capacity_fallback", False, True), ("run.max_usd", "9", 0),
+    ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
+    # no further than what ccx ships with, or a preference
+    ("claude_subagent.stay_in_folder", True, ...), ("run.max_usd", 9, ...), ("run.min_free_mb", 500, ...), ("review.skip_max_lines", 10, ...),
+    ("defaults.max_escalations", 0, ...), ("hooks.timeout_s", 9, ...)])
+def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, shipped, capsys):
+    """It was not set here, so it comes; `shipped`: what the list says ccx ships with, ...: it is not in the list."""
+    group, name = key.split(".")
+    hub.user_tiers.write_text(f"[{group}]\n{name} = {json.dumps(value)}\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)[group][name] == value
+    said = f"{key} is {json.dumps(value)} now, as in the backup (it was not set here; ccx ships with "
+    out = capsys.readouterr().out
+    assert (said in out) == (shipped is not ...) == ("as in the backup" in out)
+    assert shipped is ... or f"{said}{'none' if shipped is None else json.dumps(shipped)}). `ccx config set {key} ...`" in out
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert "as in the backup" not in capsys.readouterr().out, "it is here already"
+
+
+def test_a_value_that_comes_over_a_file_nobody_can_read_is_named(hub, capsys):
+    settings.set_setting(hub, "security.env_scrub", "false")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[security]\nenv_scrub = true\nnot toml", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "security.env_scrub is false now, as in the backup (no settings file here that could be read had it; ccx ships with true)" in out
+    assert "not set here" not in out
+
+
+def test_the_settings_that_go_no_further_are_ones_that_come_back():
+    for key in tighter.NO_FURTHER | tighter.NOT_LESS | tighter.NOT_MORE:
+        assert key in settings.SETTINGS and onlyperson.a_yes(key) and key not in backup.YES
+
+
 def test_a_lower_limit_written_by_hand_stays(hub, capsys):
     pack_has = """[pay_per_token.dsh]
 daily_usd = 10
@@ -947,11 +988,10 @@ def test_work_does_not_go_on_by_itself_in_the_middle_of_a_restore(hub, monkeypat
     monkeypatch.setattr("ccx.awake.on_mains", lambda: True)
     monkeypatch.setattr("ccx.netlook.offline", lambda *a: False)
     monkeypatch.setattr("ccx.folderhold.at_work", lambda *a: False)
-    rec = {"to": "claude", "cwd": str(tmp_path)}
-    assert go_on._not_now(hub, load_config(hub), rec) is None
+    assert go_on._not_now(hub, load_config(hub), "claude", tmp_path) is None
     backup.folder(hub).mkdir(parents=True, exist_ok=True)
     (backup.folder(hub) / backup.MARK).write_text("{}", encoding="utf-8")
-    assert "put back" in go_on._not_now(hub, load_config(hub), rec)
+    assert "put back" in go_on._not_now(hub, load_config(hub), "claude", tmp_path)
 
 
 def test_what_ccx_starts_in_the_background_leaves_the_backup_to_a_command_somebody_sees():
@@ -1046,7 +1086,7 @@ LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jso
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json
     day-money.lock only-person owed-reviews queues queues.lock walk- walk.json folders folder- snap- snapshots-told.json
-    api.db api-jobs api-job- ui-window.log""".split())
+    api.db api-jobs api-job- ui-window.log list-""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():

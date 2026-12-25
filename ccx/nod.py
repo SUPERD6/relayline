@@ -296,9 +296,9 @@ def given_up(q: dict) -> dict[str, dict]:
 # ---------------------------------------------------------------- when the list goes on
 def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
-    {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
-    brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
-    right or judge) | "done", "ids": the pieces it is about}.
+    {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no",
+    "why": "cut off" | "ready" | "limit" | "held up" (the last start brought nothing on, "say" why) | "running" | "no nod" |
+    "budget" | "question" | "look" (something a person has to put right or judge) | "done", "ids": the pieces it is about}.
     `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     if not mine:
         with suppress(OSError, ValueError, RuntimeError):   # held by another: `ccx q run` notes it, or does not begin
@@ -317,7 +317,8 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
         return {"next": "no", "why": "budget", "ids": go}
     wait = _record(q).get("wait") or {}
     if go and not wait.get("over") and wait.get("seen") == _stands(view, nod):      # these could not go on, and nothing is new
-        when = {"next": "at", "at": wait["until"], "why": wait["why"]} if wait["until"] else {"next": "no", "why": "look"}
+        named = {"named": wait["named"]} if wait.get("named") else {}
+        when = {"next": "at", "at": wait["until"], "why": wait["why"], **named} if wait["until"] else {"next": "no", "why": "look"}
         return {**when, "ids": go, "say": wait["say"]}
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
@@ -357,20 +358,26 @@ def begins(p, root: Path, cfg: dict, yes: Nod, gate: bool) -> str:
     return _stands(_view(p, wq.load(root), cfg), yes)
 
 
-def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None) -> dict:
+def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None, once: bool = False) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
     waits: longer each time, not before a usage limit is over (when every tool that is at one named its end; else another
     may be back sooner), and in the end for a person. Where the day's money is used up it waits for tomorrow, after one
-    more look: a job at work may give back what it holds."""
+    more look: a job at work may give back what it holds. `once`: it did not come to all it could have done."""
     now = due(p, root, cfg, yes.left_alone, mine=True)
     if not (last := standing(q := wq.load(root), yes.left_alone)):
         return now
     stands = _stands(_view(p, q, cfg), last)
-    if now["next"] != "now" or stands != before:
+    # pieces not started so near the end of their tool's plan (available.why_not_paid) wait for its reset, as at a limit
+    back = {r["id"]: r["resets_at"] for r in stop.get("results") or [] if r.get("skipped") and r.get("resets_at")}
+    limit, kind = stop.get("kind") == "quota", stop.get("kind") or back and "quota"
+    tool_ends = [*([stop.get("resets_at")] if limit else []), *back.values()]
+    if now["next"] != "now" or stands != before and (once or not kind):      # further, and then a limit: that holds
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
     say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
-    no_money = not stop.get("kind") and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
+    dated = yes.dated if limit else set(now["ids"]) <= {        # one for any tool: another may be back sooner
+        i for i in back if q["items"][i].get("resume") or q["items"][i].get("to") not in (None, "auto")}
+    no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
 
     def make(q):
         if not (rec := _record(q)):
@@ -380,15 +387,15 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
         n = last.get("n", 0) + 1 if again else 1
         # the end a tool named is kept, also when a later start does not meet that tool; past the tries only that one counts
         named = [x for x in (last.get("named") if again else None,
-                             stop.get("resets_at") if stop.get("kind") == "quota" and n <= IN_VAIN else None) if x and x > now]
+                             *(tool_ends if n <= IN_VAIN else ())) if x and x > now]
         named = min(named, default=None)
         if n > IN_VAIN:
             until = named
         elif no_money and n > 1:
             until = midnight(1) + 60
         else:
-            until = max(now + WAIT_S * 2 ** (n - 1), named if named and yes.dated and stop.get("kind") == "quota" else 0)
-        why = "limit" if stop.get("kind") == "quota" else "held up"
+            until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and kind == "quota" else 0)
+        why = "limit" if kind == "quota" else "held up"
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)

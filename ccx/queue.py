@@ -437,7 +437,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at"), float), "verdict": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -1191,21 +1191,30 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in deps and items[i].get("rejected")]
 
 
+def waits_for(q: dict, it: dict) -> list[str]:
+    """What this piece names, then what the piece it was split from does, and so on up."""
+    items, out, up, chain = q["items"], list(it.get("deps") or []), it.get("parent"), {it.get("id")}
+    while up in items and up not in chain:
+        chain.add(up)
+        out += items[up].get("deps") or []
+        up = items[up].get("parent")
+    return [d for d in dict.fromkeys(out) if d != it.get("id")]                 # `q add --parent` takes any id
+
+
+def not_accepted(q: dict, it: dict, gate: bool = False) -> list[str]:
+    """What this piece still waits for."""
+    return [d for d in waits_for(q, it) if not accepted(q["items"].get(d, {}), gate, q)]
+
+
 def prerequisites(q: dict, item_id: str) -> set[str]:
     """Dependencies of this piece, including split parts and inherited dependencies."""
     items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
-        it = items.get(x) or {}
-        nxt = list(it.get("deps", []))
+        nxt = waits_for(q, items.get(x) or {})
         if x != item_id:
             nxt += [k["id"] for k in children(q, x)]
-        up, chain = it.get("parent"), {x}
-        while up in items and up not in chain:
-            chain.add(up)
-            nxt += items[up].get("deps", [])
-            up = items[up].get("parent")
         for d in nxt:
             if d not in seen:
                 seen.add(d)
@@ -1237,7 +1246,7 @@ def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and not open_question(items[i])
-            and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
+            and not not_accepted(q, items[i], gate)
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
@@ -1249,7 +1258,7 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     out = []
     for i in q["order"]:
         it = items[i]
-        deps = [items.get(d, {}) for d in it.get("deps", [])]
+        deps = [items.get(d, {}) for d in waits_for(q, it)]
         if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
@@ -1319,7 +1328,7 @@ def stuck_on(q: dict) -> dict[str, list[str]]:
         if i not in memo:
             memo[i] = []                        # a guard; add() and add_plan never make a cycle
             out = []
-            for d in items.get(i, {}).get("deps", []):
+            for d in waits_for(q, items.get(i, {})):
                 st = items.get(d, {}).get("status")
                 if st in STUCK or (st == "todo" and items[d].get("failures")):
                     out.append(d)
@@ -1454,12 +1463,13 @@ def parse_split(result: dict | None) -> list[dict] | None:
 LEAST_CAP = 0.000001
 
 
-def named_cap(it: dict, typed: float | None, alone: bool) -> float | None:
+def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = None) -> float | None:
     """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
     piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
-    unless the part is started `alone`, by its ID with --retry (#1944)."""
+    unless the part is started `alone`, by its ID with --retry (#1944). `since`: when `typed` was said, if ccx says it again
+    now; what a person named for this piece after that (`cap_at`) holds."""
     share = it.get("cap_share")
-    if typed is None:
+    if typed is None or since is not None and (it.get("cap_at") or 0) > since:
         return it.get("max_usd")
     return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
 
@@ -1500,7 +1510,8 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
-            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {})}
+            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {}),
+                                           **({"cap_at": parent["cap_at"]} if parent.get("cap_at") else {})}
             ids.append(it["id"])
             rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",

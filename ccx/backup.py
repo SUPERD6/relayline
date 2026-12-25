@@ -696,7 +696,7 @@ def _reads(line: bytes):
 def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
     """Set each of YES in the settings that come to what both sides allow, leave each other one that is `a_yes` as this
     computer has it, if it was set here, and let what is only written by hand get stricter, never looser (ccx/tighter.py).
-    -> yes_not_taken: [(setting, what the pack said)], came: [(what is written by hand and is another now, its value, what it was)],
+    -> yes_not_taken: [(setting, what the pack said)], came: [(what the person should look at, its value now, what it was)],
     unread: the settings files of this computer that could not be read."""
     from . import settings
     its = Paths(comes)
@@ -743,8 +743,9 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         for parts, (v, was) in tighter.held(is_here, comes_with).items():
             settings.write_value(its.settings, parts, v)
             out.append((".".join(parts), was))
-        told = {k for k, _ in out} | {*settings.SETTINGS}
-        came = [(k, *v) for at, v in tighter.came(is_here, load_config(its), a_yes).items() if (k := ".".join(at)) not in told]
+        told = {k for k, _ in out} | {*YES}
+        came = [(k, *v) for at, v in tighter.came(is_here, load_config(its), a_yes, settings.SETTINGS).items()
+                if (k := ".".join(at)) not in told]
         return {"yes_not_taken": out, "came": came, "unread": [f.name for f in unread]}
     finally:
         for f in {"settings.toml", "tiers.toml"} - {*there}:

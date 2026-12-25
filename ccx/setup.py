@@ -538,7 +538,10 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
              "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
              "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
              for key, was in got["yes_not_taken"]]
-    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ({'it was ' * (was is not None)}{said(was)} here). Look whether you want it so"
+    unset = "no settings file here that could be read had it" if got["unread"] else "it was not set here"
+    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ("
+             + (f"{unset}; ccx ships with {'none' if was is None else said(was)}). `ccx config set {key} ...` if you want it otherwise" if key in SETTINGS
+                else f"{'it was ' * (was is not None)}{said(was)} here). Look whether you want it so")
              for key, v, was in got["came"]]
     todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
              f"{got['aside']}" for f in got["unread"]]
