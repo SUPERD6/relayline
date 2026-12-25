@@ -481,6 +481,17 @@ class TestReads(AdapterEnv):
         os.utime(beat, (began + 5000, began + 5000))
         self.assertEqual(self.row(rid)["ended_at"], round(began + 5000))
 
+    def test_one_that_was_stopped_before_its_ai_began_ended_with_the_stop(self):
+        began = time.time() - 600
+        rid = self.record(ts=began, ok=False, kind="user_stopped", result=None)
+        for name, at in (("beat", began), ("final.lock", began + 41)):
+            (self.p.runs / rid / name).write_text("{}", encoding="utf-8")
+            os.utime(self.p.runs / rid / name, (at, at))
+        with mock.patch("ccx.apiread.time.time", return_value=began + 40):
+            apiread.Seen(self.p).note_came(rid, "stop", "page")
+        full = self.ask("job", {"id": rid})
+        self.assertEqual((full["job"]["ended_at"], [(s["what"], s["who"]) for s in full["steps"]]), (round(began + 41), [("stopped", "page")]))
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]

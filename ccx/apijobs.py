@@ -494,7 +494,7 @@ class Facts:
         # the last AI has no start in the record when it was closed for a ccx that died: those before it do not tell the end
         if not any(known) or not when((ledger.attempts_of(self.rec) or [{}])[-1].get("started_at")):
             marks = []                                     # who wrote its end claimed that first; a ccx that died was found later, its beat had stopped
-            for name in ("final.lock", "beat"):
+            for name in ("final.lock", *(() if self.rec.get("kind") == "user_stopped" else ("beat",))):          # a stop ended it, whenever it last beat
                 with contextlib.suppress(OSError):
                     marks.append(when((self.p.runs / self.rec["run_id"] / name).stat().st_mtime))
             known.append(min((t for t in marks if t), default=None))
