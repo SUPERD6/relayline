@@ -111,12 +111,19 @@ def tidy(p, where) -> None:
             _put(p, "", None)                           # `standby.look` in it takes them off
 
 
+def capped(p, root: Path, usd: float) -> None:
+    """A person named another cap for the pieces of this list, in a `ccx q run` that did not go by the yes to all of it."""
+    if e := waitlist.lists(p).get(key(root)):
+        at = e["args"].index("--max-usd") if "--max-usd" in e["args"] else len(e["args"])
+        _put(p, key(root), {**e, "args": [*e["args"][:at], "--max-usd", str(usd), *e["args"][at + 2:]], "said": time.time()}, e)
+
+
 def called_off(p) -> None:
     """After a `ccx stop`: a list whose yes it ended needs no alarm, also when its `q run` was gone and could not see to it. What
     cannot be read or written now is looked at when the alarm rings."""
     with contextlib.suppress(OSError):
         for k, e in waitlist.lists(p).items():
-            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, oslock.Busy):
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, oslock.Busy):
                 if (root := Path(e["root"])).is_dir() and not runner(root) and not _agreed(root):
                     _put(p, k, None, e)
 

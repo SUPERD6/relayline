@@ -160,7 +160,11 @@ def _cmd_q(a) -> int:
         if came and not yes:                  # started by the alarm, and taken back meanwhile
             _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
             return 2
-        return _with_nod(a, root, yes, came) if yes else _start(a, root)
+        if yes:
+            return _with_nod(a, root, yes, came)
+        if a.max_usd is not None and getattr(a, "retry", None) is None:     # for every piece, so also for what waits for the alarm
+            listwake.capped(paths(), root, jobcost.usd(a.max_usd))
+        return _start(a, root)
     return 0
 
 
@@ -893,7 +897,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
             note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}),
-                        **({"cap_at": time.time()} if "_retry_reason" in it else {}))
+                        **({"cap_at": time.time()} if cap_since is None else {}))
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -987,8 +991,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
+            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named, "cap_at": note.get("cap_at", it.get("cap_at"))}
             kids = _until_in_reach(lambda: wq.add_split(
-                root, {**it, "cost_usd": fields["cost_usd"], "max_usd": named}, pieces, still=lambda now: _still_live(p, now, live), **fields))
+                root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
                 return stale()
             finished = False                         # written: nothing below is about the queue any more

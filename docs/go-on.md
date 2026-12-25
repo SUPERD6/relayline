@@ -17,7 +17,7 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 | A restart, a shutdown or a power cut while it was at work | when you sign in to Windows |
 
 **A queue goes on too, when you said yes to the whole of it** (`ccx q nod`, [docs/advanced.md](advanced.md)): at the same moments ccx starts
-`ccx q run` for that folder again, which finds out by itself what was cut off and what is left; the `--max-usd`, `--max` and `--lanes` you gave hold again. A tool that did not say when its limit is
+`ccx q run` for that folder again, which finds out by itself what was cut off and what is left; the `--max-usd`, `--max` and `--lanes` you gave hold again (a cap you name later, for one piece with `--retry` say, counts instead). A tool that did not say when its limit is
 back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
 computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.

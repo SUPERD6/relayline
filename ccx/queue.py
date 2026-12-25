@@ -1458,7 +1458,7 @@ def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = 
     """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
     piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
     unless the part is started `alone`, by its ID with --retry (#1944). `since`: when `typed` was said, if ccx says it again
-    now; what was named for this piece alone after that (`cap_at`) holds."""
+    now; what a person named for this piece after that (`cap_at`) holds."""
     share = it.get("cap_share")
     if typed is None or since is not None and (it.get("cap_at") or 0) > since:
         return it.get("max_usd")
