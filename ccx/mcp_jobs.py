@@ -425,11 +425,14 @@ class Jobs:
             if not (copy and Path(copy).resolve() in self.project.parents and self._started_here(last["run_id"])):
                 places.append(Path(copy or last["cwd"]).resolve())
 
-        real = self._catalog()
+        cat, wrong = projects.look(self.p)                 # once: a scan may be making it again right now
+        if wrong:
+            return self._refused(autonomy.gate(autonomy.no_catalog(wrong), mode, False, {}))
+        real = projects.by_folder(cat)
 
         def listed(place):                                 # the project may be a folder inside a listed one
             return next((e for f in (place, *place.parents)
-                         if (e := autonomy._entry(self.p, str(f)) or real.get(os.path.normcase(f)))), None)
+                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), None)
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))

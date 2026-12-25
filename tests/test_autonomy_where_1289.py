@@ -435,3 +435,16 @@ def test_the_answer_names_who_does_not_allow_it_and_what_helps(tmp_path, capsys)
     SAYS_NO["leave"](above)
     out = _asked(capsys, "--project", tmp_path.name)
     assert any(x.startswith("above: L2, no leave") for x in out["why_not"]), out
+
+
+@pytest.mark.parametrize("named", [(), ("--project", "repo")])
+def test_a_list_that_cannot_be_read_is_the_reason_given(tmp_path, capsys, named):
+    repo = _init(tmp_path / "repo", "work")
+    _listed(repo)
+    _run(repo)
+    projects.store(paths()).write_text("{bad", encoding="utf-8")
+    assert cli.main(["autonomy", "merge", RUN, *named, "--apply"]) != 0
+    said = capsys.readouterr().out
+    assert "ccx projects scan" in said and "cannot be read" in said and "projects.roots" not in said and "no single" not in said
+    _, out = merge_asking(paths(), RUN, load_config(paths()), flag="L2")
+    assert not out["merged"] and "cannot be read" in out["why_not"][0]

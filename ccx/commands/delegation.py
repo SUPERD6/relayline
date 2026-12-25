@@ -490,6 +490,10 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     be among them. `apply` None: when they allow it."""
     from .. import automerge, autonomy, projects
     rec = ledger.load_run(p, run_id)
+    cat, lost = projects.look(p)
+    if lost:                                     # whose word counts is not known, also with --autonomy
+        return (autonomy.no_catalog(lost, named and named["name"]),
+                {"run_id": run_id, "can_merge": False, "merged": False, "why_not": [lost]})
     at = Path(rec.get("cwd") or ".")
     repo = autonomy.repo_of(at) if at.is_dir() else None
     if not repo:                                 # gone: the merge says so
@@ -498,7 +502,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     repo = Path(repo).resolve()
     given = Path(rec.get("asked_in") or at)      # not resolved: what is there now may be a link to somewhere else
     part = given.relative_to(repo) if repo in given.parents else Path()
-    folders, known = _asked(repo, part, projects.by_folder(projects.load(p)))
+    folders, known = _asked(repo, part, projects.by_folder(cat))
     around = next(iter(known.values()), None)
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 

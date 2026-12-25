@@ -18,7 +18,7 @@ STATES = {"gone": None, "cut": "{bad", "empty": "", "list": "[]", "number": "3",
           "odd-list": '{"projects": 3}',
           "odd-entry": '{"projects": [{"name": "desk-pet"}]}', "odd-path": '{"projects": [{"name": "desk-pet", "path": 3}]}',
           "odd-alias": '{"projects": [{"name": "desk-pet", "path": "/x", "aliases": [3]}]}', "deep": "[" * 100_000}
-GONE = ("gone", "no-list")          # no catalog; in any other of these states it is there, cannot be read, and all is L0
+GONE = ("gone",)                    # no catalog; in any other of these states it is there, cannot be read, and all is L0
 
 
 @pytest.fixture

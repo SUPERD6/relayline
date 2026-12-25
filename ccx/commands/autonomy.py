@@ -1,7 +1,7 @@
 """ccx autonomy [set|merge] — how much the project manager does without asking (ccx/autonomy.py, K4)."""
 from __future__ import annotations
 
-from .. import autonomy
+from .. import autonomy, projects
 from ..config import load_config, paths
 from .common import _out
 from .delegation import merge_asking
@@ -24,6 +24,8 @@ def cmd_autonomy(a) -> int:
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
         if a.project and not e:
+            if lost := projects.problem(p):
+                raise ValueError(f"nothing was merged. {lost}")
             raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
                              "`ccx projects` shows them")
         info, out = merge_asking(p, a.run_id, cfg, e, apply=a.apply)
