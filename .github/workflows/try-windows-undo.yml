@@ -18,7 +18,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_accept_run.py tests/test_undo_in_project.py tests/test_undo_landed.py
+        tests/test_undo_in_project.py tests/test_undo_landed.py tests/test_api_writes.py tests/test_filemoves.py tests/test_who_changed.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
