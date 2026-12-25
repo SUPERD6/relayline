@@ -751,6 +751,7 @@ OWN = "https://api.moonshot.ai/anthropic"
     ("[providers.kimi]\naccount = 'x'", "", "providers.kimi.account", "", "x"),
     ("[providers.glm.prices.'glm-5.3']\ninput = 0.01", "", "providers.glm.prices.glm-5.3.input", 1.4, 0.01),
     ("[providers.glm.prices.new]\ninput = 2", "", "providers.glm.prices.new.input", 2, "came"),
+    ("[providers.kimi]\ndaily_usd = '5'", "", "providers.kimi.daily_usd", "5", "came"),      # as ccx reads it at other times
     ("[providers.kimi]\nmodels = ['a', 'b']", "", "providers.kimi.models", ["a", "b"], ...),
     ("[pay_per_token.dsh]\naccount = 'x'", "", "pay_per_token.dsh.account", "", "x"),
     # one it does not know comes, but no arguments that go over what the permissions here say
@@ -822,7 +823,7 @@ def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
 
 def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
     now = {"pay_per_token": {"demo": {"daily_usd": 1.0}}}
-    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {})):
+    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {}), ("5", "5", {})):
         assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": day, "unknown_run_usd": said}}}) == want
     shared = {"pay_per_token": {"demo": {"daily_usd": 1.0, "account": "x"}}}
     assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}
@@ -834,6 +835,14 @@ def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):
     hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }, { kind = 'review' }]\n", encoding="utf-8")
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     assert 'as in the backup (it was [{"kind": "build"}, {"kind": "review"}] here)' in capsys.readouterr().out
+
+
+def test_a_price_under_a_name_nobody_reads_refuses_nothing(hub):
+    hub.user_tiers.write_text("[providers.glm.prices.glm-5.3]\ninput = 0.01\n", encoding="utf-8")     # no quotes: `glm-5`, then `3`
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)["providers"]["glm"]["prices"]["glm-5.3"]["input"] == 1.4
 
 
 def test_folders_that_are_no_list_do_not_end_the_list(hub, capsys):
