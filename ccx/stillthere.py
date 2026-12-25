@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import autonomy, ledger
+from . import autonomy, events, ledger
 from .jsonfile import read_json
 
 
@@ -42,26 +42,35 @@ def own_way(root: Path, merge: str, tip: str) -> list[str]:
 
 
 def _back(root: Path, out: str, at: str) -> bool:
-    """Is what the commit `out` took out in `at` again? When the same places were changed since, `at` alone does not tell: then
-    whether it was put back at some commit in between."""
-    def there(c: str) -> bool | None:
-        tree = merge_tree(root, c, f"{out}^1", f"--merge-base={out}")
-        return tree and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
-    if (now := there(at)) is not None:
-        return now
+    """Is what the commit `out` took out in `at` again, some of it at least?"""
+    def as_it_is(c: str, theirs: str, base: str) -> bool:               # does this merge change nothing there?
+        tree = merge_tree(root, c, theirs, f"--merge-base={base}")
+        return bool(tree) and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
+    if as_it_is(at, f"{out}^1", out):
+        return True
+    if as_it_is(at, out, f"{out}^1"):
+        return False                                                    # taking it out once more would change nothing
+    # the same places were changed since: was it put back at some commit in between?
     files = sorted(names(root, "diff-tree", "-r", "--name-only", f"{out}^1", out))
-    commits = names(root, "rev-list", f"{out}..{at}", "--", *files[:200])
-    return any(there(c) for c in commits)
+    commits = names(root, "rev-list", f"{out}..{at}", "--", *(f":(top,literal){x}" for x in files[:200]))
+    return any(as_it_is(c, f"{out}^1", out) for c in commits)
 
 
 def taken_out(p, root: Path, runs, at: str = "HEAD") -> dict | None:
-    """What `ccx undo` wrote into merge.json of one of these runs when it took their work out of the project ({commit, merge,
-    into, run}), while that still holds in `at`: the commit is there and what it took out was not put back."""
+    """The commit with which `ccx undo` took the work of one of these runs out of the project ({commit, merge, into, run}), while
+    that still holds in `at`: the commit is there and what it took out was not put back. By merge.json, written before the
+    commit is on, and by what happened, which each run that went out with it has."""
     for run in dict.fromkeys(x for x in runs if x):
-        x = (read_json(Path(p.runs) / run / "merge.json")[0] or {}).get("taken_out")
-        out = x.get("commit") if isinstance(x, dict) else None
-        if isinstance(out, str) and autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and not _back(root, out, at):
-            return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
+        d = Path(p.runs) / run
+        noted = (read_json(d / "merge.json")[0] or {}).get("taken_out")
+        found: dict[str, dict] = {}                                     # the oldest first
+        for x in (*(r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"), noted):
+            if isinstance(x, dict) and x.get("into") and isinstance(out := x.get("commit") or x.get("head"), str):
+                found.pop(out, None)
+                found[out] = x
+        for out, x in reversed(found.items()):
+            if autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and not _back(root, out, at):
+                return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None
 
 
@@ -70,10 +79,15 @@ def own_runs(it: dict) -> list[str]:
     return [run for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run]
 
 
-def not_wanted_back(p, root: Path, runs: list[str], drop: str) -> str | None:
+def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True) -> str | None:
     """Why this work is not put in: `ccx undo` took it, or a run that it goes on from, out of the project; and what to do.
-    `drop`: the command for when it is not wanted."""
-    chain = [i for run in runs for i in autonomy.run_chain(p, record(p, run) or {}, run)]
+    `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from."""
+    chain = []
+    for run in runs if before else ():
+        for i in autonomy.run_chain(p, record(p, run) or {}, run):
+            chain.append(i)
+            if (record(p, i) or {}).get("continued"):                   # before it is other work in the same copy
+                break
     if not (out := taken_out(p, root, (*runs, *chain))):
         return None
     into = autonomy.shown(str(out["into"] or "the project"))

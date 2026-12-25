@@ -78,6 +78,13 @@ def already_in(root: Path, q: dict, it: dict) -> str:
     return what + ": fix or revert that yourself (内容已经合进去了，要自己改或撤回)"
 
 
+def _drop(root: Path, it: dict) -> str:
+    """The command that says a piece is not wanted; by its run, when the queue does not have this run as that piece."""
+    run = it.get("latest_run") or it.get("run")
+    kept = wq.load(root)["items"].get(it["id"]) or {} if it.get("adopted") else it
+    return f"ccx q done {it['id']} --ok 0" if run in stillthere.own_runs(kept) else f"ccx verify {run} --ok 0"
+
+
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
             tree: str | None = None) -> str | None:
     """Why this piece cannot be accepted now, or None. joint: a --check is given here (it counts as evidence).
@@ -101,9 +108,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return FAILED_WHY.get(kind, f"it failed ({kind or 'failed'})")
     if st not in ("done", "unverified"):
         return f"it is {st}, not done"
-    if not it.get("merged") and (out := stillthere.not_wanted_back(
-            p, root, stillthere.own_runs(it), f"ccx q done {it['id']} --ok 0")):
-        return out
+    if out := stillthere.not_wanted_back(p, root, stillthere.own_runs(it), _drop(root, it), before=not it.get("merged")):
+        return out + (". The queue still has it as accepted: `ccx undo` of the run again writes it down" if it.get("merged") else "")
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
         if wq.repair_to_judge(it):

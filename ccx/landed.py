@@ -108,16 +108,16 @@ def _put(p, copy: str, run: str) -> list[dict]:
     return [{k: v for k, v in x.items() if v and isinstance(v, (int, float) if k == "ts" else str)} for x in reversed(out)]
 
 
-def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False) -> tuple[str, list[dict], list[str]]:
+def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False, but: tuple = ()) -> tuple[str, list[dict], list[str]]:
     """What the records say of this run's work being put into the project: (the run that was put in: itself or a later one of
     the same copy, which took it along; the times, newest first, [] when none says so; the later runs). `where`: copies().
-    `covered`: also the earlier ones that `ccx undo` of it takes back too."""
+    `covered`: also the earlier ones that `ccx undo` of it takes back too, those in `but` not."""
     copy = where.get(run_id) or ""
     same = [i for i, x in where.items() if copy and x == copy and i != run_id]
     began, mine, back = {i: _began(p, i) for i in same}, _began(p, run_id), _taken_back(p, run_id, same) if copy else 0
     later = sorted((i for i in same if not began[i] or began[i] >= mine), key=began.get)
     group = notin.undo_group(p.runs / run_id)
-    earlier = [i for i in same if i not in later and notin.undo_group(p.runs / i) == group] if covered else []
+    earlier = [i for i in same if i not in (*later, *but) and notin.undo_group(p.runs / i) == group] if covered else []
     for who in (run_id, *later, *earlier):
         if puts := [x for x in _put(p, copy, who) if not back or x.get("ts", 0) <= back]:     # what was put in after that
             return who, puts, [] if who == run_id else later                                  # did not have it any more
@@ -209,7 +209,7 @@ def _same_job(p, run_id: str, others) -> bool:
     return job is not None and all(ledger.job_of(p.runs / i) == job for i in others)
 
 
-def look(p, run_id: str) -> tuple[dict | None, dict | None]:
+def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
     """What stands against taking this run back in its own copy: by the records, its work was put into the project. (None, None)
     when they do not say so, or when it worked in the project itself. Else (what to say, {root, x, runs, new}): `x` the merge to
     take out, when ccx can (`undo` asks takeout.plan about the rest), or taken out already with the commit `new`."""
@@ -217,7 +217,7 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
     if not (copy := where.get(run_id)):
         return None, None
     project, top = worktree_repo(copy), Path(copy)
-    who, puts, later = recorded(p, run_id, where, covered=True)
+    who, puts, later = recorded(p, run_id, where, covered=True, but=but)
     log = f'`git -C "{project}" log --graph --oneline -20 --branches` shows what is there (先看看项目里有什么)'
     out = {"run_id": run_id, "applied": False}
     if not puts:
@@ -230,8 +230,8 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
     states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]
     x, state = next((s for s in states if s[1] == "in"), next((s for s in states if s[0].get("head") in done), states[0]))
     mine = who in (run_id, *later)
-    if not mine and state == "out":                          # only an earlier run's was there: nothing of it is any more
-        return None, None
+    if not mine and state == "out":                          # an earlier run's, which is not there any more: another one's?
+        return look(p, run_id, (*but, who))
     others = _along(p, run_id if mine else who, where, x.get("ts") or float("inf"))
     group = sorted({run_id, x["run"], *others}) if x.get("run") and _same_job(p, run_id, others) else None
     into, head = autonomy.shown(x["into"]) if x.get("into") else "the project", str(x.get("head") or "")[:12]
@@ -261,7 +261,7 @@ def look(p, run_id: str) -> tuple[dict | None, dict | None]:
             return {**out, "brings": brings}, {"root": project, "x": x, "runs": group}
         return _by_hand(out, brings, no), None
     if state == "out" and (new := done.get(x.get("head"))):
-        out["in_project"] = f"{why} as merge {head}, and taken out again with commit {new[:12]} (已经从项目里撤掉过了)"
+        out["in_project"] = f"{why} as merge {head}, and taken out again with commit {new[:12]} (已经从项目里撤掉过了); the run's own copy stays as it is"
         return out, {"root": project, "x": x, "runs": group or [run_id, x["run"]], "new": new}
     if state == "out":
         out["in_project"] = (f"{why} as merge {head}, and its changes are not there any more: there is nothing left to take "
