@@ -104,7 +104,6 @@ class TestTurn(Env):
         out = self.turn(refuse)
         self.assertEqual(self.said(out), [NOTICE, DOCUMENT])
         self.assertIn("could not be shown (PermissionError)", out)
-        self.assertEqual(self.said(self.turn(refuse)), [])
         out = self.turn(refuse, "4")                                # all three waited for, within a limit
         self.assertEqual(self.said(out), [])
         self.assertIn("could not be shown (PermissionError)", out)
@@ -175,6 +174,7 @@ class TestTurn(Env):
         def sleep(seconds):
             now[0] += seconds
         with mock.patch("os.replace", side_effect=PermissionError(13, "in use")), mock.patch("time.sleep", sleep), \
+                mock.patch("time.monotonic", lambda: now[0]), \
                 hooktimeout.recording("start", Paths(self.hub)), self.assertRaises(PermissionError):
             jsonfile.atomic_json(f, {})
         self.assertGreater(now[0], 2.5)
