@@ -189,7 +189,7 @@ Each `ccx ui` server allows one prompt at a time, so two servers can show two pr
 
 Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
 have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
-The page shows the 10-second retry delay for a failed identity check. After a cancel it says only that; the delay holds all the same. A verification error has a separate message.
+The page shows the 10-second retry delay for a failed identity check. After you cancel, the page says only that you canceled and nothing ran; the delay still applies. A verification error has a separate message.
 The server checks the chat role and template before the prompt and again after verification. If either has
 changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
 after verification. Preview again even if you restore the original settings.
