@@ -59,8 +59,8 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    (into that folder where there was no ledger before and the restore could not be finished).
 4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
    merged: it says which file has the later ones, and where it is.
-5. Seven settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`,
-   `relay.enabled`, `review.late`, `run.go_on`. They come back only as far as the pack and this computer both allow. The other
+5. Nine settings let ccx do more by itself, start more programs or go on for money: `autonomy.level`, `policy.picked`,
+   `check.plan_commands`, `routing.auto_paid`, `relay.enabled`, `review.late`, `run.go_on`, `quota.paid_overflow`, `modules.on`. They come back only as far as the pack and this computer both allow. The other
    ones only you change (limits on spending, `security.*` and the like) stay as they are where you set them on this computer,
    and come back where you did not, or where the file with them is damaged. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in

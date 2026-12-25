@@ -745,7 +745,9 @@ class TestTheNextStart(NodEnv):
             self.now = self.start
             self.q("nod")
             self.assertEqual(self.starts(lambda now: {"results": rows})[:3], [0.2, 0.5, 1.2])
-        self.assertEqual(self.due()["next"], "no")
+        for said, then in (("", "no"), ("claude=ok", "now"), ("", "no")):       # a yes to paid use: news too, as long as it stands
+            self.assertEqual(self.ccx("config", "set", "quota.paid_overflow", said).returncode, 0)
+            self.assertEqual(self.due()["next"], then)
         self.assertEqual(self.ccx("config", "set", "run.paid_daily_usd", "5").returncode, 0)
         self.assertEqual(self.due()["next"], "now")         # more money a day: that is news
         f = self.hub / "ccx" / "tiers.toml"                 # one that makes no sense, of a tool nobody asked for, holds up nothing
