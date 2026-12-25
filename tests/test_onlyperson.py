@@ -12,9 +12,10 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, jobcost, nested, now, onlyperson, queue, waitcount, waiting
+from ccx import cli, hooktimeout, jobcost, nested, now, onlyperson, queue, waitcount, waiting
 from ccx.config import load_config, paths
 from ccx.request import Request
+from ccx.settings import SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every other command, by why a sub-agent may give it. A new command goes here or into onlyperson.TABLE.
@@ -89,7 +90,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("cap", "q run --max-usd 50"), ("cap", "q run --retry q1 --max-usd 0"), ("cap", "q resume --max-usd 50"),
        ("cap", "resume w-1 --max-usd 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
-       ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
+       ("write", "config set security.env_scrub false"), ("write", "config set review.mode off"), ("settings", "config set ui.lang zh"),
+       ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
        ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
@@ -328,6 +330,27 @@ def test_a_leading_ai_is_let_through_and_the_next_start_tells_the_person_once(re
     said = start(capsys)
     assert "run.max_usd 50" in said and "ui.lang" not in said
     assert "run.max_usd" not in start(capsys)
+
+
+def test_a_short_start_tells_the_person_too(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "lead.slim_context", "true")[0] == 0
+    assert "lead.slim_context true" in start(capsys, "--peek") and "lead.slim_context true" in start(capsys)
+    assert "lead.slim_context" not in start(capsys)
+
+
+def test_it_is_told_early_in_a_start(repo, monkeypatch, capsys):
+    """A start that runs out of time later on has said it."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "hooks.timeout_s", "0.01")[0] == 0
+    with monkeypatch.context() as m:
+        m.delenv("CCX_HOOK_TIMEOUT_S", raising=False)
+        assert hooktimeout.limit(paths()) == 1
+        assert ask(capsys, "config", "set", "hooks.timeout_s", "inf")[0] == 0 and hooktimeout.limit(paths()) == 3600
+        assert ask(capsys, "config", "set", "hooks.timeout_s", "0.01")[0] == 0
+    left = []
+    monkeypatch.setattr("ccx.memory.stale", lambda p: left.append(onlyperson.to_tell(p)))
+    assert "hooks.timeout_s 0.01" in start(capsys) and left == [[]]
 
 
 def test_a_try_that_ended_with_an_error_is_told_as_that(repo, monkeypatch, capsys):
@@ -632,11 +655,37 @@ def test_other_commands_load_none_of_it():
 @pytest.mark.parametrize("key, what", [
     ("quota.paid_overflow", "cap"), ("quota.avoid_above", "cap"), ("run.max_usd", "cap"), ("routing.auto_paid", "cap"),
     ("review.late", "cap"),
-    ("check.plan_commands", "write"), ("acp.agents", "write"), ("modules.on", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
-    ("ui.lang", "settings"), ("quota.probe_timeout", "settings")])
+    ("check.plan_commands", "write"), ("acp.agents", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
+    ("codex_subagent.write_reach", "write"), ("claude_subagent.stay_in_folder", "write"), ("review.mode", "write"),
+    ("modules.on", "write"), ("ui.agent_friendly", "write"), ("quota.routing", "cap"), ("quota.probe_timeout", "cap"),
+    ("quota.auto_refresh_min", "cap"), ("lead.slim_context", "write"),
+    ("ui.lang", "settings"), ("prompt.slim", "settings")])
 def test_which_settings_are_a_yes_of_the_person(key, what):
-    a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # one of them is still in a pull request
+    a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # some are still in pull requests
     assert onlyperson.asked(a) == (what, what != "settings")
+
+
+# Settings that decide how ccx works, not what an AI may do, what may be spent or who looks at the work: whoever leads may
+# change them without a word at the next start.
+PLAIN = set("""
+    brief.slim defaults.ab_self_rate defaults.focused_retry defaults.max_parallel defaults.timeout_reminder
+    defaults.timeout_sec delegate.user_words delegate.user_words_max_chars dispatch.cheap_first git.auto_stage_resolved
+    handoff.auto_wake hooks.takeover intake.label lanes.default lanes.max_blocks lanes.max_tokens lead.claude lead.codex
+    lead.model_by_task lead.now_inject lead.route_map lead.slim_small memory.by_kind memory.start_scene
+    memory.suggest_expire_days output.lead projects.exclude projects.roots prompt.slim routing.cold_start
+    routing.default routing.find_models routing.require_ready routing.self_check
+    routing.small_self routing.small_self_by routing.small_self_files routing.small_self_overhead_usd
+    routing.small_self_quota routing.small_self_run routing.strict_escalate sessions.archive sessions.auto_archive_hours
+    snapshots.end snapshots.no_git tidy.auto ui.lang wake.enabled worktree.base worktree.fetch worktree.fetch_timeout
+    worktree.location
+""".split())
+
+
+def test_every_setting_is_known_to_be_a_yes_of_the_person_or_not():
+    """Red for a new setting? One about rights, checks or money goes into RIGHTS or CAPS of ccx/onlyperson.py, any other into
+    PLAIN above."""
+    told = {key for key in SETTINGS if key.startswith(onlyperson.CAPS + onlyperson.RIGHTS)}
+    assert set(SETTINGS) - told - PLAIN == set() and not told & PLAIN
 
 
 def test_a_discussion_that_only_says_what_it_would_cost_is_nobodys_yes():

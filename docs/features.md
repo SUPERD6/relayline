@@ -975,7 +975,7 @@ writes one short block per project to `memory/scenes.md`; `[memory] start_scene 
 block at a session start (off by default: a start's notes are already capped at ~600 tokens).
 
 **Hooks never hold up a turn.** The session-start hook (`ccx mem delta`) and the per-turn hook (`ccx turn`) stop at
-`[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, 0 = no limit): the hook checkpoints complete
+`[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, at least 1, 0 = no limit): the hook checkpoints complete
 hints between steps, skips later steps when its budget is exhausted, and exits 0. A stuck read still triggers the
 hard deadline, which emits the last complete checkpoint (nothing if none exists) and logs one line to
 `ccx/hook-timeouts.jsonl` (command, seconds, the step it was in). `ccx doctor` shows the hard-timeout count over
