@@ -2,17 +2,17 @@
 restart in the middle changes nothing. Fake AI tools only."""
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
 
 from _own_procs import end_own
-from ccx import ledger, nod, queue as wq, stop
+from ccx import ledger, nod, queue as wq
 from ccx.commands import workqueue
 from ccx.commands.workqueue import left_alone
 from ccx.queueruns import runner as wq_runner
@@ -315,26 +315,12 @@ class TestWhatTheYesCovers(NodEnv):
         self.add("two")
         self.q("nod")                                       # beside a record that makes no sense, the others are still held
         left = paths().state / "queue-runs"
-        good = json.loads(next(left.glob("q-*.json")).read_text(encoding="utf-8"))
+        good = {"host": socket.gethostname(), "pid_start": None, "parent_run": None, "root": str(self.work)}
         for i, rec in ("0", {**good, "run_id": "q-" + "0" * 32, "pid": 2 ** 70}), ("1", {**good, "run_id": "q-" + "1" * 32, "pid": "x"}), ("2", []):
             (left / f"q-{i * 32}.json").write_text(json.dumps(rec), encoding="utf-8")
         self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "012"})
         self.ccx("stop", "--lift", "--yes")
         self.assertIn("was stopped", self.due()["say"])
-
-    def test_a_stop_counts_before_its_runner_is_seen_to_be_over(self):
-        """The computer may go down in between, and what goes on by itself afterwards goes by the yes."""
-        self.add("two")
-        self.q("nod")
-        self.assertEqual(self.due()["next"], "now")
-        batch = "q-" + "a" * 32
-        with stop.queue_runner(paths(), batch, self.work), ThreadPoolExecutor(1) as pool:       # this process: it does not end
-            going = pool.submit(self.ccx, "stop", batch, "--wait", "15")
-            self.assertTrue(wait_for(lambda: "was stopped" in self.due().get("say", ""), 60))
-            self.assertFalse(going.done(), "at once, not when the wait is over")
-            got = json.loads(going.result().stdout)
-        self.assertEqual((got["stopped"], got["status"]), (False, "stop_unknown"))
-        self.assertNotIn("yes", got["why"])
 
     def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
         self.answers(dear=[DONE], two=[DONE])

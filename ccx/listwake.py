@@ -26,7 +26,7 @@ class Watch:
     """While one `ccx q run` works by the yes: the alarm for its list is there."""
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
-        """`how`: {"args", "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
+        """`how`: {"args", "said" (when a person did), "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
         wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
@@ -111,6 +111,23 @@ def tidy(p, where) -> None:
             _put(p, "", None)                           # `standby.look` in it takes them off
 
 
+def capped(p, root: Path, usd: float) -> None:
+    """A person named another cap for the pieces of this list, in a `ccx q run` that did not go by the yes to all of it."""
+    if e := waitlist.lists(p).get(key(root)):
+        at = e["args"].index("--max-usd") if "--max-usd" in e["args"] else len(e["args"])
+        _put(p, key(root), {**e, "args": [*e["args"][:at], "--max-usd", str(usd), *e["args"][at + 2:]], "said": time.time()}, e)
+
+
+def called_off(p) -> None:
+    """After a `ccx stop`: a list whose yes it ended needs no alarm, also when its `q run` was gone and could not see to it. What
+    cannot be read or written now is looked at when the alarm rings."""
+    with contextlib.suppress(OSError):
+        for k, e in waitlist.lists(p).items():
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, oslock.Busy):
+                if (root := Path(e["root"])).is_dir() and not runner(root) and not _agreed(root):
+                    _put(p, k, None, e)
+
+
 def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
     """That list as it is now, None: off it; and the alarm that this needs. `seen`: nothing, if it does not stand there
     like that any more. False: it may not go on by itself now, so it is off."""
@@ -189,8 +206,9 @@ def _paid(root: Path, cfg: dict) -> str | None:
 
 # ---------------------------------------------------------------- the alarm rang
 def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
-    """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has started. One
-    that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody works on it.
+    """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has
+    started. One that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody
+    works on it.
     `left_alone(root)`: for nod.due."""
     now, go = time.time(), []
     for k, e in waitlist.lists(p).items():
@@ -247,7 +265,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         n = (e.get("n") or 0) + 1
         got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
         waitlist.write(p, got)
-    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session")}
+    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said")}
 
 
 def refused(p, k: str) -> bool:

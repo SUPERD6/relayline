@@ -112,7 +112,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 再运行 `ccx q run`，它在原来的对话里接着做。额度用完不算一次。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
-当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后接着做。合进主分支、调高花费上限、删除，还有在
+当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。合进主分支、调高花费上限、删除，还有在
 L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)，Windows）。
 实验性：只用假 CLI 跑过。
 
@@ -252,12 +252,15 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `run.paid_daily_usd`（0） | 真花的钱：所有按 token 付费的合起来每天最多花多少，各账号自己的 `daily_usd` 照样管；0 = 不设总数 | 实验性（只用假 CLI 测过） |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
+| `snapshots.end`（`false`） | 写入运行结束时的文件也存一份副本（[副本](features.zh.md#写入运行前后的副本)）；开工前那份一直都存 | 实验性（只用假 CLI 测过） |
+| `snapshots.no_git`（`false`） | 没用 git 的文件夹，写入运行前先存一份副本，`ccx undo` 在那里也能用；存不成就不开工，除非加 `--no-copy`（[说明](features.zh.md#没用-git-的文件夹也能撤回)） | 实验性（只用假 CLI 测过） |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |
 | `tidy.auto`（`false`） | 打开 AI 开工后，后台一天一次，把旧交接、旧报告和打印的东西收进能取回的压缩包（[收拾旧文件](tidy.zh.md)）；环境变量 `CCX_NO_START_ARCHIVE=1` 也会停掉它 | 实验性（只跑过测试，没在真实电脑上跑） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
+| `backup.before_upgrade`（`true`） | ccx 换了版本后，第一条命令先把 ccx 自己的数据打一包再写东西；ccx 从不自动删这些包（[backup.zh.md](backup.zh.md)） | 实验性（从一个真的旧版本试过，Linux、假 Claude；没在真电脑上试） |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |
 | `hooks.takeover`（`true`） | 开场时提示一次：另一家在这个工作区的会话，或这一家自己的上一段对话（#1693），断在半路（`false` 只关这条自动提示） | 实验性（收尾标记在一台机器的真实会话上核对过，#1201） |

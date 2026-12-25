@@ -1,5 +1,6 @@
 """[review] late: work nobody from another company can review now is "not reviewed yet", and reviewed later (ccx/owed.py,
 ccx/latereview.py). Fake CLIs only."""
+import contextlib
 import json
 import os
 import shutil
@@ -14,8 +15,7 @@ from unittest import mock
 
 from ccx import queue as wq
 from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, workbench)
-from ccx.commands import workqueue
+                 queuecopy, quota, review, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -388,7 +388,7 @@ class TestOneCompanyWroteIt(Late):
 
     def test_a_mutual_review_alone_does_not_finish_a_piece(self):
         rec = {"ok": True, "kind": "ok", "mode": "write", "check": {"passed": True}, "result": {"status": "done"}}
-        ends = {name: workqueue._how_it_ended({**rec, "review": rv})[0] for name, rv in (
+        ends = {name: verdicts.how_it_ended({**rec, "review": rv})[0] for name, rv in (
             ("mutual", {"verdict": "pass", "mutual": True, "independent": False}), ("pass", {"verdict": "pass", "independent": True}))}
         self.assertEqual(ends, {"mutual": "unverified", "pass": "done"})
 
@@ -1009,6 +1009,7 @@ class TestOneCompanyWroteIt(Late):
         self.ccx(*q, "nod")                                   # said once more: still no review
         self.ccx(*q, "run")
         self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertIn(one, look()[2]["ids"])                  # it is not in the second yes, and still named
         self.quota("codex", 0.1)
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
@@ -1020,14 +1021,39 @@ class TestOneCompanyWroteIt(Late):
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.queue._lock", side_effect=AssertionError):
             self.assertEqual(stop.stop_for_cli(self.p, "q-" + "a" * 32, 0.1)["status"], "stop_unknown")
 
+    def test_a_stop_is_noted_however_the_runner_ends(self):
+        self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "look", "--mode", "read")
+        self.j("q", "--cwd", str(self.repo), "nod")
+        files = lambda: len(list((self.p.state / "queue-runs").iterdir()))
+        away = self.repo.with_name("away")
+        for held, left in (("lock", 2), ("folder", 2), (None, 0)):       # its list cannot be written then: the request stays
+            self.ask_a_runner_to_stop(self.repo)
+            if held == "folder":
+                self.repo.rename(away)
+                self.addCleanup(lambda: away.exists() and away.rename(self.repo))
+            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held == "lock" else contextlib.nullcontext():
+                self.assertFalse(self.busy.__exit__(KeyboardInterrupt, KeyboardInterrupt(), None))
+            if held == "folder":
+                self.assertFalse(self.repo.exists())
+                away.rename(self.repo)
+            self.assertEqual((files(), bool(wq.load(self.repo)["meta"].get("stopped"))), (left, not held))
+
     def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):
         self.steps("claude", {"files": {"one.py": ONE}})
         i = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py", "--mode", "write", "--to", "claude")["id"]
         self.j("q", "--cwd", str(self.repo), "nod")
         self.ask_a_runner_to_stop(self.repo)                             # and never comes to note it
+        known = self.p.state / "queue-runs" / ("q-" + "a" * 32 + ".json")
         status = lambda: wq.load(self.repo)["items"][i]["status"]
-        self.ccx("q", "--cwd", str(self.repo), "run")
-        self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"]), ("todo", "look"))
+        for alive in (True, False):                                      # through with the list, but its process is still there
+            if not alive:
+                self.j("q", "--cwd", str(self.repo), "nod")
+                self.ask_a_runner_to_stop(self.repo)
+                gone = subprocess.Popen([sys.executable, "-c", ""])
+                gone.wait()
+                known.write_text(json.dumps({**json.loads(known.read_text(encoding="utf-8")), "pid": gone.pid}), encoding="utf-8")
+            self.ccx("q", "--cwd", str(self.repo), "run")
+            self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"], known.exists()), ("todo", "look", False), alive)
         self.j("q", "--cwd", str(self.repo), "nod")                      # the old request does not stop the new yes
         self.ccx("q", "--cwd", str(self.repo), "run")
         self.assertNotEqual(status(), "todo")

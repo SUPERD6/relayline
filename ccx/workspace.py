@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, ledger, own_files, printed, staging, waitlist
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, notkept, own_files, printed, staging, waitlist
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -30,8 +30,8 @@ from .jsonfile import atomic_json
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
-from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
-                        _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
+from .untracked import (blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
+                        undo_path, untracked_marks, blobs, untracked_by_run, untracked_changed, changed_commit)   # (moved there, #1589)
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -1159,7 +1159,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     rules = [n for n in tracked if _is_ignore_file(n)]
     rules_there = {n for n in before if _is_ignore_file(n) and not n.endswith("/")}
     work = Path(tempfile.mkdtemp(prefix="ccx-ignore-"))
-    clean = real_objects({k: v for k, v in os.environ.items() if k not in _REPO_VARS})
+    clean = {k: v for k, v in real_objects().items() if k not in _REPO_VARS}
     try:
         r = subprocess.run([git_exe(work), "init", "-q", "--template=", str(work)], capture_output=True,
                            stdin=subprocess.DEVNULL, env=clean)
@@ -1262,18 +1262,29 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     if rc != 0:
         return None
-    _, stash = _git(cwd, "stash", "create")          # a commit object of the dirty tree; "" if clean
     born, head = _git(cwd, "rev-parse", "HEAD")
+    big = {}
+    if keptgit.active():
+        rc, stash, big = changed_commit(Path(top), head)
+    else:
+        rc, stash = _git(cwd, "stash", "create")     # a commit object of the dirty tree; "" if clean
+    if rc != 0 and keptgit.active():
+        return None
+    if rc != 0 and born == 0:
+        # it refuses in the middle of a merge, say. That is no clean tree: going back to HEAD would drop what is there
+        stash = _dirty_commit(cwd, head)
+        if not stash:
+            return None
     base = stash or head
     if not base:
         return None
     _, untracked = _untracked_record(Path(top))
-    snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
+    snap = {"repo": top, "base": base, "head": head, "untracked": untracked, **({"big": big} if big else {})}
     if marks:
         from .check_programs import programs_in         # #774
         snap["programs"] = programs_in(cwd)
     if marks and untracked:
-        snap["untracked_marks"], snap["taken"] = _untracked_marks(Path(top), untracked), time.time()
+        snap["untracked_marks"], snap["taken"] = untracked_marks(Path(top), untracked), time.time()
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
     # one of the tracked files as they are now, so that what the run changes can still be told (changed.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
@@ -1283,6 +1294,17 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         if idx := _index_tree(Path(top)):
             snap["start_index"] = idx
     return snap
+
+
+def _dirty_commit(cwd: Path, head: str) -> str | None:
+    """What `git stash create` gives, where it cannot: a commit on `head` of the tracked files as they are on disk. It
+    has no second parent: what the index held is not known (_index_at_start then says so)."""
+    tree = full_tree(cwd, tracked_only=True)
+    if not tree:
+        return None
+    rc, made = _git(cwd, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "-c", "commit.gpgSign=false",
+                    "commit-tree", tree, "-p", head, "-m", "ccx: the tracked files before a run")
+    return made if rc == 0 and made else None
 
 
 _C_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
@@ -1302,7 +1324,7 @@ def _cquote(raw: bytes) -> str:
     return '"' + "".join(out) + '"'
 
 
-def _record_name(raw: bytes) -> str:
+def record_name(raw: bytes) -> str:
     """How a file name is written into an undo record (#980): the real name, so that `unquoted` gives back exactly
     what is on disk. C-quoted (the form older records hold, which `unquoted` reads too) only for the two names whose
     real form `unquoted` would misread: one that starts and ends with a double quote, and one that is not UTF-8. The
@@ -1315,14 +1337,14 @@ def _record_name(raw: bytes) -> str:
 
 
 def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, list[str]]:
-    """(git's exit code, the untracked files that are not ignored, as `_record_name` writes them). Read with `-z`
+    """(git's exit code, the untracked files that are not ignored, as `record_name` writes them). Read with `-z`
     as bytes: no whitespace trimmed off the first name, no name cut at a character `splitlines` takes for a line end
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
     run = subprocess.run if timeout is None else run_tree
     r = run([git_exe(repo), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
-    return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
+    return r.returncode, [record_name(x) for x in r.stdout.split(b"\0") if x]
 
 
 def tree_state(cwd: Path) -> dict | None:
@@ -1331,12 +1353,32 @@ def tree_state(cwd: Path) -> dict | None:
     if not snap:
         return None
     rc, tree = _git(cwd, "rev-parse", git_base(snap) + "^{tree}")           # #1237: with no commit, the tracked files
-    return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"])}
+    return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"]),
+            **({"big": snap["big"]} if "big" in snap else {})}
 
 
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
     """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
     atomic_json(run_dir / "undo.json", snap)       # a full disk (#1876) leaves the one before it as it was
+
+
+def files_id(cwd: Path) -> str | None:
+    """HEAD and what committing everything here would put into it, as one text: two that are the same, and nothing that
+    `ccx q accept` would take in changed in between. None when git cannot tell (in a minute)."""
+    rc, head = _git(cwd, "rev-parse", "HEAD")
+    try:
+        tree = full_tree(cwd, timeout=60, include_ccx=True) if rc == 0 else None
+    except OSError:                              # a full disk: no reason to stop a run
+        tree = None
+    return f"{head} {tree}" if tree else None
+
+
+def keep_start(run_dir: Path, snap: dict, cwd: Path) -> None:
+    """keep_snapshot for a run that starts. One that starts in a worktree where another worked before also keeps how it found
+    the files (`began`; mark_run_end adds `ended`): the snapshot itself may be from the start of the chain."""
+    if worktree_repo(cwd) and run_dir.name not in Path(cwd).parts:
+        snap["began"] = files_id(cwd)
+    keep_snapshot(run_dir, snap)
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
@@ -1346,14 +1388,17 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
     try:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
-            snap["after"] = tree_state(cwd)
-            snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
-            # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
-            # tell a staged-then-deleted entry of the run from one made after it ended
-            snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
-            if isinstance(snap.get("untracked_marks"), dict):
-                snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
-            snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
+            with keptgit.kept(snap):
+                snap["after"] = tree_state(cwd)
+                snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
+                # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
+                # to tell a staged-then-deleted entry of the run from one made after it ended
+                snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
+                if isinstance(snap.get("untracked_marks"), dict):
+                    snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
+                if "began" in snap:
+                    snap["ended"] = files_id(cwd)
+                snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass
@@ -1499,7 +1544,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
-                                                            "end_marks", "end_blobs")}
+                                                            "end_marks", "end_blobs", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
@@ -1549,13 +1594,15 @@ def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
 
 def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
     """The undo snapshot a run's changes count from: its own, or (a resume, a review fix round) the one of the
-    run it continued, followed back a few links."""
+    run it continued, followed back a few links. None too for one of a folder without git, unless the caller reads its
+    copy (ccx/keptgit.py): to all others such a run is what it was, one git knows nothing of."""
     rec = record
     for _ in range(depth):
         f = p.runs / str(rec.get("run_id")) / "undo.json"
         try:
             if f.exists():
-                return json.loads(f.read_text(encoding="utf-8"))
+                snap = json.loads(f.read_text(encoding="utf-8"))
+                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.active() else None
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
@@ -1622,7 +1669,7 @@ def _local_submodule(repo: Path, name: str) -> bool:
     parts = name.split("/")
     if "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):
         return False
-    if _blocked_parents(repo, [name + "/.git"]):  # includes the module itself, even a Windows junction
+    if blocked_parents(repo, [name + "/.git"]):  # includes the module itself, even a Windows junction
         return False
     marker = repo / name / ".git"
     st = marker.lstat()
@@ -1634,7 +1681,7 @@ def _local_submodule(repo: Path, name: str) -> bool:
         expected = ("gitdir: " + "../" * len(parts) + storage).encode()
         if st.st_size > len(expected) + 2 or marker.read_bytes().rstrip(b"\r\n") != expected:
             return False
-        if _blocked_parents(repo, [storage + "/HEAD"]):
+        if blocked_parents(repo, [storage + "/HEAD"]):
             return False
         marker = repo / storage
     elif not stat.S_ISDIR(st.st_mode):
@@ -1866,8 +1913,22 @@ def _names(names: list[str]) -> str:
     return shown + (f" (+{len(names) - UNDO_NAMES_MAX} more, {len(names)} in all)" if len(names) > UNDO_NAMES_MAX else "")
 
 
+def _never_ran(run_dir: Path, snap: dict) -> bool:
+    """A run that got as far as its copy (ccx/folders.py: `store`, made before run.json is) and no further, turned down
+    or cut off: its record comes before its AI, so nothing in the folder is its work."""
+    if _has_end(snap) or not snap.get("store"):
+        return False
+    try:
+        (run_dir / "run.json").stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
-              joined: dict | None = None, of: list[str] | None = None) -> list[dict] | None:
+              joined: dict | None = None, of: list[str] | None = None, group: set[str] | None = None) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
     those of the chain it belongs to (a resume, a review fix round: their work is undone with it, so it is not "after
     the run"). Of a chain only the last link counts (the latest run id: it starts with the run's start time, and the
@@ -1876,8 +1937,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
     nothing can be said about what came later. `broken` is filled with the snapshots of runs that went on from some
     run but did not join its chain (for _later_runs: the same walk over the run folders). `joined` (#890) is filled
     with the runs that undo takes along (see _gap_runs): they count here like links of the chain, and leave `broken`.
-    `of` gets the run ids the returned trees belong to, in the same order. An end record of a wrong shape (only a
-    damaged one: _end_shape_ok) raises UndoRecordError instead of passing for "no end record" (#978)."""
+    `of` gets the run ids the returned trees belong to, in the same order; `group` every run that is undone with this
+    one, also when nothing is returned. An end record of a wrong shape (only a damaged one: _end_shape_ok) raises UndoRecordError instead of passing for "no end record" (#978)."""
     root = snap.get("chain_from") or run_id
     snaps, links = {run_id: snap}, {run_id: snap} if snap.get("chain_from") else {}
     seen: dict[str, dict] = {}
@@ -1889,7 +1950,7 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             other = json.loads(text) if wanted else None
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict) or other.get("repo") != snap.get("repo"):
+        if not isinstance(other, dict) or other.get("repo") != snap.get("repo") or _never_ran(d, other):
             continue
         if broken is not None and other.get("chain_broken"):
             broken[d.name] = other
@@ -1905,6 +1966,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             after = s["after"]
             field, value = ("after.untracked", after.get("untracked")) if isinstance(after, dict) else ("after", after)
             raise _bad_record(run_id, name, field, value, git_base(snap))
+    if group is not None:
+        group.update(snaps)
     if not all(_has_end(s) for s in (links or snaps).values()):
         return None
     if joined is not None:
@@ -1912,6 +1975,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
         joined.update(found)
         snaps.update(found)
         links.update(found)
+        if group is not None:
+            group.update(found)
         for name in found:
             if broken is not None:
                 broken.pop(name, None)
@@ -2061,7 +2126,7 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
                 continue
             rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(s), str(s["after"]["tree"]))
             unknown = unknown or rc != 0
-            touched |= set(names) if rc == 0 else set()
+            touched |= {*names, *(s["after"].get("big") or ())} if rc == 0 else set()
             then, was = _names_of(s["after"]["untracked"]), _names_of(s.get("untracked") or [])
             if then is None or was is None:      # its record only feeds this sentence, never which files are touched:
                 unknown = True                   # the undo goes on (#964)
@@ -2086,10 +2151,10 @@ def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
     kind: dict[str, str] = {}
     for rel in rels:
         try:
-            if _blocked_parents(repo, [rel], strict=True):
+            if blocked_parents(repo, [rel], strict=True):
                 kind[rel] = "blocked"
                 continue
-            mode = os.lstat(_undo_path(repo / rel)).st_mode
+            mode = os.lstat(undo_path(repo / rel)).st_mode
             kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
         except FileNotFoundError:
             kind[rel] = "gone"
@@ -2142,9 +2207,9 @@ def _check_backup_bytes(fd: int, src: Path | None, index_data: bytes | None) -> 
 
     if src is None and index_data is None:
         raise OSError("missing backup source")
-    if src is not None and not stat.S_ISREG(os.lstat(_undo_path(src)).st_mode):
+    if src is not None and not stat.S_ISREG(os.lstat(undo_path(src)).st_mode):
         raise OSError("backup source changed type")
-    with (io.BytesIO(index_data) if src is None else _undo_path(src).open("rb")) as original:
+    with (io.BytesIO(index_data) if src is None else undo_path(src).open("rb")) as original:
         while True:
             data = original.read(1024 * 1024)
             if os.read(fd, len(data) or 1) != data:
@@ -2190,13 +2255,13 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 raise NotADirectoryError(str(path))
             return handle
 
-        hold(_undo_path(repo))
+        hold(undo_path(repo))
         for leaf, create in ((src, False), (dst, True)):
             if leaf is None:
                 continue
             parent = repo
             for part in leaf.parent.relative_to(repo).parts:
-                parent = _undo_path(parent / part)
+                parent = undo_path(parent / part)
                 if create:
                     try:
                         parent.mkdir()
@@ -2204,13 +2269,13 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                         pass
                 hold(parent)
         if backup_leftovers is None:             # a move needs no temporary copy
-            yield _undo_path(dst)
+            yield undo_path(dst)
             return
 
         # A fresh folder gives copy2 a free name even for a symlink. A sibling named <file>.ccx-tmp
         # may itself be a recovery copy. Never remove a folder by name after releasing its handle.
         folder = dst.with_name(".ccx-" + secrets.token_hex(12))
-        scratch = _undo_path(folder)
+        scratch = undo_path(folder)
         scratch.mkdir()
 
         try:
@@ -2224,14 +2289,14 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 backup_leftovers.append(str(folder))
 
         handles.callback(remove_empty)
-        tmp = _undo_path(scratch / "copy")
+        tmp = undo_path(scratch / "copy")
         if os.path.lexists(tmp):
             raise FileExistsError(str(tmp))
         # copy2 creates a link itself. For ordinary data, reserve the name exclusively and pin that file
         # through the write. Release it for rename, which never replaces a Windows destination.
-        link = src is not None and stat.S_ISLNK(os.lstat(_undo_path(src)).st_mode)
-        link_text = os.readlink(_undo_path(src)) if link else None
-        target = _undo_path(dst)
+        link = src is not None and stat.S_ISLNK(os.lstat(undo_path(src)).st_mode)
+        link_text = os.readlink(undo_path(src)) if link else None
+        target = undo_path(dst)
         created = None
         try:
             with (nullcontext() if link else tmp.open("xb")) as owned:
@@ -2327,9 +2392,9 @@ def _copy_new(src: Path, dst: Path) -> None:
 def _make_parents(repo: Path, dst: Path) -> None:
     """The folders for a copy, none of them a link that leads elsewhere."""
     rel = dst.relative_to(repo).as_posix()
-    if not _blocked_parents(repo, [rel], strict=True):
+    if not blocked_parents(repo, [rel], strict=True):
         dst.parent.mkdir(parents=True, exist_ok=True)
-    if _blocked_parents(repo, [rel], strict=True):
+    if blocked_parents(repo, [rel], strict=True):
         raise NotADirectoryError(str(dst.parent))
 
 
@@ -2337,7 +2402,7 @@ def _move_new(repo: Path, src: Path, dst: Path) -> None:
     """Fails if another copy has appeared at the destination."""
     if os.name == "nt":
         with _windows_undo_target(repo, src, dst) as target:
-            os.rename(_undo_path(src), target)
+            os.rename(undo_path(src), target)
         return
     _make_parents(repo, dst)
     _rename_new(src, dst)
@@ -2353,7 +2418,7 @@ def _aside_blocked(repo: Path, new_files: list[str], named: list[str]) -> list[s
     """#900: what is in the way above the new files to move aside, except what is `named` already (for the files to put
     back). git lists a nested repository, or a link to one, as `dir/`: that entry is what gets moved, not a folder
     above it, so the trailing slash is dropped."""
-    return [b for b in _blocked_parents(repo, [n.rstrip("/") for n in new_files]) if b not in named]
+    return [b for b in blocked_parents(repo, [n.rstrip("/") for n in new_files]) if b not in named]
 
 
 def _in_the_way(blocked: list[str], aside: list[str]) -> str:
@@ -2392,7 +2457,7 @@ def _one_file(repo: Path, a: str, b: str, uncertain: set[str] | None = None) -> 
     for x, y in zip(a.split("/"), b.split("/")):
         if x != y:
             try:
-                listed = set(os.listdir(_undo_path(above)))
+                listed = set(os.listdir(undo_path(above)))
             except OSError:
                 uncertain.update((a, b))
                 return True
@@ -2424,7 +2489,15 @@ def _same_files(repo: Path, restore: list[str], new_files: list[str],
 
 def _copyable(repo: Path, rels: list[str], kind: dict[str, str]) -> list[str]:
     """Only regular files and links (the link itself) can be copied before checkout."""
-    return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
+    return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(undo_path(repo / r)))]
+
+
+def _stamp_of(f: Path) -> list[int] | None:
+    try:
+        st = os.lstat(undo_path(f))
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
 
 
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
@@ -2445,7 +2518,8 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
         rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", str(e["tree"]))
         if rc != 0:                          # that tree is gone (gc): tracked files cannot be told apart
             return [], new, "new", []
-        names = set(names)
+        big = e.get("big") or {}                 # that tree has not their text (untracked.changed_commit)
+        names = {n for n in names if n not in big or _stamp_of(repo / n) != big[n]}
         names -= {n for n in names & off_index if kind.get(n) == "file" and _same_blob(repo, str(e["tree"]), n)}
         changed = names if changed is None else changed & names
     # a path in both lists (removed from the index, then made again) is late if either says so: never checked out
@@ -2453,7 +2527,7 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     ran: set[str] = set()
     for e in ends:
         rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", base, str(e["tree"]))
-        ran |= set(names) if rc == 0 else set(tracked)            # cannot tell: say it may be so
+        ran |= {*names, *(e.get("big") or ())} if rc == 0 else set(tracked)       # cannot tell: say it may be so
     return tracked, new, "all", [n for n in tracked if n in ran]
 
 
@@ -2568,7 +2642,7 @@ def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -
         return None
     try:
         _pin_undo_file(handles, repo, dst)
-        path = _undo_path(dst)
+        path = undo_path(dst)
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or _reparse(info):
             return False
@@ -2630,8 +2704,8 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
     is already there is ever overwritten. Taken also when something above a path there is not a real folder (#902: a
     link an earlier apply moved in, which the file would go through)."""
     root, n = trash, 1
-    while ((root != trash and os.path.lexists(_undo_path(root))) or _blocked_parents(root, rels)
-           or any(os.path.lexists(_undo_path(root / r)) for r in rels)):
+    while ((root != trash and os.path.lexists(undo_path(root))) or blocked_parents(root, rels)
+           or any(os.path.lexists(undo_path(root / r)) for r in rels)):
         n += 1
         root = trash / f"apply-{n}"
     return root
@@ -2670,7 +2744,7 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
     """Keep verified files readable and their parent folders in place through the last comparison. macOS and Linux have
     no such hold: there the comparison alone counts, made as late as it can be."""
     if os.name != "nt":
-        if _blocked_parents(repo, [path.relative_to(repo).as_posix()], strict=True):
+        if blocked_parents(repo, [path.relative_to(repo).as_posix()], strict=True):
             raise NotADirectoryError(str(path.parent))
         return
     import ctypes
@@ -2681,11 +2755,11 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
     def pin(path: Path, directory: bool) -> None:
         # Share edits to children, but no rename of the directory, and no writes to either file.
         access, share = (1, 3) if directory else (0x80000000, 1)
-        handle = api.CreateFileW(str(_undo_path(path)), access, share, None, 3, 0x02200000, None)
+        handle = api.CreateFileW(str(undo_path(path)), access, share, None, 3, 0x02200000, None)
         if handle == w.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
         handles.callback(api.CloseHandle, handle)
-        if directory and not _real_folder(os.lstat(_undo_path(path))):
+        if directory and not _real_folder(os.lstat(undo_path(path))):
             raise NotADirectoryError(str(path))
 
     pin(repo, True)
@@ -2699,7 +2773,7 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
 def _stamp(path: Path) -> tuple[int, ...] | None:
     """Changes with every write to the file, and when another one takes its name."""
     try:
-        st = os.lstat(_undo_path(path))
+        st = os.lstat(undo_path(path))
         return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     except OSError:
         return None
@@ -2775,7 +2849,7 @@ def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | 
     try:
         src = repo / rel
         _pin_undo_file(handles, repo, src)
-        path = _undo_path(src)
+        path = undo_path(src)
         info = os.lstat(path)
         if stat.S_ISLNK(info.st_mode):
             return os.readlink(path)
@@ -2803,7 +2877,7 @@ def _still_saved(src: Path, dst: Path) -> bool:
     import stat
 
     try:
-        a, b = _undo_path(src), _undo_path(dst)
+        a, b = undo_path(src), undo_path(dst)
         left, right = os.lstat(a), os.lstat(b)
         if stat.S_ISLNK(left.st_mode):
             return stat.S_ISLNK(right.st_mode) and os.readlink(a) == os.readlink(b)
@@ -2821,7 +2895,7 @@ def _still_saved(src: Path, dst: Path) -> bool:
 def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
     """Keep a link as a link. The text it points with is what would be lost."""
     with target as tmp:
-        shutil.copy2(_undo_path(src), tmp, follow_symlinks=False)
+        shutil.copy2(undo_path(src), tmp, follow_symlinks=False)
 
 
 def _json_or_none(f: Path):
@@ -2940,7 +3014,13 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     return _undo(p, run_id, apply, wrong, piece)
 
 
-def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
+    """See _undo_in, which looks at a folder that is not in git through ccx's own copy."""
+    with keptgit.kept(_json_or_none(p.runs / run_id / "undo.json")):
+        return _undo_in(p, run_id, *args, **kwargs)
+
+
+def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
@@ -2952,14 +3032,17 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     busy_run = undo_blocked_by(p, run_id)
     if busy_run and apply:
         return undo_refused(run_id, busy_run)
-    declared = None
+    declared, behind = None, lead.behind()
     if piece is not None:
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
         from .pieces import piece_files
-        declared = piece_files(ledger.load_run(p, run_id), piece)
+        declared = piece_files(whole := ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
+        copies = ledger.look_record(p.runs / run_id / "run.json")[0]
+        if isinstance(copies, dict) and isinstance(copies.get("copies"), dict) and copies["copies"].get("no_copy"):
+            raise FileNotFoundError(f"run {run_id} cannot be undone: it was started without a copy of the folder (--no-copy)")
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
     if expected_snapshot is not None:
@@ -2983,14 +3066,14 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
     # with it (not with --piece); the files added in between are treated as there before the run: left as they are
-    broken, joined, ends, ended_by = {}, {}, None, []
+    broken, joined, ends, ended_by, group = {}, {}, None, [], {snap.get("chain_from") or run_id, run_id}
     if not git_failed:
-        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by)
+        ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by, group=group)
     # a record written by an older ccx holds non-ASCII names C-quoted, one written since #980 holds the real names;
     # unquoted turns the first into real names and leaves the second alone
     between = sorted({unquoted(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
-        broken, joined, between = {}, {}, []
+        broken, joined, between, group = {}, {}, [], group - set(joined)
         ends = _run_ends(p, run_id, snap, broken, of=ended_by)
     # exactly the end lists _undo_late reads below; a record it does not read is not looked at
     for name, end in zip(ended_by, ends or []):
@@ -2998,7 +3081,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
     before_untracked = at_start | set(between)
     # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
-    new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(".ccx/"))
+    # nor what is in a folder that was there and could not be looked into, or was a repository of its own
+    closed = (".ccx/", *(n for n in before_untracked if n.endswith("/")))
+    new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(closed))
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     restore = [x for x in changed if x]
     if declared is not None:
@@ -3120,7 +3205,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 "; the runs undone with it are recorded as undone, not as wrong")
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, kind, tuple(sorted(joined)))
                if not git_failed else None)
-    blocked = _blocked_parents(repo, restore)
+    blocked = blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and (blocked or conflicts):        # don't promise to restore paths we already know we'll skip
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked) and r not in conflicts]
@@ -3188,6 +3273,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
                     working_at_plan[rel] = _working_version(reading, repo, rel)
+    no_copy = notkept.not_back([p.runs / x for x in sorted(group)], between, {*all_new, *left} - {*ignored_then},
+                               lambda: _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)[1])
+    if piece is not None:
+        no_copy = {k: f"{x} (said of the whole run, not of this piece alone)" for k, x in no_copy.items()}
+    out |= no_copy
     if check_plan is not None:
         # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
         check_plan(out)
@@ -3205,7 +3295,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         msg = ("nothing to put back or move: what differs from before the run appeared or changed after it ended and "
                f"is left as it is: {_names(left)}. " + (_not_undone(carried) + ". " if carried else "")
                + (later + ". " if later else "") + (one_file + ". " if one_file else "")
-               + (_ignored_left(ignored_then) + ". " if ignored_then else ""))
+               + "".join(x + ". " for x in (_ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
         if not (apply and wrong):
             msg += f"Nothing was recorded (`ccx verify {run_id} --ok 0` records a verdict)"
         elif _hard_verdict(ledger.load_run(p, run_id)):
@@ -3221,8 +3311,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     elif not restore and not new_files and not unstage:
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
-        out["nothing_to_undo"] = ("this run left no changed or new files: there is nothing to undo"
-                                  if not ignored_then else f"nothing to put back or move. {_ignored_left(ignored_then)}")
+        said = [*no_copy.values(), *([_ignored_left(ignored_then)] if ignored_then else [])]
+        out["nothing_to_undo"] = (". ".join(["nothing to put back or move", *said]) if said else
+                                  "this run left no changed or new files: there is nothing to undo")
     why = []
     if blind:
         why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
@@ -3246,7 +3337,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     # _free_root checks paths *inside* the recovery folder. Check the path to it for copies and moves alike.
     needs_recovery = new_files or gone or (foreign and foreign["copyable"])
     check_recovery = bool(needs_recovery) and (apply or grant_preview)
-    if check_recovery and (obstacles := _blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
+    if check_recovery and (obstacles := blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
     if (apply or grant_preview) and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
@@ -3288,10 +3379,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
         # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
         # Only copies exist so far. #902: and the folder the files are moved into
-        late = _blocked_parents(repo, restore)
+        late = blocked_parents(repo, restore)
         late_aside = _aside_blocked(repo, new_files, late)
-        late_root = _blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
-        late_trash = late_root or _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
+        late_root = blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
+        late_trash = late_root or blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
         if late or late_aside or late_trash:
             said = [f"{_in_the_way(late, late_aside)}. {_way_out(again)}"] if late or late_aside else []
             if late_root:
@@ -3484,13 +3575,14 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
+            happened.note(p.runs / run_id, whole, "undo", {"piece": piece}, behind)
             return out
         # #969: only recorded, no file decision hangs on it. `new_left`: files the run made (untracked at its end, not
         # before it) that are left because they differ from the end tree now: added to git since. Without a usable end
         # record nothing is told apart, so nothing is left for that reason and the list is empty
         made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         new_left = [x for x in late_tracked if x in made and x not in carried]
-        done = {"ts": time.time(), "wrong": wrong}
+        done = {"ts": time.time(), "wrong": wrong, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),
@@ -3507,11 +3599,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left",
                                                                  "left_untracked", "left_ignored")}
             atomic_json(p.runs / other / "undone.json",
-                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
+                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
             waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
+        for x in (run_id, *joined):
+            ledger.keep_told(p.runs / x)
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
             judged = verify(p, run_id, False, note="undone with ccx undo --wrong", reason="wrong")
             out["verdict"] = "recorded as wrong (undo --wrong)"

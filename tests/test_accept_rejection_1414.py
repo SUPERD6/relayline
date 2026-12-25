@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -52,6 +53,31 @@ class TestConcurrentDecision(RejectEnv):
         self.assertGreaterEqual(len(calls), turn)
         self.assertEqual(code, expected, out)
         return out, calls
+
+    def test_a_review_that_ends_meanwhile_with_issues_takes_the_piece_out_again(self):
+        i = self.piece("first", {"a": "a"})
+        f = self.p.runs / self.item(i)["run"] / "run.json"
+
+        def reviewed():
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "fix_round_not_started": "x", "review": {
+                "verdict": "issues", "late": True, "issues": ["wrong"], "at": time.time()}}), encoding="utf-8")
+        out, _ = self.during([i], 1, reviewed)
+        self.assertIn("ended during acceptance found issues", json.dumps(out))
+        self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
+        self.assertNotIn("verdict", self.rec(self.item(i)["run"]))
+
+    def test_so_does_one_that_ends_after_the_yes(self):
+        i = self.piece("first", {"a": "a"})
+        f = self.p.runs / self.item(i)["run"] / "run.json"
+        said = {"ok": True, "note": "looked", "ts": time.time() - 60}
+
+        def write(**more):
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": said, **more}), encoding="utf-8")
+        write()
+        out, _ = self.during([i], 1, lambda: write(fix_round_not_started="x", review={
+            "verdict": "issues", "late": True, "issues": ["wrong"], "at": time.time()}))
+        self.assertIn("ended during acceptance found issues", json.dumps(out))
+        self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
 
     def test_a_later_rejection_skips_the_piece_but_not_unrelated_work(self):
         a = self.piece("first", {"a": "a"})
@@ -274,10 +300,10 @@ class TestConcurrentDecision(RejectEnv):
         read = ledger.read_record
         denied = set()
 
-        def read_record(path):
+        def read_record(path, *how):
             if path.parent.name in denied:
                 raise PermissionError("cannot read the run")
-            return read(path)
+            return read(path, *how)
 
         def reject_dependency():
             self.reject(a, run=run)
@@ -412,10 +438,10 @@ class TestConcurrentDecision(RejectEnv):
         before, no = self.item(i), self.rec(rejected)
         read = ledger.read_record
 
-        def deny(path):
+        def deny(path, *how):
             if path.parent.name == fixed:
                 raise PermissionError("repair busy")
-            return read(path)
+            return read(path, *how)
 
         with mock.patch.object(ledger, "read_record", deny):
             code = self.done(i, 1)
@@ -526,10 +552,10 @@ class TestConcurrentDecision(RejectEnv):
         other = self.piece("independent", {"other": "ok"})
         read, before = ledger.read_record, self.item(i)
 
-        def deny(path):
+        def deny(path, *how):
             if path.parent.name == rejected:
                 raise PermissionError("record busy")
-            return read(path)
+            return read(path, *how)
 
         with mock.patch.object(ledger, "read_record", deny):
             out, code = accept.accept(self.p, load_config(self.p), self.work, [i, other])

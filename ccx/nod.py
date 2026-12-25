@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import decisions, queue as wq
@@ -25,6 +26,7 @@ from .printed import one_line
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
+from .verdicts import PARTIAL
 
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
@@ -34,7 +36,6 @@ WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing
                                             # so often (the last after 5 h); then a person has to look
 L0 = ("this project is at L0 (nothing in it is changed) and {ids} would change files. A yes to a list does not cover that: "
       "once the person has raised the level (`ccx autonomy` shows what sets it), `ccx q run` goes on")
-PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
     "rest": "You did a part of this piece. Do the rest now.\n\n",
@@ -174,13 +175,14 @@ def given_out(root: Path) -> None:
         wq.set_meta(root, "stopped", make)
 
 
-def note_stop(root: Path) -> None:
-    """A runner that was killed after `ccx stop` had asked it to end could not note that: done now."""
-    if (asked := asked_to_stop(paths(), root)) and "unknown" not in (now := runner(root) or {}):
-        for request, pid in asked:
-            if pid != now.get("pid"):
-                stopped(root)
-                request.unlink(missing_ok=True)
+def note_stop(root: Path, own: Path | None = None) -> None:
+    """A runner that was killed after `ccx stop` had asked it to end could not note that: done now. `own`: the request file of
+    the runner that works on the list now, so every other one is through with it."""
+    for request in asked_to_stop(paths(), root, gone=own is None):
+        if request != own:
+            stopped(root)
+            request.with_suffix(".json").unlink(missing_ok=True)
+            request.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- a try that came to nothing
@@ -293,13 +295,14 @@ def given_up(q: dict) -> dict[str, dict]:
 
 # ---------------------------------------------------------------- when the list goes on
 def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
-    """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
-    {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
-    brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
-    right or judge) | "done", "ids": the pieces it is about}.
+    """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
+    {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no",
+    "why": "cut off" | "ready" | "limit" | "held up" (the last start brought nothing on, "say" why) | "running" | "no nod" |
+    "budget" | "question" | "look" (something a person has to put right or judge) | "done", "ids": the pieces it is about}.
     `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     if not mine:
-        note_stop(root)
+        with suppress(OSError, ValueError, RuntimeError):   # held by another: `ccx q run` notes it, or does not begin
+            note_stop(root)
     q = wq.load(root)
     nod = standing(q, left_alone)
     if not nod:
@@ -323,7 +326,8 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     if asks:
         return {"next": "no", "why": "question", "ids": asks}
     more = [it for i in q["order"] if (it := q["items"][i])["status"] in OPEN and not nod.allows(it)]
-    ids = [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and (nod.halted or i in nod.covered)] or [it["id"] for it in more]
+    ids = [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and (
+        nod.halted or i in nod.covered or q["items"][i]["status"] == "unverified")] or [it["id"] for it in more]
     return {"next": "no", "why": "look", "ids": ids, **({"say": nod.ask(more)} if more else {})} if ids else {
         "next": "no", "why": "done"}
 

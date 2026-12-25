@@ -3,6 +3,12 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+BEHIND = "CCX_CAUSED_BY"             # who had this command started, told by the ccx that starts it: hand_on, `page` (a button), `ai:NAME` (MCP), `ccx` (its alarm)
+_handed_on = os.environ.pop(BEHIND, None)              # taken out: what this command starts was not asked for by anybody
+_for: ContextVar[dict | None] = ContextVar("ccx_for", default=None)
 
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
@@ -65,6 +71,37 @@ def a_person() -> bool:
     return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
             and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
             and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+
+
+def caused_by() -> str:
+    """Whoever is behind this command, in the words of events.jsonl (events.WHO). A note for later, never a permission."""
+    if _handed_on in ("page", "ccx"):
+        return _handed_on
+    if (_handed_on or "").startswith("ai:") or lead_identity() != "user":
+        return "ai"
+    return "line" if a_person() or _handed_on == "line" else "unknown"
+
+
+def behind() -> dict:
+    """caused_by for a record: `who`, which AI (`by`), and the approval of the person's it went by (`grant`)."""
+    said = {"who": caused_by(), **(_for.get() or {})}
+    return {**said, "by": (_handed_on or "").partition(":")[2] or lead_identity()} if said["who"] == "ai" else said
+
+
+def hand_on() -> str:
+    """For BEHIND in the environment of a ccx command that this one starts to go on with the same thing."""
+    said = behind()
+    return f"ai:{said['by']}" if said["who"] == "ai" else said["who"]
+
+
+@contextmanager
+def acting_for(**said):
+    """What is written down in here says this of whoever is behind it: the page's own process, or a grant that is used."""
+    kept = _for.set({**(_for.get() or {}), **said})
+    try:
+        yield
+    finally:
+        _for.reset(kept)
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

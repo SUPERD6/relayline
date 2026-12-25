@@ -4,6 +4,7 @@ import contextlib
 import json
 import ntpath
 import os
+import socket
 import sys
 import time
 import unittest
@@ -106,6 +107,67 @@ class TheList(Alarmed):
         self.assertTrue(self.windows.none(), "nothing is left behind")
         self.assertEqual([f.name for f in self.p.state.glob("list-*")] + list(self.lists()), [])
 
+    def test_the_cap_named_for_the_list_holds_when_it_goes_on(self):
+        """Also for a piece that had not begun, which knows nothing of it yet."""
+        for usd in ("0.5", "0"):
+            with self.subTest(usd):
+                self.ccx("config", "set", "run.max_usd", "2")
+                (one, two), _ = self.waiting("--max", "1", "--max-usd", usd, one=[LIMIT, DONE], two=[DONE])
+                self.assertEqual((self.status(two), self.asked("two")), ("todo", 0))
+                self.limit_is_back()
+                self.alarm()
+                self.assertEqual([wq.load(self.work)["items"][i]["max_usd"] for i in (one, two)], [float(usd)] * 2)
+                self.assertEqual((self.status(two), self.windows.none()), ("done", True))
+
+    def test_a_cap_named_for_one_piece_while_the_list_waits_is_the_last_word(self):
+        """More than for the list, less, and none at all."""
+        for whole, own in ("0.5", "2"), ("2", "0.5"), ("0", "0.5"), ("0.5", "0"):
+            with self.subTest(whole=whole, own=own):
+                (one, two), _ = self.waiting("--max", "1", "--max-usd", whole, one=[LIMIT, LIMIT, DONE], two=[DONE])
+                wq.update(self.work, one, status="blocked", why=wq.STOPPED)      # a person stopped this piece
+                self.ccx("q", "run", "--from", "codex", "--retry", one, "--max-usd", own)
+                self.assertEqual((self.status(one), self.asked("one")), ("todo", 2))
+                self.limit_is_back()
+                self.alarm()
+                self.assertEqual([wq.load(self.work)["items"][i]["max_usd"] for i in (one, two)], [float(own), float(whole)])
+                self.assertEqual((self.status(one), self.status(two)), ("done", "done"))
+
+    def test_the_cap_of_one_piece_holds_for_its_parts_and_the_next_times_too(self):
+        parts = json.dumps([{"title": f"part {x}", "brief": f"look at <{x}>"} for x in "ab"])
+        big = {"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}
+        (one,), _ = self.waiting("--max", "1", "--max-usd", "0.5", one=[LIMIT, big])
+        self.answers(one=[big], a=[LIMIT, LIMIT, DONE], b=[DONE])
+        wq.update(self.work, one, status="blocked", why=wq.STOPPED)
+        self.ccx("q", "run", "--from", "codex", "--max", "1", "--retry", one, "--max-usd", "0")
+        children = [i for i, it in wq.load(self.work)["items"].items() if it.get("parent") == one]
+        self.assertEqual(len(children), 2)
+        self.ccx("q", "nod")
+        self.change(at=time.time() - 60)
+        self.alarm()
+        for _ in range(2):
+            self.limit_is_back()
+            self.alarm()
+        self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in children], [("done", 0.0)] * 2)
+
+    def test_a_later_cap_for_all_counts_also_for_pieces_that_had_not_begun(self):
+        """With the yes to the whole list or with one for that call; and it is not undone by an older one for a piece alone."""
+        for more in ((), ("--approved",)):
+            with self.subTest(more):
+                (one, two), _ = self.waiting("--max", "1", "--max-usd", "2", one=[LIMIT, LIMIT, LIMIT, DONE], two=[DONE])
+                wq.update(self.work, one, status="blocked", why=wq.STOPPED)
+                self.ccx("q", "run", "--from", "codex", "--retry", one, "--max-usd", "3")
+                self.ccx("q", "run", "--from", "codex", "--max", "1", "--max-usd", "0.5", *more)
+                self.assertEqual((self.asked("one"), self.asked("two")), (3, 0))
+                self.limit_is_back()
+                self.alarm()
+                self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in (one, two)], [("done", 0.5)] * 2)
+
+    def test_a_cap_that_is_none_is_refused_and_not_kept_for_the_alarm(self):
+        self.waiting("--max", "1", "--max-usd", "0.5", one=[LIMIT, DONE])
+        was = self.lists()
+        self.ccx("q", "run", "--from", "codex", "--max-usd", "-1")
+        self.assertEqual((self.lists(), self.asked("one")), (was, 1))
+
     def test_the_next_limit_is_waited_for_too_and_counted(self):
         (one,), _ = self.waiting(one=[LIMIT, LIMIT, DONE])
         self.limit_is_back()
@@ -164,6 +226,58 @@ class TheList(Alarmed):
                 self.assertEqual((self.lists(), self.windows.none()), ({}, True), "at once")
                 self.assertFalse((self.p.state / "go-on.json").exists())
                 self.ccx("stop", "--lift", "--yes")
+
+    def test_a_stop_while_the_list_ends(self):
+        """It comes after the last look at it; the `ccx stop` that asked is not there any more to see the end."""
+        real = listwake.Watch.end
+
+        def ends(watch, due):
+            next((self.p.state / "queue-runs").glob("q-*.json")).with_suffix(".stop").touch()
+            return real(watch, due)
+        with mock.patch.object(listwake.Watch, "end", ends):
+            self.waiting(one=[LIMIT, DONE])
+        self.assertEqual((list((self.p.state / "queue-runs").iterdir()), self.lists(), self.windows.none()), ([], {}, True))
+        self.assertIn("was stopped", nod.due(self.p, self.work, load_config(self.p))["say"])
+
+    def test_a_stop_that_could_not_be_noted_counts_when_the_alarm_rings(self):
+        real = listwake.Watch.end
+
+        def ends(watch, due):
+            next((self.p.state / "queue-runs").glob("q-*.json")).with_suffix(".stop").touch()
+            patch.start()
+            return real(watch, due)
+        patch = mock.patch.object(nod, "stopped", side_effect=wq.LockBusy("busy"))
+        with mock.patch.object(listwake.Watch, "end", ends):
+            self.waiting(one=[LIMIT, DONE])
+        patch.stop()
+        self.assertEqual(len(list((self.p.state / "queue-runs").iterdir())), 2, "left for the next one that looks")
+        self.change(at=time.time() - 60)
+        with mock.patch.object(queueruns, "pid_alive", lambda pid: False), mock.patch.object(listwake, "runner", lambda root: None):
+            self.alarm()
+        self.assertEqual((self.resumed, self.asked("one"), self.lists()), ([], 1, {}))
+
+    def test_a_stop_of_a_runner_that_is_gone_takes_the_alarm_away_at_once(self):
+        self.waiting(one=[LIMIT, DONE])
+        batch = self.gone_runner()
+        self.ccx("stop", batch, "--wait", "0")
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_a_queue_that_cannot_be_read_does_not_hide_what_a_stop_came_to(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.change(at=time.time() + HOUR)
+        for error in wq.QueueUnreadable("in use"), KeyError("ts"), OSError("in use"):
+            with self.subTest(error=error), mock.patch.object(listwake, "_agreed", side_effect=error):
+                self.assertEqual(self.ccx("stop", self.gone_runner(), "--wait", "0")[1]["run_id"], "q-" + "a" * 32)
+                self.assertEqual(len(self.lists()), 1, "looked at when the alarm rings")
+
+    def gone_runner(self):
+        """What a `q run` that was killed leaves in the hub -> its id."""
+        batch, where = "q-" + "a" * 32, self.p.state / "queue-runs"
+        where.mkdir(exist_ok=True)
+        (where / f"{batch}.json").write_text(json.dumps({
+            "run_id": batch, "pid": 2 ** 22 + 1, "pid_start": None, "host": socket.gethostname(), "parent_run": None,
+            "root": str(self.work)}), encoding="utf-8")
+        return batch
 
     def test_a_question_waits_for_the_person(self):
         (one,), got = self.waiting(one=[{"status": "blocked", "summary": "stuck", "open_questions": ["Which currency?"]}, DONE])
@@ -319,6 +433,14 @@ class TheList(Alarmed):
             self.alarm()
         self.assertEqual((self.status(one), self.windows.none(), self.lists()), ("done", True, {}))
         self.assertIn("the computer had gone down", self.ccx("q", "ls", "--long")[1]["last_run"]["went_on"])
+
+    def test_a_stop_nobody_could_note_before_the_power_cut_counts_at_sign_in(self):
+        one = self.cut()
+        (self.p.state / "queue-runs" / f"{self.gone_runner()}.stop").touch()
+        with self.boots():
+            self.alarm()
+        self.assertEqual((self.status(one), self.resumed, self.lists(), self.windows.none()), ("todo", [], {}, True))
+        self.assertIn("was stopped", nod.due(self.p, self.work, load_config(self.p))["say"])
 
     def test_it_goes_on_although_it_had_to_wait_after_the_restart(self):
         one = self.cut()

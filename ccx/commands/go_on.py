@@ -1,6 +1,7 @@
 """What the alarm starts (ccx/alarm.py): go on with the work whose time has come, then set the next alarm or none. Windows
-starts it without a window; it is no command to type. A run goes on through an ordinary `ccx resume`, a queue through `ccx q run`, with nobody there to
-say yes: the caps, permissions and approvals of that moment hold, and what needs a person is refused."""
+starts it without a window; it is no command to type. A run goes on through an ordinary `ccx resume`, a queue through
+`ccx q run`, with nobody there to say yes: the caps, permissions and approvals of that moment hold, and what needs a person is
+refused."""
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +23,7 @@ def _start(p, one: dict):
     new run, its process), or None: it is not to start any more."""
     import json
 
-    from ccx import ledger, standby, unattended
+    from ccx import lead, ledger, standby, unattended
     from ccx.commands.common import detach
     from ccx.config import load_config
     cfg = load_config(p)                                    # as it is now, after the wait for the network
@@ -32,7 +33,8 @@ def _start(p, one: dict):
     if _never(p, cfg, rec) or not standby.starts(p, cfg, one, rid):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
-    env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came)}
+    env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came),
+           lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     try:
         return rid, detach(argv, p.runs / rid / "bg.log", env)
     except Exception:
@@ -44,13 +46,13 @@ def _start_list(p, one: dict):
     """The same for the queue of a folder: its `ccx q run`, as `--bg` starts it."""
     import json
 
-    from ccx import listwake, queue as wq, unattended
+    from ccx import lead, listwake, queue as wq, unattended
     from ccx.commands.common import detach
     from ccx.commands.workqueue import BG
     if not (got := listwake.starts(p, one)):
         return None
     e, came = got
-    env = {BG: "1", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came)}
+    env = {BG: "1", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
     here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
     return str(log), detach(["q", "run", "--cwd", e["root"], *e.get("args", [])], log, env, cwd=here)
@@ -58,7 +60,7 @@ def _start_list(p, one: dict):
 
 def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
     """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
-    from ccx import awake, diskroom, folderhold, netlook
+    from ccx import awake, backup, diskroom, folderhold, netlook
     from ccx.delegate import require_space
     end = time.monotonic() + NET_S
     while awake.on_mains() and netlook.offline(tool, os.environ):
@@ -70,6 +72,7 @@ def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
     except diskroom.DiskFull:
         return "too little room on a disk"
     return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
+            "ccx's data is being put back" if backup.under_way(p) else
             "somebody is at work there" if folderhold.at_work(p, cwd) else None)
 
 
@@ -79,7 +82,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, listwake, recover, standby, waitlist
+    from ccx import folderhold, listwake, snapshots, standby, waitlist
     from ccx.agents import NAMES
     from ccx.commands.workqueue import left_alone
     from ccx.config import load_config
@@ -94,7 +97,7 @@ def go(p) -> None:
         except Exception:  # noqa: BLE001 — kept in a file, as in `main`
             _keep(p)
             broke.append(rid)
-    recover.sweep(p)
+    snapshots.sweep(p)
     works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
                                              # with it or the log, process)
     while True:

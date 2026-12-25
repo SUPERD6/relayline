@@ -41,12 +41,14 @@ def check_later(p, cfg: dict) -> bool:
     stamp = p.state / "models-check.stamp"
     if not enabled(cfg, "find_models") or _touched(stamp) > time.time() - CHECK_EVERY_S:
         return False
+    import os
     import subprocess
     from .config import ccx_argv
     from .winproc import BACKGROUND as flags
     stamp.parent.mkdir(parents=True, exist_ok=True)
     _touch(stamp)                                   # before it runs: one that fails is not started again at every session
-    subprocess.Popen([*ccx_argv(), "models", "--check"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "models", "--check"], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **flags)
     return True
 

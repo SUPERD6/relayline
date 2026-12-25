@@ -110,7 +110,7 @@ def kick(p: Paths) -> bool:
             env.pop(key, None)
         with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
             subprocess.Popen([*ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1"}, **BACKGROUND)
+                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1", "CCX_UNHEARD": "1"}, **BACKGROUND)
         return True
     except Exception:  # noqa: BLE001 — a review that waits must not break the command that looked for it
         return False
