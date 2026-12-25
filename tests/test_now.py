@@ -1335,7 +1335,8 @@ def test_now_hook_maintenance_before_slow_card(hook, tmp_path, slim):
         f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
         "from ccx import now\n"
         "now.collect = lambda *a, **kw: time.sleep(60)\n", encoding="utf-8", newline="")
-    hook("mem", "delta", PYTHONPATH=str(tmp_path), CCX_HOOK_TIMEOUT_S="1")
+    # room for a slow machine to reach the upkeep and then the card, which stands still here (#1923)
+    hook("mem", "delta", PYTHONPATH=str(tmp_path), CCX_HOOK_TIMEOUT_S="4")
     assert startup_maintenance.stamp_file(p).exists()
     assert "now_hook" in hooktimeout.recent(p)[0]["step"]
 

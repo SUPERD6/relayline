@@ -58,7 +58,8 @@ class TestHookTimeout(Env):
         self.assertFalse(rec["by_itself"])
         self.assertEqual(rec["left_out"], list(TURN_PARTS))
         self.assertIn("1 in 7 days (turn --as claude 1)", detail)
-        self.assertIn("left out: finished runs, board messages and project notes, the other tools' work, +2 more", detail)
+        self.assertIn("left out (if they had anything to say): finished runs, board messages and project notes, "
+                      "the other tools' work, +2 more", detail)
 
     def test_a_normal_hook_prints_the_same(self):
         for args, stdin in ((("turn", "--as", "claude"), "{}"), (("mem", "delta", "--as", "codex", "--peek"), "")):
