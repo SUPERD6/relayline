@@ -127,9 +127,12 @@ class JobsEnv(AdapterEnv):
     def _over(self, rid):
         """Its process has ended too: until then it holds its task, and the same task sent again is not started (#1983)."""
         until = time.time() + 60
-        while rid in self._going() and time.time() < until:
+
+        def going():
+            return rid in self._going() or runners.ccx_alive(self.rec(rid))          # one begun by hand has no bg.pid
+        while (still := going()) and time.time() < until:
             time.sleep(0.05)
-        self.assertNotIn(rid, self._going())
+        self.assertFalse(still, f"{rid} has not ended")
 
     def client(self, level="write", *flags, actor="claude", **env):
         c = Client([*SERVER, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
@@ -141,6 +144,7 @@ class JobsEnv(AdapterEnv):
         for _ in range(4):
             out = c.call("show", id=rid, wait=50)
             if out["state"] != "running":
+                self._over(rid)
                 return out
         raise AssertionError(out)
 
@@ -333,6 +337,7 @@ class TestJobs(JobsEnv):
             got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)
             self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
             self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
+            self._over(byhand)
             again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
             self.assertEqual(again["state"], "running", again)
         self.assertNotEqual(again["id"], byhand)
@@ -699,8 +704,8 @@ class TestJobs(JobsEnv):
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
             with mock.patch.object(mcp_jobs.Jobs, "_ccx", stop), self.assertRaisesRegex(Rejected, "cancelled"):
                 jobs.run(ask, cancel)
-            wait_for("ledger row", self.runs)
             rid, = self.runs()
+            self._over(rid)
             self.assertEqual(jobs.run(ask, threading.Event())["id"], rid)
         self.assertEqual(self.runs(), [rid])
 
@@ -1339,9 +1344,7 @@ class TestJobs(JobsEnv):
                     out = jobs.call("ccx_run", ask)
                     rid = out["id"]
                     self.assertEqual(rid, first["id"] if waited else rid)
-                    until = time.time() + 30
-                    while jobs._live(rid) and time.time() < until:
-                        time.sleep(0.05)
+                    self._over(rid)
                     began = time.time()
                     seen = [jobs.call("ccx_show", {"id": rid, "wait": 20})] + ([out] if told is at_once else [])
                     if named:
@@ -1374,9 +1377,7 @@ class TestJobs(JobsEnv):
 
         def stopped(jobs, **more):
             rid = jobs.call("ccx_run", {**ask, **more})["id"]
-            until = time.time() + 30
-            while jobs._live(rid) and time.time() < until:
-                time.sleep(0.05)
+            self._over(rid)
             self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "needs the person")
             return rid
         with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
@@ -1407,9 +1408,7 @@ class TestJobs(JobsEnv):
             jobs = self._jobs()
 
             def over(rid):
-                until = time.time() + 30
-                while jobs._live(rid) and time.time() < until:
-                    time.sleep(0.05)
+                self._over(rid)
                 return jobs.call("ccx_show", {"id": rid})
             for more in ({"request_id": "r"}, {}):
                 hooks.unlink(missing_ok=True)
@@ -2024,7 +2023,7 @@ class TestJobs(JobsEnv):
         time.sleep(0.3)
         c.send(method="notifications/cancelled", params={"requestId": gone})
         until, again = time.time() + 90, {}
-        while time.time() < until and not again.get("id"):
+        while time.time() < until and (not again.get("id") or again.get("same_as")):      # it still ends, and holds its task
             time.sleep(0.3)
             reply = c.answer(c.begin("run", task="add half.py", to="codex", request_id="r"))["result"]
             again = json.loads(reply["content"][0]["text"])
@@ -2036,6 +2035,49 @@ class TestJobs(JobsEnv):
             time.sleep(0.3)                                                # it may answer before it has a record
         self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
+
+    def test_a_cancel_that_crosses_the_answer_stops_the_job_too(self):
+        """After the start looked for it for the last time: before the answer goes out, or just after."""
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "60"}, clear=True):
+            jobs = self._jobs()
+            api = mcp_handoff.Endpoint(None, jobs)
+            api.legacy, api.ready = mcp_handoff.LEGACY[0], True
+            handle, sent = api.handle, []
+
+            def through():
+                until = time.monotonic() + 60
+                while calls.open:
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.05)
+
+            def gone(n):
+                return calls.take({"method": "notifications/cancelled", "params": {"requestId": n}})
+
+            def slow(msg, cancel):
+                out = handle(msg, cancel)
+                if msg["id"] == 1:
+                    gone(1)
+                return out
+            calls = mcp_handoff.Calls(api, sent.append)
+            for n in (1, 2, 3):
+                with mock.patch.object(api, "handle", slow):
+                    calls.take({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "ccx_run", "arguments": {
+                        "task": f"add half{n}.py", "to": "codex", "mode": "read", "request_id": str(n)}}})
+                    through()
+                self.assertEqual([x["id"] for x in sent], [*range(2, n + 1)])        # the first one got no answer
+                rid = jobs.call("ccx_show", {"request_id": str(n)})["id"]
+                if n == 2:
+                    self.assertIn(rid, self._going())
+                    gone(2)
+                    through()
+                if n < 3:
+                    self._over(rid)
+                    self.assertTrue((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            calls.CROSSED = 0                                                       # much later: that answer was read
+            gone(3)
+            self.assertEqual((calls.open, rid in self._going()), ({}, True))
+            jobs.call("ccx_decide", {"id": rid, "decision": "stop"})
+            self._over(rid)
 
     def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
         """`ccx stop` may answer before the run has ended (still preparing, or a slow machine), or not at all."""

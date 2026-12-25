@@ -409,17 +409,22 @@ class Jobs:
                            "next": "ccx_show with that id"}
             return self._put_off(a, mode, refused, last) if asks else {"id": rid} | refused
         out = self._started(rid, mode, why, _alone(a, last))
-        if cancel.is_set():                                # nobody will read its id
-            mark = self.p.runs / rid / CANCELLED           # looked at when the same request comes again: the job may
-            try:                                           # end long after this answer
-                mark.touch()
-            finally:
-                stop = self._ccx("stop", rid, "--wait", "10")
-            if stop.get("status") == "stop_unknown":       # something of it may still be at work: not begun again
-                mark.unlink(missing_ok=True)
-            self._observe(listed=False)                    # the others hear of it now
+        if cancel.is_set():
+            self.unheard(rid)
             raise Rejected("cancelled")
+        cancel.began = rid                                 # for a cancel that comes from now on (mcp_handoff.Calls)
         return out                                         # when nothing ran, the same request_id may be sent again
+
+    def unheard(self, rid: str) -> None:
+        """Stop a job whose start was cancelled: nobody will read its id."""
+        mark = self.p.runs / rid / CANCELLED               # looked at when the same request comes again: the job may
+        try:                                               # end long after this answer
+            mark.touch()
+        finally:
+            stop = self._ccx("stop", rid, "--wait", "10")
+        if stop.get("status") == "stop_unknown":           # something of it may still be at work: not begun again
+            mark.unlink(missing_ok=True)
+        self._observe(listed=False)                        # the others hear of it now
 
     def _consent(self, mode: str, last: dict | None) -> dict | None:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
