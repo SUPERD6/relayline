@@ -454,6 +454,19 @@ class TestReads(AdapterEnv):
         told = [self.ask("look"), self.ask("job", {"id": rid}), *(self.ask("text", {"id": rid, "what": w}) for w in ("answer", "check", "review"))]
         self.assertNotIn(key, json.dumps(told))
 
+    def test_a_new_way_to_number_the_rows_leaves_the_end_of_a_job_where_it_was(self):
+        """An update of ccx may work `rev` out in another way: then every row counts as changed at the next look."""
+        began = time.time() - 6 * 3600
+        rid = self.record(ts=began, attempts=[{"rung": "codex:gpt-x:low", "agent": "codex", "started_at": began, "seconds": 60}])
+        with mock.patch("ccx.apiread.time.time", return_value=began + 100):
+            before = self.row(rid)
+        rev = apijobs.Facts.rev
+        with mock.patch.object(apijobs.Facts, "rev", lambda f: rev(f) + "-new"):
+            after = self.row(rid)
+        self.assertEqual((before["changed_at"], before["ended_at"]), (round(began + 100), round(began + 60)))
+        self.assertGreater(after["changed_at"], before["changed_at"] + 3600)
+        self.assertEqual(after["ended_at"], before["ended_at"])
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]

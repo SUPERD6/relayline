@@ -567,7 +567,7 @@ One job as a row of the list.
 | `review` | `word:review` | The review |
 | `spent` | `money` | So far, with reviews and the AI's own helpers |
 | `cap` | `usd`, may be missing | Its spending cap |
-| `changed_at` | `time`, may be missing | This row last changed |
+| `changed_at` | `time`, may be missing | ccx last noticed a change in this row. The first look after an update of ccx can find one in every row: for when a job ended, take `ended_at` |
 | `started_at` | `time`, may be missing | It began |
 | `ended_at` | `time`, may be missing | It ended |
 | `step` | `text`, may be missing | What is being done now, one sentence from the records; no AI is asked for it |
