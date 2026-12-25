@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import apidoes, diskroom, doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, waitlist  # noqa: E402
+from ccx import apidoes, diskroom, doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on, workqueue  # noqa: E402
 from ccx.commands.workqueue import left_alone  # noqa: E402
@@ -659,6 +659,41 @@ class TheList(Alarmed):
         self.assertIn("nod --off", str(got))
         self.page(project=self.project(), request_id="s")   # the same request again
         self.assertEqual(self.lists(), {})
+
+    def test_one_that_cannot_be_called_off_does_not_hold_up_the_others(self):
+        self.waiting(one=[LIMIT, DONE])
+        f, real = self.p.state / "go-on.json", waitlist.clear
+        got = json.loads(f.read_text(encoding="utf-8"))
+        got["lists"] = {"held": {**got["lists"][self.key], "root": str(self.work / "held")}, **got["lists"]}
+        f.write_text(json.dumps(got), encoding="utf-8")
+
+        def clear(p, k=None, **kw):
+            if k in (None, "held"):
+                raise OSError("no")
+            return real(p, k, **kw)
+        with mock.patch.object(waitlist, "clear", clear):
+            self.assertIn("held", str(self.page(all=True, request_id="s")["error"]))
+        self.assertEqual((list(self.lists()), stop.dispatch_mark(self.p).exists()), (["held"], False))
+
+    def test_a_list_that_cannot_be_read_is_no_list_that_was_stopped(self):
+        self.waiting(one=[LIMIT, DONE])
+        ask = {"project": self.project(), "request_id": "s"}
+        with mock.patch.object(waitlist, "lists", side_effect=OSError("no")):
+            self.assertIn("nod --off", str(self.page(**ask)["error"]))
+        self.page(**ask)
+        self.assertEqual(self.lists(), {})
+
+    def test_a_stop_sent_again_reaches_the_list_that_began_meanwhile(self):
+        self.waiting(one=[LIMIT, DONE])
+        ask = {"project": self.project(), "request_id": "s"}
+        with mock.patch.object(waitlist, "clear", side_effect=OSError("no")):
+            self.assertIn("error", self.page(**ask))
+        self.change(at=None, new=True)
+        asked = []
+        with mock.patch.object(stop, "queue_runners", lambda p: {"q-1": self.work, "q-2": self.work.parent}), \
+                mock.patch.object(stop, "stop_for_cli", lambda p, rid, wait: asked.append(rid) or {"stopped": True}):
+            self.page(**ask)
+        self.assertEqual((asked, self.lists()), (["q-1"], {}))
 
     def test_a_stop_sent_again_leaves_a_list_started_since(self):
         self.waiting(one=[LIMIT, DONE])

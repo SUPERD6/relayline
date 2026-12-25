@@ -57,7 +57,7 @@ One entry in the Windows Task Scheduler, `\ccx-go-on-...`, and while a run waits
 program that keeps running, no window. They are registered when a run starts or begins to wait, and deleted when none is at work or waiting. If ccx
 itself is gone, Windows deletes them after 8 days. If Windows refuses one, the receipt says so and the work itself goes on as usual.
 
-- Not this one: `ccx stop <run_id>`; for a queue `ccx q nod --off` in its folder, or stop its project on the page.
+- Not this one: `ccx stop <run_id>`; for a queue `ccx q nod --off` in its folder.
 - All of it: `ccx config set run.go_on false`. The entries are deleted at once.
 - What there is now: `ccx doctor`, line "goes on by itself".
 

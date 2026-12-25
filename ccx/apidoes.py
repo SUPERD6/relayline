@@ -220,11 +220,8 @@ class Does:
             meant = {jid: f.rec["run_id"] if f.running else None for jid, f in good.items() if (f.running or jid in waits)
                      and (scope is None or f.job.project == scope) and (caller.kind != "ai" or self.reads.own(caller, f))}
         if not before and not a.get("job") and caller.kind != "ai":     # a list between two of its pieces has no job at work
-            def meant_too(root):
-                return a.get("all") or viewdata.project_key(viewdata.shown_project(Path(root))) == a["project"]
-            lists = [q for q, root in stop.queue_runners(self.p).items() if meant_too(root)]
-            with contextlib.suppress(OSError):             # nor has one that waits to go on by itself
-                waiting = {k: [e["root"], e.get("said")] for k, e in waitlist.lists(self.p).items() if meant_too(e["root"])}
+            lists = [q for q, root in stop.queue_runners(self.p).items() if self._meant(a, root)]
+            waiting = self._waiting(a)                     # nor has one that waits to go on by itself
         if not before:                                     # sent again, it is about the rounds and lists of then
             before, first = {"jobs": meant, "waits": sorted(waits & {*meant}), "lists": lists, "waiting": waiting,
                              "off": {jid: sorted({good[jid].rec["run_id"], *off.get(jid, ())}) for jid in meant}}, True
@@ -243,7 +240,10 @@ class Does:
             still, new = self._not_by_itself(before["off"], first and bool(a.get("all")))
             if new:                                        # ccx goes on with those right now
                 said |= self._stop_runs([*new.values()])
-            said |= self._lists_off(before["waiting"], first, a)
+            if before.get("waiting", {}) is None:          # it could not be read then
+                before["waiting"] = self._waiting(a)
+                note(before)
+            self._lists_off(before.get("waiting", {}), first, said, a)
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
                 if not before.pop("paused"):
@@ -293,16 +293,33 @@ class Does:
                 why[jid] = clean(exc)
         return why, {jid: gone[rid]["new"] for jid, rids in off.items() for rid in rids if gone.get(rid, {}).get("new")}
 
-    def _lists_off(self, waiting: dict[str, list], first: bool, a: dict) -> dict:
-        """The same for the lists of work under one yes (ccx/listwake.py): {folder: [its path, when the person started it]}. One that
-        went on by itself at this very moment is stopped."""
-        for k, (root, said) in waiting.items():
+    @staticmethod
+    def _meant(a: dict, root) -> bool:
+        return bool(a.get("all")) or viewdata.project_key(viewdata.shown_project(Path(root))) == a["project"]
+
+    def _waiting(self, a: dict) -> dict[str, list] | None:
+        """The lists of work under one yes that go on by themselves (ccx/listwake.py): {folder: [its path, when a person started it]}.
+        None: that cannot be read now."""
+        try:
+            return {k: [e["root"], e.get("said")] for k, e in waitlist.lists(self.p).items() if self._meant(a, e["root"])}
+        except OSError:
+            return None
+
+    def _lists_off(self, waiting: dict[str, list] | None, first: bool, said: dict, a: dict) -> None:
+        """They do not any more, and one that began again meanwhile is stopped. `said`: what a stop of each run said, more is added."""
+        off, left = set(), [] if waiting is not None else [""]
+        for k, (root, since) in (waiting or {}).items():
             try:
-                if (e := waitlist.lists(self.p).get(k)) and e.get("said") == said:        # sent again: not one started since
+                e = waitlist.lists(self.p).get(k)
+                if e.get("said") == since if e else first:     # sent again: not one a person started since
                     waitlist.clear(self.p, k)
-            except (OSError, oslock.Busy) as exc:
-                raise Refused("cannot", self._say("list_not_stopped", a), f"ccx q{in_folder(root)} nod --off") from exc
-        return self._stop_runs([q for q, root in stop.queue_runners(self.p).items() if listwake.key(root) in waiting]) if first and waiting else {}
+                    off.add(k)
+            except (OSError, oslock.Busy):
+                left.append(root)
+        if off:
+            said |= self._stop_runs([q for q, root in stop.queue_runners(self.p).items() if q not in said and listwake.key(root) in off])
+        if left:
+            raise Refused("cannot", self._say("list_not_stopped", a), "; ".join(f"ccx q{in_folder(root)} nod --off" for root in left))
 
     def _stop_each(self, jobs: list[Facts], whole: bool, lists: list[str]) -> dict:
         """whole: the queues that started them too, or the next piece would begin."""
