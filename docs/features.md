@@ -977,9 +977,11 @@ block at a session start (off by default: a start's notes are already capped at 
 **Hooks never hold up a turn.** The session-start hook (`ccx mem delta`) and the per-turn hook (`ccx turn`) stop at
 `[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, at least 1, 0 = no limit): the hook checkpoints complete
 hints between steps, skips later steps when its budget is exhausted, and exits 0. A stuck read still triggers the
-hard deadline, which emits the last complete checkpoint (nothing if none exists) and logs one line to
-`ccx/hook-timeouts.jsonl` (command, seconds, the step it was in). `ccx doctor` shows the hard-timeout count over
-7 days. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
+hard deadline, which emits the last complete checkpoint (nothing if none exists). Both ways of running out of time log
+one line to `ccx/hook-timeouts.jsonl`: the command, for which tool (`as`), seconds, the step it was in, the parts it left out
+(`left_out`; such a part may have had nothing to say) and whether the hook noticed it by itself (`by_itself`). `ccx doctor`
+shows their count over 7 days, and for the last one the parts left out. Shared memory notes and project notes are marked as
+seen only once they are in the saved output, so a start that is cut off repeats them next time instead of losing them. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
 busy work. Its failure does not affect hook output. The two steps at the end of a start that read the whole history
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
 (#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is

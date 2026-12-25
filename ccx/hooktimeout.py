@@ -1,8 +1,9 @@
 """L4: a session hook (`ccx mem delta`, `ccx turn`, `ccx lead --hint`) preserves complete hints at its time limit and
 exits 0, so a slow disk or a big journal never holds up the lead's start or its turn. The command runs in a worker
 thread with its output caught; past the limit the process leaves with os._exit(0) (works the same on Windows,
-no signals) and the hub gets one line in ccx/hook-timeouts.jsonl: the command, how long it had run, and the step it
-was in. `[hooks] timeout_s` sets the limit (0 = no limit); `ccx doctor` shows the recent count.
+no signals) and the hub gets one line in ccx/hook-timeouts.jsonl: the command, for which tool, how long it had run, the step it
+was in and the parts it left out. A hook that notices by itself that its time is over (hookbudget.check) prints what it
+has and gets the same line, with "by_itself" (#2017). `[hooks] timeout_s` sets the limit (0 = no limit); `ccx doctor` shows the recent count.
 
 #971: a step of one of these hooks that failed and was swallowed, or damaged records it skipped, get one line in
 ccx/hook-errors.jsonl (`note`): time, command, step, exception type name, count. Never the exception's words, the
@@ -81,7 +82,7 @@ def _where(error: BaseException) -> str:
     tb, found = error.__traceback__, "?"
     while tb is not None:
         mod = tb.tb_frame.f_globals.get("__name__", "")
-        if isinstance(mod, str) and mod.startswith("ccx.") and mod != __name__:
+        if isinstance(mod, str) and mod.startswith("ccx.") and mod not in (__name__, hookbudget.__name__):
             found = f"{mod}:{tb.tb_frame.f_code.co_name}"
         tb = tb.tb_next
     return found
@@ -146,10 +147,23 @@ def busy(step: str, error: BaseException) -> None:
     note(error, step)
 
 
-def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
-    """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
+def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic, as_: str | None = None) -> int:
+    """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit.
+    `as_`: the tool whose hook it is, for the log."""
     with recording(name, p):
-        return _limited(name, fn, p, timeout, clock)
+        return _limited(name, fn, p, timeout, clock, as_)
+
+
+def _log_timeout(p, name: str, as_: str | None, budget, seconds: float, timeout: float, step: str, by_itself: bool):
+    rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": name, "as": as_,
+           "elapsed_s": round(seconds, 2), "limit_s": timeout, "step": step, "left_out": budget.left_out(),
+           "by_itself": by_itself}
+    try:
+        log_file(p).parent.mkdir(parents=True, exist_ok=True)
+        with open(log_file(p), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def _kept(e: BaseException, budget, out, to) -> bool:
@@ -163,7 +177,7 @@ def _kept(e: BaseException, budget, out, to) -> bool:
     return True
 
 
-def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
+def _limited(name: str, fn, p, timeout: float | None, clock, as_: str | None = None) -> int:
     timeout = limit(p) if timeout is None else timeout
     out, err = io.StringIO(), io.StringIO()
     result: dict = {}
@@ -189,9 +203,9 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
         try:
             with using(budget):
                 result["rc"] = fn()
-        except Exhausted:
+        except Exhausted as e:
             result["rc"] = 0
-            result["exhausted"] = True
+            result["exhausted"] = _where(e)
         except BaseException as e:  # noqa: BLE001 — carried back to the main thread
             result["exc"] = e
 
@@ -202,20 +216,14 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     try:
         t.start()
         t.join(timeout)
+        ran = time.monotonic() - t0
     except BaseException:
         sys.stdout, sys.stderr = real_out, real_err
         raise
     if t.is_alive():                   # output stays caught: whatever the worker prints now goes nowhere
         real_out.write(budget.take() or out.getvalue())
         real_out.flush()
-        rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": name,
-               "elapsed_s": round(time.monotonic() - t0, 2), "limit_s": timeout, "step": _step(t)}
-        try:
-            log_file(p).parent.mkdir(parents=True, exist_ok=True)
-            with open(log_file(p), "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        _log_timeout(p, name, as_, budget, time.monotonic() - t0, timeout, _step(t), False)
         os._exit(0)                    # the worker may sit in a read; nothing waits for it
     sys.stdout, sys.stderr = real_out, real_err
     if "exc" in result and _kept(result["exc"], budget, out, real_out):
@@ -225,6 +233,9 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     real_err.write(err.getvalue())
     if "exc" in result:
         raise result["exc"]
+    if "exhausted" in result:          # after the output: nothing waits for the log
+        real_out.flush()
+        _log_timeout(p, name, as_, budget, ran, timeout, result["exhausted"], True)
     return result.get("rc", 0)
 
 
@@ -245,6 +256,11 @@ def recent(p, days: int = LOG_DAYS) -> list[dict]:
     return out
 
 
+def _who(rec: dict) -> str:
+    """The command of a line, with the tool whose hook it was where the line says."""
+    return _label(rec.get("cmd")) + (f" --as {_label(rec['as'])}" if rec.get("as") else "")
+
+
 def doctor_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
     recs = recent(p, days)
     lim = limit(p)
@@ -252,10 +268,14 @@ def doctor_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
         return "ok", f"none in {days} days (limit {lim:g}s, [hooks] timeout_s)"
     by: dict[str, int] = {}
     for r in recs:
-        by[r.get("cmd", "?")] = by.get(r.get("cmd", "?"), 0) + 1
+        by[_who(r)] = by.get(_who(r), 0) + 1
     last = recs[-1]
+    left, out = "", last.get("left_out")           # a line of an older ccx does not say
+    if isinstance(out, list):
+        left = "; left out: " + (", ".join(map(_label, out[:3])) or "nothing")
+        left += f", +{len(out) - 3} more" if len(out) > 3 else ""
     return "WARN", (f"{len(recs)} in {days} days (" + ", ".join(f"{k} {v}" for k, v in sorted(by.items()))
-                    + f"); last {last.get('cmd')} at {last.get('step')} after {last.get('elapsed_s')}s. "
+                    + f"); last {_who(last)} at {_label(last.get('step'))} after {last.get('elapsed_s')}s{left}. "
                     f"Limit {lim:g}s: `ccx config set hooks.timeout_s N`; log {log_file(p)}")
 
 

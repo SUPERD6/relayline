@@ -1584,13 +1584,15 @@ def test_now_hook_failure_keeps_existing_output(project, hook, tmp_path, slow):
         f"    if {slow}: time.sleep(60)\n"
         "    raise RuntimeError('private detail')\n"
         "now.collect = fail\n", encoding="utf-8", newline="")
-    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "1"}
+    # room for a slow machine to reach the card, the step that stands still here (#1967)
+    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "4"}
     assert "Keep this note" in hook("mem", "delta", **env)
     assert "Keep this message" in hook("turn", **env)
     records = hooktimeout.recent(p) if slow else hooktimeout.recent_errors(p)
     assert [r["cmd"] for r in records] == ["mem delta", "turn"]
     if slow:
-        assert all(r["limit_s"] == 1 and r["elapsed_s"] < 2 and "now_hook" in r["step"] for r in records)
+        assert all(r["limit_s"] == 4 and r["elapsed_s"] < 5 and "now_hook" in r["step"] for r in records)
+        assert all(r["as"] == "codex" and r["left_out"] == ["ccx now card"] for r in records)
     else:
         assert all(r["step"] == "now card" and r["type"] == "RuntimeError" for r in records)
         assert "private detail" not in hooktimeout.error_log(p).read_text(encoding="utf-8")

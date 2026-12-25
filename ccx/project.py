@@ -218,9 +218,10 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     return {"saved": rel, "journal": entry}
 
 
-def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False) -> str:
-    """`in_a_turn`: said to a conversation that is already open, which no session start shows a handoff to it."""
-    new = memory.delta(ProjectPaths(root), me, advance=advance)
+def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False, later: list | None = None) -> str:
+    """`in_a_turn`: said to a conversation that is already open, which no session start shows a handoff to it.
+    `later`: as in `memory.delta`."""
+    new = memory.delta(ProjectPaths(root), me, advance=advance, later=later)
     if not new:
         return ""
     lines = [f"[ccx project {root.name}: new since your last session]"]

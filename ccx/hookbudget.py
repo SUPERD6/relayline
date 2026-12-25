@@ -20,6 +20,15 @@ class Budget:
         self.ready = ""
         self.lock = threading.Lock()
         self.closed = False         # set by the hook runner when it prints `ready` at the hard limit
+        self.parts: tuple = ()      # `plan`: what this hook says, in order
+        self.begun = -1             # `part`: the last of them that began, and whether its text is in `ready`
+        self.begun_saved = False
+
+    def left_out(self) -> list[str] | None:
+        """The parts that are not in `ready`: not begun, or cut off half-way. None: this hook named no parts."""
+        if not self.parts:
+            return None
+        return list(self.parts[self.begun + 1 if self.begun_saved else max(self.begun, 0):])
 
     def take(self) -> str:
         """`ready` for printing at the hard limit; no later `checkpoint` saves anything after this (#1509)."""
@@ -69,6 +78,19 @@ def within(seconds: float):
         _local.share = old
 
 
+def plan(*names) -> None:
+    """The parts the running hook goes through, in order, so that the log of a hook that ran out of time can say which
+    ones it left out. `part` names the one that begins; a name that is not planned is passed over."""
+    if b := getattr(_local, "budget", None):
+        b.parts, b.begun, b.begun_saved = names, -1, False
+
+
+def part(name: str) -> None:
+    b = getattr(_local, "budget", None)
+    if b and name in b.parts:
+        b.begun_saved, b.begun = False, b.parts.index(name)
+
+
 def checkpoint(text, on_saved=None):
     """Save `text` as what a cut-off hook prints; `on_saved` runs once it is saved, before the deadline check, so
     what it marks as shown (#1509) is marked only when the text is sure to be printed. Once the hook runner has
@@ -78,6 +100,7 @@ def checkpoint(text, on_saved=None):
             if b.closed:
                 raise Exhausted()
             b.ready = text + "\n" if text else ""
+            b.begun_saved = b.begun >= 0
     if on_saved is not None:
         on_saved()
     if b:

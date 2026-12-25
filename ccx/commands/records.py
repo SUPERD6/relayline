@@ -397,6 +397,8 @@ def cmd_lead(a) -> int:
         from ..lead_slim import minimal_context_on
         if minimal_context_on(p):
             return 0
+        from ..hookbudget import plan
+        plan("long-conversation hint")
         try:
             # the hook's JSON as UTF-8 bytes (a BOM dropped), as `ccx turn` reads it: on Windows sys.stdin decodes
             # with the console code page (GBK etc.), which garbles or rejects a non-ASCII path or prompt. Read here,

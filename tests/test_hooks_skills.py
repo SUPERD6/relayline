@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from ccx import hooktimeout, memory, memsuggest, setup, skillstats  # noqa: E402
+from ccx.commands.board import TURN_PARTS  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -53,7 +54,11 @@ class TestHookTimeout(Env):
         self.assertIn("cmd_turn", rec["step"])
         state, detail = hooktimeout.doctor_row(Paths(self.hub))
         self.assertEqual(state, "WARN")
-        self.assertIn("1 in 7 days (turn 1)", detail)
+        self.assertEqual(rec["as"], "claude")
+        self.assertFalse(rec["by_itself"])
+        self.assertEqual(rec["left_out"], list(TURN_PARTS))
+        self.assertIn("1 in 7 days (turn --as claude 1)", detail)
+        self.assertIn("left out: finished runs, board messages and project notes, the other tools' work, +2 more", detail)
 
     def test_a_normal_hook_prints_the_same(self):
         for args, stdin in ((("turn", "--as", "claude"), "{}"), (("mem", "delta", "--as", "codex", "--peek"), "")):
