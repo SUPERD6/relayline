@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from test_ccx import Env  # noqa: E402
 
 from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -476,6 +477,21 @@ class GoesOn(Env):
                 self.assertEqual((self.resumed, len(self.waits()), self.windows.waker), ([], 1, None))
             self.ccx("stop", "--all")
             self.ccx("stop", "--lift", "--yes")
+
+    def test_a_stop_on_the_page_calls_it_off(self):
+        for n, which in enumerate(("job", "project", "all")):
+            with self.subTest(which):
+                rid, _ = self.stopped()
+                self.assertEqual(list(self.waits()), [rid])
+                api = Api(self.p)
+                [row] = [j for j in api.call("look", {"trial": True}, Caller("person"))["data"]["jobs"] if j["id"] == rid]
+                what = {"job": rid, "project": row["project"], "all": True}[which]
+                ask = {"trial": True, which: what, "request_id": f"s{n}"}
+                for _ in range(2):                          # the same request again says the same
+                    self.assertEqual(api.call("stop", ask, Caller("person"))["data"], {"stopped": [rid], "stopping": [], "failed": []})
+                self.assertEqual((self.waits(), stop.dispatch_mark(self.p).exists()), ({}, False))
+                self.rings()
+                self.assertEqual(self.resumed, [])
 
     def test_stopped_or_judged_while_the_files_are_compared(self):
         real = standby._changed

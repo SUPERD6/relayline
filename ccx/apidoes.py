@@ -15,7 +15,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, landed, ledger, notin, oslock, stop, workspace
+from . import agents, decisions, filemoves, handoff_store, landed, ledger, notin, oslock, stop, viewdata, waitlist, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -149,6 +149,8 @@ class Does:
         f, row = self.reads._one(a["job"], caller, lang)
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
+        if f.listed and not args:
+            raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
@@ -199,7 +201,9 @@ class Does:
             before = None
         out: dict = {"stopped": [], "stopping": [], "failed": []}
         everything = self.reads._now(a.get("lang"))
-        good = everything["facts"]
+        good, lists, waits = everything["facts"], [], set()
+        with contextlib.suppress(OSError):                 # then `not_by_itself` says so
+            waits = {jid for jid, f in good.items() if not f.running and {*waitlist.listed(self.p)} & {*f.job.ids}}
         if before:
             meant = before["jobs"]                         # {job: the round that was at work}
         elif a.get("job"):
@@ -210,9 +214,14 @@ class Does:
         else:
             scope = caller.scope(a.get("project"), a.get("lang"))
             self.reads._known(everything, scope, a.get("lang"))
-            meant = {jid: f.rec["run_id"] for jid, f in good.items() if f.running and (scope is None or f.job.project == scope)
-                     and (caller.kind != "ai" or self.reads.own(caller, f))}
-        first, before = not before, before or {"jobs": meant, **({"paused": stop.dispatch_mark(self.p).exists()} if a.get("all") else {})}
+            meant = {jid: f.rec["run_id"] if f.running else None for jid, f in good.items() if (f.running or jid in waits)
+                     and (scope is None or f.job.project == scope) and (caller.kind != "ai" or self.reads.own(caller, f))}
+        if a.get("project") and caller.kind != "ai":       # a list between two of its pieces has no job at work
+            lists = [q for q, root in stop.queue_runners(self.p).items()
+                     if viewdata.project_key(viewdata.shown_project(root)) == a["project"]]
+        waits = {*before["waits"]} if before and "waits" in before else waits & {*meant}
+        first, before = not before, before or {"jobs": meant, "waits": sorted(waits),
+                                               **({"paused": stop.dispatch_mark(self.p).exists()} if a.get("all") else {})}
         if first:
             note(before)
         now = [f for jid, rid in meant.items() if (f := good.get(jid)) and f.running and f.goes_on_by_itself(rid)]
@@ -220,16 +229,22 @@ class Does:
             for f in now:
                 self.reads.seen.note_came(f.job.id, "stop", source(caller))
         try:
-            said = self._stop_all() if first and a.get("all") else self._stop_each(now, whole=bool(a.get("project") or a.get("all")))
+            said = self._stop_all() if first and a.get("all") else self._stop_each(now, bool(a.get("project") or a.get("all")), lists)
+            still = self._not_by_itself(None if a.get("all") else [f for jid in meant if (f := good.get(jid))])
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
                 if not before["paused"]:
                     stop.dispatch_mark(self.p).unlink(missing_ok=True)
-                note({"jobs": meant})
+                note({"jobs": meant, "waits": sorted(waits)})
         after = self.reads._now(a.get("lang"))["facts"]
         for jid, rid in meant.items():
             f = after.get(jid)
-            if rid is None:
+            why = still.get(jid) or jid in waits and still.get("")
+            if why or rid is None and jid in waits and f and f.running:              # ccx had gone on with it by then
+                out["failed"].append({"job": jid, "why": why or self._say("not_stopped", a)})
+            elif rid is None and jid in waits:
+                out["stopped"].append(jid)
+            elif rid is None:
                 out["failed"].append({"job": jid, "why": self._say("was_over", a)})
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
@@ -245,12 +260,23 @@ class Does:
         got = stop.stop_all(self.p, STOP_WAIT)
         return {r["run_id"]: r for r in (*got["stopped"], *got["stop_unknown"])}
 
-    def _stop_each(self, jobs: list[Facts], whole: bool) -> dict:
+    def _not_by_itself(self, jobs: list[Facts] | None) -> dict[str, str]:
+        """What was stopped does not go on when its limit is over either (docs/go-on.md); None: nothing does. -> {job: why it may}"""
+        out = {}
+        for f in [None] if jobs is None else jobs:
+            try:
+                for rid in {None} if f is None else {f.rec["run_id"], *waitlist.listed(self.p)} & {f.rec["run_id"], *f.job.ids}:
+                    stop.not_by_itself(self.p, rid)
+            except (OSError, oslock.Busy) as exc:
+                out[f.job.id if f else ""] = clean(exc)
+        return out
+
+    def _stop_each(self, jobs: list[Facts], whole: bool, lists: list[str]) -> dict:
         """whole: the queues that started them too, or the next piece would begin."""
         ids = [f.rec["run_id"] for f in jobs]
         if whole:
-            ids = [*dict.fromkeys(q for f in jobs if str(q := f.rec.get("parent_run") or "").startswith("q-")
-                                  and stop.queue_runs(self.p, q)), *ids]
+            ids = [*dict.fromkeys((*lists, *(q for f in jobs if str(q := f.rec.get("parent_run") or "").startswith("q-")
+                                             and stop.queue_runs(self.p, q)))), *ids]
 
         def one(rid):
             try:

@@ -224,6 +224,8 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
+        listed = {it["run"]: f"ccx q{in_folder(root)} run" for root, q in self.queues.items() for it in q["items"].values()
+                  if it.get("run") and it.get("status") == "todo" and (it.get("resume") or it.get("questions"))}
         came = self._try("jobs", self.seen.came, {})
         good, bad = {}, {}
         for job in jobs.values():
@@ -231,6 +233,7 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
+                good[job.id].listed = listed.get(job.last["run_id"])
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
@@ -412,7 +415,9 @@ class Reads:
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
-            elif asked := f._asks():
+            elif f.listed and f.asks():
+                continue                                   # its list has that question, or the answer
+            elif asked := f.asks():
                 goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
@@ -447,7 +452,7 @@ class Reads:
         if what == "answer":
             return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
         if what == "go_on":
-            return say("api_do_go_on", self.p, lang=lang, cmd=cmd)
+            return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
         flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
         there = ""

@@ -1778,8 +1778,8 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import oslock, pipeline_resume, waitlist
-    from ..stop import call_off, lift, stop_all, stop_for_cli
+    from .. import oslock, pipeline_resume
+    from ..stop import lift, not_by_itself, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
         raise ValueError("--yes requires --lift")
@@ -1790,12 +1790,8 @@ def cmd_stop(a) -> int:
         return 0
 
     def called_off(out: dict, run_id: str | None = None) -> dict:
-        """Nor does it go on by itself (docs/go-on.md). What was to."""
-        with suppress(OSError, ValueError):             # its ccx may be about to put it on the list
-            if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
-                call_off(p.runs / run_id)
         try:
-            return waitlist.clear(p, run_id)
+            return not_by_itself(p, run_id)
         except (oslock.Busy, OSError) as e:
             out["go_on"] = f"it may still go on by itself, run this command again: {e}"
             return {}

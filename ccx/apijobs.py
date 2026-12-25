@@ -189,6 +189,7 @@ class Facts:
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
+        self.listed: str | None = None                     # the command with which its list (`ccx q`) goes on with this very round
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
         self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
@@ -198,7 +199,7 @@ class Facts:
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.apart and notin.merged(self.p.runs / self.work["run_id"])
         self.running = self._running()
-        self.state = "blocked" if self._asks() and not self.running else state_word(Jobs._state(rec, self.running))
+        self.state = "blocked" if self.asks() and not self.running else state_word(Jobs._state(rec, self.running))
         self.check = self._check()
         self.review = self._review(review_on)
         self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
@@ -229,7 +230,7 @@ class Facts:
         ids = [r["run_id"] for r in self.job.runs]
         return run in ids and all(r.get("review_round") for r in self.job.runs[ids.index(run) + 1:])
 
-    def _asks(self) -> list[str]:
+    def asks(self) -> list[str]:
         """What the AI at work asks: it has stopped until somebody answers."""
         res = _dict(self.rec.get("result"))
         asked = [clean(q) for q in _list(res.get("open_questions")) if str(q or "").strip()]
@@ -273,7 +274,7 @@ class Facts:
     def proof_why(self) -> str | None:
         proof, by = self.proof, str(_dict(self.rec.get("review")).get("by") or "?").split(":")[0]
         if proof == "unfinished":
-            return self.say("why_asks") if self._asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
+            return self.say("why_asks") if self.asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
         if proof == "failed":
             return self.say("why_check_failed") if self.check == "failed" else self.say("why_review_issues", who=by)
         if proof == "not_reviewed":
@@ -441,7 +442,7 @@ class Facts:
             if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:
                 if self.state not in ("interrupted", "stopped") and self.taken != "no":
                     out.append("accept")
-            if not self.no_folder:
+            if not self.no_folder and not self.listed:     # both would do the work twice
                 out.append("go_on")
             if self.can_undo and not self.undo:
                 out.append("undo")

@@ -166,6 +166,26 @@ def call_off(run_dir) -> None:
         _request(run_dir, socket.gethostname())
 
 
+def not_by_itself(p: Paths, run_id: str | None = None) -> dict[str, dict]:
+    """It was stopped, so it does not go on by itself either (docs/go-on.md); None: nothing does. What was to. OSError,
+    oslock.Busy: it may still."""
+    from . import waitlist
+    with suppress(OSError, ValueError):                 # its ccx may be about to put it on the list
+        if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
+            call_off(p.runs / run_id)
+    return waitlist.clear(p, run_id)
+
+
+def queue_runners(p: Paths) -> dict[str, Path]:
+    """{id: the folder of its list} of each `q run` that has not ended, also between two pieces."""
+    out = {}
+    for f in (p.state / "queue-runs").glob("q-*.json"):
+        with suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+            if not _runner_gone(rec := ledger.read_record(f)):
+                out[f.stem] = Path(rec["root"])
+    return out
+
+
 def _no_record_yet(p: Paths, run_id: str) -> bool:
     """#1049: `run_id` names a run folder that has no run.json (yet). Only a folder of its own directly under p.runs:
     "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too).

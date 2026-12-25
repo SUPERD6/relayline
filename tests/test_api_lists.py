@@ -1,0 +1,85 @@
+"""The page and `ccx api` beside a list of work under one yes (`ccx q nod`): one question is asked once and answered in one
+place, and a stop reaches a list between two pieces. Fake AI tools only."""
+import os
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+from ccx import queue as wq
+from test_api_starts import ME
+from test_api_writes import Writes
+from test_ccx import ROOT
+from test_nod import DONE, NodEnv
+
+ASKS = {"status": "blocked", "summary": "cannot tell", "open_questions": ["Which currency?"]}
+
+
+class TestBesideAList(NodEnv, Writes):
+    def setUp(self):
+        super().setUp()
+        more = mock.patch.dict(os.environ, {"FAKE_LIST": str(self.plan_file)})
+        more.start()
+        self.addCleanup(more.stop)
+        os.environ.pop("CCX_PARENT_RUN", None)
+
+    def test_a_question_of_a_piece_is_asked_once_and_the_list_gets_the_answer(self):
+        self.answers(asks=[ASKS, DONE])
+        piece = self.add("asks")
+        self.q("nod")
+        self.run_list()
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual((need["ask"], need["job"], "decide q1.1" in need["yourself"], "go_on" in row["can"]),
+                         ("Which currency?", row["id"], True, False))
+        self.assertIn("list", self.no("cannot", "go_on", job=row["id"], seen=row["rev"], request_id="g", say="euro"))
+        self.ask("answer", need=need["id"], say="euro", request_id="a")
+        self.assertEqual(self.ask("look")["needs"], [])
+        self.run_list()
+        self.assertEqual((self.item(piece)["status"], [r["resuming"] for r in self.asked("asks")]), ("done", [False, True]))
+
+    def test_without_a_yes_the_question_is_the_run_s_own(self):
+        self.answers(asks=[ASKS, DONE])
+        self.add("asks")
+        self.q("run", "--from", "claude")
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual(("ccx resume" in need["yourself"], "go_on" in row["can"]), (True, True))
+
+    def test_a_piece_at_its_limit_goes_on_with_its_list(self):
+        self.nobody_else()
+        self.env["FAKE_STATUS_CLAUDE"] = "quota"
+        self.answers(one=[DONE])
+        self.add("one")
+        self.q("nod")
+        self.run_list(2)
+        look = self.ask("look")
+        [need] = [n for n in look["needs"] if n["kind"] == "out_of_quota"]
+        self.assertIn(" run`", need["yourself"])
+        self.assertNotIn("resume", need["yourself"])
+
+    def test_a_list_between_two_pieces_is_stopped_with_its_project(self):
+        self.add("one")
+        self.q("nod")
+        qid = "q-" + "4" * 32
+        going = subprocess.Popen([sys.executable, "-c", f"""if 1:
+            import sys, time
+            from pathlib import Path
+            sys.path.insert(0, {str(ROOT)!r})
+            from ccx import stop
+            from ccx.config import paths
+            with stop.queue_runner(paths(), {qid!r}, Path({str(self.work)!r})) as asked:
+                print("up", flush=True)
+                while not asked.exists():
+                    time.sleep(0.05)
+            """], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: going.poll() is None and going.kill())
+        self.assertEqual(going.stdout.readline().strip(), "up")
+        self.assertEqual(self.ask("stop", project=self.pid, request_id="s"), {"stopped": [], "stopping": [], "failed": []})
+        going.wait(30)
+        going.stdout.close()
+        self.assertTrue(wq.load(self.work)["meta"]["stopped"])
+
+
+if __name__ == "__main__":
+    unittest.main()
