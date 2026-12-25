@@ -49,8 +49,7 @@ def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes
     into FILE, the files that are neither as git has them nor that with CRLF throughout: their text has to be kept too).
     A file is read only when its size is not the one git has. `git(*args, data=)`: a call that sees `tree`."""
     began, same, crlf, sizes, other, unread, absent, differ, blobs = time.time(), [], [], {}, [], [], [], [], {}
-    # git takes these for unchanged without a look: what is on disk may be another text, a key that was put in for one
-    hidden = {row[2:] for row in _git(top, "ls-files", "-v", "-z").split(b"\0") if row and (row[:1] == b"S" or row[:1].islower())}
+    hidden = _hidden(top)                           # what is on disk may be another text, a key that was put in for one
     for row in rows:
         said, _, name = row.partition(b"\t")
         mode, _, blob, size = said.split()
@@ -59,7 +58,7 @@ def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes
         rel = os.fsdecode(name)
         try:
             st = os.lstat(f := undo_path(top / rel))
-            if name in hidden or not stat.S_ISREG(st.st_mode) or not size.isdigit():       # its text is not here (a partial clone)
+            if rel in hidden or not stat.S_ISREG(st.st_mode) or not size.isdigit():       # its text is not here (a partial clone)
                 unread.append(rel)
             elif st.st_size == int(size):
                 same.append(rel)
@@ -228,11 +227,13 @@ def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[
 
 
 def wrote(repo: Path, run_dir: Path) -> dict[str, list[int]] | None:
-    """{name: its stamp} of the files that the run of `run_dir`, which ends now, left with other bytes than it found."""
+    """{name: its stamp} of the files that the run of `run_dir`, which ends now, left with other bytes than it found; no stamp
+    for one that is gone."""
     if keptgit.active() or not (run_dir / FILE).is_file():
         return None
     try:
-        return {rel: mark for rel, mark, state in _written(_Then(repo, None, None, run_dir))[0] if state != "same"}
+        rows, gone, _ = _written(_Then(repo, None, None, run_dir))
+        return {**dict.fromkeys(gone, []), **{rel: mark for rel, mark, state in rows if state != "same"}}
     except FAILS:
         return None
 
@@ -252,6 +253,20 @@ def flipped(repo: Path, base: str, run_dir: Path) -> tuple[dict[str, list[int]],
         return {}, set(), False
     return ({rel: mark for rel, mark, state in rows if state == "ends"}, gone | {rel for rel, _, state in rows if state == "text"},
             sure and all(state for *_, state in rows))
+
+
+def _hidden(repo: Path) -> set[str]:
+    """The files that git was told to take for unchanged, without a look (assume-unchanged, skip-worktree)."""
+    return {os.fsdecode(row[2:]) for row in _git(repo, "ls-files", "-v", "-z", "--full-name").split(b"\0")
+            if row and (row[:1] == b"S" or row[:1].islower())}
+
+
+def hidden(repo: Path, names: set[str]) -> list[str]:
+    """Those of these files that git shows no change of because it was told not to look."""
+    try:
+        return sorted(names & _hidden(repo)) if names else []
+    except FAILS:
+        return []
 
 
 def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str]:

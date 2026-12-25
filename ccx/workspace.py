@@ -3103,13 +3103,18 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / (snap.get("chain_from") or run_id))
     of_group = [_json_or_none(p.runs / x / "undo.json") or {} for x in sorted(group)]
     flips = {n: mark for n, mark in flips.items() if n not in changed}
-    hidden = sorted(others.difference(changed))   # git was told to take them for unchanged (skip-worktree, assume-unchanged)
+    others.difference_update(changed)
+    # git was told not to look at these, and the run changed them (without a record of what it wrote: it may have)
+    hidden = [n for n in lineends.hidden(repo, others)
+              if ends is None or any(s.get("wrote") is None or n in s["wrote"] for s in of_group)]
+    all_seen = all_seen and not others
     ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) == mark for s in of_group)]
     restore = [x for x in changed if x] + ours
     if declared is not None:
         from .pieces import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
         flips = {n: flips[n] for n in restrict(list(flips), declared)}
+        hidden = restrict(hidden, declared)
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()
     pairs = _same_files(repo, restore, new_files, uncertain)
@@ -3205,6 +3210,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["line_ends_left"] = left_ends
     if hidden:
         out["hidden_from_git"] = hidden
+        not_looked_at = ("NOT put back, because git was told to take them for unchanged (`git ls-files -v` marks them S or in "
+                         f"small letters), and they are not as before the run: {_names(hidden)}")
     if unstage:
         out["unstage"] = unstage
     if ignored_then:                              # #1222
@@ -3315,13 +3322,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
                             f"{base[:12]}): the lists above may be incomplete")
-    elif not restore and not new_files and not unstage and (left or left_ends):
-        # everything that differs came after the run: no file is touched, and the run is not recorded as undone.
+    elif not restore and not new_files and not unstage and (left or left_ends or hidden):
+        # everything that differs came after the run, or git was told not to look at it: no file is touched, and the run is not recorded as undone.
         # --wrong is about the work, not the files: it is still recorded
         del out["warning"]
         out.pop("also_undone", None)             # nothing is touched, so nothing is undone with it
-        msg = ("nothing to put back or move: what differs from before the run appeared or changed after it ended and "
-               f"is left as it is: {_names([*left, *left_ends])}. " + (_not_undone(carried) + ". " if carried else "")
+        msg = ("nothing to put back or move: " + ("what differs from before the run appeared or changed after it ended and "
+               f"is left as it is: {_names([*left, *left_ends])}. " if left or left_ends else "")
+               + (not_looked_at + ". " if hidden else "") + (_not_undone(carried) + ". " if carried else "")
                + (later + ". " if later else "") + (one_file + ". " if one_file else "")
                + "".join(x + ". " for x in (_ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
         if not (apply and wrong):
@@ -3591,8 +3599,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if left_ends:
             out["warning"] += f". Other line ends since the run ended, left as they are: {_names(left_ends)}"
         if hidden:
-            out["warning"] += (". Not as before the run and NOT put back, because git was told to take them for unchanged "
-                               f"(`git ls-files -v`): {_names(hidden)}")
+            out["warning"] += f". {not_looked_at}"
         if backed_up:
             out["backed_up"] = backed_up
         if not_restored:
@@ -3606,7 +3613,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             retained = changed_copies | changed_index | stage_only
             if stuck:
                 retained |= {*stuck}
-                out["warning"] += f". NOT put back, the file could not be written; only its line ends are not as before: {_names(stuck)}"
+                out["warning"] += f". NOT put back, the file could not be read or written; only its line ends are not as before: {_names(stuck)}"
             if failed := [x for x in not_restored if x not in conflicts and x not in retained]:
                 out["warning"] += f". NOT put back, because a safe copy could not be made first: {_names(failed)}"
             if conflicts:
@@ -3632,11 +3639,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         done = {"ts": time.time(), "wrong": wrong, "not_compared": not_compared, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
-                                       ("not_restored", not_restored), ("new_left", new_left),
+                                       ("not_restored", [*not_restored, *hidden]), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
         done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
-                                              or left_ends or hidden) and all(
+                                              or left_ends) and all(
             all((s.get("untracked_marks") or {}).get(n) is not None for n in s.get("untracked") or [] if not n.startswith(".ccx/"))
             and not set(untracked_changed(s)).difference(new_files) for s in of_group)
         atomic_json(p.runs / run_id / "undone.json", done)
