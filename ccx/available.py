@@ -14,8 +14,14 @@ every fact with its source and the time it was read. What could not be found out
   set_model on a row without one, also with `by_name`: how to choose it. {"file": where to, "tiers": those without
           one (None for a provider, whose models are in its own table), "some": other tiers have one, "limited":
           security.allowed_models limits it, "example": one from its own list, or None}
+  log_in  its login is known to be refused or missing, or was refused in its last run (`login`: unknown, last_run): what
+          the person does about it
   models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
+  used_up True: `usable` is "no" because of the quota, whatever else is missing
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
+  paid_overflow  does it go on for real money once the plan is used up (ccx/overflow.py)? {"on", "source": "read",
+          "person" or "assumed", "at", "agreed", "until"}. On and not agreed: a window over quota.avoid_above counts
+          as used up. Only on tools with a plan
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
 Only what is already on this machine is read. `ask=True` also starts the tool's own `--version` and login-status
@@ -31,10 +37,11 @@ import json
 import os
 import re
 import time
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from . import agents, quota, quotaprobe
+from . import agents, overflow, quota, quotaprobe
 from .lang import say
 
 LAST_RUN_DAYS = 7          # how long "a run worked" says the login is good, when nothing newer says otherwise
@@ -96,7 +103,10 @@ def ask_cli(agent: str, run) -> dict:
     (exit code, output), -1 when it did not start or timed out. Saves nothing (`remember` does), so several tools
     can be asked at once."""
     from .agents import bin_argv
-    argv = bin_argv(agent)
+    from .childenv import for_questions
+    argv, env = bin_argv(agent), for_questions(agent)
+    if env is not None:                 # only then: `run` may be a caller's own that takes nothing else
+        run = partial(run, env=env)
     rc, out = run([*argv, "--version"])
     got = {"rc": rc, "version": out.splitlines()[0] if out else "", "logged_in": None, "said": ""}
     login = agents.get(agent).login_argv
@@ -173,7 +183,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     if "quota" in want:
         try:
             rows_ = ad.ask_quota(bin_argv(agent), env)
-            if not rows_ or not all(quota._valid_reading({**w, "ts": 0}) for w in rows_):
+            if not rows_ or not all(quota.valid_reading({**w, "ts": 0}) for w in rows_):
                 raise ValueError("no quota ccx can read in its answer")
             got["quota"] = rows_
         except (OSError, ValueError) as e:
@@ -283,9 +293,9 @@ def version_number(text: str) -> str | None:
 _binary = agents.program
 
 
-def _run(argv):
-    from .osproc import run_text
-    return run_text(argv, timeout=10)
+def _run(argv, env=None):
+    from .osproc import ask_text
+    return ask_text(argv, timeout=10, env=env)
 
 
 # ---------------------------------------------------------------- what ccx already has on record
@@ -323,6 +333,10 @@ def _last_runs(p) -> dict[str, dict]:
         for other in {str(x).split(":")[0] for x in r["rungs"]} & set(agents.NAMES) - {agent}:
             got = out.setdefault(other, _no_runs())
             got["failed"] = max(got["failed"], at)
+        for other, then in r["login_refused"].items() if isinstance(r.get("login_refused"), dict) else ():
+            if ledger.is_finite_num(then) and 0 < then <= now:
+                got = out.setdefault(other, _no_runs())
+                got["auth"] = max(got["auth"], then)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead
         try:
             said = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
@@ -346,12 +360,12 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     # a login file is evidence from when it was written; the tool's answer from when it was asked. A key in the
     # environment has no time of its own: only a refusal says more than its being there
     since = {"official_cli": at, "login_file": state.get("login_file_at") or 0}.get(source, 0)
-    if ran["auth"] > max(since, ran["ok"]):
+    if ran["auth"] > max(since, ran["ok"], state.get("said_yes_at") or 0):
         logged, source, at = (False if now - ran["auth"] <= max_age * 60 else None), "last_run", ran["auth"]
-    elif logged is not True and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
+    elif (logged is not True or source != "official_cli") and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
         logged, source, at = True, "last_run", ran["ok"]
     if logged is None:
-        return {"state": "unknown", "source": None, "at": None}
+        return {"state": "unknown", **({"source": source, "at": round(at)} if source == "last_run" else {"source": None, "at": None})}
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
@@ -376,7 +390,7 @@ def _quota(p, agent: str) -> tuple[list[dict], dict]:
     a tool with more than one quota."""
     source = agents.get(agent).quota_source if agent in agents.quota_readers() else ""
     asked = _asked(p, agent)
-    told = [r for r in asked["quota"] if quota._valid_reading(r)]
+    told = [r for r in asked["quota"] if quota.valid_reading(r)]
     last = max((r["ts"] for r in told), default=0)
     wins = quota.windows((quota._readings(p, agent) if source else []) + told)
     group = {r["window"]: r.get("group") for r in told}
@@ -487,6 +501,9 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if saved:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
     row["login"] = _login(state, ran, now, _max_age(cfg))
+    if row["login"]["state"] == "no" or row["login"]["state"] == "unknown" and row["login"]["source"]:
+        keys = [f"[providers.{agent}]"] if pv is not None else ad.login_env if ad else ()
+        row["log_in"] = words("avail_why_key", keys=" / ".join(keys)) if keys else words("avail_why_login", cmd=ad.login_hint() if ad else cli)
     if state.get("broken"):
         return end("no", "avail_why_broken_" + state["broken"], agent=cli)
     models = row["models"]["list"] = _models(cfg, agent)
@@ -510,7 +527,10 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         wins = {key: w for key, w in wins.items() if key[0] in mine}
     mine = mine or {None}
     known = {name: w for name, w in wins.items() if w["used"] is not None}
-    limit = float((cfg.get("quota") or {}).get("avoid_above", 0.8))
+    limit = _limit(cfg)
+    paid = paid_state(p, cfg, agent)
+    if paid:
+        row["paid_overflow"] = {k: v for k, v in paid.items() if v is not None}
     if any(quota.is_tight(w, limit) for w in known.values()):
         row["tight"] = True
 
@@ -519,7 +539,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["why"] = _quota_line({**w, "group": name[0], "window": name[1], "old": name in old}, words)[:WHY_MAX]
         return row
     if row["login"]["state"] == "no":
-        return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
+        row.update(usable="no", why=row["log_in"][:WHY_MAX])
+        return row
 
     def set_model() -> dict:
         tiers = None if pv is not None else [t for t, spec in (cfg.get("tiers") or {}).items() if spec.get("delegate")
@@ -528,7 +549,11 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                 "limited": allowed is not None and not allowed(agent, "<model>"), "example": next(iter(row["models"]["list"]), None)}
 
     def used_up(usable: str) -> dict:
+        row["used_up"] = usable == "no"
         name, w = max(spent, key=lambda x: x[1]["resets_at"] or 0)
+        if w["used"] < 1:                  # not used up: more would cost money
+            return end(usable, "avail_why_paid_on" if paid["source"] != "assumed" else "avail_why_paid_unknown",
+                       **_window(name, w, words))
         return end(usable, "avail_why_spent", **_window(name, w, words)) if w["resets_at"] else line(usable, name, w)
     if by_name:
         row["set_model"] = set_model()
@@ -538,7 +563,10 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     newest = max((w["at"] for w in wins.values()), default=0)
     old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}
     # used up holds until the reset, however old the reading is: use never goes down before it
-    spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or n not in old)]
+    spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or n not in old)
+             or paid and overflow.held(paid) and _nearly_gone(cfg, w)]
+    if paid and paid["on"] and paid["agreed"]:         # it goes on past the plan, and the person said it may
+        spent = []
     # one of several quotas used up: the models of the others still run (and `tight` puts it last)
     out_of = {n[0] for n, _ in spent}
     if spent and mine - out_of and by_name:        # nobody knows which of them its model is on
@@ -550,12 +578,14 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     since, hold = max(newest, ran["ok"]), _hold(cfg)
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
-        return end("unknown" if by_name and stop["model"] != by_name["model"] else "no",
-                   "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+        row["used_up"] = not by_name or stop["model"] == by_name["model"]
+        return end("no" if row["used_up"] else "unknown", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now",
+                   reset=_clock(stop["reset"]))
     if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
         off = [m for m in models if any(word in m for word in limits)]
         if off and len(off) == len(models):
             until = min((at for word, at in limits.items() if at and any(word in m for m in models)), default=0)     # the first one back
+            row["used_up"] = True
             return end("no", "avail_why_stopped" if until else "avail_why_stopped_now", reset=_clock(until))
         if off:
             row["models_stopped"] = off
@@ -571,7 +601,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
-        return end("unknown", "avail_why_login_unknown")
+        return end("unknown", "avail_why_refused", do=row["log_in"]) if "log_in" in row else end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & {*offered["models"], *ran["models"]}:
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):
@@ -592,6 +622,96 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         line("yes", name, w)
         return end("yes", "avail_why_own", quota=row["why"])
     return end("yes", "avail_why_pace", **_window(name, w, words)) if _too_fast(w, limit) else line("yes", name, w)
+
+
+def _limit(cfg: dict) -> float:
+    return float((cfg.get("quota") or {}).get("avoid_above", 0.8))
+
+
+def _nearly_gone(cfg: dict, w: dict) -> bool:
+    """Over quota.avoid_above, and still so: use only goes up until the reset, but without a reset time an old reading
+    says nothing."""
+    return (w["used"] > _limit(cfg) or w["used"] >= 1) and bool(w["resets_at"] or time.time() - w["at"] <= _max_age(cfg) * 60)
+
+
+def paid_state(p, cfg: dict, agent: str) -> dict | None:
+    """overflow.state of a tool on a plan, from the readings on this machine; None for any other."""
+    if not overflow.subscription(cfg, agent):
+        return None
+    kept = quota._readings(p, agent) if agents.get(agent).quota_source else []
+    return overflow.state(cfg, agent, kept + [r for r in _asked(p, agent)["quota"] if quota.valid_reading(r)])
+
+
+@quota.reading_scope()
+def over_plan(p, cfg: dict, agent: str, model: str | None = None) -> tuple[dict, tuple, dict] | None:
+    """(paid_state, the window's key, the window) when the tool goes on for money past its plan, or may, and little of the
+    quota this model uses is left (without a model: of every quota it has; the account's own model may be on any of
+    them, so one is enough); None: nothing says so."""
+    paid = paid_state(p, cfg, agent)
+    if not paid or not paid["on"]:
+        return None
+    own = model is not None and model == (agents.own_model(agent) or {}).get("model")
+    wins, mine = _quota(p, agent)[1], _groups(agent, [model]) if model and not own else set()
+    over = {key: w for key, w in wins.items() if w["used"] is not None and _nearly_gone(cfg, w)
+            and (not mine or key[0] in mine)}
+    if not over or not mine and not own and {key[0] for key in wins} - {key[0] for key in over}:
+        return None
+    key = max(over, key=lambda k: over[k]["resets_at"] or 0)
+    return paid, key, over[key]
+
+
+@quota.reading_scope()
+def paid_hold(p, cfg: dict, agent: str, model: str | None = None) -> tuple[dict, tuple, dict] | None:
+    """over_plan of a tool that gets no new work for it, since the person did not agree; None: nothing against it. A tool
+    that only says its quota itself is asked when the last answer is too old (no model is)."""
+    paid = paid_state(p, cfg, agent)
+    if not paid or not overflow.held(paid):
+        return None
+    if not agents.get(agent).quota_source and not _current(p, agent, _max_age(cfg)):
+        if _may_ask(cfg):
+            survey(p, cfg, [agent], ask=True)
+    return over_plan(p, cfg, agent, model)
+
+
+def paid_why(held: tuple[dict, tuple, dict]) -> str:
+    """paid_hold in a few words."""
+    paid, key, w = held
+    return (f"{_window_label(*key, _words({}))} quota has {_left(w['used'])} left, and "
+            + ("ccx cannot tell whether it goes on for money once the plan is used up, so that counts as on"
+               if paid["source"] == "assumed" else "it goes on for money once the plan is used up"))
+
+
+@quota.reading_scope()
+def why_not_paid(p, cfg: dict, agent: str, model: str | None = None) -> str:
+    """Why this tool gets no new work unless the person agrees: little of its plan is left and it would go on for money.
+    "" = nothing against it. Every start goes through it: plan._within_budget for the ones of `ccx run`,
+    delegate._past_plan for the next agent of a ladder."""
+    if not (held := paid_hold(p, cfg, agent, model)):
+        return ""
+    paid, _, w = held
+    day = time.strftime("%Y-%m-%d", time.localtime(max(w["resets_at"] or 0, time.time())))
+    other = pick(p, cfg, exclude=(agent,))["agent"]
+    return (f"{agent}: not started, because it could cost real money: {paid_why(held)} ({agents.get(agent).paid_where}). "
+            + (f"Give the work to {other}, or wait" if other else "Wait")
+            + f" for the reset ({_clock(w['resets_at']) if w['resets_at'] else 'time not known'}). Only the person may "
+            f"agree to go on: {overflow.command(cfg, agent, day)} (a yes until that day)"
+            + ("" if paid["source"] == "read" else
+               f"; if they looked and it is off: {overflow.command(cfg, agent, 'off')}"))
+
+
+def paid_note(p, cfg: dict, attempts: list[dict]) -> str | None:
+    """For the receipt: a run ended on a tool that has little of its plan left and goes on for money, or may."""
+    out, cost = [], False
+    for agent, model in dict.fromkeys((a.get("agent"), a.get("model")) for a in attempts if a.get("agent") in agents.NAMES):
+        quota.read_again(p, agent)
+        paid = paid_state(p, cfg, agent)
+        if paid and paid["on"] and not agents.get(agent).quota_source and _may_ask(cfg):
+            _refresh_official(p, cfg, [agent], False, _max_age(cfg))         # what it said before the run is no answer
+        got = over_plan(p, cfg, agent, model)
+        if got and (got[2]["used"] >= 1 or not paid["agreed"]):
+            out.append(f"{agent}: {paid_why(got)}")
+            cost = cost or got[2]["used"] >= 1
+    return "; ".join([*out, *(["this run may have cost real money"] if cost else [])]) or None
 
 
 def _too_fast(w: dict, limit: float) -> bool:
@@ -653,6 +773,11 @@ def _auto_minutes(cfg: dict) -> float:
         return 60
 
 
+def _may_ask(cfg: dict) -> bool:
+    """May ccx ask a tool for its quota by itself?"""
+    return bool(_auto_minutes(cfg)) and os.environ.get("CCX_NO_QUOTA_PROBE") != "1"
+
+
 def _states(p, cfg: dict, names: list, ran: dict, ask: bool) -> dict:
     """agents.readiness of each; `ask`: after asking those whose version or login is not on record for its own answer."""
     states = agents.readiness(p, cfg, names, max_age_min=_max_age(cfg))
@@ -669,14 +794,14 @@ def _states(p, cfg: dict, names: list, ran: dict, ask: bool) -> dict:
 
 
 @quota.reading_scope()
-def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
+def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=(), probe: bool = True) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}, "requests": who got a request to a model}.
     `names`: default every tool ccx knows, plus the pay-per-token providers whose key is set. ask: see the top of the
     file. refresh=True asks every tool that can say its quota itself; one that cannot (or failed) gets the quota request
     where there is no reading, or a window's is too old or from before its reset. "stale" asks only where the reading is
     missing or too old, and sends a request only where `ccx run` would (quotaprobe.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
-    is never asked for its quota."""
+    is never asked for its quota. probe=False: only the tools' own commands, never a request to a model."""
     from .pickable import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
     none = _no_runs()
@@ -688,7 +813,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     def say_it(which) -> list[str]:        # with a login ccx knows of: a tool asked while logged out might start one
         return [a for a in names if a in agents.NAMES and a not in exclude and states[a]["installed"]
                 and which(agents.get(a)) and _login(states[a], ran.get(a, none), time.time(), max_age)["state"] == "yes"]
-    automatic = _auto_minutes(cfg) and os.environ.get("CCX_NO_QUOTA_PROBE") != "1"
+    automatic = _may_ask(cfg)
     if ask and not refresh and automatic:  # nothing on this machine says this tool's quota but the tool
         refreshed, _ = _refresh_official(p, cfg, say_it(lambda ad: ad.ask_quota and not ad.quota_source), True, max_age)
     if refresh:
@@ -698,7 +823,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
         if refresh != "stale" or automatic:
             can_say = say_it(lambda ad: ad.ask_quota or ad.ask_models)
             refreshed, answered = _refresh_official(p, cfg, can_say, refresh == "stale", max_age)
-        can = [a for a in can if a not in answered and not _current(p, a, max_age)]
+        can = [a for a in can if probe and a not in answered and not _current(p, a, max_age)]
         got = (quotaprobe.maybe_refresh(p, cfg, can) if refresh == "stale" else quotaprobe.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})
@@ -817,6 +942,10 @@ def text(got: dict, choice: dict, lang: str = "en") -> str:
         models = r["models"]["list"]
         if models:                         # a tool's own list can be long: the rows (--json) have it
             parts.append(", ".join(models) if len(models) <= MODELS_SHOWN else w("avail_models", n=len(models)))
+        if paid := r.get("paid_overflow"):
+            key = ("avail_paid_unknown" if paid["source"] == "assumed" and not paid["agreed"] else "avail_paid_off"
+                   if not paid["on"] else "avail_paid_agreed" if paid["agreed"] else "avail_paid_on")
+            parts.append(w(key, until=f" ({paid['until']})" if paid.get("until") else ""))
         if r.get("models_stopped"):
             parts.append(w("avail_models_stopped", names=", ".join(r["models_stopped"])))
         out.append(" · ".join(parts))

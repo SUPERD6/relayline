@@ -104,7 +104,7 @@ class TestConversationData(Env):
         before = sorted(x.name for x in (self.work / ".ccx").iterdir()), f.read_bytes()
         rd = ui.Reader(self.p)
         ui.collect(self.p, rd=rd)
-        ui.conversation(rd, self.work, {}, ui._pid(self.work), "w")
+        ui.conversation(rd, self.work, {}, ui.project_key(self.work), "w")
         self.assertEqual((sorted(x.name for x in (self.work / ".ccx").iterdir()), f.read_bytes()), before)
         later = time.time() + 30 * 86400                          # a month later: the thread shows, no to-do
         self.assertEqual(conv_of(ui.collect(self.p, project=self.work, now=later))["todos"], [])

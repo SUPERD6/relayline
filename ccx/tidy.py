@@ -266,7 +266,7 @@ def auto_last(root: Path) -> dict | None:
 
 def auto_due(root: Path) -> bool:
     at = (auto_last(root) or {}).get("at")
-    return not (ledger._is_finite_num(at) and 0 <= time.time() - at < AUTO_EVERY_S)     # (a date to come is a wrong one)
+    return not (ledger.is_finite_num(at) and 0 <= time.time() - at < AUTO_EVERY_S)     # (a date to come is a wrong one)
 
 
 def auto_lock(root: Path):
@@ -287,7 +287,7 @@ def _restored_file(root: Path) -> Path:
 
 def _recent(root: Path, now: float) -> dict[str, float]:
     got = tailread.read_json(_restored_file(root))
-    return {n: ts for n, ts in got.items() if ledger._is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
+    return {n: ts for n, ts in got.items() if ledger.is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
 
 
 def restored(root: Path) -> tuple[set[str], str]:

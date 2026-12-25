@@ -33,7 +33,8 @@ CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quot
         "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
-          "check.skip_new_programs", "acp.agents", "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
+          "check.skip_new_programs", "acp.agents", "modules.on", "wake.trust_socket",
+          "board.github", "intake.github", "report.publish_dir")
 
 
 def _setting(a) -> str:
@@ -84,6 +85,7 @@ TABLE = {
     ("q", "decide"): (lambda a: "yes", False),
     ("verify", None): (lambda a: (a.ok or a.dismiss or a.sample and not a.list) and "yes", False),     # --ok 0 says no
     ("held", None): (_yes("ok"), False),
+    ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
 
 

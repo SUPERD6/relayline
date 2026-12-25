@@ -102,7 +102,7 @@ def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = Tr
     what = "it was" if out["run"] in runs else (f"run {out['run']}, which it goes on from, was")
     return (f"{what} taken out of {into} again with `ccx undo` "
             f"({'收下以后又撤掉了' if out['run'] in runs else '它接着的那次收下以后又撤掉了，git 不会把那部分带回来'}): to have "
-            f"{'it' if out['run'] in runs else 'that'} back, `git revert {out['commit']}` in the project, and then accept it; when it "
+            f"{'it' if out['run'] in runs else 'that'} back, `git revert {out['commit'][:12]}` in the project, and then accept it; when it "
             f"is not wanted, `{drop}`")
 
 

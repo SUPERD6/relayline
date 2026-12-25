@@ -106,7 +106,7 @@ def test_list_filters_and_full_five_sections_are_read_only(server):
     srv, p, root = server
     put_run(p.hub, "running", root, state="running", kind=None, ts=time.time(), result=None)
     rd = ui.Reader(p)
-    data = ui.runs_view(rd, ui._pid(root), "running", time.strftime("%Y-%m-%d"))
+    data = ui.runs_view(rd, ui.project_key(root), "running", time.strftime("%Y-%m-%d"))
     assert [r["run_id"] for r in data["runs"]] == ["running"]
     assert data["runs"][0]["seconds"] >= 0
     assert request(srv, "/api/runs", token=False)[0] == 403
@@ -374,7 +374,7 @@ def test_daily_role_multiline_structured_task_launches_verbatim_outside_reposito
     helper.write_text('import json, os, sys\nprint(json.dumps({"task": sys.argv[-1], "cwd": os.getcwd()}))\n', encoding="utf-8")
     monkeypatch.setattr(config, "ccx_argv", lambda: [os.sys.executable, str(helper)])
     with mock.patch("shlex.split", side_effect=AssertionError("structured task must not use shlex")):
-        code, prep = request(srv, "/api/chat/prepare", {"project": ui._pid(root), "role": "build", "task": task})
+        code, prep = request(srv, "/api/chat/prepare", {"project": ui.project_key(root), "role": "build", "task": task})
     assert code == 200 and prep["argv"][-2:] == ["--", task] and prep["brief"] == task
     assert prep["argv"][prep["argv"].index("--mode") + 1] == "write"
     assert prep["mode_hint"]["source"] == "inferred" and "Implement" in prep["mode_hint"]["evidence"]
@@ -430,7 +430,7 @@ def test_daily_role_mode_switch_regenerates_preview_and_configuration_stays_boun
 def test_daily_structured_role_keeps_types_length_and_option_allowlist(server, extra):
     srv, _, root = server
     daily_role(root)
-    body = {"project": ui._pid(root), "role": "build", "task": "Read parser", **extra}
+    body = {"project": ui.project_key(root), "role": "build", "task": "Read parser", **extra}
     assert request(srv, "/api/chat/prepare", body)[0] == 400
 
 
@@ -557,13 +557,13 @@ def test_resumed_live_activity_contains_only_this_runs_session_events(fixture_ru
     "ccx run --brief-file secrets", "ccx run --check whoami task", "ccx run --cwd other task", "ccx show run-one ; whoami"])
 def test_dialogue_command_and_option_allowlist(server, text):
     srv, _, root = server
-    assert request(srv, "/api/chat/prepare", {"project": ui._pid(root), "text": text})[0] == 400
+    assert request(srv, "/api/chat/prepare", {"project": ui.project_key(root), "text": text})[0] == 400
 
 
 def test_dialogue_verbatim_single_argv_nonce_origin_and_expiry(server, monkeypatch):
     srv, p, root = server
     evil = 'Read "a.py"; $(whoami) & <script>literal</script>\nKeep this line'
-    body = {"project": ui._pid(root), "text": evil}
+    body = {"project": ui.project_key(root), "text": evil}
     calls = []
     monkeypatch.setattr(ui, "execute_chat", lambda p, argv, root: calls.append(argv) or
                         {"ok": True, "run_id": "fixture-ui-run", "href": "/runs/fixture-ui-run"})
@@ -584,7 +584,7 @@ def test_dialogue_verbatim_single_argv_nonce_origin_and_expiry(server, monkeypat
 
 def test_say_records_ui_in_board_and_ledger_and_review_previews_real_command(server):
     srv, p, root = server
-    body = {"project": ui._pid(root), "text": 'ccx say --to codex --thread hello "literal; & text"'}
+    body = {"project": ui.project_key(root), "text": 'ccx say --to codex --thread hello "literal; & text"'}
     _, prep = request(srv, "/api/chat/prepare", body)
     assert request(srv, "/api/chat/run", {"nonce": prep["nonce"]})[0] == 200
     assert board.entries(root)[-1]["text"] == "literal; & text"
@@ -608,7 +608,7 @@ def test_review_large_diff_launches_from_saved_brief_instead_of_long_windows_arg
         'print(json.dumps({"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}))\n',
         encoding="utf-8")
     monkeypatch.setattr(config, "ccx_argv", lambda: [os.sys.executable, str(helper)])
-    code, prep = request(srv, "/api/chat/prepare", {"project": ui._pid(root), "text": "ccx review run-one"})
+    code, prep = request(srv, "/api/chat/prepare", {"project": ui.project_key(root), "text": "ccx review run-one"})
     assert code == 200
     argv = prep["argv"]
     assert "--brief-file" in argv and diff not in prep["cmd"]
@@ -651,7 +651,7 @@ def test_t0_dialogue_refusal_exposes_route_and_reason_without_a_dead_link(server
     monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
     monkeypatch.setenv("CCX_NO_BENCH_REFRESH", "1")
     monkeypatch.setenv("CCX_AB_RATE", "0")
-    code, prep = request(srv, "/api/chat/prepare", {"project": ui._pid(root), "text": "ccx run --tier T0 read README"})
+    code, prep = request(srv, "/api/chat/prepare", {"project": ui.project_key(root), "text": "ccx run --tier T0 read README"})
     assert code == 200
     code, started = request(srv, "/api/chat/run", {"nonce": prep["nonce"]})
     assert code == 200 and started["pending"] and not started.get("href")
@@ -678,7 +678,7 @@ def test_observer_writes_two_deduplicated_lifecycle_messages(server):
     notices = [e for e in board.entries(root) if e.get("run_id") == "live"]
     assert [e["phase"] for e in notices] == ["started", "finished"]
     assert all(e["kind"] == "run" for e in notices)
-    cv = ui.conversation(ui.Reader(p), root, {}, ui._pid(root), "project")
+    cv = ui.conversation(ui.Reader(p), root, {}, ui.project_key(root), "project")
     assert len(cv["run_messages"]) == 2
 
 
@@ -762,7 +762,7 @@ def test_demo_cli_wiring_from_outside_repository(tmp_path, symlinked):
         srv = SimpleNamespace(port=url.port, token=url.fragment.removeprefix("k="))
         code, full = request(srv, "/api/runs/demo-r-review")
         assert code == 200
-        assert full["project"] == ui._pid(base / "projects" / "shop-api")
+        assert full["project"] == ui.project_key(base / "projects" / "shop-api")
         assert full["activity"]["events"] and full["review"]["fixes"]
         assert any(e.get("kind") == "run" for e in board.entries(base / "projects" / "shop-api"))
     finally:
@@ -959,7 +959,7 @@ def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypa
         browser.call("Page.navigate", {"url": f"http://127.0.0.1:{srv.port}/runs/demo-r-review"})
         browser.wait_for("document.querySelectorAll('.run-section').length === 5")
         assert browser.evaluate("document.querySelectorAll('.run-events li').length") >= 3
-        pid = ui._pid(base / "projects" / "shop-api")
+        pid = ui.project_key(base / "projects" / "shop-api")
         browser.call("Page.navigate", {"url": f"http://127.0.0.1:{srv.port}/#/conv/{pid}"})
         browser.wait_for("document.querySelectorAll('.run-notices a').length > 0 && !!document.querySelector('#chat-input')")
     finally:
@@ -983,7 +983,7 @@ def test_headless_project_switch_discards_preview_and_notes_and_route_are_visibl
     monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
     monkeypatch.setenv("CCX_NO_BENCH_REFRESH", "1")
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "project-browser")
-    a, b = ui._pid(root), ui._pid(other)
+    a, b = ui.project_key(root), ui.project_key(other)
     def switch(pid):
         browser.evaluate("location.hash = " + json.dumps("#/conv/" + pid))
         browser.wait_for("!!document.querySelector('#chat-project') && document.querySelector('#chat-project').value === " + json.dumps(pid))
@@ -1088,7 +1088,7 @@ def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(serve
     try:
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#chat-project')")
-        browser.evaluate("document.querySelector('#chat-project').value = " + json.dumps(ui._pid(root)) +
+        browser.evaluate("document.querySelector('#chat-project').value = " + json.dumps(ui.project_key(root)) +
             "; document.querySelector('#chat-project').dispatchEvent(new Event('change', {bubbles:true}));")
         browser.wait_for("!!document.querySelector('[data-chat-role=build]')")
         browser.evaluate("document.querySelector('#chat-input').value = " + json.dumps(task) +
@@ -1099,7 +1099,7 @@ def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(serve
             browser.evaluate("document.querySelector('#chat-input').value = document.querySelector('#chat-input').value.replace('parser', 'parsers'); document.querySelector('#chat-input').dispatchEvent(new Event('input', {bubbles:true}));")
         else:
             target = other
-            browser.evaluate("document.querySelector('#chat-project').value = " + json.dumps(ui._pid(other)) +
+            browser.evaluate("document.querySelector('#chat-project').value = " + json.dumps(ui.project_key(other)) +
                 "; document.querySelector('#chat-project').dispatchEvent(new Event('change', {bubbles:true}));")
         browser.evaluate("document.querySelector('[data-chat=preview]').click()")
         browser.wait_for("!!document.querySelector('[data-chat=confirm]')")

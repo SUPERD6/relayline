@@ -187,7 +187,7 @@ def test_the_queue_after_it_and_put_in_again(proj):  # noqa: F811
         not_in()
     for asked in ("q1", one):
         said = proj.accept(asked, code=2)["refused"][0]["why"]
-        assert f"git revert {out['commit']}" in said and "taken out of work again" in said
+        assert f"git revert {out['commit'][:12]}" in said and "taken out of work again" in said
         not_in()
     proj.ccx("q", "done", "q2", "--ok", "0")
     assert "taken out of work again" in proj.ccx("q", "accept", "--all-ready").stdout
@@ -236,7 +236,7 @@ def test_a_yes_to_the_other_run_that_went_out_with_it(proj, before):  # noqa: F8
         return
     said = json.loads(proj.ccx("verify", one, "--ok", "1").stdout)
     assert "in_project" not in said and not (proj.runs / one / "merge.json").exists(), said
-    assert out["commit"] in proj.accept(one, code=2)["refused"][0]["why"]
+    assert out["commit"][:12] in proj.accept(one, code=2)["refused"][0]["why"]
 
 
 def test_both_accepted_and_one_merge_brought_them(proj):  # noqa: F811
@@ -274,7 +274,7 @@ def test_a_later_run_that_was_not_put_in(proj):  # noqa: F811
     assert "itself was not put there" in out["in_project"] and f"`ccx undo {one} --apply`" in out["in_project"]
     gone = taken(proj, one)
     said = proj.accept(two["run_id"], code=2)["refused"][0]["why"]
-    assert f"run {one}, which it goes on from, was taken out" in said and gone["commit"] in said
+    assert f"run {one}, which it goes on from, was taken out" in said and gone["commit"][:12] in said
     assert f"`ccx verify {two['run_id']} --ok 0`" in said                                 # the queue has q1 as `one` still
     code, out = undo(proj, two["run_id"], "--apply")                                     # nothing of it is in the project now
     assert code == 0 and out["applied"] and not (Path(two["cwd"]) / "b.txt").exists(), out
@@ -587,4 +587,4 @@ def test_autonomy_merge_put_it_in(tmp_path):
     out = landed.undo(paths(), run, True)
     assert out["applied"] and git(repo, "rev-parse", "HEAD^{tree}") == was, out
     no = automerge.merge(paths(), run, L2, apply=True)
-    assert not no["merged"] and f"git revert {out['commit']}" in str(no["why_not"]), no
+    assert not no["merged"] and f"git revert {out['commit'][:12]}" in str(no["why_not"]), no

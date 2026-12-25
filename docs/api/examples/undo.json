@@ -1,0 +1,67 @@
+{
+ "call": "undo",
+ "asked": {
+  "job": "20261224-031000-d4e1",
+  "seen": "r742",
+  "request_id": "w-1005",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "done": {
+    "did": false,
+    "say": "Two files would go back.",
+    "job": {
+     "id": "20261224-031000-d4e1",
+     "rev": "r742",
+     "project": "p-3f9a12",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "lane": "ended",
+     "proof": "checked",
+     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "passed",
+     "review": "passed",
+     "spent": {
+      "usd": 0.58
+     },
+     "cap": 2.0,
+     "changed_at": 1798085000,
+     "started_at": 1798081800,
+     "ended_at": 1798084200,
+     "files": 2,
+     "in_folder": "yes",
+     "taken": "yes",
+     "can": [
+      "go_on",
+      "undo"
+     ]
+    },
+    "confirm": {
+     "token": "c-51d1",
+     "kind": "tap",
+     "state": "yours",
+     "say": "Undo \"Refuse orders without an address\": app/orders.py and tests/test_orders.py go back to how they were at 03:10. A copy is kept.",
+     "until": 1798092300
+    }
+   }
+  },
+  "made_up": true
+ }
+}
