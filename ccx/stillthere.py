@@ -41,35 +41,42 @@ def own_way(root: Path, merge: str, tip: str) -> list[str]:
     return out
 
 
-def _back(root: Path, out: str, at: str) -> bool:
-    """Is what the commit `out` took out in `at` again, some of it at least?"""
-    def as_it_is(c: str, theirs: str, base: str) -> bool:               # does this merge change nothing there?
+def _back(root: Path, out: str, at: str) -> str | None:
+    """Is what the commit `out` took out in `at` again: "all" of it, "some" of it, or None."""
+    def as_it_is(c: str, theirs: str, base: str) -> bool | None:        # does this merge change nothing there? None: a conflict
         tree = merge_tree(root, c, theirs, f"--merge-base={base}")
-        return bool(tree) and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
+        return tree and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
     if as_it_is(at, f"{out}^1", out):
-        return True
-    if as_it_is(at, out, f"{out}^1"):
-        return False                                                    # taking it out once more would change nothing
-    # the same places were changed since: was it put back at some commit in between?
-    files = sorted(names(root, "diff-tree", "-r", "--name-only", f"{out}^1", out))
-    commits = names(root, "rev-list", f"{out}..{at}", "--", *(f":(top,literal){x}" for x in files[:200]))
-    return any(as_it_is(c, f"{out}^1", out) for c in commits)
+        return "all"
+    if (gone := as_it_is(at, out, f"{out}^1")) is not None:             # would taking it out once more change nothing?
+        return None if gone else "some"
+    # the same places were changed since: was it all put back at some commit in between, or is a file as it was before?
+    files = names(root, "diff-tree", "-r", "--name-only", f"{out}^1", out)
+    commits = names(root, "rev-list", f"{out}..{at}", "--", *(f":(top,literal){x}" for x in sorted(files)[:200]))
+    if any(as_it_is(c, f"{out}^1", out) for c in commits):
+        return "all"
+    return "some" if files - names(root, "diff-tree", "-r", "--name-only", f"{out}^1", at) else None
 
 
-def taken_out(p, root: Path, runs, at: str = "HEAD") -> dict | None:
+def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> dict | None:
     """The commit with which `ccx undo` took the work of one of these runs out of the project ({commit, merge, into, run}), while
-    that still holds in `at`: the commit is there and what it took out was not put back. By merge.json, written before the
+    that still holds in `at`: the commit is there and nothing of what it took out was put back (`some`: not all of it). By merge.json, written before the
     commit is on, and by what happened, which each run that went out with it has."""
     for run in dict.fromkeys(x for x in runs if x):
         d = Path(p.runs) / run
         noted = (read_json(d / "merge.json")[0] or {}).get("taken_out")
         found: dict[str, dict] = {}                                     # the oldest first
-        for x in (*(r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"), noted):
+        try:
+            undone = [r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"]
+        except OSError:                                                 # held by another program for the moment
+            undone = []
+        for x in (*undone, noted):
             if isinstance(x, dict) and x.get("into") and isinstance(out := x.get("commit") or x.get("head"), str):
                 found.pop(out, None)
                 found[out] = x
         for out, x in reversed(found.items()):
-            if autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and not _back(root, out, at):
+            if autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
+                    _back(root, out, at) in ((None, "some") if some else (None,))):
                 return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None
 

@@ -57,7 +57,7 @@ def _half(p, root: Path, x: dict, changed: list[str]) -> str | None:
     if not isinstance(new, str) or _git(root, "rev-parse", "-q", "--verify", f"{new}^1") != _git(root, "rev-parse", "HEAD") or (
             not set(changed) <= names(root, "diff-tree", "-r", "--name-only", "HEAD", new)):
         return None
-    more = _new_files(root, "HEAD", new)
+    more = [i for i in _new_files(root, "HEAD", new) if i not in (noted.get("there") or ())]
     return ("an earlier `ccx undo` was cut off while git wrote the files, and the branch does not have it (上次撤到一半断了，分支没动，"
             f"但有文件改了一半): {_put_back(root, changed, more)}; then `ccx undo` again") if changed or more else None
 
@@ -141,16 +141,17 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
                    f"Take out the work of ccx run {run_id}\n\nThis reverts merge {x['head']}, by `ccx undo {run_id}`.")
     if rc:
         return None, f"{nothing}git could not make the commit: {new[-300:]}"
+    were = _new_files(root, tip, new)                           # the person's own, then git does not go on
     try:
         autonomy.keep_merge(p, x["run"], {**row, "taken_out": {
-            "commit": new, "merge": x["head"], "into": x["into"], "ts": time.time(), **lead.behind()}})
+            "commit": new, "merge": x["head"], "into": x["into"], "ts": time.time(),
+            **({"there": were[:50]} if were else {}), **lead.behind()}})
     except OSError as e:
         return None, f"{nothing}it could not be written down first: {e}"
     if autonomy.project_moved(root, x["into"], tip):
         with contextlib.suppress(OSError):
             autonomy.keep_merge(p, x["run"], row)
         return None, f"{nothing}the project was changed just then, try again (项目刚好有变动，再试一次)"
-    were = _new_files(root, tip, new)
     said = _git(root, "merge", "--ff-only", "--no-overwrite-ignore", new)[1]
     if _git(root, "merge-base", "--is-ancestor", new, f"refs/heads/{x['into']}")[0] == 0:
         return new, ""

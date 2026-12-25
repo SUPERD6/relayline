@@ -504,7 +504,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
     not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
-    if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at):
+    if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor

@@ -224,10 +224,16 @@ def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
     assert undo(proj, three["run_id"], "--apply")[1]["applied"] and not (Path(three["cwd"]) / "c.txt").exists()
 
 
-def test_a_yes_to_the_other_run_that_went_out_with_it(proj):  # noqa: F811
+@pytest.mark.parametrize("before", [False, True])
+def test_a_yes_to_the_other_run_that_went_out_with_it(proj, before):  # noqa: F811
     one = proj.give(DO, "change a")["run_id"]
     two = put(proj, "open('b.txt','w').write('b')", "and b", after=one)
+    if before:
+        proj.ccx("verify", one, "--ok", "1")
     out = taken(proj, two, "--wrong")
+    if before:
+        assert "taken out again" in refused(proj, one)["in_project"]
+        return
     said = json.loads(proj.ccx("verify", one, "--ok", "1").stdout)
     assert "in_project" not in said and not (proj.runs / one / "merge.json").exists(), said
     assert out["commit"] in proj.accept(one, code=2)["refused"][0]["why"]
@@ -285,6 +291,21 @@ def test_had_back_and_changed_since(proj, how):  # noqa: F811
         assert taken(proj, run)["files"] == ["new.txt"]
         return
     assert "the same places were changed since" in refused(proj, run)["in_project"]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_only_one_file_had_back(proj, changed):  # noqa: F811
+    run = put(proj)
+    out = taken(proj, run)["commit"]
+    proj.git("checkout", f"{out}^1", "--", "new.txt")
+    proj.commit({"a.txt": "mine\n"} if changed else {})
+    assert "taken out again" not in now_of(proj, "a.txt")
+    if changed:
+        assert "taken out again" not in refused(proj, run)["in_project"]
+    else:
+        proj.ccx("verify", run, "--ok", "1")
+        assert not proj.items()["q1"].get("merged")                                     # not all of it is there
+        assert taken(proj, run)["files"] == ["new.txt"]
 
 
 def test_changed_since_and_not_had_back(proj):  # noqa: F811
@@ -402,6 +423,25 @@ def test_git_stops_on_the_way(proj, monkeypatch, cut, only_new):  # noqa: F811
     for name in ("gone 1.txt", *(() if only_new else ("a.txt", "my file.txt"))):
         proj.git("restore", "--source=HEAD", "--staged", "--worktree", "--", name)
     taken(proj, run)
+
+
+def test_cut_off_and_the_persons_own_file_there(proj, monkeypatch):  # noqa: F811
+    """It is not taken for something that git left."""
+    proj.commit({"local.cfg": "from git\n"})
+    run, git = put(proj, "import os; os.remove('local.cfg')"), takeout._git
+    (proj.work / "local.cfg").write_text("the person's own\n")
+
+    def killed(root, *args):
+        if args[0] == "merge":
+            raise KeyboardInterrupt
+        return git(root, *args)
+    monkeypatch.setattr(takeout, "_git", killed)
+    with pytest.raises(KeyboardInterrupt):
+        landed.undo(Paths(proj.hub), run, True)
+    monkeypatch.undo()
+    assert "cut off" not in str(undo(proj, run)[1])
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and "nothing was changed" in out["refused"] and (proj.work / "local.cfg").read_text() == "the person's own\n"
 
 
 def test_a_file_that_cannot_be_deleted(proj, monkeypatch):  # noqa: F811

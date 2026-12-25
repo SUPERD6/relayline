@@ -225,8 +225,11 @@ def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
         return ({**out, "in_project": (
             f"an accept put the work of run {run_id} into {autonomy.shown(into)} and could not take it back out "
             f"(收的时候合进去了，没退干净): `ccx q accept` says what to do about it. {log}")} if into else None), None
-    done = {x["head"]: gone["commit"] for x in puts if x.get("into") and x.get("head") and (
-        gone := taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}")) and gone["merge"] == x["head"]}
+    done = {}
+    for n, x in enumerate(puts):
+        gone = taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}") if x.get("into") else None
+        if gone and gone["merge"] and x.get("head") in (None, gone["merge"]):
+            puts[n], done[gone["merge"]] = {**x, "head": gone["merge"]}, gone["commit"]
     states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]
     x, state = next((s for s in states if s[1] == "in"), next((s for s in states if s[0].get("head") in done), states[0]))
     mine = who in (run_id, *later)
