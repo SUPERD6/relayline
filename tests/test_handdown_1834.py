@@ -292,6 +292,7 @@ class TestText(unittest.TestCase):
         self.piece("q2", deps=["q1"])
         self.assertIn("> state: check passed; review passed", self.told("q2"))
         for text, says in (('{"ts": 1.0, "wrong": false}', "UNDONE: its changes were put back"),
+                           ('{"ts": 1.0, "not_compared": ["a.py"], "as_before": false}', "UNDONE: its changes were put back"),
                            ('{"ts": 1.0, "not_undone": ["a.py"]}', "UNDONE IN PART"), ("{", "UNDONE, how far is not known")):
             (self.p.runs / "r-q1" / "undone.json").write_text(text, encoding="utf-8")
             self.assertIn("> state: " + says, self.told("q2"))

@@ -1398,6 +1398,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                     snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
+                if (run_dir.parent / (root := str(snap.get("chain_from") or run_dir.name)) / lineends.FILE).is_file():
+                    snap["flipped"] = lineends.flipped(Path(str(snap["repo"])), git_base(snap), run_dir.parent / root)[0]
                 snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
@@ -3097,10 +3099,16 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     closed = (".ccx/", *(n for n in before_untracked if n.endswith("/")))
     new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(closed))
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
-    restore = [x for x in changed if x]
+    # files that only got other line ends: git does not show them. What was done to one after the run stays, as elsewhere
+    flips, all_seen = ({}, False) if git_failed else lineends.flipped(repo, base, p.runs / (snap.get("chain_from") or run_id))
+    left_so = [_json_or_none(p.runs / x / "undo.json") or {} for x in ended_by] if ends else None
+    ours = [n for n, mark in flips.items() if n not in changed
+            and (left_so is None or any((s.get("flipped") or {}).get(n) == mark for s in left_so))]
+    restore = [x for x in changed if x] + ours
     if declared is not None:
         from .pieces import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
+        flips = {n: flips[n] for n in restrict(list(flips), declared)}
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()
     pairs = _same_files(repo, restore, new_files, uncertain)
@@ -3128,7 +3136,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     carried = [r for r in restore if r in held or r in carried]
     late_new = [n for n in late_new if n not in pairs and n not in late_tracked]
     new_files = [n for n in new_files if n not in pairs]
-    left = sorted({*late_tracked, *late_new})
+    left = sorted({*late_tracked, *late_new, *(n for n in flips if n not in changed and n not in ours)})
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
     later = _later_runs(p, run_id, snap, repo, broken, sorted([*left, *other_names]), set(joined)) if left else ""
@@ -3483,8 +3491,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 copies = f"; the copies made before it are in {trash}" if backed_up else ""
             # The working files that keep their index entry go first: right after the check that nothing is there, and,
             # with a git that has no `restore` (before 2.23), before anything is written.
-            for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry]),
-                               (("checkout", base), [x for x in todo if x not in same_entry])):
+            for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours]),
+                               (("checkout", base), [x for x in todo if x not in same_entry and x not in ours])):
                 if not names:
                     continue
                 # a name git does not know (#896) or a locked index stops it before it writes anything
@@ -3607,7 +3615,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
-        done["as_before"] = not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy) and (
+        done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left) and (
             all((snap.get("untracked_marks") or {}).get(n) is not None for n in snap.get("untracked") or [] if not n.startswith(".ccx/"))
             and not untracked_changed(snap))
         atomic_json(p.runs / run_id / "undone.json", done)
@@ -3622,7 +3630,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left",
                                                                  "left_untracked", "left_ignored")}
             atomic_json(p.runs / other / "undone.json",
-                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **behind, **kept,
+                        {"ts": time.time(), "wrong": False, "undone_with": run_id, "as_before": done["as_before"], **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
             waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,

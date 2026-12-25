@@ -2471,7 +2471,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - What it puts back is byte for byte what was there when the run started, whatever line ends git would write
   (`core.autocrlf`, `eol=`), and it is read again to make sure. Files where ccx cannot say that are put back too and named
   (`not_compared`): their text is back, their line ends are as git writes them. These are runs that an older ccx started, files
-  that a filter such as git-lfs writes, files that have both kinds of line ends in a project too big to read in 4 seconds.
+  that a filter such as git-lfs writes, files that have both kinds of line ends in a project too big to read in 4 seconds, and all when the whole folder could not be copied at the start.
+  That counts for files that only got other line ends too, which `git diff` does not show. When their line ends were changed after the run, they stay (`left_alone`).
   Only an undo in the project folder or in a copy works like that. When merged work is taken out of the project with a new
   commit (see above), git writes the files.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
