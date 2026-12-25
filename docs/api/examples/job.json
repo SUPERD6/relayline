@@ -1,0 +1,151 @@
+{
+ "call": "job",
+ "asked": {
+  "id": "20261224-031000-d4e1",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "job": {
+    "id": "20261224-031000-d4e1",
+    "rev": "r742",
+    "project": "p-3f9a12",
+    "title": "Refuse orders without an address",
+    "state": "done",
+    "lane": "ended",
+    "proof": "checked",
+    "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
+    "by": {
+     "agent": "codex",
+     "model": "gpt-6.3-astra",
+     "effort": "high"
+    },
+    "reviewer": {
+     "agent": "claude",
+     "model": "sonnet",
+     "effort": "medium"
+    },
+    "asked_by": "user",
+    "mode": "write",
+    "check": "passed",
+    "review": "passed",
+    "spent": {
+     "usd": 0.58
+    },
+    "cap": 2.0,
+    "changed_at": 1798085000,
+    "started_at": 1798081800,
+    "ended_at": 1798084200,
+    "files": 2,
+    "in_folder": "yes",
+    "taken": "yes",
+    "can": [
+     "go_on",
+     "undo"
+    ]
+   },
+   "asked": "Orders without an address must be refused, with a message the customer understands.",
+   "said": "Orders without an address are refused. The message names the missing field.",
+   "heed": "About money: codex: 5h quota has 3% left, and it goes on for money once the plan is used up; this run may have cost real money",
+   "why_review": "big",
+   "files": [
+    {
+     "path": "app/orders.py"
+    },
+    {
+     "path": "tests/test_orders.py"
+    }
+   ],
+   "files_from": "record",
+   "check_ran": "pytest -q tests/test_orders.py",
+   "findings": [
+    {
+     "say": "An order with only spaces as its address was still taken.",
+     "found_by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "must": true,
+     "fixed": "yes"
+    },
+    {
+     "say": "tests/test_orders.py::test_no_address failed",
+     "must": true,
+     "fixed": "yes"
+    }
+   ],
+   "reviewer_said": "Correct after the fix; the message is clear.",
+   "views": [
+    {
+     "by": "claude",
+     "ok": true,
+     "say": "The message is clear."
+    }
+   ],
+   "steps": [
+    {
+     "at": 1798081800,
+     "what": "wrote",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "say": "Orders without an address are refused with a message.",
+     "ok": true,
+     "who": "ai"
+    },
+    {
+     "at": 1798083000,
+     "what": "checked",
+     "say": "pytest -q tests/test_orders.py: 1 failed",
+     "ok": false,
+     "who": "ccx"
+    },
+    {
+     "at": 1798083300,
+     "what": "fixed",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "say": "The failing test passes.",
+     "ok": true,
+     "who": "ai"
+    },
+    {
+     "at": 1798084200,
+     "what": "reviewed",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "say": "One problem, corrected; passed the second time.",
+     "ok": true,
+     "who": "ai"
+    },
+    {
+     "at": 1798085000,
+     "what": "taken",
+     "say": "You took it.",
+     "who": "page"
+    }
+   ],
+   "folder": "C:\\work\\.ccx\\shop-api-d4e1",
+   "sessions": [
+    {
+     "agent": "codex",
+     "id": "0199-7c2e"
+    }
+   ]
+  },
+  "made_up": true
+ }
+}

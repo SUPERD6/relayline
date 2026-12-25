@@ -181,7 +181,7 @@ def _links(pr, references):
 def _row(pr, references):
     # A damaged cache must not break sorting or inject text into the card.
     if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "cancelled", "none")
-            or (pr["at"] is not None and not ledger._is_finite_num(pr["at"]))):
+            or (pr["at"] is not None and not ledger.is_finite_num(pr["at"]))):
         raise ValueError
     if not isinstance(pr["refs"], list) or not all(
             isinstance(ref, str) and re.fullmatch(r"[0-9]+", ref) for ref in pr["refs"]):

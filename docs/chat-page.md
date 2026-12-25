@@ -1,0 +1,75 @@
+# Chat page (experimental)
+
+English · [中文](chat-page.zh.md)
+
+One box to say what you want done, and one screen of who is doing what.
+
+**Experimental and off by default.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
+So far it was tried with fake AIs only. With `--demo` everything on it is made up: no AI starts, nothing is read, nothing costs.
+
+```sh
+ccx ui --chat          # your projects; a job starts when you click Start
+ccx ui --chat --demo   # to look around
+ccx ui --chat --window # in a window of its own (Chrome or Edge; without one, a tab)
+ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that window, without a terminal
+```
+
+`ccx ui`, `ccx ui --workbench` and `ccx demo` are unchanged.
+
+## What it does
+
+- **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "这次要快"
+  (fast this time), "tell me the plan first". Who, which model, who reviews, and fast or cheap are read by a few set
+  phrases (`ccx/chatdesk_hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
+  or begin the text ("Have Codex fix the …"). A name or model anywhere else is asked about, one question after the other,
+  unless it plainly belongs to the task ("the Codex log"); then the plan says that it was taken for that. ("Cursor", "cc", "o3" and "astra"
+  count only behind a word like "use" or in a clause of their own ("cc reviews"); in quotes only a name that stands there alone does.) Nothing starts meanwhile. What is not said is left to ccx.
+- **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
+  does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
+  Click a name to change it. **Start** takes only the plan that was shown, once.
+- **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its
+  project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is
+  up to you. A text file that looks like it holds a key is not taken until you say it holds none. What is not plain text (pictures, PDF,
+  Office files, archives) is not looked through, nor is a text after its first 2 MB.
+  Whether each real AI can open them there has not been tried.
+- **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
+  of its quota, when that would be used up at this pace, and what today cost.
+- **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
+  *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
+  *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
+  (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
+- **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.
+- **When one of them asks you something** it comes first. Click an option, or *Answer it* and write a line, and it goes on; for a piece in the
+  queue the answer is kept until the queue runs on. What cannot be answered on this page (signing in, a higher cap, what only you may
+  decide) shows what to do yourself.
+- **Stop** one piece, one project or everything. *Stop and say something* stops it and asks what should be different; there, and in *Ask for
+  changes*, another AI can be picked to go on. A sentence cannot reach an AI while it works: it has to be stopped first.
+- English and Chinese, light and dark, and phone width.
+
+A text that looks like it holds a key or a password is refused before a job is made of it, until you take it
+out or say that it is none. Only the usual shapes are known: a password that looks like a word is not noticed.
+
+## What it is not
+
+- **It does not choose or start an AI by itself.** The page and its server part (`ccx/chatdesk.py`) make a
+  request of what was typed and clicked, and pass it on. Deleting every page of `ccx ui` leaves the command line and the job tools working
+  (`tests/test_ui_taken_out.py`). One file of `ui_static` has to stay, `strings.json`: the command line's own hints
+  are read from it too.
+- **It is not remote yet.** It listens on this machine only, with the same access token and request checks as the other
+  `ccx ui` pages; keep its link to yourself. The page itself names no address, so it can be served another way later.
+- **It does not check who you are yet.** The page shows where such a check stands (yours to click, being asked, refused); on
+  the made-up data it only pretends. The check itself belongs to the computer, never to the page. While
+  `ui.agent_friendly` is on (an AI may be clicking here), starting, going on, answering, accepting and undoing are refused: use the command line.
+  A page that an AI ccx started has opened counts as that AI, not as you: it shows that AI's project only, and starting,
+  going on, answering and undoing are refused.
+
+## Behind it
+
+The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); a file goes to the page's own server first
+(`POST /api/attach`, `ccx/chatdesk_files.py`), which keeps it in memory until the job starts. What you say is turned into a plain request here, on the page's side
+(`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
+It uses all twelve calls: `look`, `changes`, `job`, `text`, `plan`, `start`, `go_on`, `stop`, `accept`,
+`undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
+
+`chatdesk.Page` stands in front of the interface and has the same `call(name, args)`. With `--demo` the made-up one
+(`ccx/chatdesk_sample.py`) stands behind it instead, held to the same specification.

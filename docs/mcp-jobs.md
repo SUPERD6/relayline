@@ -72,7 +72,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 
 A job that needs you has an id from then on. It is in the list of `ccx_show`, `ccx_show` with `wait` returns as soon as
 nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
-does not start by itself. The AI that asked tells you, and `ccx now` in that project and both pages of `ccx ui` list it
+does not start by itself. The AI that asked tells you, and `ccx now` in that project and the pages of `ccx ui` list it
 under what waits for you, with what to do or the line to type; you say yes there, not on the page, and then have the
 same AI send the job again. It leaves the lists when it started, was withdrawn (that AI does it, `ccx_decide` with `stop`) or refused, when that AI's
 connection sees that nothing is in its way any more, or after three days, as long as the connection itself follows it. When that

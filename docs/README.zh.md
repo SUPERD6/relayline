@@ -23,6 +23,7 @@
 
 | 页面 | 内容 |
 |---|---|
+| [api](api.zh.md) | 命令行、MCP 工具、网页共用的一个口：调用、字段、固定的词（试用中，还没做出来） |
 | [acp](acp.zh.md) | `[acp] agents`（实验性）：走 ACP 来接一家智能体，和它自己的参数有什么不同，怎么对比 |
 | [agent-modules](agent-modules.zh.md) | `[modules] on`（实验性）：写一个小文件再接一家 AI，打开时会给你看什么，验证分哪三级 |
 | [brief-check](brief-check.zh.md) | 启动智能体之前，对任务简报里的明显矛盾做的廉价静态检查和提醒 |

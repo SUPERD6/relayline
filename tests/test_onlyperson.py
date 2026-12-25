@@ -23,7 +23,7 @@ MAY = {
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
-        q hold | q ls | q tree | ab done | notify | now | ui | demo | peek | turn | say | reply
+        q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
@@ -33,6 +33,7 @@ MAY = {
         "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
+    "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
     "gives back what was put away, and `ccx project close` puts it away again": "project reopen",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
@@ -90,7 +91,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
-       ("settings", "init --external-sync x"), ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
+       ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
+       ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
 
 
 @pytest.mark.parametrize("what,line", BIG)
@@ -115,7 +117,7 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
                                   "repair", "uninstall",
-                                  "init", "undo r1", "skills install", "q run", "q resume", "resume r1 more",
+                                  "init", "undo r1", "skills install", "ui --chat", "q run", "q resume", "resume r1 more",
                                   "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
