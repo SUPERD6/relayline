@@ -263,7 +263,8 @@ class TestVerdictFollows(GrantEnv):
         """One an accept left unchecked, one without a worktree, one that waits: each with its own way on."""
         ids = [self.piece(f"s{n}", {f"s{n}.txt": "a\n"}) for n in range(3)]
         git(self.work, "worktree", "remove", "--force", self.item(ids[1])["worktree"])
-        with mock.patch("ccx.unfinished.of_piece", side_effect=lambda p, root, top, it: it["id"] == ids[0]):
+        cut = {ids[0]: {"id": ids[0]}}
+        with mock.patch("ccx.unfinished.of_piece", side_effect=lambda p, root, top, it: cut.get(it["id"])):
             loose = []
             for i in ids:
                 wq.update(self.work, i, **queuerules.settlement(self.work, self.item(i), True, loose))

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -88,6 +89,9 @@ class Env(unittest.TestCase):
         end = time.monotonic() + 20
         while (left := self._still_closing()) and time.monotonic() < end:
             time.sleep(0.05)
+        for t in threading.enumerate():          # the archive worker of a session start made in this process still writes
+            if t.name == "ccx-archive-reaper":   # in the hub (#1962); ccx_wait.py does the same for one made by self.ccx
+                t.join(30)
         for i in range(40):
             try:
                 self.tmp.cleanup()
@@ -95,6 +99,7 @@ class Env(unittest.TestCase):
                 return
             except OSError as exc:
                 if i == 39 or not held_for_a_moment(exc):
+                    exc.add_note(f"still there: {sorted(map(str, Path(self.tmp.name).rglob('*')))[:20]}")
                     raise
                 time.sleep(0.25)
 

@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import functools
 import json
+import socket
 import subprocess
 import time
 from pathlib import Path
 
 from . import holds, ledger, queue as wq
 from .osproc import git_exe, pid_alive
+from .runners import same_process
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
 
-RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "started"}
+RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "pid_start", "started"}
 LOCK_WAIT_S = 1.0                       # a scanner lets go, and a new owner has written who it is, well within this
 
 
@@ -61,7 +63,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
 
 def _by_start(recs: list[dict]) -> list[dict]:
     """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
-    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
+    seconds and, in an id of an older ccx, 4 random digits, so a first run and its fix round begun in the same second came out in either order.
     Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
     by_id = {r.get("run_id"): r for r in recs}
 
@@ -122,5 +124,25 @@ def runner(root: Path) -> dict | None:
             if not left:
                 return None
         else:
-            return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
+            # its number may be another program's by now, after a restart most of all
+            return info if (isinstance(info, dict) and pid_alive(info.get("pid"))
+                            and same_process(info.get("pid"), info.get("pid_start"))) else None
         time.sleep(0.05)
+
+
+def asked_to_stop(p, root: Path, *, gone: bool = False) -> list[Path]:
+    """`ccx stop` on this queue that its runner has not noted on the queue: the request files. `gone`: only of runners that are
+    not there any more and left it behind. PermissionError: a record is refused, whose it is is not known."""
+    from .runners import same_process
+    out = []
+    for f in (p.state / "queue-runs").glob("q-*.stop"):
+        try:
+            rec = ledger.read_record(f.with_suffix(".json"))
+            if (rec["host"] == socket.gethostname() and canonical(rec["root"]) == canonical(root)
+                    and not (gone and pid_alive(rec["pid"]) and same_process(rec["pid"], rec.get("pid_start")))):
+                out.append(f)
+        except PermissionError:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue                                        # the runner is through, and noted it; or no record of one
+    return out

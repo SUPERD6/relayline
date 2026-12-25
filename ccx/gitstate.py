@@ -22,19 +22,53 @@ STALE_WHY = ("these tasks asked for a worktree, which starts from the last commi
 BASE_NOTE = "base: HEAD, uncommitted changes not included: commit first"
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL)
 
 
-def _git_z(root: Path, *args: str) -> subprocess.CompletedProcess:
-    """Like `_git` for a `-z` command: stdout stays bytes. Text mode would turn a CR inside a name into LF
+def git_z(root: Path, *args: str) -> subprocess.CompletedProcess:
+    """Like `git` for a `-z` command: stdout stays bytes. Text mode would turn a CR inside a name into LF
     (#1018, like #1007); `gitpaths.z_names` does the same split."""
     return subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL)
 
 
 def in_git(root: Path) -> bool:
-    return _git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
+    return git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
+
+
+def base_note(cwd: Path) -> str | None:
+    """A worktree starts from a commit: what to say when the project has work it will not see. Never stops the run."""
+    try:
+        return BASE_NOTE if in_git(cwd) and not clean(cwd) else None
+    except Exception:  # noqa: BLE001 — a note only
+        return None
+
+
+def links_out(root: Path, home: Path | None = None) -> list[str]:
+    """The links the repository itself brings that lead out of it ("name -> target"), at and below `root`, submodules
+    included. A program that only looks at the name of a path writes through them. The person's own untracked ones (a
+    linked node_modules, a virtual environment) are left alone. ValueError when this is a repository and git cannot
+    list it: that is not "no links"."""
+    r = git_z(root, "ls-files", "-s", "-z")         # not --recurse-submodules: before git 2.36 it refuses -s
+    if r.returncode != 0:
+        if home is None and not any((d / ".git").exists() for d in (root.resolve(), *root.resolve().parents)):
+            return []
+        raise ValueError(f"git could not list the files of {root}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    out = []
+    home = home or Path(git(root, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    for entry in r.stdout.split(b"\0"):
+        name = entry.partition(b"\t")[2].decode("utf-8", "surrogateescape")
+        if entry.startswith(b"160000 ") and (root / name / ".git").exists():
+            out += [f"{name}/{x}" for x in links_out(root / name, home)]
+        elif entry.startswith(b"120000 "):
+            try:
+                target = (root / name).resolve()
+            except (OSError, RuntimeError):              # a circle leads nowhere
+                continue
+            if not target.is_relative_to(home):
+                out.append(f"{name} -> {target}".encode("utf-8", "replace").decode("utf-8"))
+    return out
 
 
 def clean(root: Path, ignore: tuple[Path, ...] = ()) -> bool:
@@ -43,13 +77,13 @@ def clean(root: Path, ignore: tuple[Path, ...] = ()) -> bool:
     # -z: paths come back raw (no quoting of spaces or non-ASCII names), NUL-separated; a rename's or copy's
     # entry is followed by its old path as a field of its own
     args = ["status", "--porcelain", "-z"] + (["--untracked-files=all"] if ignore else [])
-    r = _git_z(root, *args)
+    r = git_z(root, *args)
     if r.returncode != 0:
         return False
     skip: set[Path] = set()
     top = None
     if ignore:
-        t = _git(root, "rev-parse", "--show-toplevel")
+        t = git(root, "rev-parse", "--show-toplevel")
         if t.returncode == 0 and t.stdout.strip():
             top = Path(t.stdout.strip()).resolve()
             skip = {Path(f).resolve() for f in ignore}

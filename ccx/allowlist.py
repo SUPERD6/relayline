@@ -1,5 +1,5 @@
-"""security.allowed_models (#1059): which models a sub-agent may be started with. Pure functions: nothing here reads or
-writes a file or starts a process. Callers: `ccx config set` (the shape of the value), delegate.first_plan (before a
+"""security.allowed_models (#1059): which models a sub-agent may be started with. Nothing here writes a file
+or starts a process; it reads only which modules the hub has (config.module_names). Callers: `ccx config set` (the shape of the value), delegate.first_plan (before a
 run starts) and delegate.run (before each attempt), plan / capacity / learn (the replacements ccx picks itself).
 
 The key is a list of "agent:model" texts, default [] = no limit. An agent that appears in the list is limited to the
@@ -20,9 +20,9 @@ class ModelNotAllowed(ValueError):
 
 
 def _known_agents(cfg: dict) -> set[str]:
-    from .config import DELEGATE_AGENTS
+    from .config import DELEGATE_AGENTS, module_names
     providers = cfg.get("providers")
-    return set(DELEGATE_AGENTS) | (set(providers) if isinstance(providers, dict) else set())
+    return set(DELEGATE_AGENTS) | module_names() | (set(providers) if isinstance(providers, dict) else set())
 
 
 def load(cfg: dict) -> dict[str, frozenset[str]] | None:

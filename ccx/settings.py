@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 import tomllib
 from functools import partial
 from pathlib import Path
 
+from . import modules, overflow
 from .agents import NAMES, acp
-from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, load_config, modules_agreed, modules_on,
+                     read_modules, worktree_fetch_timeout)
+from .jsonfile import atomic_json
 from .rungs import parse_list
 
 
@@ -85,6 +89,45 @@ def _takeover(raw: str) -> bool | list[str]:
 _takeover.__name__ = "true | false | list of agent names"
 
 
+def _paid_overflow(raw: str) -> list[str]:
+    """`ccx config set` value for quota.paid_overflow: agent=what the person says of it, separated by ';'."""
+    items = [x.replace(" ", "") for x in path_list(raw)]
+    can = [a for a in NAMES if overflow.subscription({}, a)]
+    for item in items:
+        agent, _, word = item.partition("=")
+        if agent not in can or not overflow.fits(word):
+            raise ValueError(f"{item!r} is not AGENT=on, AGENT=off, AGENT=ok or AGENT=YYYY-MM-DD, with AGENT one of "
+                             f"{', '.join(can)}")
+    return items
+
+
+_paid_overflow.__name__ = "list of agent=on|off|ok|YYYY-MM-DD"
+
+
+def _turn_on_modules(p: Paths, names: list[str], before: list[str]) -> dict:
+    """The rest of `ccx config set modules.on`: keep what each of them starts, as it was shown, and say what the new list means.
+    The list is replaced as a whole, so what it turned off is said as well."""
+    if not names and not before and not any(modules_agreed(p).values()):
+        return {}
+    now = read_modules(names, p)
+    agreed = {**dict.fromkeys((*modules_agreed(p), *names), ""), **{m["name"]: modules.fingerprint(m) for m in now}}
+    atomic_json(p.state / "modules.json", agreed)
+    theirs = load_config(p).get("permissions") or {}      # what the person set for it, and the program they named
+    now = [{**m, "permissions": {**m["permissions"], **(theirs.get(m["name"]) or {})},
+            "command": os.environ.get(f"CCX_{m['name'].upper()}_BIN") or m["command"]} for m in now]
+    return {"turned_on": [n for n in names if n not in before], "turned_off": [n for n in before if n not in names],
+            "modules": {m["name"]: modules.shown(m) for m in now}}
+
+
+def _module_names(raw: str) -> list[str]:
+    names = list(dict.fromkeys(path_list(raw)))
+    read_modules(names)
+    return names
+
+
+_module_names.__name__ = "list of module names"
+
+
 class Setting(tuple):
     """A SETTINGS entry that checks its value. It is still the pair (converter, help) that callers read; a key with
     nothing to check beyond its converter is written as that plain pair. The rest of the declaration:
@@ -156,6 +199,8 @@ SETTINGS = {
                                           "folder without network (default), with network (to install or download), "
                                           "or all that your own Codex config.toml opens", choices=WRITE_REACHES),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
+    "claude_subagent.stay_in_folder": (_bool, "experimental: a Claude sub-agent's file tools keep to the repository; default false. "
+                                      "also_read, folders that stay readable, is set in tiers.toml only"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
                                                  "named is not limited; empty (default) = no limit; no effort part; "
@@ -167,11 +212,14 @@ SETTINGS = {
                                                  "started (#1081)"),
     "acp.agents": (_acp_agents, "agents driven over ACP instead of their own headless flags, separated by ';' (only "
                                 "antigravity can be; experimental); empty = none (docs/acp.md)"),
+    "modules.on": (_module_names, "modules that are on, separated by ';' (replaces the whole list): more agents, each "
+                                  "used only when you name it; empty (default) = none (docs/agent-modules.md)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
-    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity",
-                                 choices=("off", "warn", "escalate")),
+    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity | reach: "
+                                      "experimental, after a check that passed: does it still pass with the change taken out "
+                                      "(ccx/check_reach.py)", choices=("off", "warn", "escalate", "reach")),
     "check.plan_commands": (path_list, "commands a check written into a plan or by an agent may run, separated by ';' "
                                        "(replaces the whole list; compared exactly; a command that holds ';' goes "
                                        "into tiers.toml by hand); empty (default) = none: such a check only looks at "
@@ -186,6 +234,8 @@ SETTINGS = {
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
+    "review.late": (_bool, "experimental: when nobody from another company can review now, say 'not reviewed yet' and "
+                           "review later, once their quota is back (`ccx owed`); default false"),
     "review.contract_diag": (_bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),
@@ -200,6 +250,11 @@ SETTINGS = {
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
     "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
+    "quota.paid_overflow": (_paid_overflow, "agent=word separated by ';', what YOU say of a subscription's paid use past the "
+                            "plan (extra usage, credits): off or on = you looked at the switch (off holds unless ccx "
+                            "reads that it is on; not known counts as on); ok, or a day as YYYY-MM-DD = it may go on for real money, "
+                            "always or until that day. Without a yes, a tool with that switch on gets no new work once a "
+                            "window is over quota.avoid_above (default empty)"),
     "quota.probe_timeout": Setting(float, "quota probe timeout in seconds (default 15; must be positive)",
                                    after=_finite_positive),
     "quota.routing": Setting(str, "on | off: prefer subscriptions with available quota (default on)",
@@ -270,6 +325,11 @@ SETTINGS = {
     "defaults.max_parallel": (int, "parallel sub-agents in ccx batch"),
     "git.auto_stage_resolved": (_bool, "experimental: host stages resolved conflict paths after write runs; "
                                       "never commit (default false)"),
+    "snapshots.end": (_bool, "true | false: also keep a copy of the files as a write run left them, and which it changed "
+                             "(default false; the copy from before the run, which `ccx undo` goes by, is always kept)"),
+    "snapshots.no_git": (_bool, "true | false: in a folder that is not in git, copy it before a write run, so that `ccx undo` "
+                                "works there too; without the copy the run does not start (`--no-copy` starts it; default "
+                                "false: such a run cannot be undone)"),
     "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
                                       "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
                                  choices=WORKTREE_LOCATIONS),
@@ -309,12 +369,17 @@ SETTINGS = {
                                 "the same way (default true)"),
     "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
                                "the project or the temp folder (default 100; 0 = do not look)"),
+    "run.go_on": (_bool, "true | false: experimental, Windows only: work that a usage limit stopped goes on by itself when the "
+                         "limit is back, and work that a restart or a power cut ended goes on when you sign in; plugged in, "
+                         "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
+    "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
+                              "go to sleep by itself (Windows, macOS; default false)"),
     "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "
                                   "rounds, whoever goes on with it) once its tokens come to this many $ at API prices, which a "
                                   "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
                                   "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
-    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh) may cost together "
+    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
                                          "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
                                   before=partial(_not_negative, float, "0 (no total) or a positive amount")),
@@ -331,6 +396,8 @@ SETTINGS = {
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),
     "handoff.auto_wake": (_bool, "true | false: opt-in directed next-turn hook wake on `ccx handoff` "
                                  "(default false; never wakes broadcast `--to any`, sender's own session, or receipts)"),
+    "tidy.auto": (_bool, "true | false: once a day, in the background after a session start, put old handoffs, reports and "
+                         "printed output of the project into packs (default false; nothing is deleted, docs/tidy.md)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
                                 "or the whole result as before (`ccx show <id>` always gives the whole one)",
@@ -367,13 +434,15 @@ SETTINGS = {
     "memory.suggest_expire_days": Setting(int, "days before an unhandled suggestion is marked expired when read "
                                                "(default 14; 0 = never expire; records are kept)", after=_expire_days),
     "hooks.timeout_s": (float, "seconds a session hook (ccx mem delta / turn) may run before it keeps completed hints and "
-                               "exits 0; logged, shown by `ccx doctor` (0 = no limit)"),
+                               "exits 0; logged, shown by `ccx doctor` (at least 1; 0 = no limit)"),
     "hooks.takeover": (_bool, "true | false: at session start, tell the lead once when the other tool's newest "
                               "session in this folder, or its own earlier conversation, stopped mid-task, with the "
                               "read-only command to take it over (default true)"),
     "hooks.antigravity_start": (_bool, "true | false: `ccx sync` puts ccx's SessionStart group into Antigravity's "
                                        "~/.gemini/config/hooks.json, so Antigravity is told where another tool "
                                        "stopped mid-task (experimental, default false; false takes it out again)"),
+    "backup.before_upgrade": (_bool, "true | false: the first command of another ccx version packs ccx's own data before "
+                                     "it does anything (default true; docs/backup.md)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
     "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
@@ -387,7 +456,13 @@ def toml_value(v) -> str:
         return repr(v)
     if isinstance(v, list):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {toml_value(x)}" for k, x in v.items()) + "}"
     return json.dumps(str(v), ensure_ascii=False)
+
+
+def _toml_key(k: str) -> str:
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
 
 
 def _write_settings(path: Path, text: str) -> None:
@@ -447,14 +522,25 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
-        cur = {}
-        if p.settings.exists():
-            cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
-        sec, name = key.split(".", 1)
-        cur.setdefault(sec, {})[name] = val
-        lines = ["# written by `ccx config set`; edit with that command"]
-        for s, vals in cur.items():
-            lines.append(f"\n[{s}]")
-            lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
-        _write_settings(p.settings, "\n".join(lines) + "\n")
-    return {key: val}
+        before = list(modules_on(p)) if key == "modules.on" else []
+        write_value(p.settings, key, val)
+        return {key: val, **(_turn_on_modules(p, val, before) if key == "modules.on" else {})}
+
+
+def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
+    """One value in a settings file, the rest as it is. The caller holds its lock and has looked at the value. `key`:
+    "section.name", or its parts where it lies deeper."""
+    cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    *at, name = key.split(".", 1) if isinstance(key, str) else key
+    into = cur
+    for part in at:
+        into = into.setdefault(part, {})
+    into[name] = val
+    lines = ["# written by `ccx config set`; edit with that command"]
+    lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in cur.items() if not isinstance(v, dict)]     # in no section
+    for s, vals in cur.items():
+        if not isinstance(vals, dict):
+            continue
+        lines.append(f"\n[{_toml_key(s)}]")
+        lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in vals.items()]
+    _write_settings(path, "\n".join(lines) + "\n")

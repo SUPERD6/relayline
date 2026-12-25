@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from . import ledger, workspace
+from . import ledger, notin, workspace
 from .gitpaths import _owner
 
 
@@ -123,15 +123,16 @@ def same_work(observed):
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
             times = [observed[i][1].get("ts") for i in tips]
-            if all(ledger._is_finite_num(t) for t in times) and times.count(max(times)) == 1:
+            if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         found.append((group, latest))
     return derived, found
 
 
-def protect(rows, observed):
+def protect(rows, observed, runs):
     """Leave only the latest run of each piece of work actionable, so that a queue item that outlives the date
-    filter cannot bring an obsolete verdict button back to life."""
+    filter cannot bring an obsolete verdict button back to life. One judged right that is not in the project yet stays
+    too, unless a later one speaks for it (notin.kept). `runs`: the folder of the run records."""
     rows = list(rows)
     derived, groups = same_work(observed)
     for entry in rows:
@@ -160,6 +161,8 @@ def protect(rows, observed):
                     row["overlap"] = [i for i in running if i != rid]
             elif not latest:
                 row.update(status="conflict", actions=[])
+            elif rid != latest and notin.kept(runs, {i: observed[i][1] for i in group}, rid, group, latest):
+                pass
             elif rid != latest:
                 row.update(status="history", actions=[])
                 if target is not None and target.root == entry.root:

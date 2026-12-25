@@ -60,9 +60,9 @@ def last_assistant_message(agent: str, stdout: str) -> str | None:
 
 def changed_paths(snap: dict, *how: str) -> list[str]:
     """Only ask Git for paths since the snapshot; never open untracked file contents."""
-    from .gitpaths import _unquote
+    from .gitpaths import unquoted
     names = _names(snap, "diff", "--name-only", "-z", *how, snap["base"], "--", ".", ":(exclude).ccx")
-    before = {_unquote(name) for name in snap.get("untracked") or []}
+    before = {unquoted(name) for name in snap.get("untracked") or []}
     names += [name for name in _names(snap, "ls-files", "--others", "--exclude-standard", "--full-name", "-z")
               if name not in before]
     return sorted(set(names))
@@ -83,14 +83,14 @@ def _names(snap: dict, *args: str) -> list[str]:
 def changed_by(snap: dict | None) -> set[str] | None:
     """What a run (or the chain its snapshot is of) had changed when it ended and nobody committed as it left it; None
     when its end was not written down, as when its ccx was killed."""
-    from .gitpaths import _unquote
+    from .gitpaths import unquoted
     from .workspace import git_base
     try:
         end = snap["after"]
         names = {*_names(snap, "diff", "--name-only", "-z", "--no-renames", git_base(snap), end["tree"], "--")}
-        was, now = ({_unquote(n) for n in x} for x in (snap["untracked"], end["untracked"]))
+        was, now = ({unquoted(n) for n in x} for x in (snap["untracked"], end["untracked"]))
         marks, last = snap.get("untracked_marks"), snap.get("end_marks")
-        same = {_unquote(n) for n, mark in marks.items() if mark is not None and last.get(n) == mark} \
+        same = {unquoted(n) for n, mark in marks.items() if mark is not None and last.get(n) == mark} \
             if isinstance(marks, dict) and isinstance(last, dict) else set()
         names |= was - same | now - was
         return names - _committed(snap, end["tree"], snap.get("end_blobs") or {}) if names else names
@@ -173,7 +173,7 @@ def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -
     """As `left_by`, of what one that took over (`own`: its snapshot) had written down as there before it: `found`
     (testrules.files_before), several runs' work, the first of which began with `first`. Without what was committed since
     as it then was, or put back."""
-    from .gitpaths import _unquote
+    from .gitpaths import unquoted
     from .workspace import git_base
     if found.get("more"):
         return left_by(top, first, None)
@@ -187,7 +187,7 @@ def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -
     names -= done
     still, unknown = left_by(top, first, names)
     try:                                            # still as it found them, or it went on with them itself
-        its, gone = changed_by(own), {n for n in map(_unquote, own["untracked"]) if not os.path.lexists(Path(top) / n)}
+        its, gone = changed_by(own), {n for n in map(unquoted, own["untracked"]) if not os.path.lexists(Path(top) / n)}
         kept = names if its is None else names - {*since(own)} - gone | names & its
     except Exception:  # noqa: BLE001 — as above
         kept = names

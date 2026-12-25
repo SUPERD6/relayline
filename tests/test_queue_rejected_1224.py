@@ -202,6 +202,9 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertEqual(self.ready(), [b])
         self.assertEqual(self.items()[a]["latest_run"], new)
         self.assertNotIn("rejected", self.items()[a])
+        self.q("nod")
+        self.q("run", "--max", "1")
+        self.assertEqual(self.items()[b]["status"], "done")
 
     def test_a_redo_that_did_not_finish_the_work_keeps_holding(self):
         a, b, _, new = self.redone(FAKE_STATUS="blocked")
@@ -209,6 +212,15 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertIn(f"the newer run {new} has not passed", self.row(a))
         self.q("done", a, "--ok", "1")                       # your verdict goes to the newest run
         self.assertIs(self.rec(new)["verdict"]["ok"], True)
+        self.assertEqual(self.ready(), [b])
+
+    def test_a_redo_that_two_companies_reviewed_for_each_other_waits_for_the_person(self):
+        a, b, _, new = self.redone()
+        f = self.hub / "ccx" / "runs" / new / "run.json"
+        f.write_text(json.dumps({**self.rec(new), "review": {"verdict": "pass", "mutual": True, "independent": False}}), encoding="utf-8")
+        self.assertEqual(self.ready(), [])
+        self.assertIn("only reviewed by each other", self.row(a))
+        self.q("done", a, "--ok", "1")
         self.assertEqual(self.ready(), [b])
 
     def test_a_rejected_redo_holds(self):

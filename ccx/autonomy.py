@@ -7,7 +7,10 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 `.ccx/autonomy.toml`, which may only lower it (a sub-agent can write into the project, so it can't raise it) ->
 `ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub. A setting that is there
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
-for that project.
+for that project. A level belongs to a folder: `ccx autonomy set` writes it down. One without a folder (set by an older
+ccx) goes by the name in the catalog, and without the catalog it counts for every folder. An entry on another name than
+the project's may only make the level stricter, and setting one never makes that of another folder that is there looser.
+A folder that a readable catalog does not have goes by the default while autonomy.json itself cannot be read.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
 protected branch (main and the like), spending over a cap, research approval. ccx already refuses or stops on the
@@ -21,15 +24,15 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 import tomllib
 from pathlib import Path
 
 from . import ledger, oslock, projects, staging
 from .assessment import assess
 from .config import Paths, load_config, paths
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
 from .printed import _is_run_id, plain_name, shown
+from .project import find_root, git_dirs
 from .runners import git_exe, real_objects
 
 LEVELS = ("L0", "L1", "L2")
@@ -67,26 +70,16 @@ def store(p: Paths) -> Path:
 
 # the `source` of a level that was set but cannot be read: the whole file, or one project's entry in it
 UNREADABLE, ODD_ENTRY = "hub autonomy.json, which cannot be read", "hub project, which cannot be read"
+LOST = "hub project, and the catalog does not say which folder that is"        # the strictest that could be meant
+NO_CATALOG = "hub projects.json, which cannot be read"             # so whose level counts here is not known either
 
 
 def hub_levels(p: Paths) -> tuple[dict, str]:
     """(<hub>/ccx/autonomy.json, "") or ({}, why it cannot be read). No file: nothing was set, no problem."""
-    f = store(p)
-    for i in range(10):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8-sig"))         # -sig: an editor may put a BOM there
-            break
-        except FileNotFoundError:
-            return {}, "it is a link that leads nowhere" if os.path.lexists(f) else ""
-        except PermissionError as e:             # Windows, for the moment another ccx replaces the file
-            if i == 9 or os.name != "nt":
-                return {}, type(e).__name__
-            time.sleep(0.05)
-        except (OSError, ValueError, RecursionError) as e:
-            return {}, " ".join(f"{type(e).__name__}: {e}".split())[:120]
-    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
-        return {}, "it does not hold a table of projects"
-    return data, ""
+    data, wrong = read_json(store(p))
+    if data and not isinstance(data.get("projects", {}), dict):
+        data, wrong = None, "it does not hold a table of projects"
+    return data or {}, wrong
 
 
 def _mend(p: Paths, wrong: str) -> str:
@@ -95,33 +88,139 @@ def _mend(p: Paths, wrong: str) -> str:
             "project again with `ccx autonomy set` (级别文件读不出：先手动修好；修不好就移走，再逐个项目重设)")
 
 
-def _hub_level(p: Paths, name: str) -> tuple[dict, str, str]:
-    """(what the hub sets for one project, "", "") or ({}, the source to give, what is wrong) when it cannot be read."""
-    data, wrong = hub_levels(p)
-    if wrong:
-        return {}, UNREADABLE, _mend(p, wrong)
-    own = (data.get("projects") or {}).get(name)
+def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
     try:
         if own is None:
             return {}, "", ""
         return {**own, **({"level": _norm(own["level"])} if own.get("level") is not None else {})}, "", ""
     except (TypeError, AttributeError, ValueError):
+        at = _folder(own)
+        at = at if at and (_entry(p, at) or {}).get("name") == name else name       # what `set` takes, for this entry
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
-            f'`ccx autonomy set LEVEL --project "{name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+            f'`ccx autonomy set LEVEL --project "{at}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+
+
+def _place(path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def in_folder(e: dict | None, folder) -> dict:
+    """The project `e` as it is worked on in `folder`: its level, and the .ccx/autonomy.toml that is there."""
+    of = {**e, "worktree_of": e.get("worktree_of") or e["path"]} if e else {"name": None}
+    return {**of, "path": str(folder)}
+
+
+def _folder(own) -> str | None:
+    """The folder a level was set for. None when that is not known: set by an older ccx or by hand, or moved away since."""
+    at = own.get("folder") if isinstance(own, dict) else None
+    return at if isinstance(at, str) and os.path.isabs(at) and os.path.isdir(at) else None
+
+
+HOW = ("`ccx projects scan` lists them again; if it says there are no roots, set them first: `ccx config set projects.roots "
+       '"DIR;DIR"`, the folders your projects are in')
+
+
+def gone(p: Paths, names: list[str] | None = None, cat: dict | None = None) -> str:
+    """What it means that there is no catalog, and what to do; "" when there is one, or when there never was one as far as
+    can be told: no level set for a project. `names`: whose levels count for that reason. (One that is there and cannot be
+    read makes every level L0: `projects.problem`.) `cat`: the catalog the caller goes by, read a moment ago."""
+    data, unread = hub_levels(p)
+    there = (projects.load(p) or projects.problem(p)) if cat is None else cat
+    if not names and (there or not (data.get("projects") or unread)):
+        return ""
+    of = ", ".join(shown(n) for n in (names or [])[:5]) + (" ..." if len(names or []) > 5 else "")
+    return (f"{projects.store(p)} is not there, so ccx does not know which folder is which project"
+            f"{f', and the strictest level set for {of} counts here' if of else ''}. {HOW} "
+            "(项目清单不见了，分不清哪个文件夹是哪个项目，先按最严的算；运行 ccx projects scan 重建清单就恢复)")
+
+
+def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
+    """What the hub sets for the project `e` (a catalog entry, or {"name", "path"}) or, without one, for `name`: {} for
+    nothing, else {level?, auto_merge?, source, project: the name it was set for, problem?, lowers?}.
+
+    An entry counts in full for the project of its name, unless it was set for a folder that is there and is another one.
+    Any other is not known to be about this project (it is listed under a new name; one of the two folders is a link by
+    now; the catalog cannot say), so it may only make the level stricter (`lowers`), and only while no entry was set for
+    this name in this folder: one set for this folder; else, by an older ccx, one that says no folder and whose name the
+    catalog does not have, for a folder called like it that is in no other project, and for every folder when the
+    catalog is of no use. Of several set for one folder the strictest counts, or the one set for the folder itself
+    (its name is the folder) when that was set last."""
+    data, wrong = hub_levels(p)
+    rows, places = data.get("projects") or {}, [_place(x) for k in ("path", "worktree_of") if (x := (e or {}).get(k))]
+    if wrong:
+        maybe = name or places and not projects.load(p)                    # it is a project, or nothing says it is none
+        return {"level": "L0", "source": UNREADABLE, "problem": _mend(p, wrong)} if maybe else {}
+    if not rows or not places:
+        return _strictest(p, rows, [name] if name in rows else [])
+    at = {n: _folder(own) for n, own in rows.items()}
+    here = [n for n, f in at.items() if f and _place(f) in places]
+    cat, wrong = projects.look(p)
+    known = projects.by_folder(cat)
+    if guessed := not name:                    # the caller could not tell: the entry of that name gives no leave then
+        name = (known.get(places[0]) or {}).get("name")
+    own = _strictest(p, rows, [name] if name in here or name in rows and not at[name] else [])
+    if name in here and own["level"]:
+        return {**own, "lowers": True} if guessed else own
+    others = [name] if name in rows and name not in here and at[name] else []
+    for place in dict.fromkeys(places):
+        of = [n for n in here if n != name and _place(at[n]) == place]
+        last = of and os.path.normcase(of[-1]) == place and _row(p, of[-1], rows[of[-1]])[0].get("level")
+        others += of[-1:] if last else of      # the folder itself was set last
+    less = _strictest(p, rows, others)
+    if not own.get("level") and not less.get("level"):
+        listed = {x["name"] for x in cat.get("projects") or []}
+        loose = [n for n in rows if not at[n] and n not in listed and n != name]
+        if not cat:
+            if (less := _strictest(p, rows, loose)).get("level"):
+                less = {"level": less["level"], "source": LOST, "project": None,
+                        "problem": wrong or gone(p, loose)}
+        elif any(x in known for x in places) or not any(str(x) in known for x in Path(places[0]).parents):
+            called = {os.path.basename(x).casefold() for x in [x for x in places if x in known] or places}
+            less = _strictest(p, rows, [n for n in loose if n.rpartition("/")[2].casefold() in called])
+    stricter = bool(less.get("level")) and less["level"] < (own.get("level") or "L9")
+    out = less if stricter else own
+    return {**out, "lowers": True} if out and (stricter or guessed) else out
+
+
+def leave_kept(p: Paths, e: dict) -> bool:
+    """False when an entry for the folder of `e`, which the catalog does not have, gives no leave to merge (a level is not
+    needed for that)."""
+    rows = hub_levels(p)[0].get("projects") or {}
+    held = [own for own in rows.values() if (at := _folder(own)) and _place(at) == _place(e["path"])]
+    return hub_level(p, e, None).get("auto_merge", True) and all(own.get("auto_merge") is True for own in held)
+
+
+def _strictest(p: Paths, rows: dict, names: list[str]) -> dict:
+    """The strictest of these entries, as `hub_level` gives it; merging by itself only where each of them allows it."""
+    out = {}
+    for n in names:
+        own, bad, said = _row(p, n, rows[n])
+        one = ({"level": "L0", "source": bad, "problem": said} if bad
+               else {"level": own.get("level"), "source": "hub project"})
+        if not out or one["level"] and (not out["level"] or one["level"] < out["level"]):
+            out = {**one, "project": n, "auto_merge": own.get("auto_merge") is True and out.get("auto_merge", True)}
+        else:
+            out["auto_merge"] = out["auto_merge"] and own.get("auto_merge") is True
+    return out
 
 
 def problem(p: Paths) -> str:
     """For `ccx doctor`: what is wrong with the levels the hub holds; "" when they can all be read."""
     data, wrong = hub_levels(p)
-    return _mend(p, wrong) if wrong else "; ".join(
-        said for name in data.get("projects") or {} if (said := _hub_level(p, name)[2]))
+    if wrong:
+        return _mend(p, wrong)
+    said = [_row(p, n, own)[2] for n, own in (data.get("projects") or {}).items()]
+    return "; ".join(x for x in [*said, gone(p)] if x)
 
 
 def _entry(p: Paths, project) -> dict | None:
     if isinstance(project, dict) or not project:
         return project or None
-    cat = projects.load(p)
+    return _in(projects.load(p), project)
+
+
+def _in(cat: dict, project) -> dict | None:
     return projects.find(cat, project) if cat else None
 
 
@@ -138,32 +237,168 @@ def _project_file(path: str | None) -> dict:
         return {"level": "L0"}
 
 
+def no_catalog(lost: str, project: str | None = None) -> dict:
+    """level_for when the catalog cannot be read (`lost`: projects.problem)."""
+    return {"level": "L0", "source": NO_CATALOG, "auto_merge": False, "project": project, "means": MEANS["L0"],
+            "problem": lost}
+
+
 def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, flag: str | None = None) -> dict:
     """The level that applies to `project` (a catalog name or entry; None = no project) and where it came from.
     -> {level, source, auto_merge, project, means}. Also what `ccx ui` shows."""
     p = p or paths()
     cfg = cfg if cfg is not None else load_config(p)
+    cat, lost = projects.look(p)
+    if lost and not flag:
+        return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
-    e = _entry(p, project)
+    e = project if isinstance(project, dict) else _in(cat, project) if project else None
     name = e["name"] if e else (project if isinstance(project, str) else None)
-    own, bad, said = _hub_level(p, name) if name else ({}, "", "")
-    if bad:                                    # what it said is not known, so it counts as the strictest
-        level, source = "L0", bad
-    elif own.get("level"):
-        level, source = own["level"], "hub project"
-    pf = _project_file(e.get("path") if e else None)
-    if pf.get("level") is not None:
-        try:
-            lower = _norm(pf["level"])
-        except ValueError:
-            lower = "L0"                       # unreadable means the strictest, not the default
-        if LEVELS.index(lower) < LEVELS.index(level):
-            level, source = lower, "project .ccx/autonomy.toml"
+    if not e and name and os.path.isabs(name):
+        e, name = in_folder(None, name), None                                 # a folder that is not in the catalog
+    own = hub_level(p, e, name)
+    if own.get("level") and not (own.get("lowers") and LEVELS.index(own["level"]) >= LEVELS.index(level)):
+        level, source = own["level"], own["source"]
+    for at in (e["path"], e.get("worktree_of")) if e and e.get("path") else ():     # a linked worktree: its repository's too
+        pf = _project_file(at)
+        if pf.get("level") is not None:
+            try:
+                lower = _norm(pf["level"])
+            except ValueError:
+                lower = "L0"                   # unreadable means the strictest, not the default
+            if LEVELS.index(lower) < LEVELS.index(level):
+                level, source = lower, "project .ccx/autonomy.toml"
     if flag:
         level, source = _norm(flag), "--autonomy"
-    return {"level": level, "source": source, "auto_merge": own.get("auto_merge") is True and level == "L2",
-            "project": name, "means": MEANS[level], **({"problem": said} if bad else {})}
+    told = own if own and source == own["source"] else {}
+    return {"level": level, "source": source, "means": MEANS[level],
+            "auto_merge": own.get("auto_merge") is True and level == "L2" and not own.get("lowers"),
+            "project": _called(p, e, name, told) if told else name or (project if isinstance(project, str) else None),
+            **({"problem": own["problem"]} if told.get("problem") else {})}
+
+
+def _called(p: Paths, e: dict | None, name: str | None, own: dict) -> str | None:
+    """What `ccx autonomy set --project` takes for the project whose level counts: its name where that leads to it, else its
+    folder, which the catalog may have to list first. None: ccx cannot tell which project it is."""
+    if own["source"] == LOST:
+        return None
+    at = e and (e.get("worktree_of") or e.get("path"))
+    if not at:
+        return name
+    listed = _entry(p, str(at))
+    name = listed["name"] if listed else own.get("project") or name
+    known = _entry(p, name) if name else None
+    return name if (known["path"] == listed["path"] if known and listed else name and not known and not listed) else str(at)
+
+
+def git_tops(start: Path) -> list[Path]:
+    """The top folder of the working tree `start` is in and, for a linked worktree, its main checkout (one git call);
+    [] outside git. Each may hold the project's own .ccx/autonomy.toml; the main checkout is also the catalog entry."""
+    try:
+        r = subprocess.run([git_exe(start), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                            "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return _tops_from(r.stdout if r.returncode == 0 else "")
+
+
+def _tops_from(text: str) -> list[Path]:
+    """[the working tree's top, its main checkout when it is a linked worktree] from `git rev-parse` output. A line
+    that is not an absolute path is skipped: git before 2.31 does not know --path-format and prints it back."""
+    lines = [x for x in text.strip().splitlines() if Path(x).is_absolute()]
+    out = [Path(x) for x in lines[:1]]
+    if len(lines) == 2 and Path(lines[1]).name == ".git":
+        out.append(Path(lines[1]).parent)
+    return out
+
+
+def plain_l0(p, cfg, cwd) -> dict | None:
+    """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
+    catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
+    of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
+    start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
+    dirs = git_dirs(start)
+    found, tops = find_root(start, git=dirs), git_tops(start)
+    cands, seen = [], set()
+    for c in ([found] if found else []) + [start] + tops:
+        k = os.path.normcase(str(c))
+        if k not in seen:
+            seen.add(k)
+            cands.append(c)
+    if start not in tops:                      # a folder inside the repository may have an L0 of its own
+        alone = in_folder(None, start)
+        if hub_level(p, alone, None).get("level") == "L0":
+            return level_for(alone, p, {})
+    entry = None
+    for c in cands:
+        try:
+            entry = _entry(p, str(c))
+        except Exception:
+            entry = None
+        if entry:
+            if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
+                cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
+            break
+    for c in cands:
+        info = level_for(in_folder(entry, c), p, cfg)
+        if info["level"] == "L0":
+            return info
+    return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
+                      beside=dirs.common.parent if dirs.common else None)
+
+
+def set_around(p, place: Path, home: Path | None) -> list[dict]:
+    """What the hub set for the nearest folder around `place` (itself too) that is closer than `home`, the project the
+    catalog has for it; and for the repository when `place` is in a linked worktree of it."""
+    around = [place, *place.parents]
+    near, (top, *main) = around[:around.index(home)] if home in around else around, git_tops(place) or [None]
+    out, cat = [], projects.load(p)
+    for folders in (near, [x for x in main if x != top] if top in near or top == home else []):
+        for f in folders:
+            e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
+            own = hub_level(p, e, e["name"])
+            if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
+                out.append(level_for(e, p, {"autonomy": {"level": "L2"}}))
+                if not own.get("lowers"):                   # else it may be about another folder: look further out too
+                    break
+    return out
+
+
+def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, own: bool,
+               beside: Path | None) -> dict | None:
+    """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
+    default level is no such setting (level_for gets an empty config for them), except for the project around a folder
+    that is none itself (not `own`): runs here went by that one's level before #1425, and no fewer are asked about now.
+    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `mine`: this folder's own entry,
+    whose level counts where the outer project has none."""
+    def key(x) -> str:
+        return os.path.normcase(os.path.normpath(x))
+    around: dict[str, Path] = {}
+    for d in dict.fromkeys(d for c in inside for d in c.parents):
+        # a linked worktree: its main checkout too
+        for x in [d, *(git_tops(d) if os.path.isfile(d / ".git") else [])]:
+            around.setdefault(key(x), x)
+    if beside is not None:
+        around.setdefault(key(beside), beside)
+    projects_around = [] if own else [d for d in (*inside[0].parents, *([beside] if beside else []))
+                                      if (d / ".ccx" / "context.md").exists()]
+    for d in {*projects_around[:1], *(x for x in projects_around if x == beside)}:
+        info = level_for(in_folder(_entry(p, str(d)) or mine, d), p, cfg)
+        if info["level"] == "L0":
+            return info
+    for k, d in around.items():
+        info = level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
+        if info.get("level") == "L0":
+            return info
+    for e in projects.load(p).get("projects") or []:
+        if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
+            info = level_for({"name": e["name"], "path": None}, p, {})
+            if info["level"] == "L0":
+                return info
+    return None
 
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
@@ -173,24 +408,44 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
             raise ValueError("--auto-merge is per project: add --project NAME")
         from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
-    e = _entry(p, project)
+    if lost := projects.problem(p):
+        raise ValueError(f"nothing was set. {lost}")
+    e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
+    if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
+        e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
+    if not e and os.path.isabs(project) and any(
+            (at := _folder(own)) and _place(at) == _place(project) for own in held.values()):
+        e = {"name": os.path.realpath(project), "path": project}   # an entry of its own: that one may be about another too
     if not e:
-        raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them")
+        raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, "
+                         "`ccx projects scan` looks for them again. Where several have one name, give the folder")
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
         if wrong:                              # writing now would drop what it holds for the other projects
             raise ValueError(f"nothing was set. {_mend(p, wrong)}")
         rows = data.setdefault("projects", {})
-        row = rows.get(e["name"])
+        row, home = rows.get(e["name"]), e.get("worktree_of") or e.get("path")
+        if home and (at := _folder(row)) and _place(at) != _place(home):
+            if not level:                      # leaving that level behind would loosen this one
+                raise ValueError(f"nothing was set. The level that counts here was set for {at}: give the level as well, "
+                                 f'`ccx autonomy set LEVEL --project "{project}" --auto-merge on|off` (请把级别一起写上)')
+            kept = min([row, *([rows.pop(at)] if at in rows else [])],     # another folder that is there had the name: it
+                       key=lambda x: _strictest(p, {at: x}, [at])["level"] or "L9")                 # keeps its level
+            rows = data["projects"] = {at: kept, **rows}                   # first: nobody set that folder itself now
+            row = None
         if row is not None and not isinstance(row, dict) and not level:         # dropping it would loosen the level
-            raise ValueError(f"nothing was set. {_hub_level(p, e['name'])[2]}")
+            raise ValueError(f"nothing was set. {_row(p, e['name'], row)[2]}")
+        if level:
+            rows.pop(e["name"], None)          # to the end: `hub_level` goes by the level that was set last
         row = rows[e["name"]] = row if isinstance(row, dict) else {}
         if level:
             row["level"] = _norm(level)
         if auto_merge is not None:
             row["auto_merge"] = auto_merge
+        if home:
+            row["folder"] = os.path.realpath(home)
         atomic_json(store(p), data)
-    return {"project": e["name"], **row}
+    return {"project": e["name"], **{k: v for k, v in row.items() if k != "folder"}}
 
 
 def overview(p: Paths, cfg: dict, project=None) -> dict:
@@ -206,7 +461,9 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
     if approved or lv == "L2" or (lv == "L1" and mode == "read"):
         return None
     why = ("L0, because the level set for this project cannot be read (级别读不出，按最严算): `ccx doctor` says what is wrong"
-           if info["source"] in (UNREADABLE, ODD_ENTRY)
+           if info["source"] in (UNREADABLE, ODD_ENTRY, NO_CATALOG)
+           else (f"{lv}{'' if lv == 'L0' else ' (edits wait for the person)'}, because {info['problem']}")
+           if info["source"] == LOST
            else "L0: the manager only proposes" if lv == "L0"
            else "L1: this run may edit files, and edits wait for the person")
     return {"delegated": False, "autonomy": {k: info[k] for k in ("level", "source", "project")}, "why": why,
@@ -232,7 +489,7 @@ def _confirmed(root: Path) -> tuple[str, str, str]:
     return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
 
 
-def _repo_of(wt: Path) -> Path | None:
+def repo_of(wt: Path) -> Path | None:
     """The working tree the run's worktree `wt` was made from, as the worktree's own path says (#1289). The folder git
     keeps the repository in does not tell: a linked worktree shares that of the main checkout, a submodule has it
     inside the repository above. None when that is no working tree of the same repository (any more): what ccx cannot
@@ -422,7 +679,7 @@ def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
     return rec, None
 
 
-def _run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
+def run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
     """`run_id` and the runs it resumed, back to the first one; [] when the records break off before it (one missing
     or unreadable, not a run id, a loop, more than `hops` resumes)."""
     ids = [run_id]
@@ -457,7 +714,7 @@ def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
 def keep_merge(p: Paths, run_id: str, row: dict) -> None:
     """Write the run's merge.json: where its work was merged (the row that also went into the ledger). Written only
     here; `ccx q accept` and `ccx autonomy merge` both call it."""
-    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
+    atomic_json(p.runs / run_id / "merge.json", row)
 
 
 def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
@@ -496,7 +753,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if rc != 0 or not meet:
         return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
                 f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
-    chain = _run_chain(p, rec, run_id)
+    chain = run_chain(p, rec, run_id)
     began = (start or {}).get("sha")
     if not began and chain and wt.name == chain[-1]:
         began = _run_head(p, chain[-1], "undo.json")
@@ -831,10 +1088,10 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None,
+def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | None = None,
                out: list[str] | None = None) -> tuple[str | None, str | None]:
-    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
-    which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
+    """Commit whatever the worktree of `run_id` still has uncommitted (a piece's work is normally committed already) and
+    say which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
     new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
     read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
@@ -861,7 +1118,7 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
             return None, "the worktree changed during staging. Changes are staged, nothing committed"
     if left and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return pre, None                      # they were all there was
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
+    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", staging.title(wt, run_id))
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
     rc, sha = _git(wt, "rev-parse", "HEAD")

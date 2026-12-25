@@ -292,6 +292,17 @@ def _append(root: Path, ev: dict) -> None:
     _append_many(root, [ev])
 
 
+def update_of_run(root: Path, item_id: str, run_id: str, change) -> bool:
+    """Under the queue's lock: write what `change(item)` returns (fields; None = nothing) on the item, as long as its run is
+    still `run_id`. True when something was written."""
+    with _lock(root):
+        it = load(root)["items"].get(item_id, {})
+        fields = change(it) if it.get("run") == run_id else None
+        if fields:
+            _append(root, {"ev": "update", "id": item_id, **fields})
+    return bool(fields)
+
+
 def _append_many(root: Path, events, check=None) -> bool:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts. The one place that writes
     to a queue. False when the pieces it adds wait for `ccx q confirm`: ccx's own folder cannot be written here."""
@@ -386,9 +397,21 @@ def _events(lines, *, skip_damaged=True, file: Path | None = None):
         yield event
 
 
+def runs_named(root: Path) -> set[tuple[str, str]]:
+    """(piece, run) for every run the queue itself noted for one of its pieces, now or before; not what a brief or a summary
+    mentions, nor a piece whose first line cannot be read, nor a line that waits for `ccx q confirm`."""
+    pieces, out = set(), set()
+    for ev in _that_count(_seen(root)):
+        if ev.get("ev") == "add":
+            pieces.add(ev["id"])
+        elif ev.get("ev") == "update" and ev.get("id") in pieces:
+            out |= {(ev["id"], ev[k]) for k in ("live", "run", "latest_run", "verdict_run") if isinstance(ev.get(k), str)}
+    return out
+
+
 def _finite(v) -> bool:
-    from .ledger import _is_finite_num
-    return _is_finite_num(v)
+    from .ledger import is_finite_num
+    return is_finite_num(v)
 
 
 def read_event(line: str) -> dict | None:
@@ -414,7 +437,8 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at"), float), "verdict": bool, "files": [str], "uses": [str],
+       "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "usd?": float},
@@ -464,10 +488,11 @@ def _nested(v, left: int = 20) -> bool:
 def _strays(seen) -> dict[str, list[tuple[bytes, dict]]]:
     """The lines ccx did not write, by the piece (or "budget") they are about. A line that could not do anything if it
     counted (damaged, or of a kind or for a number that ccx does not have) is left out."""
+    from .queuecopy import OWN
     out: dict[str, list] = {}
     for line in seen.strays:
         ev = read_event(line.decode("utf-8", "surrogateescape"))
-        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and "budget_usd" not in ev:
+        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and ("budget_usd" not in ev or OWN & ev.keys()):
             continue
         i = "budget" if ev["ev"] == "meta" else ev["id"]
         if _nested(ev):
@@ -614,6 +639,13 @@ def from_events(root: Path, events) -> dict:
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
+            said, nod = ev.get("confirmed"), meta.get("nod")
+            if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
+                # lines that ccx did not write came in: the yes to the list (ccx/nod.py) was not to these pieces, and to
+                # nothing any more when it is about the budget
+                ids, out = said.get("ids"), nod.get("not")          # the page reads a file that ccx has no copy of too
+                known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
+                meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 
@@ -659,11 +691,22 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
     if request_id is not None:
         _own_id(request_id)
     with _lock(root):
-        it = _new_item(load(root), title, brief, deps, parent, request_id, **extra)
+        it = new_item(load(root), title, brief, deps, parent, request_id, **extra)
         if it.get("already_queued"):
             return it
         counts = _append_many(root, [{"ev": "add", **it}])
         return {**it, "status": "todo", **({} if counts else {"to_confirm": WAITS})}
+
+
+def put(root: Path, make) -> bool:
+    """`make(q)` looks at the queue as it is now and gives the lines to add; both under one hold of the lock, in one write.
+    False when they wait for `ccx q confirm`."""
+    with _lock(root) as held:
+        def check():
+            if not held():
+                raise RuntimeError("queue lock lost, run the command again")
+        lines = make(load(root))
+        return not lines or _append_many(root, lines, check)
 
 
 def _waiting_twin(q: dict, want: dict) -> dict | None:
@@ -675,7 +718,7 @@ def _waiting_twin(q: dict, want: dict) -> dict | None:
     return twin and {**body(twin), "id": twin["id"], "status": "todo", "to_confirm": WAITS}
 
 
-def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
               piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
     caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639). For a
@@ -761,6 +804,17 @@ def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
             if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
                 raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
+
+
+def set_meta(root: Path, key: str, make) -> tuple[dict, object]:
+    """Write `make(the queue as it is now)` as the queue's own `key`, under its lock; None writes nothing.
+    -> (that queue, what was written)."""
+    with _lock(root):
+        q = load(root)
+        value = make(q)
+        if value is not None:
+            _append(root, {"ev": "meta", key: value})
+        return q, value
 
 
 def spent(q: dict) -> float:
@@ -933,7 +987,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
-    from .assessment import assess, why_stop
+    from .assessment import MUTUAL, assess, why_stop
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1051,6 +1105,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                               f"(`ccx resume {new} --brief-file FILE`) or verify it ok first")
         elif new != first:
             why = why_stop(said_now, ok=_run_ok(rec(new)))
+            if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
+                why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
@@ -1135,21 +1191,30 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in deps and items[i].get("rejected")]
 
 
+def waits_for(q: dict, it: dict) -> list[str]:
+    """What this piece names, then what the piece it was split from does, and so on up."""
+    items, out, up, chain = q["items"], list(it.get("deps") or []), it.get("parent"), {it.get("id")}
+    while up in items and up not in chain:
+        chain.add(up)
+        out += items[up].get("deps") or []
+        up = items[up].get("parent")
+    return [d for d in dict.fromkeys(out) if d != it.get("id")]                 # `q add --parent` takes any id
+
+
+def not_accepted(q: dict, it: dict, gate: bool = False) -> list[str]:
+    """What this piece still waits for."""
+    return [d for d in waits_for(q, it) if not accepted(q["items"].get(d, {}), gate, q)]
+
+
 def prerequisites(q: dict, item_id: str) -> set[str]:
     """Dependencies of this piece, including split parts and inherited dependencies."""
     items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
-        it = items.get(x) or {}
-        nxt = list(it.get("deps", []))
+        nxt = waits_for(q, items.get(x) or {})
         if x != item_id:
             nxt += [k["id"] for k in children(q, x)]
-        up, chain = it.get("parent"), {x}
-        while up in items and up not in chain:
-            chain.add(up)
-            nxt += items[up].get("deps", [])
-            up = items[up].get("parent")
         for d in nxt:
             if d not in seen:
                 seen.add(d)
@@ -1181,7 +1246,7 @@ def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and not open_question(items[i])
-            and all(accepted(items.get(d, {}), gate, q) for d in items[i].get("deps", []))
+            and not not_accepted(q, items[i], gate)
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
@@ -1193,7 +1258,7 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     out = []
     for i in q["order"]:
         it = items[i]
-        deps = [items.get(d, {}) for d in it.get("deps", [])]
+        deps = [items.get(d, {}) for d in waits_for(q, it)]
         if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
@@ -1263,7 +1328,7 @@ def stuck_on(q: dict) -> dict[str, list[str]]:
         if i not in memo:
             memo[i] = []                        # a guard; add() and add_plan never make a cycle
             out = []
-            for d in items.get(i, {}).get("deps", []):
+            for d in waits_for(q, items.get(i, {})):
                 st = items.get(d, {}).get("status")
                 if st in STUCK or (st == "todo" and items[d].get("failures")):
                     out.append(d)
@@ -1398,6 +1463,17 @@ def parse_split(result: dict | None) -> list[dict] | None:
 LEAST_CAP = 0.000001
 
 
+def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = None) -> float | None:
+    """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
+    piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
+    unless the part is started `alone`, by its ID with --retry (#1944). `since`: when `typed` was said, if ccx says it again
+    now; what a person named for this piece after that (`cap_at`) holds."""
+    share = it.get("cap_share")
+    if typed is None or since is not None and (it.get("cap_at") or 0) > since:
+        return it.get("max_usd")
+    return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
+
+
 def _share(amount, spent, n: int) -> float | None:
     """What each of a piece's `n` parts gets of a budget or a cap: an equal share of what the piece has left of it."""
     if amount is None:
@@ -1431,12 +1507,13 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
         rows = []
         for p in pieces:
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
-            it = _new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
+            it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
-            it |= {} if cap is None else {"max_usd": cap}
+            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {}),
+                                           **({"cap_at": parent["cap_at"]} if parent.get("cap_at") else {})}
             ids.append(it["id"])
-            rows.append({"ev": "add", **it})
+            rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
                                     "summary": f"split into {', '.join(ids)}"}])
     return ids
@@ -1542,7 +1619,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = _new_item(q, str(t.get("title") or own[:60]), brief,
+        it = new_item(q, str(t.get("title") or own[:60]), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,

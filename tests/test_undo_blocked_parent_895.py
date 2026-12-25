@@ -208,7 +208,7 @@ def test_a_folder_that_points_elsewhere_by_any_name_surrogate_tag_is_in_the_way(
     found = types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_reparse_tag=tag)
     with monkeypatch.context() as m:
         m.setattr(os, "lstat", lambda path: found)
-        got = workspace._blocked_parents(tmp_path, ["d/x.txt"])
+        got = workspace.blocked_parents(tmp_path, ["d/x.txt"])
     assert got == blocked
 
 

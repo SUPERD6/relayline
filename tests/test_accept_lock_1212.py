@@ -330,7 +330,7 @@ def test_autonomy_merge_meets_the_same_hold(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(ledger.load_run(paths(), run_id)["cwd"])
     # the same name from either side: accept's project folder and autonomy's repository of the run's worktree
-    assert landing._landing_name(_top(repo)) == landing._landing_name(autonomy._repo_of(wt))
+    assert landing._landing_name(_top(repo)) == landing._landing_name(autonomy.repo_of(wt))
     gate = tmp_path / "gate"
     script = tmp_path / "hold.py"
     script.write_text(HOLD.format(root=str(ROOT), repo=str(repo), gate=str(gate)), encoding="utf-8")

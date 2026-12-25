@@ -26,6 +26,8 @@ BY_MODULE = {
     "relay": ("relay",),
     "models": ("models",),
     "held": ("held",),
+    "api": ("api",),
+    "owed": ("owed",),
     "walk": ("walk",),
 }
 NAMES = tuple(BY_MODULE)

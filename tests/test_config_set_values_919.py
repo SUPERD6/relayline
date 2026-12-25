@@ -81,6 +81,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "codex_subagent.write_reach": choice("codex_subagent.write_reach", "project, network or config", "project", "network",
                                          "config"),
     "security.credential_dirs": folders(),
+    "claude_subagent.stay_in_folder": on_off("claude_subagent.stay_in_folder"),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
@@ -89,9 +90,12 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"antigravity": ["antigravity"], " antigravity ;;": ["antigravity"], "": []},
         {"codex": "acp.agents needs a list of agent names: [acp] agents must be a list of agents ccx can drive over ACP "
                   "(antigravity) or empty, not ['codex']"}),
+    "modules.on": (
+        {"": [], " ;; ": []},
+        {"nosuch": "modules.on needs a list of module names: no module 'nosuch'; there is: none"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
-    "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
+    "check.sensitivity": choice("check.sensitivity", "off, warn, escalate or reach", "off", "warn", "escalate", "reach"),
     "check.plan_commands": ({"pytest -q": ["pytest -q"], " pytest -q tests ; ruff check . ;;": ["pytest -q tests", "ruff check ."],
                              "": []}, {}),
     "check.no_cwd_exe": on_off("check.no_cwd_exe"),
@@ -99,6 +103,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),
     "review.tests_effort": text(),
+    "review.late": on_off("review.late"),
     "review.contract_diag": on_off("review.contract_diag"),
     "review.skip_when_clean": on_off("review.skip_when_clean"),
     "review.skip_max_files": skip_max("review.skip_max_files"),
@@ -110,6 +115,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {v: f"quota.auto_refresh_min needs a _quota_minutes: could not convert string to float: {v!r}"
          for v in ("", "off", "no", "true", "abc")}),
     "quota.avoid_above": number("quota.avoid_above"),
+    "quota.paid_overflow": (
+        {"claude=off": ["claude=off"], " claude = ok ; codex=2026-12-31": ["claude=ok", "codex=2026-12-31"]},
+        {v: f"quota.paid_overflow needs a list of agent=on|off|ok|YYYY-MM-DD: {v!r} is not AGENT=on, AGENT=off, AGENT=ok or "
+            "AGENT=YYYY-MM-DD, with AGENT one of codex, claude, antigravity" for v in ("claude", "claude=maybe", "claude=2026-13-01", "nobody=off", "dsh=ok")}),
     "quota.probe_timeout": (
         {"15": 15.0, "0.5": 0.5, " 3 ": 3.0},
         {**{v: "quota.probe_timeout must be a finite positive number" for v in ("0", "-1", "inf", "nan")},
@@ -149,6 +158,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),
     "git.auto_stage_resolved": on_off("git.auto_stage_resolved"),
+    "snapshots.end": on_off("snapshots.end"),
+    "snapshots.no_git": on_off("snapshots.no_git"),
     "worktree.location": choice("worktree.location", "sibling or inside", "sibling", "inside"),
     "worktree.fetch": on_off("worktree.fetch"),
     "worktree.fetch_timeout": (
@@ -172,6 +183,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.stall_minutes": number("run.stall_minutes"),
     "run.offline_stop": on_off("run.offline_stop"),
     "run.min_free_mb": number("run.min_free_mb"),
+    "run.go_on": on_off("run.go_on"),
+    "run.keep_awake": on_off("run.keep_awake"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
@@ -189,6 +202,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "wake.enabled": on_off("wake.enabled"),
     "wake.trust_socket": on_off("wake.trust_socket"),
     "handoff.auto_wake": on_off("handoff.auto_wake"),
+    "tidy.auto": on_off("tidy.auto"),
     "output.lead": choice("output.lead", "line or full", "line", "full"),
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),
@@ -211,6 +225,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
     "hooks.antigravity_start": on_off("hooks.antigravity_start"),
+    "backup.before_upgrade": on_off("backup.before_upgrade"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }

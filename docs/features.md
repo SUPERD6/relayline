@@ -82,11 +82,11 @@ the live UI; static export remains read-only.
 
 ## Commands: everyday first, nothing removed
 
-`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `resume`, `stop`, `undo`, `verify`,
-`show`, `ui`, `mem`, `handoff` (and `demo`). `ccx advanced` (same as `ccx -h --all`) lists every group: memory and
-context, accounting and reports (with `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
+`ccx -h` lists the eight everyday commands only: `setup`, `doctor`, `run`, `show`, `resume`, `stop`, `undo`,
+`ui`. `ccx advanced` (same as `ccx -h --all`) lists every group: memory and context (with `mem` and `handoff`),
+accounting and reports (with `verify` and `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -347,7 +347,7 @@ nothing, and is not a verdict by itself; while the run, or a run that goes on fr
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
-page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Merge into the project** (`ccx q accept`, in
+page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
@@ -801,7 +801,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
-     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it: a later `ccx q run --max-usd`
+     gives a part no more than its share. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its share from then on).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -918,7 +919,7 @@ and macOS these are only ever named, never ended: `ccx resume` exits 3 listing t
 stop` ends nothing and its answer's `left_running.others` lists them, and `--not-agent <sub-agent's number>` goes on
 once they were looked at. A process whose own parent has ended too is not linked to the sub-agent any more, and is
 not found. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
-that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
+that is sent the task as first given (its `brief.md`), what was asked since and the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked
 out than the run being continued, the receipt says which (`branch_note`); ccx switches nothing (#1217).
@@ -974,7 +975,7 @@ writes one short block per project to `memory/scenes.md`; `[memory] start_scene 
 block at a session start (off by default: a start's notes are already capped at ~600 tokens).
 
 **Hooks never hold up a turn.** The session-start hook (`ccx mem delta`) and the per-turn hook (`ccx turn`) stop at
-`[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, 0 = no limit): the hook checkpoints complete
+`[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, at least 1, 0 = no limit): the hook checkpoints complete
 hints between steps, skips later steps when its budget is exhausted, and exits 0. A stuck read still triggers the
 hard deadline, which emits the last complete checkpoint (nothing if none exists) and logs one line to
 `ccx/hook-timeouts.jsonl` (command, seconds, the step it was in). `ccx doctor` shows the hard-timeout count over
@@ -1123,6 +1124,17 @@ Ordinary `ccx run`s do not take the folder (several at once stay the lead's choi
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
 `--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
+
+**State files are written in one step.** Each JSON file ccx keeps is written next to its place and then put in place, so a
+killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk
+first, against a power cut, except for what it can work out again or does as well without (caches, notices). Where something is
+allowed by such a file and it cannot be read (damaged by something else, or refused), ccx takes the strictest: a project catalog
+that cannot be read makes every folder L0 until `ccx projects scan` has made it again, and a file of levels that cannot be read
+makes each project L0 until it is put right; the record of a `ccx q accept` that was cut off stays, and the next accept into that branch stops and says
+what to look at; a folder held for the person stays held. Other files that cannot be read (a board, a catalog guess, a cache)
+count as empty. `ccx doctor` has a `state files` row that names what cannot be read (shown when there is one, always with
+`--verbose`; of the runs it looks at the newest 200, and not at caches). Tried on Linux and on GitHub's Windows, not with a real
+power cut.
 
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
@@ -1554,7 +1566,7 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
-**Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
+**Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
 (default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
@@ -1562,7 +1574,7 @@ address it goes to, never by the key; `account = "a name"` in the agent's table 
 `--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1623,6 +1635,22 @@ say who wrote a file. The review is told which changed files the sub-agent did n
 their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
+
+### A project's own review rules (`REVIEW.md`, experimental)
+
+The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
+of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before
+the work began, so an agent cannot relax the rules its own work is reviewed by, also not when its edit is committed and the
+work goes on from there (`ccx resume`, `--after`, also after its reviewer, `--carry-on`, a queue piece begun again or split, a step of a task
+started anew; of a conversation ccx did not run,
+only what is not committed yet can be told). A new task goes by the edit once it is committed. A repository with no commit yet has no
+such text: the reviewer is given none. Where the file in the folder is not that one, whoever edited it, ccx says so
+in the review's `notes` (`ccx way --preset`: in `review_rules`, also when its docs stage did it) and to the reviewer, who is told not to go
+by it. The judge that picks one of two versions (`ccx way`) reviews nothing and gets neither.
+Where the file cannot be
+read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
@@ -1851,8 +1879,38 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
+#### Paid use past the plan
+
+Some subscriptions do not stop when the plan is used up: Claude's extra usage, Codex's credits and Antigravity's AI
+credits go on for real money, without an error. So a tool whose switch is on, or not known, gets no new work once a window of
+the quota its model uses is over `quota.avoid_above` (0.8: less than a fifth left). `--to auto`, a take-over and a review go to
+another tool; a run, `discuss` turn, `relay` or `send` that names the tool starts nothing and says why (a piece of a batch or the
+queue is left out, the others run). `--force` and `quota.routing = "off"` do not open this. With the switch off, the tool is used as
+before, to the end. A tool without any quota reading is not stopped: nothing says that little is left. Your yes is for work you start:
+what goes on by itself after a limit or a restart ([go-on.md](go-on.md)) waits for the reset instead.
+
+| tool | where ccx reads it (never a key or a login file) |
+|---|---|
+| Claude Code | `overageStatus` and `overageDisabledReason` in the `rate_limit_event` of its own runs. One value was seen on a real run, the others are from the Agent SDK's types (0.3.353) |
+| Codex | `credits` in the quota snapshot of its session files and of `codex app-server` (types of codex-cli 0.180.0). Codex uses credits by itself, so having some counts as on |
+| Antigravity | `useG1Credits` in `~/.gemini/antigravity-cli/settings.json`; no such key = off, the CLI's default; no such file = not known. The desktop app has a switch of its own. Its quota is asked for (`agy usage`, no model) before it gets work |
+
+What ccx cannot read counts as on until you looked. `ccx setup` names those tools and where to look, and `ccx agents --now`
+shows the state of each. Then say it, all tools in one command:
+
+```bash
+ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
+```
+
+`off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
+A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
+started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
+
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
-unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
+on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one" or that the model must not change (then `--no-escalate` too), and for now when they named Codex themselves and did not say that another may go on. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
 
@@ -1861,7 +1919,8 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
@@ -1873,7 +1932,8 @@ other agent with its own reason. The rules:
   tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
   weaker (one model in several tiers: to the highest of them); filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
-  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  quota ran out, also when it had climbed or stood in for one the account lacks; in a fix round, and in a job that goes on by
+  itself, the one its first agent had, or the stronger one it climbed to since. When the account turns out not to have
   the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
@@ -1896,8 +1956,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
-  the agents in `[providers.*]` never take over (they are paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh`,
+  the agents in `[providers.*]` and modules billed `per_token` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
@@ -1975,7 +2035,8 @@ when, and at the end who can take work, with a reason. A share is always what is
   limit and your own conversation the other, the one that ends later counts, as far as both
   resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
   count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
-  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
+  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last. `paid_overflow`:
+  does it go on for real money past the plan ([above](#paid-use-past-the-plan))? If so, or not known, over that line is `no`.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
   login means logged out, after
@@ -2174,7 +2235,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
-  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
   same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
   changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
   A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
@@ -2195,7 +2256,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
   them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
-  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  yourself. The title of such a commit has the run's number and up to three of the files, not the name the lead gave the
+  work. The run and its check could use the file while it was there. A file git has already is committed as before,
   also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
   counts as new (the commit then has the old place deleted and not the new one).
   When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
@@ -2260,13 +2322,23 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
   is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
   `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  `ccx q accept <run id>` takes a run nobody queued (`ccx run --worktree`) into the project the same way, with the check the
+  run was given: it gets a row in the project's queue (one per worktree) when it is really merged, and a look or a refusal
+  leaves none. It is refused when it was given from another folder, when a run is still writing in its worktree, or when a
+  later one there has not been looked at or was judged wrong (one that changed nothing does not count). `ccx verify <run id> --ok 1` on such a run records that it is right and moves no
+  file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
+  until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
+  the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
+  verdict stays. A later run takes its place in the lists only when it went on with that work and still counts; another
+  version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
+  as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
   no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
-  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  `ccx undo <id> --apply` of a run in that project or in a copy of it (#1234) meanwhile is refused at once with `busy` (exit 2) and
   changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
   its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
   into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
@@ -2296,6 +2368,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `unfinished.queue` and `next` name the folder to settle it in (#1290).
   `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
   cannot tell which one that was, it merges nothing and says so (#1289).
+  It goes by the strictest of every project from the folder the run was given in (`asked_in` in its record where that is not its `cwd`) up to the top
+  of that working tree (in its main checkout too, when it is a linked worktree): level, leave to merge, rules on approval.
+  `--project NAME` asks NAME as well, never instead. A submodule that is not listed itself goes by the nearest project
+  around it, once a project is named; with no listed project there, nothing is merged. The merge at the end of
+  `ccx run --project` asks the same.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
@@ -2338,7 +2415,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
   variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
   them. Checked on made-up keys only.
-- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+- The check runs with your rights. When ccx's own settings, holds, approvals or queue records are not as they were before it
   (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
   the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
   out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
@@ -2356,6 +2433,124 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   provider run, add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put
   your own Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance
   for every run (run.json then says `env_scrub: "off"`). Checked with fake CLIs only.
+
+### Copies of the files around a write run
+
+`ccx undo` goes by a copy ccx makes before a write run in a git project. Git used to clean those copies up after about
+two weeks, and an old run could then not be undone (#1872). They now stay: each is a small pack in the project's own git
+folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone. No branch or tag points at one, so
+`git log --all`, a push and a fetch do not see them.
+
+- A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
+  room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
+- At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
+  alone what *you* changed after the run.
+- `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
+  project (`ccx q accept` or `ccx autonomy merge`, by itself or along with a later run of the same copy), `ccx undo RUN --apply`
+  takes it out of the project instead: one new commit on the branch it was put into takes back all that this merge brought,
+  other runs of the same job in it too (`with`), and nothing else. Work that came in before and after stays, the history stays as it
+  is, nothing is pushed, and the copy stays. Without `--apply` the answer lists the `files`. No check is run on the project after it; `built_on_it`
+  names the pieces of the queue that went on from it, `will_not_go_on` the later write runs in its copy that wait for a usage limit (docs/go-on.md): they do not go on by themselves unless it is put back by then. In the queue the piece is not accepted any more, what waits on it
+  waits again, and `ccx q accept` says how to have it back (`git revert` of the new commit, `commit` in the answer). `--wrong`
+  records the verdict once it is out. `left_on_disk` names files that git could not delete or change, because another program has them open, say:
+  the branch does not have them any more, the folder does.
+- It takes nothing out, and `in_project` says why, when the project has changes that are not committed;
+  when the same places were changed since; when the project is on another branch, or in the middle of a merge, a rebase or
+  an accept that was cut off; when a run is writing in the project's folder; when the branch is protected (`main` and the like); when only an earlier run that this one went on from was put there (the answer names it); when the merge brought
+  another job or a submodule too; when a file of it that was changed since has a `merge=` way of its own in `.gitattributes`; when the work was put in more than once; with `--piece`; and with git before 2.40. When git itself stops half way (a full disk, a file that cannot be written), the answer names the
+  files that are changed already and how to put them back, and so does the next `ccx undo`. `take_out` has the git
+  commands that do it by hand when ccx can tell which merge it was. `--apply` ends with exit code 2 then. A grant and the page's Undo never take work out of
+  the project: they say that `ccx undo` in a terminal does it. What was merged or copied by hand ccx has no
+  record of (until a `ccx verify RUN --ok 1` after a merge finds it): the copy is put back, and `still_in_project` names the
+  files that the project's folder has as the run left them.
+- `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
+  the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
+  there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's
+  top folder. Where git changes line ends, the bytes as they were are in the copy's second tree, `exact` in
+  `events.jsonl`: try that one first.
+- The receipt of a run that went on from another one, a fix round after a review say, has what the earlier ones said
+  under `earlier_runs`. Of one that was cut off, nobody looked at what it changed outside git; it says so.
+- With `ccx config set snapshots.end true` ccx also copies how the run left the whole folder, and writes down which files changed,
+  which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
+  changed *while* it ran, not proof of who did it. Experimental, off.
+- `ccx show RUN --full` ends with what happened in the whole job, from the first run to the last: who started it (you at the
+  command line, you on the page, an AI and which, or ccx itself for a review, a fix round or work it went on with by itself), each attempt and by whom, each
+  check, the review, who had it stopped, who judged it, who put it into the project and who took it back. Used with an
+  approval of yours, the line names that approval. `not known who` means just that: ccx saw neither a person's terminal nor an AI around
+  the command. It is a note for later, not proof: an AI can type in a terminal too. When a run's record is damaged, `ccx show RUN` still tells this,
+  under `what_happened`. A piece of a merged batch that was done again on its own is a job of its own. Runs of an older ccx have no such lines; queues (`q-…`) and pipelines (`w-…`) as such have none either, only the runs in them.
+- All this and the two copies are lines in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added
+  to: no task text, no answer, no command, only names, numbers and codes, and why a change could not be put into the project
+  (which can quote git). A line cut off by a crash costs only itself, and
+  `ccx doctor` says so. A list on a line stops at 200 names and says how many more there are.
+- Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
+  20 MB, files that are not on this disk or cannot be read, and repositories inside this one (submodules are not looked
+  into). They are named before the run; the receipt says under `copies` which of them the run changed, for those cannot
+  be put back; `ccx undo` names them again. Of what `.gitignore` names, only files that look like they hold a key are named, and none inside a folder
+  that is ignored as a whole. A file that a filter of the project changes on its way into git (git-crypt, Git LFS) is
+  copied only as the filter leaves it.
+- A key you staged (`git add`) without committing it is part of what the undo goes by. ccx then does not keep that part
+  for good: the receipt says so, and the undo works for about two weeks, as it used to.
+- A folder with more than 50,000 files, or with over 2 GB that git does not have, is not copied whole; the receipt says
+  so, and the undo works as before. When no copy could be kept, the receipt says that too and the run goes on.
+- **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
+  `git clone` from a folder on the same disk too) takes
+  old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
+  recognised and is copied like any text.
+- ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
+  `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;
+  `git gc` drops the rest in time. Do not delete the `.pack` files: git may keep files of your own commits only there.
+- Limits: a run cannot be undone once the commit it started from was rewritten and cleaned up by git. Inside submodules,
+  and of Git LFS files, only what git itself records is kept. A folder that is not in git: see below.
+
+
+### Undo in a folder that is not in git
+
+As shipped, a write run in a folder without git starts all the same and cannot be undone. With
+`ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
+project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
+and leaves alone what you changed after the run. Experimental, checked with fake CLIs on Linux only.
+
+- Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
+  there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
+  once. In a made-up folder of 2,000 files (20 MB) the first copy took 0.6 s, a later one 0.3 s, and 100 runs took 5 MB.
+- **No copy, no run.** When the disk is full, git is missing, the folder has over 50,000 files or 2 GB to copy, or the hub
+  cannot be written, the sub-agent is not started and the message says why. A one-time yes for `ccx run` or `ccx resume` (`--grant`) is not used up by that and is good until it expires, unless the copy fails half way; one for a whole queue is. `ccx run --no-copy` (and `ccx resume
+  --no-copy`) starts it all the same: its receipt then says that it cannot be undone, and so does `ccx undo`. What goes on from
+  such a run, a fix round or a resume, starts without a copy too. A queue, a batch and a pipeline have no such option.
+- Files that look like they hold a key, files over 20 MB, files that cannot be read, what is behind a link to another folder
+  (a Windows junction) and git repositories inside the folder are not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
+  those cannot be put back, and `ccx undo` and the page's Undo say it again.
+- Folders that tools make again are left out without a word: `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox` and
+  the caches of mypy, pytest and ruff. An empty folder is not noted. A new file that a `.gitignore` in the folder names stays
+  where it is after an undo.
+- `snapshots.end` does nothing here. Of a file that a run made larger than 20 MB the text from before is put back.
+- A run in a folder that holds ccx's hub leaves out ccx's own records; in the folder of those records none is started.
+- ccx never deletes these copies. The receipt says so once when those of a folder pass 500 MB.
+- Runs that only read, and folders in a git project, are as before.
+
+### Which jobs changed this file
+
+`ccx show src/app.py` (a file instead of a run id) lists the jobs that changed the file, newest first: what each was asked,
+who did it, when, in which runs, and what became of it (put into a branch, still in its own copy, taken back). ccx compares
+the file as each run found it with the file as it left it; it does not go by the agent's own list. Experimental, checked
+with fake CLIs on Linux only.
+
+- `changed` is `yes` for a run that had a copy of the project to itself and left the file different from how it found it. It
+  is `maybe (可能)`, with `why_maybe`, for a run that worked in the project folder itself (you or another program can have been
+  at the file meanwhile), when commits that touch the file came into its branch while it was at work or a merge was left open,
+  and when only the agent's word is left. With `snapshots.end` on ccx also knows which of those commits the run made itself;
+  with it off such a run is a maybe. A text that a run fetched from another branch without committing it or a plain merge
+  (`git checkout other -- file`, a squash, a cherry-pick that is not committed) counts as its own change: ccx does not see
+  where it came from.
+- Runs of which it cannot be told any more (cut off, from before ccx kept copies and cleaned up by git, or given in a folder around
+  the project) are named under `not_checked`, those still at work under `still_running`.
+- Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.
+- Whole files, not lines. A renamed file has two names: ask for the old one too. A change of its mode alone does not count.
+  Of files that git ignores and of ccx's own `.ccx/` it cannot tell, and says so. ccx does not go online for
+  this: in a partial clone the answer can be only "maybe" and can miss a run. A run that began in a repository without
+  any commit is not found any more once that folder was moved.
+- Works for a file that is gone, from a subfolder or a worktree, and in a folder without git where `snapshots.no_git` kept copies.
 
 ## Role table: assign once, delegate in one sentence
 

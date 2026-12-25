@@ -310,7 +310,7 @@ class TestDuringTheCheck(TargetEnv):
         self.assertIn("a.txt, shared.txt", self.land()[0]["refused"][0]["why"])
         for known in (True, False):                             # a commit that ccx did not make is looked at only here
             with self.subTest(known=known), mock.patch.object(acc, "_gone", return_value=set()), mock.patch.object(
-                    stillthere, "_merge_tree", stillthere._merge_tree if known else lambda *a: None):
+                    stillthere, "merge_tree", stillthere.merge_tree if known else lambda *a: None):
                 why = self.land()[0]["refused"][0]["why"]
                 self.assertIn("does not mean lost: a.txt, shared.txt", why)
                 self.assertEqual(("2.40" in why, "cannot tell" in why), (not known, not known))

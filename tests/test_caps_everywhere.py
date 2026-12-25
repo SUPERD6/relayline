@@ -116,6 +116,60 @@ class TestQueue(QEnv):
         self.assertEqual(self.item(kids[0])["cap_hit"], {"said": f"the piece it was split from ({i}) has used up its spending cap",
                                                          "day": False, "usd": 0.5})
 
+    def split(self, cap):
+        """A piece that ran under `cap` and was split in two, which have not started."""
+        parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
+        i = self.q("add", "one", "--brief", "look at BIG", "--to", "claude", "--mode", "read")["id"]
+        out = self.ccx("q", "run", "--from", "codex", "--once", "--max-usd", cap,
+                       env={**self.env, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
+        return self.one(json.loads(out.stdout), i)["split_into"]
+
+    def ran_with(self, i):
+        return ledger.load_run(self.p, self.item(i)["run"])["max_usd_cap"]
+
+    def test_the_command_does_not_give_each_part_the_whole_cap(self):
+        for cap, typed, want in (("0.5", "0.5", 0.25), ("0.5", "0", 0.25), ("0.5", "0.1", 0.1), ("0", "0.5", 0.5)):   # 0: no limit
+            with self.subTest(cap=cap, typed=typed):
+                kids = self.split(cap)
+                self.q("run", "--from", "codex", "--max-usd", typed)
+                for k in kids:
+                    self.assertAlmostEqual(self.ran_with(k), want, places=2)
+                    self.assertEqual((self.item(k)["max_usd"], self.item(k)["status"]), (self.ran_with(k), "done"))
+
+    def test_the_command_gives_nothing_to_the_parts_of_a_piece_that_used_its_cap(self):
+        kids = self.split(TINY)
+        n = len(self.calls())
+        self.q("run", "--from", "codex", "--max-usd", "0.5")
+        self.assertEqual(([self.item(k)["status"] for k in kids], len(self.calls())), (["blocked"] * 2, n))
+        self.assertIn("has used up its spending cap", self.item(kids[0])["cap_hit"]["said"])
+        self.q("run", "--from", "codex", "--retry", kids[0], "--max-usd", "0.5")                # the part itself is named
+        self.assertEqual((self.ran_with(kids[0]), self.item(kids[0])["status"], self.item(kids[1])["status"]), (0.5, "done", "blocked"))
+        self.assertEqual(wq.named_cap({"cap_share": wq.LEAST_CAP}, float(TINY), alone=False), wq.LEAST_CAP)
+
+    def test_only_a_share_holds_a_later_command_down(self):
+        i = self.add("--check", FAILS)
+        wq.update(self.work, i, parent="q0")                              # by hand, or of a piece that had no cap
+        for typed in ("0.1", "0.5"):
+            self.q("run", "--from", "claude", "--once", "--max-usd", typed)
+            self.assertEqual((self.ran_with(i), self.item(i)["status"]), (float(typed), "todo"))
+        wq.update(self.work, i, cap_share=0.3)
+        for typed, want in (("0.2", 0.2), ("0.25", 0.25), ("9", 0.3)):    # lowered, and up to its share again
+            self.assertEqual(wq.named_cap(self.item(i), float(typed), alone=False), want)
+
+    def test_a_part_named_with_a_cap_has_that_one_from_then_on(self):
+        kid = self.split(TINY)[0]
+        self.q("run", "--from", "codex")
+        self.q("run", "--from", "codex", "--retry", kid, "--max-usd", "2")
+        self.assertEqual([wq.named_cap(self.item(kid), x, alone=False) for x in (None, 5, 1)], [2, 2, 1])
+
+    def test_a_piece_split_while_the_command_runs(self):
+        parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
+        i = self.q("add", "one", "--brief", "look at BIG", "--to", "claude", "--mode", "read")["id"]
+        self.ccx("q", "run", "--from", "codex", "--max-usd", "0.5", env={**self.env, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
+        kids = [k for k, it in wq.load(self.work)["items"].items() if it.get("parent") == i]
+        self.assertEqual(len(kids), 2)
+        self.assertLessEqual(sum(map(self.ran_with, kids)) + self.item(i)["cost_usd"], 0.5)
+
     def test_a_cap_named_in_the_queue_holds_over_mcp(self):
         self.set("10")
         i = self.add()

@@ -38,7 +38,7 @@ def test_only_shown_projects_and_their_own_messages(server, project, tmp_path, m
     assert request(server, route) == (200, {"id": selected["id"], "path": selected["path"],
                                             "copy_version": selected["copy_version"]})
     assert request(server, route + "/7")[1]["thread"] == "db"
-    for invalid in ("/api/copy-project/" + ui._pid(other), route + "/8", "/api/copy-project/not-a-project"):
+    for invalid in ("/api/copy-project/" + ui.project_key(other), route + "/8", "/api/copy-project/not-a-project"):
         code, out = request(server, invalid)
         assert code in (200, 404) and "path" not in out
     # A missing board cannot borrow the task's folder. Neither can a file at the old path.
@@ -207,9 +207,9 @@ def test_late_checks_cannot_restore_old_commands(page, project, server):
         fill('#draft', 'Private'); fill('#draft', 'Private draft')
     """)
     page.wait_for("!!window.release")
-    assert evaluate("checks") == [["/api/copy-project/" + ui._pid(project), ""]]
+    assert evaluate("checks") == [["/api/copy-project/" + ui.project_key(project), ""]]
     assert evaluate("commands()") == []
-    evaluate(f"project.value = {json.dumps(ui._pid(other))}; project.dispatchEvent(new Event('change'))")
+    evaluate(f"project.value = {json.dumps(ui.project_key(other))}; project.dispatchEvent(new Event('change'))")
     page.wait_for("commands().length === 2")
     evaluate("release()")
     assert len(evaluate("commands()")) == 2

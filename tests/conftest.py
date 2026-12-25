@@ -19,6 +19,11 @@ os.environ["CCX_NO_START_SUMMARY"] = "1"
 os.environ["CCX_NO_SELF_CHECK"] = "1"
 # and no test asks the real services whether this computer is online (ccx/netlook.py)
 os.environ["CCX_NO_NET_LOOK"] = "1"
+# nor registers anything with this computer, or keeps it awake (ccx/standby.py)
+os.environ["CCX_NO_ALARM"] = "1"
+# ccx.config reads the hub when it is imported (which modules are on), before any fixture runs: not this machine's
+os.environ["CCX_HUB"] = os.path.join(tempfile.gettempdir(), "ccx-tests-no-hub")
+os.environ["CCX_CONFIG"] = os.path.join(os.environ["CCX_HUB"], "no-user-config.toml")
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo
@@ -156,6 +161,9 @@ def _own_hub(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_ZSTD_DECODER", "none")
     # a slow CI machine must not turn a hook test's output into nothing (L4); tests/test_hooks_skills.py sets its own
     monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "0")
+    # the first command on a hub packs its data (ccx/backup.py): in a test every command would be the first one;
+    # tests/test_backup.py switches it back on
+    monkeypatch.setenv("CCX_UNHEARD", "1")
     for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN"):     # never inherit a live ccx run
         monkeypatch.delenv(var, raising=False)
     for var in LOGIN_VARS:                             # nor its logins and the addresses they go to

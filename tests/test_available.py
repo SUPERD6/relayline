@@ -14,8 +14,9 @@ from vendor_combo import installed
 WEEK = 10080
 
 
-def codex_quota(used, *, age_min=1.0, resets_in_h=72.0, minutes=WEEK, name="a", secondary=None):
-    """A Codex session file with one quota line, read `age_min` minutes ago."""
+def codex_quota(used, *, age_min=1.0, resets_in_h=72.0, minutes=WEEK, name="a", secondary=None, paid=False):
+    """A Codex session file with one quota line, read `age_min` minutes ago. `paid`: the account has credits; None: not
+    said (ccx/overflow.py)."""
     at = time.time() - age_min * 60
     f = codex_home() / "sessions" / time.strftime("%Y/%m/%d", time.localtime(at)) / f"rollout-{name}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -25,16 +26,19 @@ def codex_quota(used, *, age_min=1.0, resets_in_h=72.0, minutes=WEEK, name="a", 
     if secondary:
         line["payload"]["rate_limits"]["secondary"] = {
             "used_percent": secondary[0], "window_minutes": secondary[1], "resets_at": int(time.time() + 72 * 3600)}
+    if paid is not None:
+        line["payload"]["rate_limits"]["credits"] = {"has_credits": paid, "unlimited": False, "balance": None}
     f.write_text(json.dumps(line) + "\n", encoding="utf-8")
     os.utime(f, (at, at))
 
 
-def claude_quota(used, *, age_min=1.0, resets_in_h=3.0, window="five_hour", minutes=300):
+def claude_quota(used, *, age_min=1.0, resets_in_h=3.0, window="five_hour", minutes=300, paid=False):
     p = paths()
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"ts": time.time() - age_min * 60, "agent": "claude", "window": window, "used": used,
-                             "resets_at": time.time() + resets_in_h * 3600, "window_minutes": minutes}) + "\n")
+                             "resets_at": time.time() + resets_in_h * 3600, "window_minutes": minutes,
+                             **({} if paid is None else {"paid": paid})}) + "\n")
 
 
 def ran(agent, ok, *, kind=None, age_min=1.0, model="m", first=(), **more):
@@ -137,7 +141,7 @@ def test_a_fresh_reading_with_room_is_usable(monkeypatch):
     r = row("codex")
     assert r["usable"] == "yes" and r["models"]["source"] == "config" and r["models"]["verified"] is False
     assert r["models"]["list"][0] == load_config(paths())["tiers"]["T4"]["codex"]["model"]
-    assert set(r) == {"agent", "installed", "login", "models", "quota", "usable", "why"}
+    assert set(r) == {"agent", "installed", "login", "models", "quota", "paid_overflow", "usable", "why"}
     assert "must never be shown" not in json.dumps(r)
 
 
@@ -360,7 +364,7 @@ def test_the_weekly_limit_ends_when_the_weekly_reading_says(monkeypatch):
     p.state.mkdir(parents=True, exist_ok=True)
     (p.state / "quota.jsonl").write_text(json.dumps({
         "ts": time.time() - 9000, "agent": "claude", "window": "seven_day", "used": 0.9,
-        "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n", encoding="utf-8")
+        "resets_at": time.time() + 86400, "window_minutes": WEEK, "paid": False}) + "\n", encoding="utf-8")
     answered("claude-x", None, "deepseek-x", age_min=120, said="You've hit your weekly limit")     # longer ago than an hour
     r = row("claude")
     assert r["usable"] == "no" and r["why"].startswith("quota used up, back ")
@@ -484,6 +488,28 @@ def test_a_login_error_stops_counting_when_nobody_can_ask_the_tool_again(monkeyp
     assert row("claude")["login"]["state"] == "no"
     monkeypatch.setattr(available, "_last_runs", lambda p: {"claude": {**available._no_runs(), "auth": time.time() - 7200}})
     assert row("claude")["login"]["state"] == "unknown" and row("claude")["usable"] == "unknown"
+
+
+def test_a_refusal_is_settled_for_good_by_a_later_yes(monkeypatch):
+    installed(monkeypatch, ("antigravity",))                               # no login file that would show it
+    ran("antigravity", False, kind="auth", age_min=180)
+    r = row("antigravity")
+    assert (r["login"]["state"], r["login"]["source"]) == ("unknown", "last_run") and "log_in" in r and r["log_in"] in r["why"]
+    agents.cache_login(paths(), "antigravity", True)
+    assert row("antigravity")["login"]["state"] == "yes"
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 7200)               # that answer is too old by now
+    for _ in range(2):
+        r = row("antigravity")
+        assert r["login"] == {"state": "unknown", "source": None, "at": None} and "log_in" not in r
+    monkeypatch.setattr(time, "time", lambda: real() - 7200)               # the clock was ahead when it said yes
+    assert row("antigravity")["login"]["source"] == "last_run"
+
+
+def test_what_to_do_about_a_key_names_the_key(monkeypatch):
+    installed(monkeypatch, ("dsh",))
+    ran("dsh", False, kind="auth", age_min=1)
+    assert row("dsh")["login"]["state"] == "no" and row("dsh")["why"].endswith("check DEEPSEEK_API_KEY")
 
 
 def test_a_login_error_beats_an_older_answer_and_has_the_tool_asked_again(monkeypatch, asks):

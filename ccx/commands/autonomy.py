@@ -1,13 +1,10 @@
 """ccx autonomy [set|merge] — how much the project manager does without asking (ccx/autonomy.py, K4)."""
 from __future__ import annotations
 
-from pathlib import Path
-
-from .. import automerge, autonomy, projects
+from .. import autonomy, projects
 from ..config import load_config, paths
-from ..ledger import load_run
 from .common import _out
-from .delegation import _git_tops
+from .delegation import merge_asking
 
 
 def _onoff(v: str | None) -> bool | None:
@@ -26,19 +23,12 @@ def cmd_autonomy(a) -> int:
         return 0
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
-        at = Path(load_run(p, a.run_id).get("cwd") or ".")
-        repo = autonomy._repo_of(at) if at.is_dir() else None               # gone: the merge says so
-        if not e:                               # the project whose worktree this run used
-            cat = projects.load(p)
-            for top in [repo, *_git_tops(repo)] if cat and repo else []:    # a linked worktree: its main checkout too
-                if e := projects.find(cat, str(top)):
-                    break
-        # the working tree it is merged into can set a lower level itself, also when the entry is its main checkout's
-        info = min([autonomy.level_for(e, p, cfg), *(
-            [autonomy.level_for({"name": e["name"], "path": str(repo)}, p, cfg)] if e and repo else [])],
-                   key=lambda x: autonomy.LEVELS.index(x["level"]))
-        out = automerge.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,
-                             apply=a.apply)
+        if a.project and not e:
+            if lost := projects.problem(p) or autonomy.gone(p):
+                raise ValueError(f"nothing was merged. {lost}")
+            raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
+                             "`ccx projects` shows them")
+        info, out = merge_asking(p, a.run_id, cfg, e, apply=a.apply)
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2
     _out(autonomy.overview(p, cfg, a.project))
@@ -56,6 +46,6 @@ def register(sub) -> None:
     st.add_argument("--auto-merge", choices=["on", "off"], help="with --project: may L2 merge its small branches")
     mg = aus.add_parser("merge", help="L2: may this worktree run's branch be merged? --apply merges it")
     mg.add_argument("run_id")
-    mg.add_argument("--project")
+    mg.add_argument("--project", help="also ask this project; the one the run was in is always asked")
     mg.add_argument("--apply", action="store_true")
     au.set_defaults(fn=cmd_autonomy)

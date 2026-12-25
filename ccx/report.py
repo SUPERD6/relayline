@@ -29,7 +29,6 @@ Numbers, and how each one is computed (kept simple so anyone can re-derive them)
 from __future__ import annotations
 
 import html
-import json
 import random
 import shutil
 import subprocess
@@ -40,6 +39,7 @@ from pathlib import Path
 from . import accuracy, learn, ledger, tiermodels, usage
 from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
+from .jsonfile import atomic_json
 from .readscope import once
 from .runners import git_exe
 from .rungs import model_of
@@ -77,7 +77,7 @@ def _dated(ts) -> bool:
     """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
     or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
     and a `NaN` always were."""
-    if not ledger._is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
+    if not ledger.is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
         return False
     try:
         time.localtime(ts)
@@ -94,7 +94,7 @@ def _difficulty(b):
     """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). A
     finite one is not known either when `b * 1e9` is not finite: the 1e9 is headroom for pricing it, as the token
     figure worked out from it (1000 * b) is then multiplied by a price, and that product can overflow."""
-    return b if ledger._is_finite_num(b) and ledger._is_finite_num(b * 1e9) else None
+    return b if ledger.is_finite_num(b) and ledger.is_finite_num(b * 1e9) else None
 
 
 def _soft_note(st: dict | None) -> str:
@@ -866,7 +866,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_html(s), encoding="utf-8")
     s = output_summary(s)
-    (out.parent / "summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(out.parent / "summary.json", s)
     result = {"report": str(out), "summary": str(out.parent / "summary.json"), "totals": s["totals"]}
     if "billing" in s:
         result["billing"] = s["billing"]

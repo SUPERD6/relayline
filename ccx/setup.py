@@ -124,14 +124,14 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    from .agents import can_ask, get
-    from .agents import cli_version
+    from .agents import can_ask, cli_version, get
+    from .childenv import for_questions
+    from .osproc import ask
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
     if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None
     try:
-        r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=30,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        r = ask([*bin_argv(agent), *cmd], timeout=30, env=for_questions(agent))
     except (OSError, subprocess.SubprocessError):
         return None
     out = (r.stdout or "") + (r.stderr or "")
@@ -170,13 +170,14 @@ def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
     command decides: an already added marketplace may refuse the first one and the plugin still installs; that
     refusal comes back as `soft` (a pinned add refused over an unpinned marketplace must not pass as pinned)."""
     import subprocess
+    from .childenv import for_questions
     from .runners import group_flags, kill_tree
     first = ""
     for i, cmd in enumerate(cmds):
         try:
             proc = subprocess.Popen([*bin_argv(agent), *cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                    **group_flags())
+                                    env=for_questions(agent), **group_flags())
             try:
                 out, err = proc.communicate(timeout=300)
             except subprocess.TimeoutExpired:
@@ -415,10 +416,15 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         with contextlib.redirect_stdout(buf):
             cmd_selftest(SimpleNamespace(agents=None, provider=None))
         try:
-            for r in json.loads(buf.getvalue())["selftest"]:
+            got = json.loads(buf.getvalue())
+            for r in got["selftest"]:
                 w.say(f"  {r['agent']:7s} {'ok' if r['ok'] else 'FAILED'}  {r.get('model') or r.get('error', '')}")
+            if got.get("left_out"):
+                w.say(f"  not tried: {', '.join(got['left_out'])} ({got['hint']})")
         except (json.JSONDecodeError, KeyError):
             w.say(buf.getvalue())
+    if advanced and not w.yes:
+        ask_paid(w, agents)
     _finish(w, agents, logged_out)
     return 0
 
@@ -432,6 +438,46 @@ def _login_todo(logged_out: list[str]) -> list[str]:
     return [f"log in to {a}: {login_hint(a)}" for a in logged_out]
 
 
+def _paid_unseen(agents: list[str]) -> tuple[dict, list]:
+    """(settings, the installed tools of which nothing says whether they go on for real money past the plan)."""
+    from .available import paid_state
+    from .config import load_config
+    p = paths()
+    cfg = load_config(p)
+    states = {a: paid_state(p, cfg, a) for a in agents}
+    return cfg, [a for a, st in states.items() if st and st["source"] == "assumed" and not st["agreed"]]
+
+
+def ask_paid(w: Wizard, agents: list[str]) -> None:
+    """What ccx cannot read the person looks at once; until then it counts as on (ccx/overflow.py)."""
+    from . import overflow
+    from .agents import get
+    from .lang import say
+    from .settings import set_setting
+    cfg, unseen = _paid_unseen(agents)
+    for a in unseen:
+        word = w.text(say("setup_paid_ask", paths(), agent=get(a).display(), where=get(a).paid_where), "").strip().lower()
+        if word in ("on", "off"):
+            said = {**overflow.said(cfg), a: word}
+            set_setting(paths(), overflow.KEY, ";".join(f"{k}={v}" for k, v in said.items()))
+            cfg.setdefault("quota", {})["paid_overflow"] = [f"{k}={v}" for k, v in said.items()]
+
+
+def paid_todo(agents: list[str]) -> list[str]:
+    """The same as lines to read, for the paths that do not ask."""
+    from . import overflow
+    from .agents import get
+    from .lang import say
+    cfg, unseen = _paid_unseen(agents)
+    if not unseen:
+        return []
+    said = {**overflow.said(cfg), **dict.fromkeys(unseen, "on/off")}     # not a value: copied as it is, it is refused
+    items = ";".join(f"{k}={v}" for k, v in said.items())
+    p = paths()
+    return [say("setup_paid_look", p), *[f"  {get(a).display()}: {get(a).paid_where}" for a in unseen],
+            "  " + say("setup_paid_tell", p, command=f'ccx config set {overflow.KEY} "{items}"'), "  " + say("setup_paid_until", p)]
+
+
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     """Blocking items first (a CLI not logged in: the first delegation would fail), then the first delegation."""
     todo = _login_todo(logged_out)
@@ -439,10 +485,95 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
         w.say("\nBefore your first delegation:")
         for i, t in enumerate(todo, 1):
             w.say(f"  {i}. {t}")
+    if look := paid_todo(agents):
+        w.say("\n" + "\n".join(look))
     w.say("\nYour first delegation (from a project folder containing README.md, inside Claude Code or Codex, or a terminal):")
     for line in first_lines(agents, "  "):
         w.say(line)
     w.say("Inspect it with ccx show <run_id>, then record your verdict: ccx verify <run_id> --ok 1 (correct) or --ok 0 (wrong)")
+
+
+def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
+    """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
+    from . import backup, onlyperson
+    from .config import load_config
+    from .settings import SETTINGS
+    if hub or advanced:
+        raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
+    p, path = paths(), Path(pack).expanduser().resolve()
+    w = Wizard(yes, sys.stdin.isatty())
+    gives = backup.brings(p, path)
+    made = gives["made"]
+    from .doctor import HUB_FORMAT
+    if type(gives["format"]) is int and gives["format"] > HUB_FORMAT:
+        raise ValueError(f"{path.name} is from a newer ccx, whose data this one does not know: install that version first")
+    names = [r["name"] for r in made["files"]]
+    there = sum((p.hub / n).exists() for n in names)
+    w.say(f"{path.name}: ccx's data of {made['made_at']}, {len(names)} files, from ccx {made['about'].get('ccx')}")
+    w.say(f"  into {p.hub}: {there} files there are replaced (kept aside, and in a backup of their own)")
+    w.say("  Only from a backup of your own. What in it can start programs on this computer:")
+    for what, some in (("skills", gives["skills"]), ("MCP servers", gives["servers"]), ("settings that change", gives["settings"]),
+                       ("the command that links skills", [gives["command"]] if gives["command"] else [])):
+        if some:
+            w.say(f"    {what}: " + _plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
+    if not w.ask("Put it back?"):
+        w.say("  Nothing was changed.")
+        return onlyperson.LOOKED
+    got = backup.restore(p, path, onlyperson.a_yes)
+    w.say(f"  done: {got['restored']} files" + (f"; {got['ledger_rows_kept']} later rows of the ledger kept" if got["ledger_rows_kept"] else ""))
+    if got["aside"]:
+        w.say(f"  what was there: {got['aside']}")
+    if got["later"]:
+        w.say(f"  copies of what had changed meanwhile, or of a rewriting once cut off: {got['later']}")
+    if got["notes_changed"]:
+        w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
+    todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
+    roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
+    roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
+    todo += [f"{_plain(r)} is in your settings (projects.roots) and not on this computer" for r in roots if not _there(r)]
+    todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
+    def said(was) -> str:
+        return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
+    todo += [f"{_plain(key)} would be {said(was)} by the backup, which was not taken over: what "
+             "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
+             "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
+             for key, was in got["yes_not_taken"]]
+    unset, here = ("no settings file here that could be read had it", "here, as far as that could be read") if got["unread"] else (
+        "it was not set here", "here")
+    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ("
+             + (f"{unset}; ccx ships with {'none' if was is None else said(was)}). `ccx config set {key} ...` if you want it otherwise" if key in SETTINGS
+                else f"{'it was ' * (was is not None)}{said(was)} {here}). Look whether you want it so")
+             for key, v, was in got["came"]]
+    todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
+             f"{got['aside']}" for f in got["unread"]]
+    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
+             "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
+    todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
+             "where it is asked for",
+             "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
+    w.say("  Left for you:")
+    for i, t in enumerate(todo, 1):
+        w.say(f"    {i}. {t}")
+    return 0
+
+
+_NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
+           "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
+           "twice": "another file has the same name in other capitals; copy it yourself",
+           "unread": "it could not be read; copy it yourself",
+           "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
+
+
+def _there(folder: str) -> bool:
+    try:
+        return Path(folder).expanduser().exists()
+    except (OSError, ValueError, RuntimeError):         # closed to this user, no path here, or the home of somebody unknown
+        return False
+
+
+def _plain(text: str) -> str:
+    """Of a pack, for the terminal: no control characters."""
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def _replaces(where: Path) -> str | None:
@@ -475,6 +606,8 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
                for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
+    for line in paid_todo(agents):
+        w.say("  " + line)
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)

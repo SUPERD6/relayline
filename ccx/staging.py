@@ -198,6 +198,15 @@ def add_all(git: Callable[..., tuple[int, str]], wt: Path, env: dict | None = No
     return 0, "", out
 
 
+def title(wt: Path, run_id: str) -> str:
+    """The title of the commit ccx makes of what is staged: the files, never the name a lead gave the work, which may say
+    more than the person wants to push. ccx finds its commits again by what stands before the files (accept._gone)."""
+    names = [" ".join("".join(c if c.isprintable() else " " for c in n).split())
+             for n in _names(wt, None, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--") or []]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return f"ccx run {run_id}: {', '.join(names[:3]) or 'changes'}{more}"
+
+
 def dirty(wt: Path) -> bool | None:
     """Is anything uncommitted besides the files ccx leaves out? None: git cannot say."""
     rows = _names(wt, None, "status", "--porcelain", "-z", "--untracked-files=all")

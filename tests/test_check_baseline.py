@@ -208,7 +208,7 @@ def test_cleanup_failure_is_unknown_and_retains_evidence(tmp_path, monkeypatch):
     logs.mkdir()
     def fail(path):
         raise PermissionError("simulated locked directory")
-    monkeypatch.setattr(baseline, "_remove_tree", fail)
+    monkeypatch.setattr(baseline, "remove_tree", fail)
     out = baseline.run_baseline(baseline.capture(root), f'"{sys.executable}" check_run.py', logs, 30, run_check)
     assert out["status"] == "Unknown" and out["reason"] == "baseline cleanup failed"
     assert Path(out["cleanup_path"]).parent == logs

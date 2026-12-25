@@ -11,11 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import GIT_ENV, git, work_repo  # noqa: E402
 
 from ccx import (  # noqa: E402
-    gitpaths, guardrails, handoff_receipt, handoff_receipt_store, ledger, project, workspace,
+    gitpaths, guardrails, handoff_receipt, handoff_receipt_store, ledger, packs, project, workspace,
 )
 from ccx.config import Paths  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+def _in_pack(repo: Path) -> set[str]:
+    (pack,) = (repo / ".ccx" / "archives").glob("tidy-*.zip")
+    return {f["name"] for f in packs.listing(pack)["files"]}
 
 
 def _run_cli(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -113,7 +118,7 @@ def test_project_prune_archives_only_seen_excess_handoffs_and_old_reports(tmp_pa
     assert all(f.exists() for f in files)
     assert old_rep.exists()
 
-    # Apply moves only seen excess handoffs and old reports to .ccx/archives/, never deletes runs.
+    # Apply puts only seen excess handoffs and old reports into one pack in .ccx/archives/, never deletes runs.
     r_apply = _run_cli(
         "project", "prune", "--cwd", str(repo), "--apply",
         "--keep-handoffs", "2", "--keep-reports-days", "30", "--keep-runs-days", "30", "--no-worktrees",
@@ -124,13 +129,13 @@ def test_project_prune_archives_only_seen_excess_handoffs_and_old_reports(tmp_pa
     assert applied["mode"] == "apply"
     assert len(applied["handoffs"]["archived"]) == 3
     for f in files[:3]:
-        assert not f.exists()
-        assert (repo / ".ccx" / "archives" / "handoffs" / f.name).exists()
-        assert (repo / ".ccx" / "archives" / "handoffs" / (f.stem + ".items.json")).exists()
+        assert not f.exists() and not f.with_name(f.stem + ".items.json").exists()
     for f in files[3:]:
         assert f.exists()
     assert not old_rep.exists()
-    assert (repo / ".ccx" / "archives" / "reports" / "sub" / "old.log").exists()
+    assert _in_pack(repo) == {".ccx/reports/sub/old.log"} | {
+        ".ccx/handoffs/" + n for f in files[:3] for n in (f.name, f.stem + ".items.json")}
+    assert applied["pack"]["files"] == 7 and applied["pack"]["name"] in applied["pack"]["bring_back"]
     assert new_rep.exists()
     assert (p.runs / rid_old / "run.json").exists()
 
@@ -171,6 +176,9 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
         "state": "running",
         "cwd": str(workspace.canonical(wt_active)),
     })
+    (p.runs / wt_clean.name).mkdir()                # (without the record of its run a worktree stays)
+    ledger.write_record(p.runs / wt_clean.name, {"run_id": wt_clean.name, "ts": time.time(), "state": "done",
+                                                 "cwd": str(workspace.canonical(wt_clean))})
 
     # Dry-run: identifies only wt_clean; touches nothing.
     r_dry = _run_cli("project", "prune", "--cwd", str(repo), env={"CCX_HUB": str(hub)})
@@ -247,7 +255,7 @@ def test_project_cwd_before_prune_targets_explicit_project_and_rejects_missing(t
     assert out["project"] == str(workspace.canonical(repo_b))
     assert rep_a.exists()
     assert not rep_b.exists()
-    assert (repo_b / ".ccx" / "archives" / "reports" / "old_b.log").exists()
+    assert _in_pack(repo_b) == {".ccx/reports/old_b.log"}
 
     # Invalid explicit --cwd before prune must fail with exit code 3 instead of touching repo_a.
     r_bad = subprocess.run(
@@ -370,7 +378,7 @@ def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_
     repo = work_repo(tmp_path / "repo")
     project.init(repo)
 
-    # Deep report whose intermediate archive directory `.ccx/archives/reports/sub` links outside the repo.
+    # The archives folder itself links outside the repo: no pack is written there and the report stays.
     old_rep = repo / ".ccx" / "reports" / "sub" / "deep" / "old.log"
     old_rep.parent.mkdir(parents=True)
     old_rep.write_text("old\n", encoding="utf-8")
@@ -379,9 +387,7 @@ def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_
 
     outside = tmp_path / "outside_archive"
     outside.mkdir()
-    arch_reports = repo / ".ccx" / "archives" / "reports"
-    arch_reports.mkdir(parents=True)
-    arch_sub = arch_reports / "sub"
+    arch_sub = repo / ".ccx" / "archives"
     if os.name == "nt":
         import _winapi
         _winapi.CreateJunction(str(outside), str(arch_sub))
@@ -393,8 +399,8 @@ def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert old_rep.exists()
-    assert not (outside / "deep" / "old.log").exists()
-    assert any(e["error"] == "unsafe_archive_destination" for e in out["reports"]["errors"])
+    assert not list(outside.iterdir())
+    assert any(e["error"] == "unsafe_symlink_or_reparse" for e in out["reports"]["errors"])
 
     # Missing git executable (covering BOTH workspace._worktree_lock -> workspace.git_exe
     # and guardrails._git -> runners.git_exe) returns an error record without crashing.
@@ -438,13 +444,12 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
     else:
         rdir.unlink()
 
-    # 2. `.ccx/archives/reports` pointing back to `repo` itself must be rejected in dry-run and apply.
+    # 2. `.ccx/archives` pointing back to `repo` itself must be rejected in dry-run and apply.
     rdir.mkdir(parents=True)
     old_rep = rdir / "old.log"
     old_rep.write_text("old\n", encoding="utf-8")
     os.utime(old_rep, (old_ts, old_ts))
-    arch_reports = repo / ".ccx" / "archives" / "reports"
-    arch_reports.parent.mkdir(parents=True, exist_ok=True)
+    arch_reports = repo / ".ccx" / "archives"
     if os.name == "nt":
         import _winapi
         _winapi.CreateJunction(str(repo), str(arch_reports))
@@ -454,7 +459,7 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
     res_arch = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True, prune_worktrees=False)
     assert any(e["error"] == "unsafe_symlink_or_reparse" for e in res_arch["reports"]["errors"])
     assert old_rep.exists()
-    assert not (repo / "old.log").exists()
+    assert not (repo / "old.log").exists() and not list(repo.glob("tidy-*.zip"))
 
     if os.name == "nt":
         os.rmdir(arch_reports)
@@ -462,8 +467,8 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
         arch_reports.unlink()
 
     # 3. Project root itself being a reparse point (e.g. OneDrive root) must NOT cause false positives,
-    #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives/handoffs` must still error in dry-run.
-    real_is_link = gitpaths._is_link_or_reparse
+    #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives` must still error in dry-run.
+    real_is_link = gitpaths.is_link_or_reparse
     repo_norm = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo)))))
     dangling_hdir = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo) / ".ccx" / "handoffs"))))
 
@@ -475,8 +480,8 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
             return True  # simulate dangling symlink on non-existent .ccx/handoffs
         return real_is_link(pth)
 
-    with mock.patch.object(gitpaths, "_is_link_or_reparse", side_effect=_fake_is_link):
-        assert gitpaths._path_stays_inside(workspace.canonical(repo) / ".ccx" / "reports", workspace.canonical(repo))
+    with mock.patch.object(gitpaths, "is_link_or_reparse", side_effect=_fake_is_link):
+        assert gitpaths.path_stays_inside(workspace.canonical(repo) / ".ccx" / "reports", workspace.canonical(repo))
         res_reparse = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False, prune_worktrees=False)
     assert res_reparse["reports"]["errors"] == []
     assert [c["rel"] for c in res_reparse["reports"]["candidates"]] == ["old.log"]
@@ -568,7 +573,8 @@ def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, 
     (odd_name / "local" / "bin").mkdir(parents=True)            # someone's own file beside a virtual environment
     (odd_name / "local" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
     (odd_name / "local" / "笔记 one.txt").write_text("mine\n", encoding="utf-8")
-    for rel, text in ((".ccx/sum/1.log", "out\n"), (".ccx/sum/.gitignore", "*\n"),
+    for rel, text in (*((f".ccx/{n}", "{}") for n in ("cursors.json", "handoff.seen.json", "handoff.shown.json")),
+                      (".ccx/sum/1.log", "out\n"), (".ccx/sum/.gitignore", "*\n"),
                       (".ccx/a.lock", ""), ("node_modules/x/i.js", "1\n"), ("__pycache__/a.pyc", "x"), ("myenv/pyvenv.cfg", "home = x\n"),
                       ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"), ("target/o.bin", "x")):
         f = tools_only / rel

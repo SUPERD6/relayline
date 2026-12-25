@@ -489,13 +489,13 @@ def test_roles_api_read_only_and_role_two_step_confirmation(server, monkeypatch)
     template.parent.mkdir(parents=True)
     template.write_text('Build: {task}', encoding='utf-8')
     before = {str(f): f.read_bytes() for f in root.rglob('*') if f.is_file()}
-    code, data = request(srv, '/api/roles?project=' + ui._pid(root))
+    code, data = request(srv, '/api/roles?project=' + ui.project_key(root))
     assert code == 200 and data['roles'][0]['name'] == 'build'
     assert before == {str(f): f.read_bytes() for f in root.rglob('*') if f.is_file()}
     assert request(srv, '/api/roles', {'build': 'claude:opus:high'})[0] == 404
     assert request(srv, '/api/roles', token=False)[0] == 403
     monkeypatch.setattr(ui, 'execute_chat', mock.Mock(return_value={'ok': True, 'started': True, 'action': 'fake'}))
-    code, preview = request(srv, '/api/chat/prepare', {'project': ui._pid(root), 'text': 'ccx run --role build add parser'})
+    code, preview = request(srv, '/api/chat/prepare', {'project': ui.project_key(root), 'text': 'ccx run --role build add parser'})
     assert code == 200 and preview['nonce'] and 'Build: add parser' in preview['brief']
     assert preview['argv'][preview['argv'].index('--mode') + 1] == 'write'
     ui.execute_chat.assert_not_called()
@@ -509,7 +509,7 @@ def test_roles_api_read_only_and_role_two_step_confirmation(server, monkeypatch)
 def test_role_confirmation_invalidated_by_configuration_or_template_change(server):
     srv, p, root = server
     f = configure(p, root)
-    code, preview = request(srv, '/api/chat/prepare', {'project': ui._pid(root), 'text': 'ccx run --role build add parser'})
+    code, preview = request(srv, '/api/chat/prepare', {'project': ui.project_key(root), 'text': 'ccx run --role build add parser'})
     assert code == 200
     f.write_text('[roles]\nbuild="claude:opus:high"\n', encoding='utf-8')
     with mock.patch.object(ui, 'execute_chat') as execute:
@@ -522,7 +522,7 @@ def test_role_ui_keeps_allowlist_and_length_limit(server):
     configure(p, root)
     for text in ('ccx roles set build claude:opus:high', 'ccx run --role missing x',
                  'ccx run --role build --check malicious x', 'x' * 4001):
-        assert request(srv, '/api/chat/prepare', {'project': ui._pid(root), 'text': text})[0] == 400
+        assert request(srv, '/api/chat/prepare', {'project': ui.project_key(root), 'text': text})[0] == 400
 
 
 def test_ui_project_check_stays_inert_after_actual_confirmation(server, monkeypatch):
@@ -543,7 +543,7 @@ def test_ui_project_check_stays_inert_after_actual_confirmation(server, monkeypa
     monkeypatch.setenv('CCX_NO_QUOTA_PROBE', '1')
     monkeypatch.setenv('CCX_NO_BENCH_REFRESH', '1')
     monkeypatch.setenv('CCX_AB_RATE', '0')
-    code, preview = request(srv, '/api/chat/prepare', {'project': ui._pid(root),
+    code, preview = request(srv, '/api/chat/prepare', {'project': ui.project_key(root),
         'text': 'ccx run --role build --tier T2 Read parser'})
     assert code == 200
     assert preview['role']['defaults']['check'] == cmd
@@ -690,7 +690,7 @@ def test_roles_api_parses_each_configuration_document_once(server):
     p.user_tiers.write_text('[roles.defaults.build]\nreview="off"\n', encoding='utf-8')
     with mock.patch.object(roles, 'load_config', wraps=load_config) as load, \
             mock.patch.object(roles, '_read', wraps=roles._read) as read:
-        code, data = request(srv, '/api/roles?project=' + ui._pid(root))
+        code, data = request(srv, '/api/roles?project=' + ui.project_key(root))
     assert code == 200 and data['roles'][0]['defaults']['review'] == 'off'
     load.assert_called_once()
     assert read.call_args_list == [mock.call(canonical(root / '.ccx' / 'roles.toml'))]

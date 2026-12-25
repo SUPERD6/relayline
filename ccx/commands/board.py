@@ -115,6 +115,9 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     from ..usage import thread_activity
     if not find_bin("codex"):
         raise FileNotFoundError("codex CLI not found")
+    from ..available import why_not_paid
+    if why := why_not_paid(paths(), load_config(paths()), "codex"):      # the message starts a turn there
+        return {"ok": False, "held": True, "why": why, "next": "it is on the board; Codex sees it on its next turn"}
     try:
         dispatch_guard(paths())
         tid = _codex_thread(root, thread)
@@ -224,7 +227,8 @@ def sync_in_background(root: Path) -> bool:
     except board.Busy as e:         # #1526: from a hook: the pull is due again at the next turn
         hooktimeout.busy("board sync", e)
         return False
-    subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], stdin=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **BACKGROUND)
     return True
 

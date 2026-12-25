@@ -104,25 +104,25 @@ def z_names(raw: bytes) -> list[str]:
 
 
 def _known(names: object) -> set[str]:
-    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
+    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `unquoted` can read
     as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
     measure for every reader that sets a list from an undo record against a fresh listing."""
-    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
+    return {unquoted(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
 
 
 def _readable(name: object) -> bool:
-    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
+    """A string that `unquoted` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
     a broken escape (both raise a ValueError)."""
     if not isinstance(name, str):
         return False
     try:
-        _unquote(name)
+        unquoted(name)
     except ValueError:
         return False
     return True
 
 
-def _unquote(name: str) -> str:
+def unquoted(name: str) -> str:
     """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
     name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
     are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
@@ -133,7 +133,7 @@ def _unquote(name: str) -> str:
     return name
 
 
-def _is_link_or_reparse(path: Path) -> bool:
+def is_link_or_reparse(path: Path) -> bool:
     """True for POSIX symlinks and Windows symlinks / NTFS junctions."""
     try:
         st = os.lstat(path)
@@ -146,7 +146,7 @@ def _is_link_or_reparse(path: Path) -> bool:
     return bool(attrs & reparse)
 
 
-def _path_stays_inside(path: Path, parent: Path) -> bool:
+def path_stays_inside(path: Path, parent: Path) -> bool:
     """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
 
     The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
@@ -165,7 +165,7 @@ def _path_stays_inside(path: Path, parent: Path) -> bool:
     if rel != ".":
         for part in Path(rel).parts:
             cur = cur / part
-            if _is_link_or_reparse(cur):
+            if is_link_or_reparse(cur):
                 return False
     try:
         parent_can = canonical(parent_norm)

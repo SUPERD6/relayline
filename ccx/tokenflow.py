@@ -204,7 +204,7 @@ class Flow:
     # ---- /api/tokens
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
-        from .viewdata import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
+        from .viewdata import brief_of, project_key, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         self._patience = ledger.Patience()
         period = period if period in PERIODS else "7d"
@@ -225,9 +225,9 @@ class Flow:
         for r in runs:
             rt = root(r.get("cwd"))
             if rt is not None:
-                projects.setdefault(_pid(rt), rt.name)
+                projects.setdefault(project_key(rt), rt.name)
         if project:
-            runs = [r for r in runs if root(r.get("cwd")) is not None and _pid(root(r.get("cwd"))) == project]
+            runs = [r for r in runs if root(r.get("cwd")) is not None and project_key(root(r.get("cwd"))) == project]
 
         # 1b: the person's own numbers
         mine = {"runs": 0, "ok": 0, "usd": 0.0, "by_mode": {}, "by_agent": {}}
@@ -332,7 +332,7 @@ class Flow:
                 first = next((x for x in rs if _is_review(x) is None), rs[0])
                 rid = str(first.get("run_id") or "")
                 if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
-                    title = _short(_brief_of(self.p.runs / rid)) or name
+                    title = _short(brief_of(self.p.runs / rid)) or name
             tasks.append({"key": clip(k, 200), "kind": kind, "name": clip(name), "title": clip(title), "runs": list(reversed(items)),
                           "runs_total": len(rs), "runs_cut": len(rs) - len(shown), "tokens": gt,
                           **({"usage_unread": unread} if unread else {}),

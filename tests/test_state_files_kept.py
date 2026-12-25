@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import context, hooktimeout, learn, memory, oslock, project, tailread
 from ccx.config import Paths
@@ -101,7 +102,7 @@ def test_a_missing_file_is_simply_empty(place, capsys):
 
 
 def refuse(times, real, error=PermissionError("in use")):
-    """`real`, refused the first `times` times: Windows, while another process has the file open."""
+    """`real`, refused the first `times` times (inf: for as long as it is tried): Windows, while another process has the file open."""
     left = [times]
 
     def call(*a, **k):
@@ -113,6 +114,12 @@ def refuse(times, real, error=PermissionError("in use")):
 
 
 def fails(f, error, use):
+    since = time.monotonic()
+    _fails(f, error, use)
+    assert time.monotonic() - since < 5           # it gives up: half a second, and what a slow machine adds
+
+
+def _fails(f, error, use):
     if f.name == "cursors.json" and isinstance(error, PermissionError):
         return use()            # in use: not worth losing the notes that are about to be shown
     with pytest.raises(type(error)):
@@ -123,7 +130,7 @@ def test_notes_are_shown_while_the_cursor_file_is_in_use(hub, monkeypatch):
     memory.add(hub, "use tabs", by="codex")
     with monkeypatch.context() as m:
         m.setattr(time, "sleep", lambda s: None)
-        m.setattr(os, "replace", refuse(99, None))
+        m.setattr(os, "replace", refuse(float("inf"), None))
         assert [e["text"] for e in memory.delta(hub, "claude")] == ["use tabs"]
     assert [e["text"] for e in memory.delta(hub, "claude")] == ["use tabs"]       # not counted, so once more
     assert memory.delta(hub, "claude") == []
@@ -157,7 +164,7 @@ def test_a_write_that_fails_says_so_and_leaves_the_old_file(place, monkeypatch, 
     f.write_bytes(before)
     with monkeypatch.context() as m:
         m.setattr(time, "sleep", lambda s: None)
-        m.setattr(module.os, "replace", refuse(99, None, error))
+        m.setattr(module.os, "replace", refuse(float("inf"), None, error))
         fails(f, error, use)
     assert f.read_bytes() == before and not leftovers(f) and not aside(f)
 
@@ -168,7 +175,7 @@ def test_a_file_in_use_for_a_moment_is_waited_for(place, monkeypatch, call):
     f.write_text(BAD, encoding="utf-8")
     waited = []
     with monkeypatch.context() as m:
-        m.setattr(time, "sleep", waited.append)
+        m.setattr(time, "sleep", own_sleep(waited.append))
         m.setattr(module.os, call, refuse(2, getattr(os, call)))
         use()
     assert json.loads(f.read_text(encoding="utf-8")) and len(aside(f)) == 1 and not leftovers(f)
@@ -180,7 +187,7 @@ def test_a_damaged_file_that_cannot_be_moved_is_not_written_over(place, monkeypa
     f.write_text(BAD, encoding="utf-8")
     with monkeypatch.context() as m:
         m.setattr(time, "sleep", lambda s: None)
-        m.setattr(module.os, "rename", refuse(99, None))
+        m.setattr(module.os, "rename", refuse(float("inf"), None))
         fails(f, PermissionError(), use)
     assert f.read_text(encoding="utf-8") == BAD and not aside(f) and not leftovers(f)
 
@@ -227,7 +234,7 @@ def test_a_file_seen_half_written_is_read_again(place, monkeypatch):
     """An older ccx still writes in place: a reader can meet an empty file for a moment."""
     f, use, _ = place
     f.write_text("", encoding="utf-8")
-    monkeypatch.setattr(time, "sleep", lambda s: f.write_text('{"counts": {}, "other": 7}', encoding="utf-8"))
+    monkeypatch.setattr(time, "sleep", own_sleep(lambda s: f.write_text('{"counts": {}, "other": 7}', encoding="utf-8")))
     use()
     assert json.loads(f.read_text(encoding="utf-8"))["other"] == 7 and not aside(f)
 

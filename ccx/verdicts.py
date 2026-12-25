@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import learn, ledger, oslock
+from . import lead, learn, ledger, notin, oslock, waitlist
 from .assessment import assess, check_status, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -42,6 +42,36 @@ def evidence(record: dict) -> str | None:
 def unverified_write(record: dict) -> bool:
     """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
     return record.get("mode") == "write" and evidence(record) is None
+
+
+PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
+
+
+def no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def how_it_ended(rec: dict) -> tuple[str, str | None]:
+    """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
+    status = (rec.get("result") or {}).get("status")
+    if rec.get("kind") == "needs_write":
+        return "needs_write", None
+    if rec.get("kind") == "check_baseline_failed" or no_result(rec):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
+                           "no_changes", "no_answer") or not rec["ok"] or status == "failed":
+        return "failed", None
+    if status == "blocked":
+        return "blocked", None
+    if status == PARTIAL:
+        return "blocked", PARTIAL       # not done: nothing that waits on it may start
+    said = assess(rec)
+    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+        return "failed", None
+    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
+        return "unverified", None
+    return "done", None
 
 
 def check_not_counted(record: dict | None) -> str:
@@ -91,7 +121,7 @@ def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> b
 def _write_soft(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
     """A verdict ccx draws from the evidence. Kept apart from the lead's (`soft`), and a later `ccx verify`
     overrides it. It feeds routing only where nothing was learned yet, or to correct the provisional record."""
-    record["verdict"] = {"ok": ok, "soft": True, "reason": reason, "note": note, "ts": time.time()}
+    record["verdict"] = {"ok": ok, "soft": True, "reason": reason, "note": note, "ts": time.time(), "who": "ccx"}
     how = record.get("learned")
     auto_ok = bool(record.get("ok") and (record.get("result") or {}).get("status") == "done")
     if (record.get("route") or {}).get("b") is not None and (how is None or (how == "auto" and auto_ok != ok)) \
@@ -280,8 +310,9 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
     # queue, checkpoint stay), but routing/splitting learn "this run did not get it right", like `--ok 0 --reason unfinished`
     partial = (record.get("result") or {}).get("status") == "partial"
     learn_ok = ok and not partial
-    record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(),
-                         **({"run_status": "partial"} if partial else {})}
+    record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(), **lead.behind(),
+                         **({"run_status": "partial"} if partial else {}),
+                         **({"unreviewed": True} if ok and review_status(record) == "owed" else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
     learned, learn_skipped = [], None
     how = record.get("learned")
@@ -329,6 +360,7 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
             learn.checkpoint(p, cwd, "fail", record["task"], str(record["step"]), "--reason", "error",
                              "--note", note or f"ccx run {run_id} failed verification")
     _write_record(p.runs / run_id, record)
+    waitlist.settled(p, run_id, judging=True)
     ledger.append_event(p, {"type": "verify", "run_id": run_id, "ok": ok, "reason": reason, "ts": time.time(),
                             **({"run_status": "partial"} if partial else {})})
     if pending or learn_skipped:
@@ -356,11 +388,17 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
+        record["left_out"] = {"note": note, "ts": time.time(), **lead.behind()}
+        _write_record(p.runs / run_id, record)
+        return {"run_id": run_id, "left_out": True, "note": "the verdict stays; its change is not put into the project and "
+                f"no longer waits for you. It is still in {record['cwd']}: `ccx q accept {run_id}` puts it in after all"}
     if _hard_verdict(record):
         raise ValueError(f"run {run_id} already has a verdict ({'ok' if record['verdict'].get('ok') else 'not ok'}); "
                          "`ccx verify RUN --ok 0|1` changes it")
-    record["dismissed"] = {"note": note, "ts": time.time()}
+    record["dismissed"] = {"note": note, "ts": time.time(), **lead.behind()}
     _write_record(p.runs / run_id, record)
+    waitlist.settled(p, run_id, judging=True)
     ledger.append_event(p, {"type": "dismiss", "run_id": run_id, "note": note, "ts": time.time()})
     return {"run_id": run_id, "dismissed": True, "learned": [],
             **({"note": f"its provisional record ({record['learned']}) already in routing stays"}

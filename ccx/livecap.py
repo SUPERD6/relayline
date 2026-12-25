@@ -139,7 +139,7 @@ def said(hit: dict) -> str:
             f"{amount(hit, 'cap', '.4f')} ({day.get('setting') or 'daily_usd'} = {day['daily_usd']:g})")
 
 
-GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd, or run.paid_daily_usd, in your tiers.toml)"
+GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd, or run.paid_daily_usd, in your ccx/settings.toml or, where it is not there, tiers.toml)"
 
 
 class Cap:

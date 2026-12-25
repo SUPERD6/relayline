@@ -10,9 +10,10 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, ledger, own_files
+from . import gitconfig, holds, lead, ledger, own_files
 from .assessment import task_program
 from .config import Paths
+from .jsonfile import atomic_json, read_json
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
                        _spent, changes, head_of, keep_listing, load, lost, programs_start,
                        resolve)
@@ -151,7 +152,8 @@ def _find_run(p: Paths, wid: str, stage: str, rs: dict, *, open_only: bool, scan
             rec = ledger.read_record(d / "run.json")
         except (OSError, ValueError):
             continue
-        if not isinstance(rec, dict) or rec.get("pipeline") != {"id": wid, "stage": stage}:
+        of = rec.get("pipeline") if isinstance(rec, dict) else None
+        if not isinstance(of, dict) or (of.get("id"), of.get("stage")) != (wid, stage):
             continue
         if open_only and rec.get("state") == "running":
             return d.name
@@ -216,8 +218,8 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
             r["resume"] = out.get("resume") or f"ccx resume {wid}"
         return r
     unsure = bool((_holder(folder) or {}).get("unsure"))
-    request = json.dumps({"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()})
-    (folder / STOP_FILE).write_text(request, encoding="utf-8")
+    request = {"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname(), **lead.behind()}
+    atomic_json(folder / STOP_FILE, request)
     try:                     # read again after the request went in: a check after the docs stage that started
         _, again = read(p, wid)  # meanwhile is seen here, or it saw the request itself (#1256)
         _vouch(p, wid, again)
@@ -230,7 +232,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
         # the check after the docs stage: that run has finished (`ccx stop <run id>` would say "not running"), so
         # the signal the check watches is put down here, and taken back below once the check is over
         planted = p.runs / checking / "stop.request"
-        planted.write_text(request, encoding="utf-8")
+        atomic_json(planted, request)
         stage = "docs"
     running = rs.get("running") or {}
     rid = running.get("run_id") if isinstance(running.get("run_id"), str) else ""
@@ -297,10 +299,10 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     return r
 
 
-def _take_back(f: Path, request: str) -> None:
+def _take_back(f: Path, request: dict) -> None:
     """Remove the stop request `f` if it is still the one written here (a later one is someone else's)."""
     try:
-        if f.read_text(encoding="utf-8") == request:
+        if read_json(f)[0] == request:
             f.unlink()
     except OSError:
         pass
@@ -488,7 +490,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
     pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
     (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
     ccx runs it now."""
-    from .recover import sweep
+    from .snapshots import sweep
     from .workspace import full_tree, run_check
     folder = _folder(p, wid)
     began = time.time()

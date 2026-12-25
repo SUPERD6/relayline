@@ -74,11 +74,21 @@ def _git(root: Path, *args: str) -> str:
     result = subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
                             timeout=60, env=real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0"}))
     if result.returncode:
-        raise OSError(f"git {args[0]} failed (exit {result.returncode})")
+        raise OSError(f"git {next(a for a in args if a != '-c' and '=' not in a)} failed (exit {result.returncode})")
     out = result.stdout.decode("utf-8", "replace")
     if "-z" in args:
         return out
     return out.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _options(root: Path) -> dict[str, str]:
+    options = {}
+    for key in ("core.autocrlf", "core.eol", "core.symlinks"):
+        try:
+            options[key] = _git(root, "config", "--get", key)
+        except OSError:
+            pass                         # absent: Git uses its usual default
+    return options
 
 
 def capture(cwd: Path, directory: Path | None = None) -> dict:
@@ -90,14 +100,8 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
             return {"status": "Unknown", "reason": "dispatch tree is not clean"}
         if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-files", "--stage").splitlines()):
             return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
-        options = {}
-        for key in ("core.autocrlf", "core.eol", "core.symlinks"):
-            try:
-                options[key] = _git(root, "config", "--get", key)
-            except OSError:
-                pass                         # absent: Git uses its usual default
         out = {"status": "ready", "repo": str(root), "head": head,
-               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": options}
+               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": _options(root)}
         if directory is not None:
             # A clean Git tree may contain LF *or* CRLF bytes for the same normalized blob. Preserve
             # actual dispatch bytes rather than hoping a fresh checkout has the same line endings.
@@ -116,7 +120,50 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
         return {"status": "Unknown", "reason": "clean Git dispatch tree unavailable"}
 
 
-def _remove_tree(path: Path) -> None:
+def pinned(cwd: Path, tree: str) -> dict:
+    """What `capture` gives, for a Git tree object: a commit of it that no branch holds, on top of HEAD."""
+    root = Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve()
+    if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-tree", "-r", tree).splitlines()):
+        return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
+    try:
+        parent = ["-p", _git(root, "rev-parse", "-q", "--verify", "HEAD")]
+    except OSError:
+        parent = []                          # no commit yet
+    head = _git(root, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit-tree", tree, *parent,
+                "-m", "ccx: a copy to run a check in")
+    return {"status": "ready", "repo": str(root), "head": head, "git_options": _options(root),
+            "relative_cwd": cwd.resolve().relative_to(root).as_posix()}
+
+
+def differing(start: dict, base: str) -> dict[str, bool]:
+    """{file: does `base` have it} for the files that differ between the commit or tree `base` and `start`'s commit."""
+    out = _git(Path(start["repo"]), "diff-tree", "-r", "-z", "--no-renames", "--name-status", base, start["head"]).split("\0")
+    return {name: how != "A" for how, name in zip(out[::2], out[1::2])}
+
+
+def show_file(cwd: Path, commit: str, name: str) -> str | None:
+    """The text of a file of the repository as `commit` has it. None when it has none, OSError when Git cannot tell."""
+    listed = _git(cwd, "ls-tree", "--full-tree", commit, "--", name)
+    if listed and not listed.startswith("100"):
+        raise OSError("it is a link or a folder")
+    return None if not listed else _git(cwd, "show", f"{commit}:{name}")
+
+
+def _put_back(tree: Path, base: str, files: dict[str, bool]) -> None:
+    for compiled in list(tree.rglob("__pycache__")):          # else the folder of a new package stays, and imports
+        remove_tree(compiled)
+    for name in (n for n, had in files.items() if not had):
+        (tree / name).unlink(missing_ok=True)
+        folder = (tree / name).parent
+        while folder != tree and not any(folder.iterdir()):          # Git has no empty folders
+            folder.rmdir()
+            folder = folder.parent
+    old = [n for n, had in files.items() if had]
+    for i in range(0, len(old), 100):                     # so many names fit into one command everywhere
+        _git(tree, "--literal-pathspecs", "checkout", base, "--", *old[i:i + 100])
+
+
+def remove_tree(path: Path) -> None:
     def writable(func, name, exc):
         os.chmod(name, stat.S_IRWXU)
         func(name)
@@ -161,8 +208,9 @@ def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) 
 
 
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
-                 stop_file: Path | None = None) -> dict:
-    """An independent local clone: no source worktree registration, index, branch or checkout is changed."""
+                 stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None) -> dict:
+    """An independent local clone: no source worktree registration, index, branch or checkout is changed.
+    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
     temporary, check = None, {}
@@ -203,6 +251,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
                         target.chmod((entry.external_attr >> 16) & 0o777)
         else:
             _git(tree, "checkout", "--detach", start["head"])
+        if put_back:
+            _put_back(tree, *put_back)
         probe = temporary / "import-probe"
         probe.mkdir()
         (probe / "sitecustomize.py").write_text(_IMPORT_PROBE, encoding="utf-8", newline="")
@@ -225,7 +275,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
             try:
-                _remove_tree(temporary)
+                remove_tree(temporary)
             except OSError:
                 out.update(status="Unknown", reason="baseline cleanup failed", cleanup_path=str(temporary))
         out["seconds"] = round(time.monotonic() - began, 3)  # checkout, check and cleanup included
@@ -270,11 +320,14 @@ class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
                  start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
-                 snapshot=None):
+                 snapshot=None, reach=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
+        self.reach = reach if self.sensitivity == "reach" else None      # check_reach.before
+        if self.sensitivity == "reach":      # it asks another question than the comparison with the dispatch tree below
+            self.sensitivity = "off"
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
         self.defer_review = self.on_fail or self.sensitivity == "escalate"
         self.start = ((start if start is not None else capture(cwd, run_dir))
@@ -287,6 +340,12 @@ class Checks:
         if self.start is not None:
             record["check_baseline_start"] = self.start
 
+    def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
+        """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
+        out = run_baseline(start, cmd, self.run_dir, self.timeout, self.runner, name, self.stop_file, **kwargs)
+        self._added(out.get("check") or {})
+        return out
+
     def _added(self, check: dict) -> None:
         """Approvals that came in during any check of this run: the receipt shows only the last check."""
         if check.get("own_files_longer"):
@@ -295,6 +354,7 @@ class Checks:
 
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
+        look = self.reach() if self.reach else None        # before the check writes anything
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
@@ -315,6 +375,8 @@ class Checks:
         if self.sensitivity != "off":
             check.update(sensitivity="unknown", sensitivity_seconds=0)
             self.record["check_sensitivity"] = "unknown"
+        if look and check.get("passed") is True:
+            look(check)
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
@@ -366,6 +428,6 @@ class Checks:
 def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
-                                "sensitivity_seconds", "sensitivity_hint",
+                                "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why",
                                 "program_from_task_dir", "programs_passed_over", "login_hint",
                                 "own_files_changed", "own_files_longer") if k in check}

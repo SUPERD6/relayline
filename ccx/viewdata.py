@@ -15,9 +15,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, board, printed, projects, sessions
+from . import agents, board, printed, projects, sessions, tidy
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
+from .happened import UNDO_LISTS
 from .project import _HEAD, _order
 from .runroot import project_root
 from .usage import _ts
@@ -35,7 +36,6 @@ CONV_MSGS_MAX = 80            # the latest messages of one thread
 CONV_MSG_CHARS = 6000         # one message's text on the page; longer is cut there and marked (the board keeps it)
 CONV_FIELD = 120              # from / to / via / thread names as shown (a thread's exact name goes as `key`)
 HANDOFFS_MAX = 50
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")    # what undone.json says was not taken back
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 RUN_EVENTS_MAX = 1200
 DEMO_MARK = "ccx-demo.json"    # in the hub of `ccx ui --demo`: its data is made up (ccx/demo.py)
@@ -97,11 +97,11 @@ def _work_folder(path: str) -> Path:
     return c
 
 
-def _pid(root: Path) -> str:
+def project_key(root: Path) -> str:
     return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
 
 
-def _brief_of(run_dir: Path, rd: Reader | None = None) -> str:
+def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
     f = run_dir / "prompt.md"
     try:
         st = f.stat()
@@ -149,7 +149,7 @@ def _q(s: str) -> str:
     return '"' + s + "\\" * tail + '"'
 
 
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
+def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
@@ -179,7 +179,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-def _catalog(rd: Reader) -> dict[Path, dict]:
+def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
     return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
@@ -295,7 +295,7 @@ def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "
     key += ":" + (events[0]["id"] if events else "empty")
     reset = source != key or after < 0 or after > len(events)
     return {"events": events[0 if reset else after:], "cursor": len(events), "source": key, "reset": reset,
-            "limit": RUN_EVENTS_MAX}
+            "limit": RUN_EVENTS_MAX, **({"put_away": away} if (away := tidy.away(d)) else {})}
 
 
 def _bare(command: str) -> str:

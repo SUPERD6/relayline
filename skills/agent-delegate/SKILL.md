@@ -83,8 +83,14 @@ The same rule — one line with what it costs, act only on a yes — holds for a
 
 Preserve the authorized target, model, effort and read/write scope. A specified model skips
 routing; do not score it again. Use task-routing only for a real unresolved model choice,
-and task-split only if the job needs decomposition. When the requested target/model must
-stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkable pieces;
+and task-split only if the job needs decomposition.
+**A name says who starts, not who has to end it.** "Give this to Claude" / "派给 Claude 去做" is `--to claude`,
+"use Opus" adds `--model opus`, both without `--no-fallback`: out of quota or logged out, another agent able to do it
+may go on; ending midway, only one in `defaults.crash_fallback` (shipped: Claude and Antigravity, which needs a model in
+`tiers.toml`). The first line says who did, or why nobody. Add `--no-fallback` only when the person said that nobody
+else may do it ("only Claude", "只用它"), and for now when they named Codex themselves (a role table is not that) and
+did not say that another may go on. A model that must not change: `--no-escalate --no-fallback` (one the account lacks
+may still be swapped, and the receipt says so). Never add it on your own account. Delegate self-contained, checkable pieces;
 parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
 that authorization: follow project-manager section 7 if installed, else your own way of dispatching work).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
@@ -157,6 +163,9 @@ sub-agent. The extra requests came from the habits below.
   with `ccx q decide q1.1 --answer yes`, using that ID. The next `ccx q run` includes both lines in the brief.
   Repeating the answer succeeds. A different answer fails with `answer_conflict`.
   While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
+- The person agreed to the whole list ("do them all", not asked piece by piece)? Say it once with `ccx q nod`, then
+  `ccx q run --bg`. It retries, asks what only they know and goes on after a restart. Its `list` says when to run it
+  again. Never `q nod` on your own account. Experimental.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
   it finishes. A write without a passed check, review or your verdict shows `unverified`
@@ -228,8 +237,9 @@ Result JSON: status, summary, files_changed, diffstat, check, verification, open
 When the check passed, the review passed (or none ran) and nothing needs you, it is one line (`"view": "line"`:
 summary, files, diffstat, check, recap; after `--worktree` also a short `commit_state` with the commit command in
 `next`, and "N files uncommitted, see commit_state.next" in the recap); `ccx show <run_id>` has the rest, only if you need it.
-A quota/rate-limit stop goes on with the other agents, each once (`--no-fallback` to stop instead);
-a timeout, crash or `ccx stop` keeps the session id — `ccx resume <run_id>` continues where it stopped.
+After a quota stop, a refused login, or Claude or Antigravity ending midway another agent may go on, each once
+(who, and `--no-fallback`: section 1). Nobody did, or it was a timeout, another crash or `ccx stop`: the session id is
+kept, `ccx resume <run_id>` continues where it stopped.
 
 For work where a wrong result costs more, let the risk choose how it is done:
 `ccx way --risk low|visible|critical --brief-file FILE [--check CMD]`. low = one agent (review when worth it); visible = another vendor plans, one builds, the
@@ -286,9 +296,10 @@ Then give your verdict:
 routing (and splitting, if `--minutes` was given) and closes the checkpoint step. Unjudged runs get a probable
 verdict after 12 h when ccx's own check and any review passed (a sub-agent's self-report alone is not enough); an undone run waits for yours
 (`ccx undo --apply --wrong` records it as wrong in the same step). Your verdict always overrides it, so give one
-whenever you actually looked. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
+whenever you actually looked. It moves no file: a `--worktree` run that is wanted goes into the project with
+`ccx q accept <run_id>` (the answer's `not_in_project`), one that is not with `--dismiss`. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
 (and splitting, if `--minutes` was given) learn "not done right" for that run. `ccx show <id> --full` only when
-the compact result is not enough.
+the compact result is not enough. "Which job changed this file?": `ccx show <file>` (say it when it says maybe).
 
 ## 5. Switching leads
 

@@ -15,20 +15,20 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn, ledger
+from . import allowlist, fence, learn, ledger, owed
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
-from .paidreview import limits, not_payable, per_token
+from .paidreview import NotPayable, limits, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
-from .review_task import find_task
+from .review_task import find_task, name_rules_edit, project_rules
 from .testrules import edited_before, edited_tests, files_before, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
@@ -431,7 +431,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: this acceptance command let wrong work through before"
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" else
+                                "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
     elif not check:
@@ -540,7 +541,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`).
     `unusable` gets each reviewer the person wrote that cannot be asked, and why (#1791); not one of the writer's vendor
     that is written for another writer or in `also` (nothing is wrong with it), nor `also` as shipped."""
-    from .agents import others, vendor
+    from .agents import NAMES, others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
@@ -564,6 +565,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     out, pinned = [], set(filter(None, by.values()))
     also = rc.get("also") or []
     told: dict = {}
+    past: dict = {}
     if isinstance(also, str):
         told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
@@ -571,6 +573,11 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
+            agent, _, rest = str(rung).partition(":")
+            if (agent in NAMES and installed(agent) and not per_token(cfg, agent)
+                    and writer_vendor(agent, writers, cfg) is False
+                    and (allow is None or allow(agent, rest.rpartition(":")[0]))):
+                past.setdefault(agent, rung)       # its plan is nearly used up: the person can say yes to it
             continue
         agent, model, effort = split_rung(rung)
         if writer_vendor(agent, writers, cfg) is not False:
@@ -584,7 +591,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
                 continue
             out.append((agent, model, effort))
     if unusable is not None:
-        unusable.update({rung: why for rung, why in told.items() if rung in theirs})
+        unusable.update({rung: why for rung, why in told.items()
+                         if rung in theirs or rung in past.values()})
     return out
 
 
@@ -606,7 +614,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; then the ones
     billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged
     out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
-    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh)."""
+    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh). A subscription that
+    would go on for money past its plan is not among `cands` (`reviewers`)."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
@@ -647,6 +656,10 @@ def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str)
     return group(model) == group(other_model) if group else same_vendor(agent, other, cfg)
 
 
+class NoModel(ValueError):
+    """The tool named as the reviewer has none that ccx knows of."""
+
+
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
@@ -683,7 +696,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"({agent} allows: {', '.join(verdict['allowed_models'])})")
     else:
         if not known:
-            raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
+            raise NoModel(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
         known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
                  or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
         if not known:
@@ -691,7 +704,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
     if why := not_payable(cfg, agent, model, paths()):
-        raise ValueError(f"{say}{why}")
+        raise NotPayable(f"{say}{why}", f"{agent}:{model}")
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
     return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
 
@@ -741,12 +754,13 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
     `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
-    from .agents import NAMES, get, unsafe_to_read, vendor
+    from .agents import NAMES, get, not_proven, unsafe_to_read, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
-        if vendor(agent, cfg) == worker_vendor and installed(agent) and not (p and unsafe_to_read(p, cfg, agent)):
+        if vendor(agent, cfg) == worker_vendor and installed(agent) and not not_proven(agent) \
+                and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 if p is not None and allow is not None and not allow(agent, t1["model"]):
@@ -1052,8 +1066,8 @@ _REPRO = re.compile(r"(?<!no )(?<!no\s\*\*)[*_`]*\brepro(?:duction|duce)?[*_`]*\
                     r"(?!(?:n/?a|none|cannot|can't|not\b|unknown|no\b|static|tbd)\b)(?P<body>\S[^\n]{5,})", re.I)
 _REPRO_SHAPE = re.compile(r"[(`]|->|→|\b(returns?|raises?|prints?|exit|gives?|fails?|crash\w*|error)\b", re.I)
 # kinds of [must] that have no wrong output to show: an edited test assertion (it passes by construction) and a safety
-# problem (rubric (b) / (d)); the rule leaves them as they are
-_EXEMPT = re.compile(r"\(d\)|\bsecret|injection|code execution|data loss|assertion (was )?changed|"
+# problem (rubric (b) / (d)), and a broken rule of REVIEW.md; the rule leaves them as they are
+_EXEMPT = re.compile(r"\(d\)|\bREVIEW\.md\b|\bsecret|injection|code execution|data loss|assertion (was )?changed|"
                      r"changed (the |an )?(existing )?(test|assertion)", re.I)
 CONFIRM = """
 ## A first reviewer's [must] items (none shows a reproducible failure)
@@ -1182,14 +1196,23 @@ NO_CHANGE_SEEN = ("ccx saw no change to review (it does not see files that .giti
 NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of the start): check the change yourself"
 
 
+class Saved(NamedTuple):
+    """The change as a run left it, in a copy made for a review that comes later (ccx/latereview.py)."""
+    snap: dict                                   # the run's undo snapshot, for the copy
+    part: tuple[list[str], str] | None = None    # (files, diff) when only one writer's part is reviewed
+    note: str = ""                               # what the reviewer has to know about it
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
-               run_agent: Callable[[Request, Paths], dict]) -> None:
+               run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer.
-    `run_agent` starts an agent on a request and waits for it (delegate.run)."""
+    `run_agent` starts an agent on a request and waits for it (delegate.run). With `[review] late` (and for `saved`)
+    a review nobody can give now is owed (ccx/owed.py), instead of one by the company that did the work."""
     from .metering import attempts_of
-    from .agents import find_bin
+    from .agents import find_bin, vendor
+    from .rungs import split_rung
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests
@@ -1200,8 +1223,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # the run's own snapshot (a resume or fix round inherits its chain's), else the chain's: followed back through
     # resumed_from, so resuming a fix run reviews the whole change, not an empty diff (older records had none)
     from .workspace import run_snapshot
-    snap = run_snapshot(p, record)
-    actual, diff = rv.changes(cwd, snap, failed := [])
+    snap = saved.snap if saved else run_snapshot(p, record)
+    failed: list[str] = []
+    actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed)
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
         return
@@ -1280,6 +1304,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
+    late = (saved is not None or owed.on(cfg)) and review_tests.mode(rc) != "tests"
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     unusable: dict[str, str] = {}        # those of them the person wrote in [review] and ccx cannot ask (#1791)
 
@@ -1291,13 +1316,18 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         for line in lines:
             warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
         return lines + passed_over
+    other_than = () if saved and req.reviewer else writers       # one named for a part may have written another part
     if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
         except ValueError as e:       # it was usable when the run began
-            record["review"] = {"verdict": "not-run", "reason": why, "error": str(e)}
+            waiting = not_today(p, cfg, {getattr(e, "rung", req.reviewer): str(e)}, other_than, named=True) if late else []
+            record["review"] = owed.mark(why, str(e), waiting, quota=True) if waiting else {
+                "verdict": "not-run", "reason": why, "error": str(e)}
             return
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
+        if saved is None and any(vendor(cands[0][0], cfg) == w.vendor for w in writers):
+            late = False              # the person's own choice, no independent review to wait for
     else:
         cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:],
                              unusable=unusable)
@@ -1309,8 +1339,30 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
+    if late:
+        cands, waiting = owed.able(p, cfg, cands)
+        waiting += not_today(p, cfg, unusable, writers)
+        several = len({w.vendor for w in writers}) > 1
+        if not cands and (waiting or several or saved):
+            said = "; ".join(x["why"] for x in waiting) or nobody
+            if several and not waiting:
+                said = ("more than one company wrote this change and there is no other one here: each part is reviewed by "
+                        "a company that did not write it")
+                out: dict[str, dict] = {}
+                for w in writers:
+                    barred: dict[str, str] = {}
+                    can, busy = owed.able(p, cfg, rv.reviewers(cfg, w, find_bin, p, cheapest=True, unusable=barred)[:1])
+                    out.update({x["who"]: x for x in busy or ([] if can else not_today(p, cfg, barred, (w,)))})
+                waiting = list(out.values())
+            record["review"] = owed.mark(why, said, waiting, quota=bool(waiting))
+            if unusable:
+                record["review"]["passed_over"] = not_asked()
+            if edited:
+                record["review"]["edited_tests"] = edited
+            return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
+        name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
         if not cands and unlisted:
@@ -1361,8 +1413,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
-                    nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
-                    + _left_note(files_before(record)),
+                    (saved.note if saved else "") + nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
+                    + _left_note(files_before(record)) + project_rules(cwd, snap),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
@@ -1372,7 +1424,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
     usd, tried, unknown, unread = 0.0, [], 0, 0
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
-    stopped = "none could be"
+    stopped, no_money = "none could be", []
     for agent, model, effort in cands:
         if len(tried) == 3 or len(tried) == 2 and not per_token(cfg, agent):
             continue                  # two, and the one billed per token that was written for when they cannot
@@ -1384,6 +1436,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if nothing_left:
             stopped = f"{agent}:{model}:{effort}: {nothing_left}"
             unusable[f"{agent}:{model}:{effort}"] = nothing_left
+            no_money.append(agent)
             continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
@@ -1407,11 +1460,21 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if rev.get("kind") == "quota":
             spent.append((agent, model))
     if not tried:
-        return not_run(f"no reviewer was started: {stopped}")
+        not_run(f"no reviewer was started: {stopped}")
+        if late:
+            waits = {x["who"]: x for x in not_today(p, cfg, unusable, other_than, named=bool(req.reviewer))}
+            record["review"].update(owed.mark(why, stopped, [waits.get(a) or {"who": a} for a in dict.fromkeys(no_money)],
+                                              quota=bool(waits)))       # that one is no failed try
+        return
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
                       + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
                          " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
+    if late and v["verdict"] == "not-run" and not rev.get("git_held") and not rev.get("disk_full"):
+        out = {x["who"]: x for x in owed.able(p, cfg, [split_rung(x) for x in tried])[1]}
+        v.update(owed.mark(why, v["error"].removeprefix("not reviewed: "),
+                           [out.get(a) or {"who": a} for a in dict.fromkeys(x.split(":")[0] for x in tried)],
+                           quota=bool(spent)))
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
     reviewer, reviewed = agent, rev
@@ -1423,10 +1486,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = [(c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                    for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left]
+            more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left), None)
             if more and not (cancel is not None and cancel.is_set()):
-                (agent, model, effort), within = more[0]
+                (agent, model, effort), within = more
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
@@ -1459,6 +1522,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked
         record["review"]["notes"] = [f"[ccx] the reviewer: {not_checked(unseen)}", *(record["review"].get("notes") or [])]
@@ -1553,8 +1617,8 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
 def unreadable(repo, actual: list[str], diff: str) -> list[str]:
     """Changed files whose lines the diff does not count in full: binary ones, and new untracked ones longer than
     the part changes() puts into the diff."""
-    from .untracked import _behind_link
-    outside = _behind_link(Path(repo), actual) if repo else set()
+    from .untracked import behind_link
+    outside = behind_link(Path(repo), actual) if repo else set()
     out = [n for n in actual if n in outside]
     tracked = {ln.rsplit(" b/", 1)[-1] for ln in diff.splitlines() if ln.startswith("diff --git ")}
     for n in actual:

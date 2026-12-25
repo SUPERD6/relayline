@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import daymoney
+from . import daymoney, quota, quotaprobe
 from .config import provider_env, provider_of
 from .receipt import _spent
 
@@ -13,9 +13,24 @@ if TYPE_CHECKING:
     from .request import Request
 
 
+class NotPayable(ValueError):
+    """The reviewer named for a run cannot be asked now (`not_payable`). `rung`: with the model ccx took for it."""
+    def __init__(self, why: str, rung: str):
+        super().__init__(why)
+        self.rung = rung
+
+
 def per_token(cfg: dict, agent: str) -> bool:
     from .agents import NAMES, get
     return provider_of(cfg, agent) is not None or agent in NAMES and get(agent).pay_per_token
+
+
+def _here(cfg: dict, agent: str, model: str) -> bool:
+    """Is its program installed and the model allowed? What is not is not waited for."""
+    from . import allowlist
+    from .agents import NAMES, find_bin
+    cli = pv.get("agent", "claude") if (pv := provider_of(cfg, agent)) else agent
+    return cli in NAMES and bool(find_bin(cli)) and (not model or allowlist.verdict(cfg, agent, model)["allowed"])
 
 
 def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
@@ -35,11 +50,77 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     return ""
 
 
+def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
+    """Those of `unusable` (review.reviewers) that are only out of today's daily_usd: [{who, why}]. They can review the
+    work of `writers` again tomorrow, as a subscription can when its quota is back."""
+    from .writers import writer_vendor
+    out = {}
+    for rung, why in unusable.items():
+        agent = str(rung).split(":")[0]
+        try:
+            left = daymoney.left(p, cfg, agent)[0] if writer_vendor(agent, writers, cfg) is False else None
+            if left is not None and left <= 0:
+                out[agent] = {"who": agent, "why": why if why.startswith(agent) else f"{agent}: {why}"}
+        except (TypeError, ValueError):
+            continue
+    return list(out.values())
+
+
+def _past_plan(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
+    """Those of `unusable` whose plan is nearly used up and would go on for money: [{who, why, until}]. They can review
+    once it is reset, or the person agrees."""
+    from .available import paid_hold, paid_why
+    from .rungs import split_spec
+    from .writers import writer_vendor
+    out: dict[str, dict] = {}
+    for rung in unusable:
+        try:
+            agent, model, _ = split_spec(rung)
+            could = writer_vendor(agent, writers, cfg) is False and _here(cfg, agent, model)
+            held = paid_hold(p, cfg, agent, model) if could else None
+        except (TypeError, ValueError):
+            continue
+        if held:
+            ends = held[2]["resets_at"]
+            out.setdefault(agent, {"who": agent, "why": f"{agent}: {paid_why(held)}", **({"until": ends} if ends else {})})
+    return list(out.values())
+
+
+def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, named: bool = False) -> list[dict]:
+    """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
+    today's daily_usd, its plan would go on for money (`until` its reset), or its read-only limit did not hold when it was last
+    looked at (ccx/selfcheck.py). `named`: only those of `unusable`, the person asked for nobody else."""
+    from .agents import find_bin, others, unsafe_to_read
+    from .writers import writer_vendor
+    out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers) + _past_plan(p, cfg, unusable, writers)}
+    for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *([] if named else others("", cfg, tier="T1"))]):
+        if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
+            out[agent] = {"who": agent, "why": why}
+    return list(out.values())
+
+
+def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> bool:
+    """Is one of `unusable` barred only by its key or its money, which may be there in another terminal or tomorrow?"""
+    from .rungs import split_spec                           # one named for a run may be the agent alone
+    from .writers import writer_vendor
+    for rung in unusable:
+        try:
+            agent, model, _ = split_spec(rung)
+            if writer_vendor(agent, writers, cfg) is False and _here(cfg, agent, model) and not_payable(
+                    cfg, agent, model, p if model else None):                      # no model has no price: no money is short
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: dict, usd: float) -> tuple[dict, str]:
     """(the Request fields that keep one review by `agent` within what is left, why there is nothing left for it). Left:
     of its daily_usd after what it spent today and in this run, and of the run's --max-usd after the run's attempts and
     `usd` for its reviews so far. ({}, "") for a subscription. The session is kept: that is where ccx reads what a
     review used while it works (ccx/recover.py so_far), so that it can be stopped at the cap."""
+    quota.read_again(p, agent)            # the work it reviews may have taken hours
+    quotaprobe.maybe_refresh(p, cfg, [agent])       # as its run would, too late for another reviewer
     if why := not_payable(cfg, agent, model, p):
         return {}, why
     if not daymoney.limits(cfg, agent):

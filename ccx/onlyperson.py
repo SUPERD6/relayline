@@ -23,21 +23,33 @@ from .tailread import write_json
 
 FOLDER = "only-person"
 DAYS = 3                    # an answer that did not come in this time is a no, as for a job put off (putoff.DAYS)
+LOOKED = -1                 # what a command of TABLE returns that only showed something: nothing is done, and it ends with 0
 MOST = 50                   # requests kept: an AI that asks without end does not fill the list
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
-# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked: work of that tier starts
-# unasked. avoid_above: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
-        "defaults.max_escalations", "board.max_machine_turns")
-# What an AI may do or start, and what leaves this machine for GitHub.
-RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
-          "check.skip_new_programs", "acp.agents", "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
+# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked, review.late: work
+# starts unasked. quota.: also how full a window may get before other tools are asked, and how fresh the reading of it is.
+CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.", "defaults.max_escalations",
+        "defaults.tradeoff", "board.max_machine_turns")
+# What an AI may do or start, who looks at its work, what leaves this machine for GitHub, and what a start says.
+RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.", "review.", "escalate.on_self_checked",
+          "codex_subagent.", "claude_subagent.", "modules.", "acp.agents", "defaults.crash_fallback",
+          "defaults.capacity_fallback", "wake.trust_socket", "ui.agent_friendly", "hooks.antigravity_start",
+          "hooks.timeout_s", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
+# Of these the next start tells too, and yet they come back with a backup as any other: they loosen no limit and no right,
+# and do not decide who reviews or what counts. Every other one, a new one too, is held to what is set here (`a_yes`).
+TOLD_ONLY = {"defaults.tradeoff", "ui.agent_friendly", "hooks.antigravity_start", "hooks.timeout_s", "lead.slim_context",
+             "review.cache_ttl", "review.contract_diag"}
 
 
 def _setting(a) -> str:
     return "cap" if a.key.startswith(CAPS) else "write" if a.key.startswith(RIGHTS) else "settings"
+
+
+def a_yes(key: str) -> bool:
+    """Is a backup put back held to what is set here? `providers.<name>.daily_usd`: by hand only."""
+    return key.startswith((*CAPS, *RIGHTS)) and key not in TOLD_ONLY or key.endswith("_usd")
 
 
 def _hub(a) -> bool:
@@ -49,7 +61,7 @@ def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
 
-_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok")
+_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok", "no_copy")     # no_copy: it cannot be undone then
 
 
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
@@ -63,16 +75,18 @@ TABLE = {
     # the piece keeps the amount; both at once: `through` looks at the yes first
     **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
        for x in ("run", "resume")},
-    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
+    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None else _said_yes(a), True),     # a
+    # pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", lambda a: a.hub),
+    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
+    ("project", "close"): (lambda a: a.apply and "delete", False),
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
@@ -80,8 +94,10 @@ TABLE = {
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),
+    ("q", "nod"): (lambda a: "yes", False),                 # to take it back too: a piece added later would need no yes
     ("verify", None): (lambda a: (a.ok or a.dismiss or a.sample and not a.list) and "yes", False),     # --ok 0 says no
     ("held", None): (_yes("ok"), False),
+    ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
 
 
@@ -103,9 +119,9 @@ def _lifts(a) -> bool:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
         usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        have = [usual if it.get("max_usd") is None else it["max_usd"]
-                for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
-        return any(cap and not 0 < a.max_usd <= cap for cap in have)
+        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, alone=bool(one)))
+                for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
+        return any(cap and not 0 < typed <= cap for cap, typed in have)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
 
@@ -182,12 +198,12 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and (who := lead_identity()) != "user":
+        if tell and not again and code != LOOKED and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:
                 _note(p, row, who, code == 0)
-    return code
+    return 0 if code == LOOKED else code
 
 
 def did(line: str, ok: bool = True) -> None:
@@ -211,13 +227,16 @@ def _request(a, argv: list[str], what: str) -> dict:
             if x == "--cwd":
                 next(rest, None)
             continue
-        words.append(x)
+        # what the pack brings is shown to them first (argparse takes `--ye` for it too)
+        if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
+            words.append(x)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
-    elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
+    elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
+            _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
@@ -273,7 +292,7 @@ def _keep(p, row: dict, why: str) -> bool:
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
             rec = ledger.read_record(p.runs / run / "run.json")
             agent = rec.get("agent") or rec.get("to")
-    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""})
+    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""}, cache=False)
     return _file(p, row["id"]).is_file()
 
 

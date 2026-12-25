@@ -16,6 +16,7 @@ from ..assessment import exit_ok
 from ..delegate import Request, run
 from ..receipt import compact
 from ..agents import find_bin
+from ..jsonfile import atomic_json
 from .common import _caller, _out, auto_agents, installed_agents
 
 
@@ -26,7 +27,7 @@ def cmd_selftest(a) -> int:
     p = paths()
     cfg = load_config(p)
     agents = [x.strip() for x in a.agents.split(",")] if a.agents else auto_agents(cfg, installed_agents(), tier="T1")
-    from ..agents import own_model
+    from ..agents import get, own_model
     cheapest = {ag: tier_spec_safe(cfg, "T1", ag) or own_model(ag) for ag in agents}
     jobs = [(ag, cheapest[ag], None) for ag in agents]
     if a.provider:              # every model of that provider, through its agent CLI, instead of the agents' own
@@ -56,7 +57,12 @@ def cmd_selftest(a) -> int:
                             "session": bool(rec.get("session_id")), "tokens": c["tokens"],
                             "ae_usd": (rec["attempts"][-1] or {}).get("ae_usd"),
                             "seconds": round(time.time() - t0, 1), "summary": (c.get("summary") or "")[:160]})
-    _out({"selftest": results, "all_ok": all(r["ok"] for r in results)})
+    # one billed per token works only when a person names it
+    left_out = [] if a.agents or a.provider else [x for x in installed_agents() if get(x).pay_per_token]
+    hint = {"left_out": left_out, "hint": f"billed per token, tried only when named: ccx selftest --agents {','.join(left_out)}"} if left_out else {}
+    _out({"selftest": results, "all_ok": bool(results) and all(r["ok"] for r in results), **hint})
+    if not results:
+        return 2
     # the exit code keeps its old rule (a blocked answer still exits 0); "ok" above is the same as `ccx run`'s
     return 0 if all(r.get("exit_ok", r["ok"]) for r in results) else 2
 
@@ -78,15 +84,22 @@ def cmd_sync(a) -> int:
 
 def _migrate_hub(p) -> list[str]:
     """Bring an older hub up to HUB_FORMAT. Each step is idempotent and only adds/renames ccx's own files."""
+    from .. import backup
     from ..doctor import HUB_FORMAT, hub_format
     vf, cur, done = p.state / "version.json", hub_format(p), []
     if type(cur) is not int or cur > HUB_FORMAT:        # not an older ccx's: putting the number back would hide it
         return done
+    if cur < HUB_FORMAT and (vf.exists() or p.ledger.exists()):
+        try:
+            backup.whole(p, "format", since=cur, to=HUB_FORMAT)
+        except Exception as e:  # noqa: BLE001 — whatever it was: no way back, no way on
+            raise RuntimeError(f"the data stays in format {cur}: ccx could not back it up first ({e}). Run this again "
+                               "when that is put right") from e
     if cur < 2:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
         p.state.mkdir(parents=True, exist_ok=True)
         done.append("1->2: settings.toml / routing-state.json / split-state.json now live in <hub>/ccx")
-    vf.write_text(json.dumps({"hub_format": HUB_FORMAT, "ccx": __version__}), encoding="utf-8")
+    atomic_json(vf, {"hub_format": HUB_FORMAT, "ccx": __version__})
     return done
 
 
@@ -376,7 +389,7 @@ def register(sub) -> None:
     iml = ims.add_parser("list"); iml.add_argument("--all", action="store_true")
     im.set_defaults(fn=cmd_improve)
     stt = sub.add_parser("selftest", help="tiny real run per installed agent (login, parsing, start-up tokens)")
-    stt.add_argument("--agents", help="comma list, default: every installed agent")
+    stt.add_argument("--agents", help="comma list, default: every installed agent that is not billed per token")
     stt.add_argument("--provider", help="test each model of this provider instead (e.g. deepseek; needs its key)")
     stt.set_defaults(fn=cmd_selftest)
     s = sub.add_parser("sync", help="link skills/memory/hooks/MCP into both tools (dry run unless --apply)")
@@ -396,8 +409,10 @@ def register(sub) -> None:
     stp.add_argument("--hub", help="hub folder (default: the one already set, or ~/.ccx-hub)")
     stp.add_argument("--advanced", action="store_true", help="ask every step-by-step question (hub location, each "
                      "change, notes from your sessions, selftest) instead of the one recommended-settings question")
-    stp.set_defaults(fn=lambda a: __import__("ccx.setup", fromlist=["run"]).run(yes=a.yes, hub=a.hub,
-                                                                                   advanced=a.advanced))
+    stp.add_argument("--restore", metavar="PACK", help="put ccx's data back from a backup (docs/backup.md), on this "
+                     "computer or a new one; what is there now is kept aside")
+    stp.set_defaults(fn=lambda a: getattr(__import__("ccx.setup", fromlist=["run"]), "restore" if a.restore else "run")(
+        **({"pack": a.restore} if a.restore else {}), yes=a.yes, hub=a.hub, advanced=a.advanced))
     dr = sub.add_parser("doctor", help="check installs, logins and wiring")
     dr.add_argument("--codex-rule", action="store_true",
                     help="print a Codex rule (for ~/.codex/rules/ccx.rules) that lets a sandboxed Codex lead run this "

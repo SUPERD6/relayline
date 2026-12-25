@@ -63,6 +63,8 @@ def start_of(log_dir: Path | None) -> Start:
     """The start of a run: undo.json in its folder."""
     try:
         snap = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")) if log_dir else {}
+        if snap.get("store"):                       # a folder without git (ccx/folders.py): git here knows no `base`
+            return Start()
         first = _read(snap["chain_start"]) if snap.get("chain_start") else None
         return _read(snap)._replace(first=first)
     except (OSError, ValueError, AttributeError, TypeError):

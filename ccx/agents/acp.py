@@ -9,12 +9,15 @@ tests/test_adapter_contract.py asks the same questions of both ways.
 Which agents go this way: [acp] agents in tiers.toml. Taking a name out puts it back on its own flags."""
 from __future__ import annotations
 
+import glob
+import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, load_config, loads_deep_safe
 from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
+from ..modules import PERMISSIONS, PROJECT, split_mode
 
 CLIENT = Path(__file__).with_name("acp_client.py")
 ACCOUNT_MODEL = "default"            # the "model" of a run that leaves the choice to the account (agents.account_model)
@@ -23,9 +26,11 @@ from . import bin_argv
 
 @dataclass(frozen=True)
 class Spec:
-    args: tuple = ("acp",)           # what starts the CLI's ACP server
+    args: tuple = ("acp",)           # what starts the CLI's ACP server; PERMISSIONS in it = where `rest` goes
     modes: dict = field(default_factory=dict)   # a mode of [permissions] -> the ACP modes to try, in order
     login: str = ""                  # how a person signs in, for the "not signed in" message
+    usage_log: dict | None = None    # where the CLI writes down what it used, when it does not say it (acp_client.UsageLog)
+    settings: dict = field(default_factory=dict)     # session settings that must stand so before the task is sent
     error_marks: tuple = ()          # how a last message starts that is the CLI's own error and not an answer
 
 
@@ -48,14 +53,8 @@ def invocation(agent: str, spec: Spec, *, model: str, effort: str, perm: list[st
     """`perm` is the same [permissions.<agent>] list the CLI's own flags use: `--mode X` becomes the session's mode,
     everything else (e.g. --sandbox) goes to the server's command line."""
     from . import get
-    mode, rest, args = None, [], iter(perm)
-    for a in args:
-        if a == "--mode":
-            mode = next(args, None)
-        elif a.startswith("--mode="):
-            mode = a.partition("=")[2]
-        else:
-            rest.append(a)
+    mode, rest = split_mode(perm)
+    rest = [w.replace(PROJECT, glob.escape(Path(cwd).resolve().as_posix())) for w in rest]
     argv = [sys.executable, "-I", str(CLIENT)]
     if resume_id:
         argv += ["--session", resume_id]
@@ -65,9 +64,15 @@ def invocation(agent: str, spec: Spec, *, model: str, effort: str, perm: list[st
         argv += ["--effort", effort]
     for m in spec.modes.get(mode, (mode,)) if mode else ():
         argv += ["--mode", m]
+    for name, value in spec.settings.items():
+        argv += ["--setting", f"{name}={value}"]
     if get(agent).ask_quota:
         argv += ["--quota", agent]
-    argv += ["--", *bin_argv(agent), *spec.args, *rest]
+    if spec.usage_log:
+        argv += ["--usage-log", json.dumps(spec.usage_log)]
+    start = spec.args if PERMISSIONS in spec.args else (*spec.args, PERMISSIONS)
+    at = start.index(PERMISSIONS)
+    argv += ["--", *bin_argv(agent), *start[:at], *rest, *start[at + 1:]]
     body = prompt + "\n\nYour final message must be only the JSON result object. JSON schema:\n" \
         + RESULT_SCHEMA.read_text(encoding="utf-8")
     return Invocation(argv, body, cwd, None, spill_dir=run_dir)
@@ -115,7 +120,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
                            cached=usage.get("cached", 0), out=usage.get("output", 0))
     if asked and not any(out.usage.values()):
         out.usage = {}                    # it had the task and never said: not known, which is not nothing spent
-        out.usage_unsaid = worked         # also when it is out of quota later on (learn.cost_unknown takes that for 0)
+        out.usage_unsaid = worked         # also when its quota or its login runs out then (learn.cost_unknown takes that for 0)
     out.permission_denials = len(refused)
     if end is None:
         # killed, or gone without a word: never a result, whatever its last text looked like
@@ -145,7 +150,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
             refused_login = not out.session_id and any(map(login_refused, said.splitlines()))
             out.error += f": {said}" if said else ""
             if not out.session_id:
-                out.error += " (is this version too old for ACP? Without the agent in [acp] agents, ccx uses its own flags)"
+                out.error += " (is this version too old for ACP? docs/acp.md)"
         elif stderr.strip():
             out.error += ": " + stderr.strip()[-600:]
     elif failed:

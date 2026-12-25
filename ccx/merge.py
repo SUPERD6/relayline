@@ -35,7 +35,7 @@ from pathlib import Path
 from . import diskroom, gitconfig, jobcost, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
-from .plan import DayUsedUp
+from .plan import NoRungLeft
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
 # a piece line as models write it: "- [p1] done: ...", "**[p1]** — DONE", "1. `[p1]`: 完成", several on one line
@@ -311,7 +311,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         nonlocal no_net, no_more
         try:
             got = run(req, p)
-        except (diskroom.DiskFull, DayUsedUp) as e:
+        except (diskroom.NotStarted, NoRungLeft) as e:
             no_more = str(e)
             return None
         if got.get("offline"):
@@ -419,6 +419,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 d["kind"] = BASELINE_FAILED
             d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
                                         "git_config_changed", "git_held", "own_files_longer", "max_usd") if k in rec})
+            if rid != rec["run_id"]:
+                d["checks_of"] = rec["run_id"]
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass

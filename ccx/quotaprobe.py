@@ -10,10 +10,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import allowlist, childenv, learn, quota, runners, tiermodels
+from . import allowlist, childenv, learn, overflow, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
 from .config import load_config, loads_deep_safe, models_in_use
+from .jsonfile import atomic_json
 
 
 def probe(p) -> int:
@@ -118,6 +119,20 @@ def _probe_agent(p, agent: str) -> dict:
     return row
 
 
+def _add(f: Path, row: dict) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _note(write) -> None:
+    """A full disk or a file that another program holds must not end the run that only asked for a newer reading."""
+    try:
+        write()
+    except OSError as e:
+        print(f"ccx: warning: when the quota was asked is not noted: {e}", file=sys.stderr, flush=True)
+
+
 def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = None) -> dict:
     """Refresh each subscription once; Codex reuses current disk readings before spending a request.
     Attempts, including failures, are recorded so an unreadable quota cannot cause a probe on every command."""
@@ -154,13 +169,16 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
             print(f"ccx: {row['skipped']}", file=sys.stderr, flush=True)
         state[agent] = row
         out[agent] = row
-        p.state.mkdir(parents=True, exist_ok=True)
-        with open(p.state / "quota-refresh.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    f = _refresh_file(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        _note(lambda row=row: _add(p.state / "quota-refresh.jsonl", row))
+    _note(lambda: atomic_json(_refresh_file(p), state, cache=True))
     return out
+
+
+def _costs_money(p, cfg: dict, agent: str, windows: dict) -> bool:
+    """A window is used up until a reset still to come, and past it the tool goes on for money, or may: a request would
+    cost some and could not say more."""
+    return (any((w.get("used") or 0) >= 1 and (w.get("resets_at") or 0) > time.time() for w in windows.values())
+            and overflow.held(overflow.state(cfg, agent, quota._readings(p, agent))))
 
 
 def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | None = None) -> dict:
@@ -179,6 +197,8 @@ def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | N
             continue                         # retain the existing opt-out
         age = pr["freshness"].get(ag)
         stale = age is not None and age > float(minutes)
+        if stale and _costs_money(p, cfg, ag, pr["pace"].get(ag) or {}):
+            continue
         if stale and time.time() - (state.get(ag) or {}).get("ts", 0) >= float(minutes) * 60:
             due.append(ag)
     return refresh(p, due, max_age_min=float(minutes)) if due else {}
