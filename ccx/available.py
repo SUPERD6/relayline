@@ -18,6 +18,8 @@ every fact with its source and the time it was read. What could not be found out
           the person does about it
   models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
   used_up True: `usable` is "no" because of the quota, whatever else is missing
+  stopped a job was turned away because of the quota since the last reading: True, it is used up; False, nobody knows
+          how much is left. Missing otherwise
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
   paid_overflow  does it go on for real money once the plan is used up (ccx/overflow.py)? {"on", "source": "read",
           "person" or "assumed", "at", "agreed", "until"}. On and not agreed: a window over quota.avoid_above counts
@@ -579,7 +581,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
         row["used_up"] = not by_name or stop["model"] == by_name["model"]
-        row.update({"stopped": True} if row["used_up"] else {})
+        row["stopped"] = row["used_up"]
         return end("no" if row["used_up"] else "unknown", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now",
                    reset=_clock(stop["reset"]))
     if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
@@ -600,6 +602,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         named = own and (allowed is None or allowed(agent, own["model"]))
         return end("no", "avail_why_some_models" if named else "avail_why_model")
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
+        row["stopped"] = False
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_refused", do=row["log_in"]) if "log_in" in row else end("unknown", "avail_why_login_unknown")
@@ -873,10 +876,11 @@ def percent_left(used: float) -> int:
 def left(r: dict) -> int | None:
     """What is left for the models a row's tool uses, in percent, by its tightest window. None: not known, as `usable` and `why`
     say it. With several quotas one that is used up does not count while the models of another still run."""
-    if r.get("stopped"):                                   # a job was turned away since the last reading
-        return 0
-    now, of = time.time(), {g: [] for g in _groups(r["agent"], r["models"]["list"]) if not r.get("by_name")}
-    for q in counted(r):
+    if "stopped" in r:                                     # a job was turned away since the last reading
+        return 0 if r["stopped"] else None
+    by_name = r.get("by_name") and agents.get(r["agent"]).quota_group          # its own model may be on any of them
+    now, of = time.time(), {g: [] for g in (GROUPS if by_name else _groups(r["agent"], r["models"]["list"]))}
+    for q in r["quota"] if by_name else counted(r):
         of.setdefault(q.get("group"), []).append(q)
 
     def least(windows: list[dict]) -> int | None:
@@ -885,7 +889,7 @@ def left(r: dict) -> int | None:
             return 0
         return None if any(q.get("old") for q in known) else min((percent_left(q["used"]) for q in known), default=None)
     each = [least(windows) for windows in of.values()]
-    unsure = r.get("by_name") or not r["models"]["list"]   # nobody knows which of them its own model is on
+    unsure = by_name or not r["models"]["list"]            # nobody knows which of them counts
     if not any(each) and None not in each and each:
         return 0
     some = each if unsure else [x for x in each if x != 0]

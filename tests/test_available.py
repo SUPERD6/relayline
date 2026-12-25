@@ -331,6 +331,7 @@ def test_a_limit_reached_in_the_persons_own_conversation(monkeypatch, lines, sai
     answered(*lines, said=said, error=error)
     r = row("claude")
     assert r["usable"] == usable and "hit your" not in json.dumps(r)
+    assert available.left(r) == {"yes": 40, "unknown": None, "no": 0}[usable]
     if usable == "no":
         # the window it names resets when the reading before it said
         assert r["why"].startswith("quota used up, back " if "session" in said or "5-hour" in said else "just stopped by its quota")
@@ -859,6 +860,7 @@ def test_without_a_model_it_can_be_named_but_is_never_picked(monkeypatch, real_s
     now, _ = agy(monkeypatch, tmp_path, models=(), usage={"gemini-weekly": [gemini, SOON], "3p-weekly": [other, SOON]})
     r, _ = now()
     assert (r["usable"], r["models"]["source"]) == (usable, "official_cli"), r
+    assert available.left(r) == {"yes": 40, "unknown": None, "no": 0}[usable]
     if usable != "no":
         assert r["by_name"] is True
     if usable == "yes":
@@ -882,7 +884,8 @@ def test_without_a_model_a_stop_on_a_named_one_says_nothing_sure(monkeypatch, re
     for model, usable in (("gemini-x-high", "unknown"), ("default", "no")):
         time.sleep(0.05)
         quota.log_stop(paths(), "r", {"agent": "antigravity", "model": model, "retry_after": time.time() + 3600}, {})
-        assert now(ask=False, refresh=False)[0]["usable"] == usable
+        r = now(ask=False, refresh=False)[0]
+        assert (r["usable"], available.left(r)) == (usable, None if usable == "unknown" else 0)
 
 
 def test_without_a_model_the_list_of_allowed_models_still_holds(monkeypatch, real_start, tmp_path):
@@ -1150,7 +1153,8 @@ def test_what_is_left_is_that_of_the_models_it_uses():
     assert told([{**a, "used": 1, "old": True}, week]) == 0                    # used up until it resets, however old
     assert told([{**a, "used": 1.02}]) == 0 and told([{**a, "used": .997}]) == 1
     # nobody knows which of them the account's own model is on
-    for models in ((), both):
+    for models in ((), both, ("gemini-pro",)):
+        assert told([a], models, by_name=True) is None
         assert told([a, {**other, "used": 1}], models, by_name=True) is None and told([a, other], models, by_name=True) == 10
         assert told([{**a, "used": 1}, {**other, "used": 1}], models, by_name=True) == 0
 

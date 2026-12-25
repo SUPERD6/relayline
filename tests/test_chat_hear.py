@@ -43,6 +43,7 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("Claude 写，不用审。照附上的截图加一个按钮，别的不改。", {"to": "claude", "no_review": True}, "照附上的截图加一个按钮，别的不改。"),
     ("修好导出按钮，不用审了，这次要快", {"no_review": True, "pace": "fast"}, "修好导出按钮，这次要快"),
     ("新用户发帖，不用审，直接发出去", {"no_review": True}, "新用户发帖，不用审，直接发出去"),        # perhaps what is to be built
+    ("1. 新用户发帖\n2. 不用审\n3. 直接发出去", {"no_review": True}, "1. 新用户发帖\n2. 不用审\n3. 直接发出去"),
     ("改首页标题，不用审。再改页脚", {"no_review": True}, "改首页标题，再改页脚"),
     ("让 Codex 审一下 app.py", {"to": "codex"}, "让 Codex 审一下 app.py"),
     ("让 Codex 改登录页，谢谢", {"to": "codex"}, "让 Codex 改登录页，谢谢"),
