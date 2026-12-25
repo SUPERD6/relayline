@@ -11,7 +11,7 @@ The first command of another version of ccx packs ccx's own data into a zip file
 That takes well under a second, happens once per version (again when `pip` installs the same number anew), and needs nothing from you.
 Where ccx runs from a checkout of its source, another commit counts as another version, but makes a pack at most once a day:
 whoever works on ccx has many commits a day, and ccx never deletes a pack. Changes that are not committed do not count, and a
-copy of the source without git counts by its version number alone. pip replaces ccx without asking it, so the new
+copy of the source without git (or with git's newer `reftable` storage) counts by its version number alone. pip replaces ccx without asking it, so the new
 version's first command is the earliest moment there is. Session hooks, what ccx starts by
 itself in the background (work it goes on with, late reviews), and sub-agents never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
 

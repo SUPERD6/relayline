@@ -92,7 +92,7 @@ def _commit(root: Path) -> str | None:
         if at.startswith("ref: "):
             ref = at[5:]
             at = (holds.path_in(common / ref) if (common / ref).is_file() else
-                  next((x[:-len(ref) - 1] for x in (common / "packed-refs").read_text(encoding="utf-8").splitlines()
+                  next((x[:-len(ref) - 1] for x in os.fsdecode((common / "packed-refs").read_bytes()).splitlines()
                         if x.endswith(f" {ref}")), ""))
         return at[:12] if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", at) else None
     except (OSError, ValueError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
@@ -100,11 +100,11 @@ def _commit(root: Path) -> str | None:
 
 
 def _covered(had: dict, now: str) -> bool:
-    """Is `now` only another commit of a checkout, and the last pack there and less than a day old? Somebody who works on
-    ccx has many commits a day, and no pack is ever removed."""
-    (number, at, _), (before, at_before, _) = now.partition("@"), str(had.get("last")).partition("@")
+    """Is `now` only another commit of a number that ran from a checkout before, and the last pack there and less than a day
+    old? Somebody who works on ccx has many commits a day, and no pack is ever removed."""
+    number, at, _ = now.partition("@")
     made = had.get("made_at")
-    return bool(at and at_before and number == before and isinstance(made, (int, float)) and 0 <= time.time() - made < DAY_S
+    return bool(at and any(str(x).startswith(f"{number}@") for x in had.get("seen", ())) and isinstance(made, (int, float)) and 0 <= time.time() - made < DAY_S
                 and isinstance(had.get("pack"), str) and Path(had["pack"]).is_file())
 
 
@@ -799,8 +799,8 @@ def status(p: Paths) -> tuple[str, str] | None:
         return "WARN", "`ccx setup --restore` was cut off; the next command of ccx finishes it"
     if failed := had.get("failed"):
         return "WARN", f"the backup before {failed.get('version')} could not be made: {failed.get('why')}"
-    if wanted(p) and used(p) and this_version() not in had.get("seen", ()):
-        return "WARN", f"none from before this version: ccx could not write into {p.state}"
+    if wanted(p) and used(p) and (now := this_version()) not in had.get("seen", ()) and not _covered(had, now):
+        return "WARN", f"none from before this version yet: the next ordinary command that may write into {p.state} makes it"
     if not found:
         return None
     size = sum(_size(f) for f in found) / (1 << 20)

@@ -97,7 +97,27 @@ def test_another_commit_of_a_checkout_makes_a_pack_once_a_day(hub, monkeypatch, 
     assert len(json.loads(backup._state(hub).read_text(encoding="utf-8"))["seen"]) == 8
 
 
-def test_a_pack_that_failed_is_made_up_for_unless_there_is_a_young_one(hub, monkeypatch):
+def test_two_checkouts_with_different_numbers_in_turn_make_one_pack_each(hub, monkeypatch):
+    for n in range(12):
+        monkeypatch.setattr(backup, "this_version", lambda n=n: f"{n % 2}@{n}")
+        assert n < 2 or backup.status(hub)[0] == "ok"
+        assert backup.before_upgrade(hub) is None
+    assert len(found(hub)) == 2
+
+
+def test_what_the_last_pack_lacks_is_not_said_again_for_a_commit_that_needs_none(hub, monkeypatch):
+    with hub.ledger.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "test", "note": KEYS[0]}) + "\n")
+    monkeypatch.setattr(backup, "this_version", lambda: "1@aaa")
+    assert "ccx/ledger.jsonl" in backup.before_upgrade(hub)
+    state = json.loads(backup._state(hub).read_text(encoding="utf-8"))
+    backup._note(hub, {**state, "failed": {"version": "1@bbb", "at": 0, "why": "full"}})
+    monkeypatch.setattr(backup, "this_version", lambda: "1@ccc")
+    assert backup.before_upgrade(hub) is None and len(found(hub)) == 1
+    assert backup.status(hub)[0] == "WARN" and "ccx/ledger.jsonl" in backup.status(hub)[1], "ccx doctor says it, and not that one failed"
+
+
+def test_a_pack_that_failed_is_made_up_for_at_the_next_commit(hub, monkeypatch):
     def full(*a, **k):
         raise OSError(28, "No space left on device")
     real = packs.pack
@@ -292,7 +312,7 @@ def test_where_ccx_may_not_write_it_makes_no_pack_and_says_nothing(hub, monkeypa
         for _ in range(3):
             assert backup.before_upgrade(hub) is None
     assert len(tried) == 3 and capsys.readouterr().err == ""
-    assert not found(hub) and "could not write" in backup.status(hub)[1]
+    assert not found(hub) and "that may write into" in backup.status(hub)[1]
 
 
 def test_a_skill_folder_on_another_drive_is_named(hub, monkeypatch):
