@@ -78,11 +78,16 @@ def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> d
         d = Path(p.runs) / run
         noted = (read_json(d / "merge.json")[0] or {}).get("taken_out")
         found: dict[str, dict] = {}                                     # the oldest first
+        gone = bool(root) and not Path(root).is_dir()                   # renamed, say: then by what was written down once it was done
+        undone = []
         try:
-            undone = [r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"]
+            for r in events.read(d)[0]:
+                if r["kind"] == "undo":
+                    undone.append(r.get("data"))
+                elif gone and r["kind"] == "accept" and isinstance(x := r.get("data"), dict) and x.get("result") in ("merged", "by_hand"):
+                    undone = []                                         # it was put in again
         except OSError:                                                 # held by another program for the moment
             undone = []
-        gone = not Path(root).is_dir()                                  # renamed, say: then by what was written down once it was done
         for x in (*undone, *([] if gone else [noted])):
             if isinstance(x, dict) and x.get("into") and isinstance(out := x.get("commit") or x.get("head"), str):
                 found.pop(out, None)

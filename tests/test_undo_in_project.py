@@ -73,12 +73,18 @@ def test_the_branch_is_deleted_after_it_was_merged_on(proj):  # noqa: F811
 
 
 def test_the_folder_of_the_project_was_renamed(proj):  # noqa: F811
-    """Both still say what the records have, before and after it was taken out."""
+    """Both still say what the records have, before and after it was taken out, and when it was put in again."""
     run = put(proj)
     old, moved = proj.work, proj.work.with_name("moved")
-    for out in (None, "taken out again with commit "):
+    taken_before = False
+    for out in (None, "taken out again with commit ", None):
         if out:
-            out += taken(proj, run)["commit"][:12]
+            commit = taken(proj, run)["commit"]
+            out += commit[:12]
+        elif taken_before:
+            proj.git("revert", "--no-edit", commit)
+            proj.accept(run)
+        taken_before = True
         old.rename(moved)
         proj.work = moved
         said, (_, answer) = now_of(proj, "a.txt"), undo(proj, run, "--apply")

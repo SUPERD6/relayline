@@ -237,7 +237,8 @@ class Facts:
             if rid in landed or notin.merged(self.p.runs / rid):         # a note that cannot be read still says that it was merged
                 said.append((rid, rid, notin.noted_merge(self.p.runs / rid, self.rd.json_file)))
         rid, since = self.work["run_id"], self.copy.get("moved") or worked_until(self.work)
-        if (rid not in [x[0] for x in said] and since and self.work.get("state") != "running"
+        timed = when((ledger.attempts_of(self.work) or [{}])[-1].get("started_at"))          # not one that was closed for a ccx that died
+        if (rid not in [x[0] for x in said] and since and timed and self.work.get("state") != "running"
                 and not (self.p.runs / rid / filemoves.UNDONE).exists()):
             # ccx merges all that is in the copy by then: a round that had ended a second before too. What a person merged is noted later
             said[:0] = [(rid, of, row) for _, of, row in said
