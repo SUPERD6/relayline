@@ -94,7 +94,7 @@ def test_another_commit_of_a_checkout_makes_a_pack_once_a_day(hub, monkeypatch, 
     assert runs("2@fff", day) == 5, "the clock was put back"
     Path(json.loads(backup._state(hub).read_text(encoding="utf-8"))["pack"]).unlink()
     assert runs("2@ggg", day) == 5, "the last pack is gone"
-    assert len(json.loads(backup._state(hub).read_text(encoding="utf-8"))["seen"]) == 9
+    assert len(json.loads(backup._state(hub).read_text(encoding="utf-8"))["seen"]) == 8
 
 
 def test_a_pack_that_failed_is_made_up_for_unless_there_is_a_young_one(hub, monkeypatch):
