@@ -1,0 +1,71 @@
+# Not for main: three shells on a real Windows for batch/git-bash-ccx.
+name: try-git-bash
+on:
+  push:
+    branches: ["try/git-bash-ccx"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - name: a hand-made ccx.cmd on PATH, as a person has it
+        shell: pwsh
+        run: |
+          $d = "$env:USERPROFILE\.local\bin"; New-Item -ItemType Directory -Force $d | Out-Null
+          $py = (Get-Command python).Source
+          [IO.File]::WriteAllText("$d\ccx.cmd", "@echo off`n`"$py`" -X utf8 `"$env:GITHUB_WORKSPACE\ccx.py`" %*`n")
+          Add-Content $env:GITHUB_PATH $d
+      - name: before, Git Bash does not find it
+        shell: bash
+        run: |
+          type -a ccx && exit 1
+          ccx.cmd init
+          ccx.cmd doctor | tee doctor.txt || true
+          grep "ccx in Git Bash  *missing" doctor.txt
+          ccx.cmd sync --only command
+          ccx.cmd sync --only command --apply
+          cat ~/.local/bin/ccx
+      - name: Git Bash
+        shell: bash
+        run: |
+          type -a ccx
+          ccx --version
+          ccx doctor | grep "Git Bash" && exit 1
+          ccx sync --only command | grep "nothing to do"
+          mkdir -p "/tmp/some where" && cd "/tmp/some where" && ccx --version
+      - name: login Git Bash
+        shell: pwsh
+        run: '& "C:\Program Files\Git\bin\bash.exe" -lc "ccx --version"; exit $LASTEXITCODE'
+      - name: cmd
+        shell: cmd
+        run: |
+          where ccx
+          ccx --version
+      - name: Windows PowerShell
+        shell: powershell
+        run: Get-Command ccx; ccx --version
+      - name: PowerShell 7
+        shell: pwsh
+        run: Get-Command ccx; ccx --version
+      - name: uninstall
+        shell: bash
+        run: |
+          ccx uninstall --apply | grep "for Git Bash"
+          hash -r
+          type -a ccx && exit 1
+          test -f ~/.local/bin/ccx.cmd
+      - name: tests
+        run: python -m pytest -q -rs -n auto tests/test_bash_name_1997.py tests/test_layers.py tests/test_cli_surface.py tests/test_doctor.py tests/test_plugin.py tests/test_ccx.py tests/test_firstrun.py tests/test_adapters.py
+        if: always()
