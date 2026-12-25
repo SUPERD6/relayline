@@ -351,14 +351,12 @@ def test_a_job_from_its_start_to_the_undo(ai):
     proj = ai
     one = proj.give("open('a.txt','w').write('two')", "change a, the password is hunter2", "--force", "--check", f'"{sys.executable}" -c 1')["run_id"]
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
-    proj.accept(two)
     proj.undo(two)
     said = story(proj, one)
     assert said == story(proj, two), "the whole job, whichever run of it is asked for"
     who = "an AI (claude)"
     at = [next((i for i, x in enumerate(said) if x.startswith(w)), None) for w in (
-        one, f"started by {who}", "attempt 1 by codex", "check 1: passed", "ended: finished", two, f"judged right by {who}",
-        f"put into the project into work by {who}", f"taken back by {who}")]
+        one, f"started by {who}", "attempt 1 by codex", "check 1: passed", "ended: finished", two, f"taken back by {who}")]
     assert None not in at and at == sorted(at), said
     assert f"started by {who}, going on from {one}" in said
     for r in (one, two):

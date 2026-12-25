@@ -2306,7 +2306,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   branch in the middle of a rebase is left as it is: finish or abort the rebase, then run `q accept` again
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
-  `ccx undo <id> --apply` of a run in that project (#1234) meanwhile is refused at once with `busy` (exit 2) and
+  `ccx undo <id> --apply` of a run in that project or in a copy of it (#1234) meanwhile is refused at once with `busy` (exit 2) and
   changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
   its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
   into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
@@ -2413,6 +2413,13 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
 - At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
   alone what *you* changed after the run.
+- `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
+  project (`ccx q accept`, by itself or along with a later run of the same copy), it changes nothing and records nothing: the answer says
+  where the work is (`in_project`), and `take_out` has the git commands that take it out again when ccx can tell which merge
+  it was: they take out all that this merge brought, and the answer names the other runs in it. `--apply` ends with exit
+  code 2 then; so do a grant and `--wrong`, and the page's Undo says the same. What was merged or copied by hand ccx has no
+  record of (until a `ccx verify RUN --ok 1` after a merge finds it): the copy is put back, and `still_in_project` names the
+  files that the project's folder has as the run left them.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
   the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
   there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's

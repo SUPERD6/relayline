@@ -15,7 +15,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, ledger, notin, oslock, stop, workspace
+from . import agents, decisions, filemoves, handoff_store, landed, ledger, notin, oslock, stop, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -341,13 +341,13 @@ class Does:
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int | None:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
         changes that are not committed; how many files. So is what came after a merge. None: git merged it."""
-        rid, landed = f.work["run_id"], set()
+        rid, merged = f.work["run_id"], set()
         if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
             return None
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
-            landed |= {it["run"] for it in rows if it.get("merged")}
+            merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
@@ -360,7 +360,7 @@ class Does:
             if row:
                 return None
         with self._moving(a, "not_taken"):
-            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], landed)
+            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
 
     @contextlib.contextmanager
     def _moving(self, a: dict, key: str | None = None):
@@ -491,7 +491,7 @@ class Does:
         rid = f.work["run_id"]
         try:
             repo = Path((workspace.run_snapshot(self.p, f.work, stored=True) or {})["repo"])
-            out = workspace.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
+            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")
             filemoves.note_undo(self.p, rid, out, repo)

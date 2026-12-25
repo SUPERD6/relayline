@@ -68,7 +68,7 @@ def snapshot(run_dir: Path) -> dict:
     return snap if isinstance(snap, dict) else {}
 
 
-def _undone(run_dir: Path) -> dict | None:
+def undone(run_dir: Path) -> dict | None:
     """What undone.json says; {} when it cannot be read, None when there is none."""
     try:
         done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
@@ -89,7 +89,7 @@ def stands(run_dir: Path, rec: dict) -> bool:
     snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
     if snap.get("began") and snap["began"] == snap.get("ended"):
         return False
-    done = _undone(run_dir)
+    done = undone(run_dir)
     return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
 
 
@@ -103,7 +103,7 @@ def taken_back(runs: Path, rec: dict, among) -> str | None:
     """The run whose `ccx undo` took the change of this one back: itself, or one of `among` in the same chain."""
     rid = rec["run_id"]
     for i in (rid, *(x for x in among if x != rid)):
-        done = _undone(runs / i)
+        done = undone(runs / i)
         if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid):
             continue
         at, began = done.get("ts"), rec.get("ts")
@@ -124,7 +124,7 @@ def speaks(runs: Path, recs: dict, later: str, rid: str, latest: bool) -> bool:
     """Do the lists show `later` in the place of `rid`, whose work it went on with? Judged right, or the latest and still to
     be looked at. One judged wrong, taken back, dismissed, or that changed nothing leaves `rid` as good as it was."""
     rec, said = recs[later], recs[later].get("verdict") or {}
-    if (rid not in earlier(recs, later) or _undone(runs / later) is not None or rec.get("dismissed")
+    if (rid not in earlier(recs, later) or undone(runs / later) is not None or rec.get("dismissed")
             or rec.get("kind") == "no_changes" or rec.get("mode") != "write"):
         return False
     if type(said.get("ok")) is bool and not said.get("soft"):

@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import keptgit, ledger, notin
+from . import keptgit, landed, ledger, notin
 from .folders import LEFT_OUT
 from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
@@ -287,9 +287,12 @@ def _task(p, run: _Run, recs: dict) -> str:
     return ""
 
 
-def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
-    """What became of the change, by the newest run that says so."""
+def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str | None:
+    """What became of the change, by the newest run that says so. `where`: landed.copies()."""
     for r in runs:
+        _, put, later = landed.recorded(p, r.id, where)                          # itself, or a later run took its work along
+        if put:
+            return f"was put into {one_line(put[0].get('into') or 'the project', 80)} (收下了)"
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
         on_page = notin.taken_in(p.runs / r.id)
         if on_page == "in":                                # also after `ccx undo`: that one works in the copy
@@ -297,16 +300,16 @@ def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
         if on_page == "unclear":
             return notin.CUT_OFF + " (放到一半断了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
-            return f"taken back (`ccx undo {by}`) (撤回了)"
-        for i in (r.id, *(x for x in job if r.id in notin.earlier(recs, x))):       # a later run took this one's work along
-            said = notin.last_try(p.runs / i)
-            if said.get("result") == "merged":
-                return f"was put into {one_line(said.get('into'), 80)} (收下了)"
-            if (p.runs / i / "merge.json").is_file():
-                return "was put into the project (收下了)"
+            return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
         if on_page == "out":
             return "taken back on the chat page (撤回了)"
         if notin.project_of(r.rec):
+            if lost := [i for i in later if not isinstance(ledger.look_record(p.runs / i / "run.json", 0)[0], dict)]:
+                return (f"ccx cannot tell whether it was put into the project: it does not find it written down, and the record "
+                        f"of {', '.join(lost[:3])}, which went on in the same copy, cannot be read (看不出收没收下)")
+            if r.rec.get("dismissed") or r.rec.get("left_out") or any(
+                    recs[i].get("left_out") and notin.speaks(p.runs, recs, i, r.id, False) for i in later if i in recs):
+                return "not put into the project: it was said not to be wanted (`ccx verify RUN --dismiss`) (说过不要了)"
             return ("in a copy of its own, not put into the project by ccx (还在它自己的副本里)" if Path(r.rec["cwd"]).is_dir()
                     else "it worked in a copy that is gone now, and ccx did not put it into the project (副本已经不在了)")
     return None
@@ -316,13 +319,13 @@ def _few(ids: list[str]) -> dict:
     return {"runs": ids[:IDS_MAX], **({"more_runs": len(ids) - IDS_MAX} if len(ids) > IDS_MAX else {})}
 
 
-def _job(p, runs: list[tuple[_Run, list[str]]], recs: dict) -> dict:
+def _job(p, runs: list[tuple[_Run, list[str]]], recs: dict, where: dict[str, str]) -> dict:
     """One line of the answer: the runs of one job that changed the file, newest first, each with its doubts."""
     ours = [r for r, _ in runs]
     sure = any(not why for _, why in runs)
     whys = [] if sure else list(dict.fromkeys(x for _, why in runs for x in why))
     try:
-        now = _whereabouts(p, ours, recs)
+        now = _whereabouts(p, ours, recs, where)
     except BAD as e:
         now = f"not known, a record cannot be read ({type(e).__name__}) (记录读不出来)"
     return {"task": _task(p, ours[-1], recs), **_few([r.id for r in ours]),
@@ -429,7 +432,8 @@ def _answer(p, top: Path, rel: str, in_git: bool, found: list, unknown: list[str
     jobs: dict[str, list] = {}
     for r, why in sorted(found, key=lambda x: (_ts(x[0]), x[0].id), reverse=True):
         jobs.setdefault(str(r.rec.get("task_id") or r.id), []).append((r, why))
-    out = {"file": rel, "project": str(top), "jobs": [_job(p, runs, recs) for runs in list(jobs.values())[:JOBS_MAX]]}
+    where = landed.copies(p) if jobs else {}
+    out = {"file": rel, "project": str(top), "jobs": [_job(p, runs, recs, where) for runs in list(jobs.values())[:JOBS_MAX]]}
     if len(jobs) > JOBS_MAX:
         out["more_jobs"] = len(jobs) - JOBS_MAX
     if unknown:

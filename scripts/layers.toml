@@ -187,6 +187,7 @@ work = [
     "handoff",
     "handoff_receipt",
     "intake",
+    "landed",
     "landing",
     "lanes",
     "latereview",
