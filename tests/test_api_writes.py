@@ -14,6 +14,7 @@ from unittest import mock
 
 from ccx import adopt, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
 from ccx.api import Api
+from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
 
 
@@ -295,7 +296,10 @@ class TestAccept(Writes):
         first, other = (queue.load(self.work)["items"][i].get("run") for i in ("q1", "q2"))
         self.assertTrue(first and other, said.stdout + said.stderr)
         row = go_on("y = 3", "g1")
-        done = self.ask("accept", job=first, seen=row["rev"], ok=True, request_id="a1")["done"]
+        run, args = Starts._ccx, {"job": first, "seen": row["rev"], "ok": True, "request_id": "a1"}
+        with mock.patch.object(Starts, "_ccx", lambda jobs, *a, **k: {"error": "no"} if a[0] == "verify" else run(jobs, *a, **k)):
+            self.no("unsure", "accept", **args)            # merged, and the yes is not on record: sent again it is finished
+        done = self.ask("accept", **args)["done"]
         got, (one, two) = done["job"], [ledger.load_run(self.p, r) for r in self.rounds() if r != other]
         self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"))
         self.assertIn("merged into work", done["say"])

@@ -342,6 +342,8 @@ class Does:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
         changes that are not committed; how many files. So is what came after a merge. None: git merged it."""
         rid, landed = f.work["run_id"], set()
+        if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
+            return None
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
