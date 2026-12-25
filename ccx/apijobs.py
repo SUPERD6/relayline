@@ -48,6 +48,18 @@ def word(said: str) -> str:
     return said.replace(" ", "_").replace("-", "_")
 
 
+def state_word(said: str) -> str:
+    """A state of mcp_jobs.STATES. "not reviewed yet" is a job that is done here: `review` and `proof` say the rest."""
+    return "done" if said == "not reviewed yet" else word(said)
+
+
+def review_word(rec: dict) -> str:
+    """The review of this round in the words of this interface: one that comes later is not there yet, and companies that each
+    reviewed what the other wrote all had a hand in it."""
+    said = review_status(rec)
+    return {"owed": "not_yet", "mutual": "not_independent"}.get(said) or word(said)
+
+
 def kept(d: dict) -> dict:
     """Without what is not known: in this interface a missing field says so."""
     return {k: v for k, v in d.items() if v is not None and v != ""}
@@ -186,7 +198,7 @@ class Facts:
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in"))
         self.running = self._running()
-        self.state = "blocked" if self._asks() and not self.running else word(Jobs._state(rec, self.running))
+        self.state = "blocked" if self._asks() and not self.running else state_word(Jobs._state(rec, self.running))
         self.check = self._check()
         self.review = self._review(review_on)
         self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
@@ -233,7 +245,7 @@ class Facts:
         rec, asked = self.rec, self.rec.get("review_mode")
         if self.running or self.state in NOT_BEGUN:
             return "skipped" if rec.get("mode") == "read" else "missing" if asked == "off" or not review_on and asked != "on" else "not_yet"
-        got = word(review_status(rec))
+        got = review_word(rec)
         if got != "missing":
             return got
         if rec.get("review"):                              # it was due, and nobody could do it
@@ -254,7 +266,7 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues":
             return "failed"
-        if self.review in ("not_run", "not_independent", "missing"):
+        if self.review in ("not_yet", "not_run", "not_independent", "missing"):
             return "not_reviewed"
         return "checked" if self.review == "passed" else "own_word"
 
@@ -530,8 +542,8 @@ class Facts:
             if rec.get("check") and got != "missing":
                 add("checked", "ccx", self.say("ev_check_" + ("passed" if got in ("passed", "self_checked", "weak") else "failed" if got == "failed" else "unclear")),
                     ok=True if got == "passed" else False if got == "failed" else None)
-            review, got = _dict(rec.get("review")), word(review_status(rec))
-            if (who := worker(review.get("by"))) and got not in ("missing", "skipped", "not_run"):
+            review, got = _dict(rec.get("review")), review_word(rec)
+            if (who := worker(review.get("by"))) and got not in ("missing", "skipped", "not_run", "not_yet"):
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):

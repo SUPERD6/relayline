@@ -49,7 +49,7 @@ def test_what_does_something_can_be_sent_twice():
 
 
 def test_its_words_are_those_ccx_uses_already():
-    assert set(map(apijobs.word, mcp_jobs.STATES)) <= set(SPEC["words"]["state"]["words"])
+    assert set(map(apijobs.state_word, mcp_jobs.STATES)) <= set(SPEC["words"]["state"]["words"])
     for word in ("missing", "passed", "not-independent", "issues", "skipped", "not-run", "unknown"):
         assert f'"{word}"' in assessment.__doc__ and apijobs.word(word) in SPEC["words"]["review"]["words"]
     for word in set(SPEC["words"]["check"]["words"]) - {"not_yet"}:

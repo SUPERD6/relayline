@@ -839,11 +839,16 @@ class Jobs:
         """What goes on from a job without the person's notes gets none either."""
         return {"private": True} if (last or {}).get("shared_notes") == "left out" else {}
 
+    def _behind(self) -> str | None:
+        """Who is behind what this connection asks for (lead.BEHIND); None: a program, and it does not say for whom."""
+        return None if self.program else f"ai:{self.actor}"
+
     def _ccx(self, *argv: str, rid: str | None = None, private: bool = False) -> dict:
         env = {k: v for k, v in os.environ.items()
                if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
         env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
-                **({"CCX_ASKED_BY": self.actor} if self.program else {lead.BEHIND: f"ai:{self.actor}"}), **({"CCX_NO_NOTES": "1"} if private else {}),
+                **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({lead.BEHIND: by} if (by := self._behind()) else {}),
+                **({"CCX_NO_NOTES": "1"} if private else {}),
                 **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}
         r = subprocess.run([*config.ccx_argv(), *argv], cwd=self.where[0], env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,

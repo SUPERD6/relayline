@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import apispec, viewdata
+from . import apispec, lead, viewdata
 from .apidoes import Does
 from .apiread import Caller, Reads, Refused, Seen, Shared
 from .lang import LANGS, current, say
@@ -120,5 +120,6 @@ class Api:
             raise Refused("not_allowed", say("api_not_yours", self.p, lang=lang))
         if name not in LOOKS and viewdata.is_demo(self.p):
             raise Refused("cannot", say("api_only_made_up", self.p, lang=lang))
-        with self._desk() as desk:
+        page = lead.acting_for(who="page") if caller.kind == "person" else contextlib.nullcontext()       # in what is written down
+        with page, self._desk() as desk:
             return desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence

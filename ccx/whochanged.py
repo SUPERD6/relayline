@@ -299,6 +299,8 @@ def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
                 return f"was put into {one_line(said.get('into'), 80)} (收下了)"
             if (p.runs / i / "merge.json").is_file():
                 return "was put into the project (收下了)"
+            if (there := notin.taken_in(p.runs / i)) is not None:
+                return "was put into the project folder on the chat page (收下了)" if there else "taken back on the chat page (撤回了)"
         if notin.project_of(r.rec):
             return ("in a copy of its own, not put into the project by ccx (还在它自己的副本里)" if Path(r.rec["cwd"]).is_dir()
                     else "it worked in a copy that is gone now, and ccx did not put it into the project (副本已经不在了)")

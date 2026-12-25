@@ -1,5 +1,5 @@
 """What the one interface answers when it is only asked (docs/api.md): `look`, `changes`, `job` and `text`. No model is asked,
-and nothing is written to a job's record, but that a job whose ccx process died is closed first, as everywhere (recover.sweep).
+and nothing is written to a job's record, but that a job whose ccx process died is closed first, as everywhere (snapshots.sweep).
 The one thing kept is which version of each row was last seen (state/api.db), so that `changes` can say what is new whoever asks."""
 from __future__ import annotations
 
@@ -216,8 +216,8 @@ class Reads:
 
     def _facts(self, lang) -> tuple[dict, dict]:
         """({id: Facts}, {id: Job that cannot be read})"""
-        from . import recover
-        self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: recover.sweep(self.p) or True), None)          # a job whose ccx process died is closed
+        from . import snapshots
+        self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: snapshots.sweep(self.p) or True), None)          # a job whose ccx process died is closed
         cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}))
         self.booked = self._try("spend", self._ledger, [])
         verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})

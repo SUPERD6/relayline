@@ -12,6 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
 from . import agents, decisions, filemoves, handoff_store, ledger, oslock, stop, workspace
@@ -255,8 +256,8 @@ class Does:
                 return stop.stop_for_cli(self.p, rid, STOP_WAIT)
             except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
                 return {"why": str(exc)}
-        with ThreadPoolExecutor(8) as pool:
-            return dict(zip(ids, pool.map(one, ids)))
+        with ThreadPoolExecutor(8) as pool:                # each knows who asked, as this thread does
+            return dict(zip(ids, [t.result() for t in [pool.submit(copy_context().run, one, rid) for rid in ids]]))
 
     # ---- accept ----
 

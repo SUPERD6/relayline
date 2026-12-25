@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import filemoves, handoff_store, ledger
+from ccx import adopt, events, filemoves, handoff_store, ledger, notin, queue, whochanged
 from ccx.api import Api
 from test_api_starts import LINE, ME, Caller, Calls
 
@@ -121,6 +121,24 @@ class TestStop(Writes):
         self.ask("stop", job=jid, request_id="3")
         self.ended(jid)
 
+    def test_it_is_written_down_who_it_was(self):
+        """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
+        def told(jid):
+            return {(e["kind"], e["who"]) for e in events.read(self.p.runs / jid)[0] if e["kind"] in ("start", "stop")}
+        with writes(**HANGS):
+            one = self.begin()
+            self.ask("stop", job=one, request_id="1")
+            self.ended(one)
+            two = self.begin()
+            self.ask("stop", all=True, request_id="2")
+            self.ended(two)
+            line = self.begin(caller=LINE)
+            self.ask("stop", LINE, job=line, request_id="3")
+            self.ended(line, LINE)
+        for jid in (one, two):
+            self.assertEqual({who for _, who in told(jid)}, {"page"}, told(jid))
+        self.assertNotIn("page", {who for _, who in told(line)})
+
     def test_everything_once(self):
         """Sent again it leaves alone what began since, and a call that was cut off does not keep new jobs out."""
         real = self.api.free[0].does._note
@@ -213,6 +231,23 @@ class TestAccept(Writes):
         self.assertIn("bring_back", done["job"]["can"])
         back = self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="3")["done"]
         self.assertEqual(((self.work / "b.py").read_text(), "undone" in back["job"]), ("y = 2", False))
+
+    def test_the_rest_of_ccx_knows_where_it_is(self):
+        """What was taken in here waits for nobody, is not put in a second time, and is named as the page's."""
+        row, before = self.copied("b.py=y = 2"), self.runs()
+        rid = row["id"]
+        at, rec = self.p.runs / rid, lambda: ledger.load_run(self.p, rid)
+        self.assertEqual(notin.waits(at, rec(), {"ok": True}), self.work.resolve())
+        yes = self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="1")["done"]["job"]
+        self.assertEqual((rec()["verdict"]["who"], notin.waits(at, rec()), notin.taken_in(at)), ("page", None, True))
+        self.assertIn("commit them", adopt._row(self.p, self.work, self.work, queue.load(self.work), rid)[2])
+        told = lambda: " ".join(json.dumps(whochanged.history(self.p, str(self.work / "b.py")), default=str).split())  # noqa: E731
+        self.assertIn("project folder on the chat page", told())
+        ask = self.ask("undo", job=rid, seen=yes["rev"], request_id="2")["done"]
+        self.ask("confirm", token=ask["confirm"]["token"])
+        self.assertEqual((notin.waits(at, rec()), notin.taken_in(at)), (None, False))
+        self.assertIn("taken back", told())
+        self.assertEqual(self.runs(), before)
 
     def test_a_copy_that_no_longer_fits_changes_nothing(self):
         row = self.copied("b.py=y = 2")

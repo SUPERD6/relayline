@@ -9,6 +9,7 @@ from pathlib import Path
 from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
+from .jsonfile import read_json
 
 
 def project_of(rec: dict) -> Path | None:
@@ -27,7 +28,14 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
-    return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
+    return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) is not None else project
+
+
+def taken_in(run_dir: Path) -> bool | None:
+    """Did the chat page put its change into the project folder, uncommitted (ccx/filemoves.py)? False: and took it out again;
+    None: never."""
+    state, why = read_json(run_dir / "taken.json")
+    return None if state is None and not why else bool((state or {}).get("in"))
 
 
 def snapshot(run_dir: Path) -> dict:

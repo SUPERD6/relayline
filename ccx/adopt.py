@@ -52,6 +52,9 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
                             "--ok 1` records that they are right (直接在项目文件夹里做的，改动已经在里面)")
     if not wt.is_dir():
         return None, None, f"its worktree is gone ({wt})"
+    if notin.taken_in(Path(p.runs) / run):
+        return None, None, ("its changes were put into the project folder on the chat page and are there, not committed: commit them "
+                            "yourself (改动已经在项目文件夹里，还没提交)")
     owner = autonomy.repo_of(wt)
     if owner is None or canonical(owner) != canonical(top):
         return None, None, (

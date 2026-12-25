@@ -162,6 +162,15 @@ class TestReads(AdapterEnv):
                 row = self.row(self.record(**more))
                 self.assertEqual((row["state"], row["proof"]), (state, proof))
 
+    def test_a_review_that_comes_later_and_one_of_each_other(self):
+        late = self.record(review={"verdict": "not-run", "owed": True, "waiting_for": "claude"})
+        both = self.record(review={"verdict": "pass", "by": "claude", "independent": False, "mutual": True})
+        for rid, review, why in ((late, "not_yet", "还没审"), (both, "not_independent", "参与写的")):
+            row = self.row(rid)
+            self.assertEqual((row["state"], row["lane"], row["review"], row["proof"]), ("said_done", "ended", review, "not_reviewed"), row)
+            self.assertIn(why, self.ask("job", {"id": rid, "lang": "zh"})["job"]["proof_why"])
+        self.assertNotIn("reviewed", [s["what"] for s in self.ask("job", {"id": late}).get("steps", [])])
+
     def test_taken_before_it_was_reviewed(self):
         verdict = {"ok": True, "note": "", "ts": time.time()}
         self.assertEqual(self.row(self.record(review={"verdict": "not-run"}, verdict=verdict))["taken"], "unreviewed")

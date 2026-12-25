@@ -13,7 +13,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from . import handoff_store, holds, projects, review_tests, viewdata
+from . import handoff_store, holds, lead, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
 from .apiread import Caller, Reads, Refused
@@ -67,6 +67,9 @@ class Starts(Jobs):
             if hold := holds.held(folder, "git"):
                 return _held(holds.said(hold, "git"))
         return None
+
+    def _behind(self) -> str:
+        return "page" if self.actor == "page" else lead.hand_on()
 
     def _argv(self, a, mode, last, *, apart=False):
         argv = super()._argv(a, mode, last, apart=apart)
