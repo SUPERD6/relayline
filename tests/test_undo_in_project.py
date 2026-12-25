@@ -266,14 +266,16 @@ def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
             if (why := standby._not_any_more(p, load_config(p), rec, now, now)) is None:
                 on.add(i)
             else:
-                assert f"run {one}, which it goes on from, was taken out of work again" in why and f"`ccx resume {i}`" in why, why
+                assert f"run {one}, which it goes on from, was taken out of work again" in why and f'`ccx resume {i} "go on"`' in why, why
         return on
     assert goes_on() == {two, other}
     out = taken(proj, one)
     assert out["will_not_go_on"] == [two] and goes_on() == {other}
     proj.git("switch", "-q", "from-before")                        # what is checked out has nothing to do with it
     assert goes_on() == {other}
-    proj.git("switch", "-q", "work"), proj.git("revert", "--no-edit", out["commit"])
+    proj.git("switch", "-q", "work")
+    assert "will_not_go_on" not in taken(proj, put(proj, "open('e.txt','w').write('e')", "one more")), "not by this one"
+    proj.git("revert", "--no-edit", out["commit"])
     assert goes_on() == {two, other}, "it is there again"
 
 

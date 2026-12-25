@@ -175,12 +175,16 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
     return None, f"{nothing}git did not put it on (什么也没动): {said[-300:]}"
 
 
-def _waited(p) -> list[str]:
+def _waited(p, runs: list[str]) -> list[str]:
     """The later runs that wait for a usage limit and would do more of what was just taken out, with nobody there: when their
     time comes, standby sees that and leaves them."""
+    def would(rid: str) -> bool:
+        with contextlib.suppress(OSError):
+            rec = ledger.look_record(p.runs / rid / "run.json")[0] or {}
+            return bool({*runs} & {*autonomy.run_chain(p, rec, rid)} and standby.taken_out(p, rec))
+        return False
     with contextlib.suppress(OSError):
-        return [i for i, e in waitlist.listed(p).items() if e.get("at")
-                and standby.taken_out(p, ledger.look_record(p.runs / i / "run.json")[0] or {})]
+        return [i for i, e in waitlist.listed(p).items() if e.get("at") and would(i)]
     return []
 
 
@@ -210,7 +214,7 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
                 out["queue_not_updated"] = "it waits for `ccx q confirm`"
         except (OSError, ValueError, RuntimeError) as e:
             out["queue_not_updated"] = f"{e}: `ccx undo` again writes it down"
-    waited = _waited(p)
+    waited = _waited(p, [run_id, *runs])
     return {**out, **({"built_on_it": build} if build else {}), **({"will_not_go_on": waited} if waited else {})}
 
 

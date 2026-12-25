@@ -289,7 +289,7 @@ def taken_out(p, rec: dict) -> str | None:
         return None
     from .stillthere import not_wanted_back                    # here: every run loads this module
     why = not_wanted_back(p, project, [rec["run_id"]], f"ccx verify {rec['run_id']} --ok 0", at=None)
-    return why and f"{why}. To go on with it all the same: `ccx resume {rec['run_id']}`"
+    return why and f"{why}. To go on with it all the same: `ccx resume {rec['run_id']} \"go on\"`"
 
 
 def _mtime(f: Path) -> float:
