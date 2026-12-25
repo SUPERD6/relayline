@@ -1,5 +1,6 @@
 """`[snapshots] no_git`: in a folder that is not in git a write run starts from a copy of the folder, which `ccx undo` goes by;
 without the copy it does not start. Real git, the real command line, a fake sub-agent, temp folders."""
+import contextlib
 import errno
 import json
 import os
@@ -258,14 +259,15 @@ def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
     monkeypatch.setenv("CCX_CODEX_BIN", str(home.agent))
     for k, v in home.env.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.chdir(home.work)
     argv = (*RUN, "do it")
     if kind == "resume":
         argv = ("resume", home.run_it("open('a.py','w').write('agent')")[0]["run_id"], "go on")
         home.put({"a.py": b"mine, later\n"})                       # so it needs a copy of its own
         home.called.unlink()
     kind, _, back = kind.partition(" in the ")
-    gid, folder, aside = a_yes(home, kind, argv), Paths(home.hub).state / "folders", Paths(home.hub).state / "aside"
+    with contextlib.chdir(home.work):                              # and out again: Windows deletes no folder somebody is in
+        gid = a_yes(home, kind, argv)
+    folder, aside = Paths(home.hub).state / "folders", Paths(home.hub).state / "aside"
 
     def state():
         return grants.read_rows(grants.ledger_path(Paths(home.hub)))[gid]["state"]

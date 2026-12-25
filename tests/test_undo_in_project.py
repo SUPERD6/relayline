@@ -253,20 +253,28 @@ def test_what_waits_on_it_is_named(proj, cut_off):  # noqa: F811
 def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
     """A later round that met a usage limit would do more of what was just taken out, hours later, with nobody there."""
     p, one = Paths(proj.hub), put(proj)
-    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    proj.git("branch", "from-before", "HEAD^")
     other = proj.give("open('c.txt','w').write('c')", "something else")["run_id"]
-    going = proj.give("open('d.txt','w').write('d')", "and d", after=one)["run_id"]
-    waitlist.write(p, {"runs": {**{i: {"at": 4e9} for i in (two, other)}, going: {"at": None}}})
+    reads = proj.run_it("", "run", "--after", one, "--to", "codex", "--mode", "read", "--review", "off", "look at it")[0]["run_id"]
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    waitlist.write(p, {"runs": {i: {"at": 4e9} for i in (two, reads, other)}})
 
-    def why_not(rid):
-        now = time.time()
-        return standby._not_any_more(p, load_config(p), json.loads((proj.runs / rid / "run.json").read_text(encoding="utf-8")), now, now)
-    assert why_not(going) is why_not(other) is None
+    def goes_on():
+        now, on = time.time(), set()
+        for i in (two, other):
+            rec = json.loads((proj.runs / i / "run.json").read_text(encoding="utf-8"))
+            if (why := standby._not_any_more(p, load_config(p), rec, now, now)) is None:
+                on.add(i)
+            else:
+                assert f"run {one}, which it goes on from, was taken out of work again" in why and f"`ccx resume {i}`" in why, why
+        return on
+    assert goes_on() == {two, other}
     out = taken(proj, one)
-    assert out["will_not_go_on"] == [two] and why_not(other) is None
-    assert f"run {one}, which it goes on from, was taken out of work again" in why_not(going), why_not(going)
-    proj.git("revert", "--no-edit", out["commit"])
-    assert why_not(going) is None, "it is there again"
+    assert out["will_not_go_on"] == [two] and goes_on() == {other}
+    proj.git("switch", "-q", "from-before")                        # what is checked out has nothing to do with it
+    assert goes_on() == {other}
+    proj.git("switch", "-q", "work"), proj.git("revert", "--no-edit", out["commit"])
+    assert goes_on() == {two, other}, "it is there again"
 
 
 def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811

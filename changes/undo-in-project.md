@@ -6,4 +6,4 @@
   the branch is protected, and when the merge brought another job too. In the queue the piece is not accepted any more, what
   waits on it waits again, and `ccx q accept` says how to have it back. Files that git could not delete are named. From the page and with a grant it is only explained;
   the chat page names the command, then shows the job as undone and by which commit to have it back, and takes no later round of it in without it.
-  A later round in the same copy that waits for a usage limit is named, and does not go on by itself unless the work is put back.
+  A later round in the same copy that waits for a usage limit is named, and does not go on by itself unless the work is put back by then.
