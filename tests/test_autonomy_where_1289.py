@@ -459,3 +459,7 @@ def test_a_list_that_is_gone_is_the_reason_given(tmp_path, capsys):
     _, out = merge_asking(paths(), RUN, load_config(paths()))
     said = " ".join(out["why_not"])
     assert not out["merged"] and "is not there" in said and "projects.roots" in said and "has neither" not in said
+    capsys.readouterr()
+    assert cli.main(["autonomy", "merge", RUN, "--project", "repo", "--apply"]) != 0
+    said = capsys.readouterr().out
+    assert "is not there" in said and "no single" not in said

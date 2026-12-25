@@ -24,7 +24,7 @@ def cmd_autonomy(a) -> int:
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
         if a.project and not e:
-            if lost := projects.problem(p):
+            if lost := projects.problem(p) or autonomy.gone(p):
                 raise ValueError(f"nothing was merged. {lost}")
             raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
                              "`ccx projects` shows them")
