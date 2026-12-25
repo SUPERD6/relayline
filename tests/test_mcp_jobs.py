@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -1403,14 +1403,16 @@ class TestJobs(JobsEnv):
             ledger.write_record(d, {"run_id": rid, "state": "finished", "ok": False, "kind": "refused", "mode": "read"})
             return rid
         own, plain = held(request_id="auto-1"), held()
-        real = Path.write_text
+        real, asked = jsonfile.replace, []
 
-        def refused(path, *a, **k):
+        def refused(tmp, path):
             if path.name == mcp_jobs.REPLACED:
+                asked.append(path)
                 raise PermissionError("no")
-            return real(path, *a, **k)
-        with mock.patch.object(Path, "write_text", refused):
+            return real(tmp, path)
+        with mock.patch.object(jsonfile, "replace", refused):
             third = held()                                 # the call is not lost with the mark
+        self.assertTrue(asked)
         self.assertNotIn(third, (own, plain))
         shown = {rid: jobs._row("jobs", "run_id=?", rid) is not None for rid in (own, plain, third)}
         self.assertEqual(shown, {own: True, plain: False, third: True})

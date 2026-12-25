@@ -26,10 +26,10 @@ from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
+from .jsonfile import atomic_json
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
-from .logfile import replace
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
                         _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
 
@@ -1336,14 +1336,7 @@ def tree_state(cwd: Path) -> dict | None:
 
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
     """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
-    f = run_dir / "undo.json"
-    part = f.with_suffix(".tmp")
-    try:
-        part.write_text(json.dumps(snap), encoding="utf-8")
-        replace(part, f)                   # in one step: a full disk (#1876) leaves the one before it as it was
-    except OSError:
-        part.unlink(missing_ok=True)
-        raise
+    atomic_json(run_dir / "undo.json", snap)       # a full disk (#1876) leaves the one before it as it was
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
@@ -1445,7 +1438,7 @@ def write_end_tree(run_dir: Path, cwd: Path) -> None:
     try:
         tree = full_tree(cwd)
         if tree:
-            (run_dir / "end.json").write_text(json.dumps({"tree": tree, "ts": time.time()}), encoding="utf-8")
+            atomic_json(run_dir / "end.json", {"tree": tree, "ts": time.time()})
     except (OSError, ValueError):                 # best effort: without it the fix round gets the full review
         pass
 
@@ -3502,7 +3495,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
-        (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
+        atomic_json(p.runs / run_id / "undone.json", done)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
@@ -3512,9 +3505,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             # whole group's lists, not this run's alone: `lists_scope` says so (written only when there is a list)
             kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left",
                                                                  "left_untracked", "left_ignored")}
-            (p.runs / other / "undone.json").write_text(
-                json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
-                            **({"lists_scope": "group"} if kept else {})}), encoding="utf-8")
+            atomic_json(p.runs / other / "undone.json",
+                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
+                         **({"lists_scope": "group"} if kept else {})})
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):

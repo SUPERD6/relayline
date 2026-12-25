@@ -28,6 +28,7 @@ from ..verdicts import check_not_counted, receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
 from ..gitconfig import said_held
+from ..jsonfile import atomic_json
 
 
 def cmd_q(a) -> int:
@@ -1656,10 +1657,11 @@ def _run(a, root: Path) -> int:
     if out.get("grant"):
         return _refused_batch(a, root, out, bg)
     try:
-        (wq.qdir(root) / LAST).write_text(json.dumps(
+        atomic_json(
+            wq.qdir(root) / LAST,
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
              "open": out.get("open"), "ask": out.get("ask"),
-             **{k: out[k] for k in ("held", "unverified") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
+             **{k: out[k] for k in ("held", "unverified") if out.get(k)}})
     except OSError:
         pass
     _out(out)
