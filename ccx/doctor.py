@@ -712,6 +712,10 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         except ValueError as e:
             add("Codex sub-agents (reach)", "WARN", str(e))
 
+    from . import bashname
+    if found := bashname.row(p):
+        add("ccx in Git Bash", *found)
+
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
         if tool in plugged:

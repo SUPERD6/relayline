@@ -87,7 +87,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |
 | `intake` | not recommended (give the lead session the issue link instead): tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
-| `sync` | link skills, memory, hooks and MCP into both tools; dry run unless `--apply`; `--only skills,memory,hooks,mcp` | Shipped |
+| `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `uninstall` | remove ccx hooks, blocks and links; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |

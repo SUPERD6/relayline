@@ -85,7 +85,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `projects` | 你的项目目录：`scan`（`--root`）、`show` | 普通功能 |
 | `where` | 一句话说的是哪个项目：`--limit` | 普通功能 |
 | `intake` | 不推荐（直接把 issue 链接给总管会话）。你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
-| `sync` | 把技能、记忆、钩子、MCP 接进两个工具；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp` | 普通功能 |
+| `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
 | `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |

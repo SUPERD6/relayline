@@ -378,7 +378,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
         install_plugins(w, agents)
     p = paths()
-    plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp"])
+    plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp", "command"])
     if not plan.actions:
         w.say("  nothing to change — already wired")
     for x in plan.actions:
@@ -388,8 +388,11 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     applied = False
     if plan.actions and w.ask("Make these changes? (each changed file is backed up first)"):
         with contextlib.redirect_stdout(io.StringIO()):
-            sync_all(p, apply=True, parts=["skills", "memory", "hooks", "mcp"])
+            done = sync_all(p, apply=True, parts=["skills", "memory", "hooks", "mcp", "command"])
         applied = True
+        for x in done.warnings:
+            if x not in plan.warnings:
+                w.say("  ! " + x)
         w.say("  done")
     elif plan.actions:
         w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall` removes it again)")

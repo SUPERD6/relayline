@@ -12,6 +12,7 @@
   mcp    : <hub>/mcp/servers.json is the one registry; registered into each
            tool through its own CLI (`claude mcp add-json`, `codex mcp add`),
            never by hand-editing their config files.
+  command: Windows with only a ccx.cmd on PATH: a `ccx` beside it for Git Bash (bashname.py)
 Every file we touch is backed up once per day as <name>.ccx-backup-YYYYMMDD.
 """
 from __future__ import annotations
@@ -29,7 +30,7 @@ from pathlib import Path
 if sys.version_info >= (3, 11):
     import tomllib
 
-from . import memory, waitlist
+from . import bashname, memory, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
 from .agents import bin_argv, find_bin
@@ -813,6 +814,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
             sync_mcp(p, plan)
         else:
             plan.actions.append("[dry-run] register registry servers missing from claude/codex")
+    if "command" in parts:
+        bashname.add(p, plan)
     return plan
 
 
@@ -875,6 +878,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             # hub sync made to the hub's own (restored) folders stay
             if _is_link(link) and (_norm(_target(link).parent) == _norm(bridge) or _norm(_target(link)) in gone):
                 plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
+    bashname.remove(p, plan)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:
