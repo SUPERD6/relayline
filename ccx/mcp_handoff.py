@@ -266,7 +266,10 @@ class Calls:
     def _answer(self, msg, rid, cancel):
         try:
             response = self.api.handle(msg, cancel)
-            if response is not None and not cancel.is_set():      # a cancelled call gets no answer
+            if cancel.is_set():                                   # a cancelled call gets no answer, so nobody would know
+                if job := getattr(cancel, "began", None):         # the id of what it began
+                    self.api.jobs.unheard(job)
+            elif response is not None:
                 self.send(response)
         except OSError:                                           # nobody reads any more
             pass
