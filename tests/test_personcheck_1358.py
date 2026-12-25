@@ -331,6 +331,27 @@ def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypat
         assert half(child, word) == 2
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_the_detached_half_takes_over_what_the_window_said(project, ps, monkeypatch, before):
+    """A yes to the list that comes after the window changes nothing in that."""
+    from ccx import nod
+    queue.add(project, "one", "one")
+    queue.update(project, "q1", max_usd=2)
+    paths().user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    paths().user_tiers.write_text("[security]\nhello_verifier = true\n[run]\ngo_on = true\n", encoding="utf-8")
+    if before:
+        nod.give(project)
+    said = []
+    argv = ["q", "run", "--max-usd", "50", "--bg"]
+    onlyperson.through(cli.parse(argv), argv, lambda a: 0)
+    assert (personcheck.LATER in ps()[0]["message"]) is before
+    monkeypatch.setenv("CCX_QUEUE_BG", personcheck.hand_on(paths(), argv))
+    if not before:
+        nod.give(project)
+    onlyperson.through(cli.parse(argv[:-1]), argv[:-1], lambda a: said.append((a.person_agreed, a.agreed_later)) or 0)
+    assert (said, len(ps())) == ([(True, before)], 1)
+
+
 def test_a_word_that_was_never_used_is_cleared_away(project, ps):
     switch()
     old = personcheck._handed(paths(), "0" * 32)

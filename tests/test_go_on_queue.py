@@ -313,7 +313,7 @@ class TheList(Alarmed):
             self.assertEqual(personcheck.LATER in self.windows_asked[-1], says)
 
     def test_nor_does_it_without_a_yes_to_the_list_and_then_the_cap_is_not_kept(self):
-        """Also when that yes comes while the window is open: this run has the cap, a later one by itself has not."""
+        """Also when that yes comes while the window is open: this run has the cap, and later only what it had begun."""
         self.switch()
         self.raised(one=[DONE])                             # for the made-up window
         for comes in (False, True):
