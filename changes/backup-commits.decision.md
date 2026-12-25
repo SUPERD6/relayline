@@ -1,0 +1,1 @@
+| 2026-12-25 | Run from a checkout, another commit of ccx makes a backup, at most once a day | 从源码目录跑的 ccx，换了提交也先备份，一天最多一次 | the number stays the same for weeks there, so updates went without a backup; one per commit would pile up for whoever works on ccx, since ccx never deletes a backup / 那里版本号几周不变，更新了也没有备份；每个提交都备，改 ccx 的人会越堆越多，而 ccx 从不删备份 | `ccx/backup.py`, docs/backup.md |

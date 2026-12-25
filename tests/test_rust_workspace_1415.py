@@ -194,11 +194,11 @@ def test_ci_ok_requires_an_explicit_plan_to_skip_readguard(tmp_path, event, aske
 
 def test_ci_ok_still_needs_every_other_job(tmp_path):
     needs = re.search(r"needs: \[([^\]]*)\]", _job("ci-ok")).group(1).split(", ")
-    for bad in set(needs) - {"rust"}:
+    for bad, result in [(j, r) for j in sorted(set(needs) - {"rust"}) for r in ("failure", "cancelled")]:
         values = {f"needs.{j}.result": "success" for j in needs}
-        values |= {f"needs.{bad}.result": "failure", "needs.plan.outputs.rust": "true",
+        values |= {f"needs.{bad}.result": result, "needs.plan.outputs.rust": "true",
                    "needs.plan.outputs.readguard": "true", "github.event_name": "pull_request"}
-        assert _run(_step("ci-ok", values), tmp_path) != 0, bad
+        assert _run(_step("ci-ok", values), tmp_path) != 0, (bad, result)
 
 
 def test_agents_file_names_the_rust_part():

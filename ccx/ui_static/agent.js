@@ -88,6 +88,7 @@
     [/^verification_busy$/, "af_prompt_busy"],
     [/^verification_cooldown$/, "af_cooldown"],
     [/^not_verified$/, "af_not_verified"],
+    [/^canceled$/, "af_canceled"],
     [/^verification_error$/, "af_verification_error"],
     [/^expired$/, "af_err_expired"],
     [/^not_executed$/, "af_not_executed"],
@@ -138,7 +139,7 @@
       throw Object.assign(Error(message), {refusal: true, copy: data.copy});
     }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
-      const reason = data.reason || data.error || data.err || data.out;
+      const reason = data.canceled === true ? "canceled" : data.reason || data.error || data.err || data.out;
       if (reason === "outcome_unknown") throw Object.assign(Error(reason), {unknown: true});
       if (data.grant_state === "refused" || (verifiedRun && reason === "changed")) {
         throw Object.assign(Error(reason === "refused" ? t("af_not_executed") : reasonText(reason)), {denied: true});

@@ -2725,7 +2725,8 @@ class UI:
                         return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
                     if e.code == "outcome_unknown":
                         return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
-                    return self._send(403, json.dumps({"error": e.code}).encode())
+                    no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
+                    return self._send(403, json.dumps({"error": e.code, **no}).encode())
                 except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:

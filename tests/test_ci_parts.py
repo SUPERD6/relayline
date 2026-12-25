@@ -129,3 +129,14 @@ def test_main_has_one_full_run_at_a_time_and_a_started_one_is_not_cancelled():
     assert ("  group: tests-${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && github.sha"
             " || github.ref }}") in settings
     assert "  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in settings
+
+
+def test_a_merge_waits_for_every_job_and_the_time_limit_of_the_tests_stays():
+    """ci-ok is the one required check: a job it does not wait for may be red (test_rust_workspace_1415 runs its script
+    with each of those it does wait for failed). The limit is there for a test that hangs; more tests: more parts."""
+    jobs = re.split(r"(?m)^  (?=[\w-]+:\s*(?:#.*)?$)", WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1])
+    jobs = {job.split(":", 1)[0]: job for job in jobs if job.strip()}
+    needs = re.search(r"(?m)^    needs: \[(.*)\]", jobs["ci-ok"])[1].split(", ")
+    assert "test" in jobs and set(needs) == set(jobs) - {"ci-ok"}
+    assert re.findall(r"(?m)^    timeout-minutes: *(.*?) *(?:#.*)?$", jobs["test"]) == ["120"]
+    assert not [name for name, job in jobs.items() if "continue-on-error" in job]       # it would pass red
