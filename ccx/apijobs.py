@@ -189,7 +189,7 @@ class Facts:
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
-        self.listed: str | None = None                     # the command with which its list (`ccx q`) goes on with this very round
+        self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
         self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
@@ -274,7 +274,8 @@ class Facts:
     def proof_why(self) -> str | None:
         if not self.listed:
             return self._proof_why()
-        return self.say("why_listed", why=self.say("why_open") if self.proof == "unfinished" else self._proof_why(), cmd=self.listed)
+        why = None if self.proof == "unfinished" else self._proof_why()        # None also: it never began
+        return self.say("why_listed", why=why or self.say("why_open"), cmd=self.listed)
 
     def _proof_why(self) -> str | None:
         proof, by = self.proof, str(_dict(self.rec.get("review")).get("by") or "?").split(":")[0]

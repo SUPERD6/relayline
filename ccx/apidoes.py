@@ -593,5 +593,6 @@ class Does:
         except ValueError as exc:
             raise Refused("changed" if "conflict" in str(exc) else "cannot", clean(exc)) from None
         self._note(a, caller, job=need.get("job") or "-")
-        yes = nod.standing(self.reads.queues[to[1]])
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], bool(yes and yes.halted)))
+        q = self.reads.queues[to[1]]
+        it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
+        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

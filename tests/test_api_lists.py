@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import ledger, nod, queue as wq, stop
+from ccx import holds, ledger, nod, queue as wq, stop
 from test_api_starts import ME
 from test_api_writes import Writes
 from test_ccx import ROOT
@@ -72,6 +72,9 @@ class TestBesideAList(NodEnv, Writes):
         self.assertEqual(self.item(piece)["status"], "todo")
         [row] = self.ask("look")["jobs"]
         self.assertEqual(("go_on" in row["can"], " run`" in row["proof_why"]), (False, True))
+        wq.update(self.work, piece, status="doing", live="20990101-000000-0000")         # its list is at work on the next try
+        self.assertNotIn("go_on", self.ask("look")["jobs"][0]["can"])
+        wq.update(self.work, piece, status="todo", live=None)
         self.q("nod")
         upto = self.ask("look")["upto"]
         nod.stopped(self.work)                              # as `ccx stop` does: it asks for a new yes, and that is news
@@ -83,6 +86,28 @@ class TestBesideAList(NodEnv, Writes):
         wq.update(self.work, piece, status="todo")          # to be done once more: neither try is gone on with here
         rows = self.ask("look")["jobs"]
         self.assertEqual([(len(rows) > 1, "go_on" in r["can"]) for r in rows], [(True, False)] * len(rows))
+
+    def test_a_piece_that_could_not_begin_says_why_in_words(self):
+        there = self.work / ".claude" / "settings.json"
+        there.parent.mkdir()
+        there.write_text("{}", encoding="utf-8")
+        holds.hold("claude", self.work, look_at=there, names=[".claude/settings.json"], why="changed", run_id="20261225-000000-abcd")
+        piece = self.add("one", mode="write")
+        self.ccx("q", "run", "--from", "claude")
+        self.assertEqual(self.item(piece)["status"], "todo")
+        for lang in "en", "zh":
+            [row] = self.ask("look", lang=lang)["jobs"]
+            self.assertIn(" run`", row["proof_why"])
+            self.assertNotIn("None", row["proof_why"])
+
+    def test_a_question_of_a_piece_changed_since_names_the_new_yes(self):
+        self.answers(asks=[ASKS, DONE])
+        piece = self.add("asks")
+        self.q("nod")
+        self.run_list()
+        wq.update(self.work, piece, brief="look at <asks>, and more")
+        [need] = self.ask("look")["needs"]
+        self.assertIn(" nod`", self.ask("answer", need=need["id"], say="euro", request_id="a")["done"]["say"])
 
     def test_a_piece_cut_off_in_its_fix_round_is_its_list_s_too(self):
         self.answers(one=[DONE])

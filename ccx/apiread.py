@@ -240,19 +240,20 @@ class Reads:
 
     def _held(self, root: Path) -> dict[str, str]:
         """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
-        done (once more) and of those cut off under a yes, with their earlier tries."""
+        done (once more) and of those cut off under a yes. The earlier tries of a piece it is at work on are not gone on with either."""
         q, out = self.queues[root], {}
         yes = nod.standing(q)
         for it in q["items"].values():
-            if it["status"] == "todo" or it["status"] == "doing" and yes:
-                last = it.get("run" if it["status"] == "todo" else "live")
-                out |= dict.fromkeys(filter(None, (last, *(t.get("run") for t in it.get("tries") or ()))),
-                                     self.list_goes_on(root, bool(yes) and not yes.allows(it)))
+            if it["status"] in ("todo", "doing"):
+                last = it.get("run") if it["status"] == "todo" else it.get("live") if yes else None
+                runs = [rid for rid in (last, *(t.get("run") for t in it.get("tries") or ())) if rid]
+                out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
         return out
 
-    def list_goes_on(self, root: Path, asks: bool = False) -> str:
-        """The command with which that list (`ccx q`) goes on; `asks`: the person has to say yes to it (again) first."""
-        return f"ccx q{in_folder(root)} {'nod' if asks else 'run'}"
+    @staticmethod
+    def list_goes_on(root: Path, yes, it: dict) -> str:
+        """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
+        return f"ccx q{in_folder(root)} {'nod' if yes and not yes.allows(it) else 'run'}"
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
