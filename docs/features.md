@@ -2365,6 +2365,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `unfinished.queue` and `next` name the folder to settle it in (#1290).
   `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
   cannot tell which one that was, it merges nothing and says so (#1289).
+  It goes by the strictest of every project from the folder the run was given in (`asked_in` in its record where that is not its `cwd`) up to the top
+  of that working tree (in its main checkout too, when it is a linked worktree): level, leave to merge, rules on approval.
+  `--project NAME` asks NAME as well, never instead. A submodule that is not listed itself goes by the nearest project
+  around it, once a project is named; with no listed project there, nothing is merged. The merge at the end of
+  `ccx run --project` asks the same.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
