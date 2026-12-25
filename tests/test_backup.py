@@ -704,6 +704,34 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
     assert (load_config(hub)["run"]["max_usd"], load_config(hub)["review"]["late"]) == (9, False)
 
 
+@pytest.mark.parametrize("key, value, shipped", [
+    ("security.env_scrub", False, True), ("security.env_pass", ["MY_KEY"], []), ("codex_subagent.write_reach", "network", "project"),
+    ("run.min_free_mb", 0, 100), ("run.keep_awake", True, False), ("review.skip_max_lines", 500, 49), ("quota.avoid_above", 0.95, 0.8),
+    ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
+    # no further than what ccx ships with, or a preference
+    ("security.credential_guard", True, ...), ("run.max_usd", 9, ...), ("run.min_free_mb", 500, ...), ("review.skip_max_lines", 10, ...),
+    ("defaults.max_escalations", 0, ...), ("hooks.timeout_s", 9, ...)])
+def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, shipped, capsys):
+    """It was not set here, so it comes; `shipped`: what the list says ccx ships with, ...: it is not in the list."""
+    group, name = key.split(".")
+    hub.user_tiers.write_text(f"[{group}]\n{name} = {json.dumps(value)}\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)[group][name] == value
+    said = f"{key} is {json.dumps(value)} now, as in the backup (it was not set here; ccx ships with "
+    out = capsys.readouterr().out
+    assert (said in out) == (shipped is not ...) == ("as in the backup" in out)
+    assert shipped is ... or f"{said}{'not set' if shipped is None else json.dumps(shipped)}). `ccx config set {key} ...`" in out
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert "as in the backup" not in capsys.readouterr().out, "it is here already"
+
+
+def test_the_settings_that_go_no_further_are_ones_that_come_back():
+    for key in tighter.NO_FURTHER | tighter.NOT_LESS | tighter.NOT_MORE:
+        assert key in settings.SETTINGS and onlyperson.a_yes(key) and key not in backup.YES
+
+
 def test_a_lower_limit_written_by_hand_stays(hub, capsys):
     pack_has = """[pay_per_token.dsh]
 daily_usd = 10

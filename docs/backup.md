@@ -65,7 +65,8 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    `claude_subagent.read_project_notes`, `review.skip_when_clean`, `review.must_needs_repro`, `review.context`.
    They come back only as far as the pack and this computer both allow. The other ones only you change (limits on spending,
    `security.*`, `check.*`, who reviews and whether, and the like) stay as they are where you set them
-   on this computer, and come back where you did not, or where the file with them is damaged. Preferences (`defaults.tradeoff`,
+   on this computer, and come back where you did not, or where the file with them is damaged; one that then may allow more
+   than what ccx ships with is in the list at the end, with both values. Preferences (`defaults.tradeoff`,
    `lead.slim_context`, `hooks.*` and the like) come back as they were. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
    a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
