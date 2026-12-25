@@ -1,20 +1,23 @@
 """`ccx undo` of a run whose work is in the project already. A run in a copy of its own (a ccx worktree) is taken back in that
-copy, which takes nothing out of the project: so when its work was put there, that is said, with the command that takes it
-out, and nothing is changed. Every `ccx undo` goes through here: the command, a grant and the page."""
+copy, which takes nothing out of the project: so when its work was put there, it is taken out of the project instead
+(ccx/takeout.py), or it is said why not, with the commands that do it, and nothing is changed. Every `ccx undo` goes through
+here: the command, a grant and the page."""
 from __future__ import annotations
 
 import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, workspace
+from . import autonomy, events, landing, ledger, notin, queue as wq, takeout, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
-from .stillthere import merge_tree
+from .stillthere import merge_tree, taken_out
 
 PUT = ("merged", "by_hand")
 FILES_MAX = 20                  # named in an answer
+NOT_HERE = "only `ccx undo` in a terminal does that (只能在终端里打 `ccx undo` 来撤)"
+PIECE = "it takes out the whole of it, never one piece (`--piece`) (只能整件撤，不能只撤一段)"
 
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
@@ -81,15 +84,15 @@ def _taken_back(p, run: str, same: list[str]) -> float:
 
 
 def _put(p, copy: str, run: str) -> list[dict]:
-    """The times this run's work was put into the project, newest first, by its records: {into, head, from, ts}, a value that
-    is not known left out."""
+    """The times this run's work was put into the project, newest first, by its records: {into, head, from, ts} and `run`, whose
+    records say so; a value that is not known left out."""
     d, out = p.runs / run, []
     for r in events.read(d)[0]:
         if r["kind"] == "accept" and isinstance(x := r.get("data"), dict) and x.get("result") in PUT:
-            out.append({"into": x.get("into"), "head": x.get("head"), "from": x.get("was"), "ts": _time(r)})
+            out.append({"into": x.get("into"), "head": x.get("head"), "from": x.get("was"), "ts": _time(r), "run": run})
     if (d / "merge.json").is_file():
         x = read_json(d / "merge.json")[0] or {}
-        x = {k: x.get(k) for k in ("into", "head", "from", "ts")}
+        x = {k: x.get(k) for k in ("into", "head", "from", "ts")} | {"run": run}
         if not out or x.get("head"):
             out = [y for y in out if y["head"] != x.get("head")] + [x]           # the last one
     if not out and copy:
@@ -199,22 +202,32 @@ def _left_behind(p, project: Path, copy: Path, runs) -> str | None:
     return None
 
 
-def look(p, run_id: str) -> dict | None:
-    """What stands against taking this run back in its own copy: by the records, its work was put into the project. None when
-    they do not say so, or when it worked in the project itself."""
+def _same_job(p, run_id: str, others) -> bool:
+    if not others:
+        return True
+    job = ledger.job_of(p.runs / run_id)
+    return job is not None and all(ledger.job_of(p.runs / i) == job for i in others)
+
+
+def look(p, run_id: str) -> tuple[dict | None, dict | None]:
+    """What stands against taking this run back in its own copy: by the records, its work was put into the project. (None, None)
+    when they do not say so, or when it worked in the project itself. Else (what to say, {root, x, runs, new}): `x` the merge to
+    take out, when ccx can (`undo` asks takeout.plan about the rest), or taken out already with the commit `new`."""
     where = copies(p)
     if not (copy := where.get(run_id)):
-        return None
+        return None, None
     project, top = worktree_repo(copy), Path(copy)
     who, puts, later = recorded(p, run_id, where, covered=True)
     log = f'`git -C "{project}" log --graph --oneline -20 --branches` shows what is there (先看看项目里有什么)'
     out = {"run_id": run_id, "applied": False}
     if not puts:
         into = _left_behind(p, project, top, (run_id, *later))
-        return {**out, "in_project": (
+        return ({**out, "in_project": (
             f"an accept put the work of run {run_id} into {autonomy.shown(into)} and could not take it back out "
-            f"(收的时候合进去了，没退干净): `ccx q accept` says what to do about it. {log}")} if into else None
-    states = [(x, _merge_of(project, x)) for x in puts]
+            f"(收的时候合进去了，没退干净): `ccx q accept` says what to do about it. {log}")} if into else None), None
+    done = {x["head"]: gone["commit"] for x in puts if x.get("into") and x.get("head") and (
+        gone := taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}")) and gone["merge"] == x["head"]}
+    states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]
     x, state = next((s for s in states if s[1] == "in"), states[0])
     into, head = autonomy.shown(x["into"]) if x.get("into") else "the project", str(x.get("head") or "")[:12]
     if who in (run_id, *later):
@@ -225,17 +238,25 @@ def look(p, run_id: str) -> dict | None:
                f"({who} 的改动已经收进 {into} 了，撤 {run_id} 会连它一起撤)")
     out |= {**({"into": x["into"]} if x.get("into") else {}), **({"merge": x["head"]} if state else {})}
     if state == "in":
-        more = len([s for s in states if s[1] == "in"]) - 1
         others = _along(p, run_id, where, x.get("ts") or float("inf"))
         n = _git(project, "rev-list", "--count", f"{x['head']}^1..{x['head']}^2")[1]
-        out["in_project"] = (
-            f"{why}. `ccx undo` cannot take it out of there; `take_out` has the commands that take out all that this merge "
-            f"brought, {n} commit(s)" + (f", with the work of {', '.join(others)}" if others else "")
-            + (f" (ccx undo 撤不了项目里的，命令在 take_out；会把这次合并带进来的全撤掉{'，连同 ' + '、'.join(others) if others else ''})"))
-        if more:
-            out["in_project"] += f"; it was put there {more + 1} times, and they take out only the last (收过不止一次，这里只撤最后一次)"
         out["take_out"] = autonomy.undo_text(project, x["into"], x["head"], x["from"])
-    elif state == "out":
+        out["in_project"], brings = why, (
+            f"all that this merge brought, {n} commit(s)" + (f", with the work of {', '.join(others)}" if others else "")
+            + f" (会把这次合并带进来的全撤掉{'，连同 ' + '、'.join(others) if others else ''})")
+        if (more := len([s for s in states if s[1] == "in"])) > 1:
+            no = f"it was put there {more} times, and they take out only the last (收过不止一次，命令只撤最后一次)"
+        elif not _same_job(p, run_id, others):
+            no = "that merge brought the work of another job too (那次合并还带进了别的活)"
+        elif top.is_dir() and _git(top, "merge-base", "--is-ancestor", f"{x['head']}^2", "HEAD")[0]:
+            no = "what it brought is not the work in this run's copy as it is now (和它副本里的对不上)"
+        else:
+            return {**out, "brings": brings}, {"root": project, "x": x, "runs": sorted({run_id, x["run"], *others})}
+        return _by_hand(out, brings, no), None
+    if state == "out" and (new := done.get(x.get("head"))):
+        out["in_project"] = f"{why} as merge {head}, and taken out again with commit {new[:12]} (已经从项目里撤掉过了)"
+        return out, {"root": project, "x": x, "runs": [run_id, x["run"]], "new": new}
+    if state == "out":
         out["in_project"] = (f"{why} as merge {head}, and its changes are not there any more: there is nothing left to take "
                              "out (后来已经撤掉了，没有要撤的)")
     elif state == "gone":
@@ -243,13 +264,32 @@ def look(p, run_id: str) -> dict | None:
                              f"changes are there some other way. {log}")
     else:
         out["in_project"] = f"{why}, and ccx cannot tell by which merge, so it gives no command to take it out (说不准是哪一次合并). {log}"
-    return out
+    return out, None
 
 
-def refusal(p, run_id: str, apply: bool, wrong: bool = False) -> dict | None:
-    """The answer of `ccx undo` when the work was put into the project, else None (see look)."""
-    out = look(p, run_id)
-    if out and apply:
+def _by_hand(out: dict, brings: str, why: str) -> dict:
+    return {**out, "in_project": f"{out['in_project']}. `ccx undo` does not take it out by itself: {why}. `take_out` has the "
+                                 f"commands that take out {brings} (这次 ccx 不替你撤，命令在 take_out)"}
+
+
+def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | None = None) -> dict | None:
+    """The answer of `ccx undo` when the work was put into the project, else None (see look). `here`: why it is not taken out
+    of the project from here, or None: then it is, when it can be."""
+    out, go = look(p, run_id)
+    if not out:
+        return None
+    if go and go.get("new"):
+        if apply:                                           # a cut-off may have come before this was written down
+            out |= takeout.write_down(p, go["root"], run_id, go["runs"], go["x"], go["new"])
+    elif go:
+        brings = out.pop("brings")
+        todo, no = (None, here) if here else takeout.plan(p, go["root"], go["x"]["into"], go["x"]["head"])
+        if todo and apply:
+            return takeout.take_out(p, go["root"], run_id, go["x"], todo, go["runs"], wrong)
+        out = ({**out, "files": todo["files"][:200], "in_project": (
+            f"{out['in_project']}. `ccx undo {run_id} --apply` takes it out of there with one new commit: {brings}. The copy "
+            "stays as it is (加 --apply 就从项目里撤掉，多一个提交，历史不改)")} if todo else _by_hand(out, brings, no))
+    if apply:
         out["refused"] = f"not applied, nothing was changed: {out['in_project']}"
         if wrong:
             out["next"] = f"no verdict was recorded: `ccx verify {run_id} --ok 0` does that"
@@ -276,7 +316,7 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
 
 def preview(p, run_id: str, **args) -> dict:
     """What a grant to undo this run would do."""
-    out = refusal(p, run_id, True) or workspace._undo(p, run_id, grant_preview=True, **args)
+    out = refusal(p, run_id, True, here=NOT_HERE) or workspace._undo(p, run_id, grant_preview=True, **args)
     return _said(p, run_id, copy, out) if not out.get("in_project") and (copy := _copy_of(p, run_id)) else out
 
 
@@ -285,7 +325,8 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
     copy, verdict_only = _copy_of(p, run_id), wrong and piece is not None
 
     def go() -> dict:
-        if not verdict_only and (there := refusal(p, run_id, apply, wrong)):
+        here = PIECE if piece is not None else NOT_HERE if authorize else None
+        if not verdict_only and (there := refusal(p, run_id, apply, wrong, here=here)):
             return there
         out = workspace.undo(p, run_id, apply, wrong, piece, authorize=authorize)
         return _said(p, run_id, copy, out) if copy and not verdict_only and isinstance(out, dict) else out

@@ -1,0 +1,7 @@
+- `ccx undo RUN --apply` takes the work of a run out of the project once it was accepted (`ccx q accept`, or `ccx autonomy
+  merge`): one new commit on the branch it was put into takes back what that merge brought and nothing else. The history stays
+  as it is, nothing is pushed, and the run's own copy stays. Without `--apply` it says which files that changes. Nothing is
+  touched, and the answer says why with the commands to do it by hand, when the project has changes that are not committed,
+  when the same places were changed since, when the project is on another branch or in the middle of a merge or rebase, when
+  the branch is protected, and when the merge brought another job too. In the queue the piece is not accepted any more, what
+  waits on it waits again, and `ccx q accept` says how to have it back. From the page and with a grant it is only explained.

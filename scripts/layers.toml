@@ -239,6 +239,7 @@ work = [
     "stillthere",
     "stop",
     "summarize",
+    "takeout",
     "takeover_run",
     "testrules",
     "timeouts",
