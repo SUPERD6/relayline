@@ -503,6 +503,10 @@ class GoesOn(Alarmed):
     def test_so_it_does_when_only_the_new_run_finds_out(self):
         """It reads the quota anew before it starts; the last reading may be hours old."""
         rid, _ = self.stopped()
+        f = self.p.state / "go-on.json"
+        got = json.loads(f.read_text(encoding="utf-8"))
+        got["runs"][rid]["idle"] = standby.TRIES - 1        # that is no try which got nowhere
+        f.write_text(json.dumps(got), encoding="utf-8")
         real = self.detach
 
         def reads_it_anew(*a, **k):

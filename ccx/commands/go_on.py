@@ -101,6 +101,7 @@ def go(p) -> None:
             _keep(p)
             broke.append(rid)
     snapshots.sweep(p)
+    waits: set[str] = set()                  # runs not to be started again now
     works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
                                              # with it or the log, process)
     while True:
@@ -110,9 +111,13 @@ def go(p) -> None:
             del works[rid]
             looked = 0.0
             if rid in waitlist.listed(p):                   # taken over by the new run otherwise, as its first act
-                rec = ledger.load_run(p, rid)
-                if why_not_paid(p, load_config(p), rec.get("agent") or rec["to"], rec.get("model")):
-                    standby.not_started(p, rid)             # its quota was read anew by then: it waits, see below
+                with failed(rid):
+                    rec = ledger.load_run(p, rid)
+                    if why_not_paid(p, load_config(p), rec.get("agent") or rec["to"], rec.get("model")):
+                        standby.not_started(p, rid)         # its quota was read anew by then: it waits
+                        waits.add(rid)
+                if rid in waits or rid in broke:
+                    waits.add(rid)
                     continue
                 waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
@@ -138,7 +143,7 @@ def go(p) -> None:
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                           or any(folderhold.shared(here, tree) for tree, *_ in works.values())
                           or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd)
-                          or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
+                          or rid in waits or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
                     elif started := _start(p, one) if rec else _start_list(p, one):
                         works[rid] = here, *started

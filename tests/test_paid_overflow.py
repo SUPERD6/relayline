@@ -188,6 +188,17 @@ def test_routing_off_does_not_open_it(monkeypatch):
     assert not can("claude", "m") and not can("codex", "m")
 
 
+def test_with_nobody_there_the_yes_does_not_count_and_another_is_taken(monkeypatch):
+    installed(monkeypatch, ("claude", "codex"))
+    claude_quota(0.95, paid=True)
+    codex_quota(85)
+    cfg = say("claude=ok")
+    assert "claude" in plan.quota_candidates(paths(), cfg, ["claude", "codex"])["eligible"] and not refused("claude")
+    monkeypatch.setenv(overflow.ALONE, "1")
+    assert "claude" not in plan.quota_candidates(paths(), cfg, ["claude", "codex"])["eligible"]
+    assert "nobody is there" in refused("claude")
+
+
 def test_a_yes_is_not_spent_on_a_tier_whose_model_has_little_left(monkeypatch, tmp_path):
     from ccx.cli import main
     from ccx.commands import delegation
