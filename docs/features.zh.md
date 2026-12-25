@@ -1100,7 +1100,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 `routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
-`--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
+`--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
+只有人说了「只用它」，或者型号不许变（这时再加 `--no-escalate`），主导才加 `--no-fallback`（MCP 里是 `only_to`）；人自己点名 Codex、又没说别家可以接的，暂时照旧加。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
 没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
 
 - **每家轮一次。** 接手的那家额度也用完、程序断掉或型号满载时，再换下一家，直到有一家做完，或者都轮过了；轮过的不再接，返修那一轮也算在内。

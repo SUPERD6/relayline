@@ -165,6 +165,28 @@ class TestJobs(JobsEnv):
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
 
+    def test_a_named_ai_starts_and_only_to_keeps_the_others_out(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        for rule in ("another may go on when it stops", '"only this one"', "must not change", "Codex they named, unless they said"):
+            self.assertIn(rule, mcp_jobs.INSTRUCTIONS)
+        begun = c.call("run", task=long, to="claude", only_to=True)
+        self.assertTrue(begun["only_to"])
+        out = self.done(c, begun["id"])
+        self.assertEqual((out["state"], "moved" in out), ("failed", False), out)
+        self.assertIn("--no-fallback", out["not_moved"])
+        self.assertTrue(self.rec(out["id"])["no_fallback"])
+        for to in ("claude", "codex"):                                     # it stays so, in its session and with another AI
+            self.assertTrue(c.call("run", task="go on", after=out["id"], to=to, plan_only=True)["only_to"], to)
+        self.assertTrue(c.call("run", task=long, to="claude", only_to=True, plan_only=True)["only_to"])
+        self.assertNotIn("only_to", c.call("run", task=long, to="claude", plan_only=True))
+        after = c.call("run", task="go on", after=out["id"], to="codex")
+        self.assertTrue(after["only_to"], after)
+        self.done(c, after["id"])
+        self.assertTrue(self.rec(after["id"])["no_fallback"])
+        out = self.done(c, c.call("run", task=long, to="claude", only_to=False)["id"])
+        self.assertEqual((out["state"], out["moved"]), ("done", "claude -> codex"), out)
+
     def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
         long = "Compare how the three parsers treat broken input and list each difference"
         c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
