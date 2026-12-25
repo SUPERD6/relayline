@@ -5,4 +5,4 @@
   `--once`, which leaves work it did not come to).
 - With `run.go_on`: work whose plan is nearly used up waits for the plan's reset instead of giving up. With nobody there nothing is spent beyond a
   plan, also where `quota.paid_overflow` allows it (first point of #1981).
-- A stop of a project, or of everything, on the page also calls off its queues that wait to go on by themselves.
+- A stop of a project, or of everything, through the page or `ccx api` also calls off the queues there that wait to go on by themselves.
