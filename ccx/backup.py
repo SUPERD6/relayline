@@ -33,7 +33,8 @@ LEDGER = "ccx/ledger.jsonl"
 GROWS = ("ledger.jsonl", "journal.jsonl")       # as long as they are, they go in
 # a yes that is an ordinary setting: after a restore it holds only where the pack and this computer both say it
 YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid", "relay.enabled",
-       "review.late", "run.go_on", overflow.KEY)
+       "review.late", "run.go_on", overflow.KEY, "codex_subagent.mcp", "claude_subagent.mcp",
+       "claude_subagent.read_project_notes", "review.skip_when_clean", "review.must_needs_repro")
 AGAIN_S = 3600.0                # a pack that failed is tried again then, not at every command
 UNHEARD = "CCX_UNHEARD"         # set for what ccx starts by itself with no output: what the pack lacks would be said to nobody
 MARK = "under-way.json"         # in `folder`: a restore has begun to replace files

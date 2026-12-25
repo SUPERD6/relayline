@@ -682,9 +682,9 @@ PLAIN = set("""
 
 
 def test_every_setting_is_known_to_be_a_yes_of_the_person_or_not():
-    """Red for a new setting? One about rights, checks or money goes into RIGHTS or CAPS of ccx/onlyperson.py, any other into
-    PLAIN above."""
-    told = {key for key in SETTINGS if key.startswith(onlyperson.CAPS + onlyperson.RIGHTS)}
+    """Red for a new setting? One about rights, checks or money goes into a list of ccx/onlyperson.py (RIGHTS or CAPS when a
+    backup put back may not loosen it, TOLD_ when it may), any other into PLAIN above."""
+    told = {key for key in SETTINGS if key.startswith(onlyperson.TOLD_CAPS + onlyperson.TOLD_RIGHTS)}
     assert set(SETTINGS) - told - PLAIN == set() and not told & PLAIN
 
 
