@@ -1,2 +1,2 @@
-- A job whose start was cancelled just as its answer went out is stopped too: before, a cancel that came after ccx had
-  looked for it for the last time dropped the answer, and the job went on with nobody knowing its id.
+- A job whose start was cancelled in the moment before its answer went out is stopped too: before, the answer was dropped
+  and the job went on with nobody knowing its id. A cancel that comes after the answer still changes nothing.

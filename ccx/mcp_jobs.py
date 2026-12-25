@@ -412,7 +412,7 @@ class Jobs:
         if cancel.is_set():
             self.unheard(rid)
             raise Rejected("cancelled")
-        cancel.began = rid                                 # for a cancel that comes from now on (mcp_handoff.Calls)
+        cancel.began = rid                                 # for a cancel before the answer goes out (mcp_handoff.Calls)
         return out                                         # when nothing ran, the same request_id may be sent again
 
     def unheard(self, rid: str) -> None:

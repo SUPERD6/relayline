@@ -129,7 +129,8 @@ class JobsEnv(AdapterEnv):
         until = time.time() + 60
 
         def going():
-            return rid in self._going() or runners.ccx_alive(self.rec(rid))          # one begun by hand has no bg.pid
+            rec = ledger.read_record(Paths(self.hub).runs / rid / "run.json")       # one begun by hand has no bg.pid
+            return rid in self._going() or runners.ccx_alive(rec) and not runners.unreaped(rec["ccx_pid"])
         while (still := going()) and time.time() < until:
             time.sleep(0.05)
         self.assertFalse(still, f"{rid} has not ended")
@@ -2036,46 +2037,41 @@ class TestJobs(JobsEnv):
         self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
 
-    def test_a_cancel_that_crosses_the_answer_stops_the_job_too(self):
-        """After the start looked for it for the last time: before the answer goes out, or just after."""
+    def test_a_start_is_either_answered_or_stopped(self):
+        """Also when the cancel comes after the start looked for it for the last time. Once answered, its job goes on."""
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "60"}, clear=True):
-            jobs = self._jobs()
+            jobs, sent = self._jobs(), []
             api = mcp_handoff.Endpoint(None, jobs)
             api.legacy, api.ready = mcp_handoff.LEGACY[0], True
-            handle, sent = api.handle, []
+            calls, handle = mcp_handoff.Calls(api, sent.append), api.handle
 
-            def through():
+            def cancel(n):
+                calls.take({"method": "notifications/cancelled", "params": {"requestId": n}})
+
+            def late(msg, event):
+                out = handle(msg, event)
+                cancel(msg["id"])
+                return out
+
+            def start(n, name):
+                calls.take({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "ccx_run", "arguments": {
+                    "task": f"add {name}.py", "to": "codex", "mode": "read", "request_id": name}}})
                 until = time.monotonic() + 60
                 while calls.open:
                     self.assertLess(time.monotonic(), until)
                     time.sleep(0.05)
-
-            def gone(n):
-                return calls.take({"method": "notifications/cancelled", "params": {"requestId": n}})
-
-            def slow(msg, cancel):
-                out = handle(msg, cancel)
-                if msg["id"] == 1:
-                    gone(1)
-                return out
-            calls = mcp_handoff.Calls(api, sent.append)
-            for n in (1, 2, 3):
-                with mock.patch.object(api, "handle", slow):
-                    calls.take({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "ccx_run", "arguments": {
-                        "task": f"add half{n}.py", "to": "codex", "mode": "read", "request_id": str(n)}}})
-                    through()
-                self.assertEqual([x["id"] for x in sent], [*range(2, n + 1)])        # the first one got no answer
-                rid = jobs.call("ccx_show", {"request_id": str(n)})["id"]
-                if n == 2:
-                    self.assertIn(rid, self._going())
-                    gone(2)
-                    through()
-                if n < 3:
-                    self._over(rid)
-                    self.assertTrue((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
-            calls.CROSSED = 0                                                       # much later: that answer was read
-            gone(3)
-            self.assertEqual((calls.open, rid in self._going()), ({}, True))
+                return jobs.call("ccx_show", {"request_id": name})["id"]
+            with mock.patch.object(api, "handle", late):
+                rid = start(1, "one")
+            self._over(rid)
+            self.assertTrue((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            self.assertEqual(sent, [])
+            rid = start(2, "two")
+            cancel(2)                                                       # its answer is out
+            with mock.patch.object(api, "handle", late):
+                self.assertEqual(start(3, "two"), rid)                      # this call only asked for it again
+            self.assertEqual(([x["id"] for x in sent], rid in self._going()), ([2], True))
+            self.assertFalse((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
             jobs.call("ccx_decide", {"id": rid, "decision": "stop"})
             self._over(rid)
 

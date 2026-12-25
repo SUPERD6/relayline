@@ -225,11 +225,9 @@ def invalid_number(_):
 class Calls:
     """The job tools run beside each other: while one call waits for a job, another can still stop it."""
     MOST = 16
-    CROSSED = 30                 # seconds: a cancel that comes this soon after the answer was sent before it was read
 
     def __init__(self, api, send):
         self.api, self.send, self.lock, self.open = api, send, threading.Lock(), {}
-        self.answered = {}       # id of a call that started a job -> (that job, when it was answered)
 
     def take(self, msg):
         """True when the message was a tool call, or the cancelling of one."""
@@ -237,15 +235,10 @@ class Calls:
             return False
         if msg.get("method") == "notifications/cancelled":
             rid = msg.get("params", {}).get("requestId")
-            if type(rid) not in (int, str):
-                return True
-            with self.lock:                                       # set in here: `_answer` looks for it with the lock held
-                job, at = self.answered.pop(rid, (None, 0))
-                if rid in self.open:
-                    self.open[rid].set()
-                elif job and time.monotonic() - at < self.CROSSED:
-                    self.open[rid] = threading.Event()            # `close` waits for it
-                    threading.Thread(target=self._unheard, args=(rid, job), daemon=True).start()
+            with self.lock:
+                cancel = self.open.get(rid) if type(rid) in (int, str) else None
+            if cancel:
+                cancel.set()
             return True
         rid = msg.get("id")
         if msg.get("method") != "tools/call" or type(rid) not in (int, str):
@@ -273,27 +266,13 @@ class Calls:
     def _answer(self, msg, rid, cancel):
         try:
             response = self.api.handle(msg, cancel)
-            if response is not None and not cancel.is_set():      # a cancelled call gets no answer
+            if cancel.is_set():                                   # a cancelled call gets no answer, so nobody would know
+                if job := getattr(cancel, "began", None):         # the id of what it began
+                    self.api.jobs.unheard(job)
+            elif response is not None:
                 self.send(response)
         except OSError:                                           # nobody reads any more
             pass
-        finally:
-            with self.lock:
-                job, now = getattr(cancel, "began", None), time.monotonic()
-                late = job and cancel.is_set()                    # it came after the start had looked for it
-                if not late:
-                    self.open.pop(rid, None)
-                if job and not late:
-                    self.answered = {k: v for k, v in self.answered.items() if now - v[1] < self.CROSSED}
-                    self.answered[rid] = job, now
-            if late:
-                self._unheard(rid, job)
-
-    def _unheard(self, rid, job):
-        try:
-            self.api.jobs.unheard(job)
-        except Exception as exc:  # noqa: BLE001 - there is nobody to answer
-            print(f"ccx: {job} was cancelled as it began, and may not have stopped: {exc}", file=sys.stderr)
         finally:
             with self.lock:
                 self.open.pop(rid, None)
