@@ -853,7 +853,7 @@ tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `al
   200 件以内被说成变差的，旧的有 40 件时最多约一成，有几百件时约 15%；
   错的比例从 10% 变成 30% 的，60 件以内大约抓得到六成（旧的 20 件）到八成（旧的 40 件）。
 - 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
-  没设名单时，agent 也能自己执行 `ccx models use`。
+  ccx 派出去的 AI 不能执行 `ccx models use` 和 `ccx models back`；你用来主导的 AI 执行了，下次开工会告诉你。
 - 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
   （`ccx plan size --rung` 不认识新模型）；还有你自己点名写了模型的 `[review] tests_model` 和 preset 里的各步。
 - `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。

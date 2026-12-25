@@ -1542,7 +1542,8 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
   within 200 pieces (40 old pieces; about 3 in 20 with several hundred); one that fails 30 % instead of 10 % is caught
   within 60 pieces in about 6 of 10 cases (20 old pieces) to 8 of 10 (40).
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
-  that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
+  that list can be put in use, and only you add one to it. An AI that ccx started cannot run `ccx models use` or `ccx models back`; when the AI you lead with
+  does, the next session's start tells you.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
   model (`ccx plan size --rung` does not know a new one); `[review] tests_model` and the stages of your presets, where
   you named a model yourself.
