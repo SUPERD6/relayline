@@ -93,21 +93,25 @@ def queue_runner(p: Paths, qid: str, root: Path):
     was ending, or that it could not note, is noted here; failing that it is left for nod.note_stop."""
     request = queue_request(p, qid)
     path = request.with_suffix(".json")
-    atomic_json(path, {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),
-                       "host": socket.gethostname(), "parent_run": os.environ.get("CCX_PARENT_RUN"), "root": str(root)})
-    noted = True
+    mine = {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),
+            "host": socket.gethostname(), "parent_run": os.environ.get("CCX_PARENT_RUN"), "root": str(root)}
+    atomic_json(path, mine)
+
+    def noted() -> bool:
+        with suppress(OSError, ValueError, RuntimeError):
+            if Path(root).is_dir():                         # a drive may be out of reach
+                nod.stopped(root)
+                return True
+        return False
     try:
         yield request
-    finally:
-        if request.exists():                                # also when a piece or Ctrl-C broke it off
-            noted = False
-            with suppress(OSError, ValueError, RuntimeError):
-                if Path(root).is_dir():                     # a drive may be out of reach
-                    nod.stopped(root)
-                    noted = True
-        if noted:                                           # else both stay, for nod.note_stop
+    finally:                                                # also when a piece or Ctrl-C broke it off
+        if not (asked := request.exists()) or noted():      # else both stay, for nod.note_stop
             path.unlink(missing_ok=True)
-            request.unlink(missing_ok=True)
+            if asked or not request.exists() or noted():    # it may have come before `path` was gone
+                request.unlink(missing_ok=True)
+            else:
+                atomic_json(path, mine)
 
 
 def _left_json(pid: int, rec: dict, left=None) -> dict:

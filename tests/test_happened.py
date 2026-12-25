@@ -351,14 +351,12 @@ def test_a_job_from_its_start_to_the_undo(ai):
     proj = ai
     one = proj.give("open('a.txt','w').write('two')", "change a, the password is hunter2", "--force", "--check", f'"{sys.executable}" -c 1')["run_id"]
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
-    proj.accept(two)
     proj.undo(two)
     said = story(proj, one)
     assert said == story(proj, two), "the whole job, whichever run of it is asked for"
     who = "an AI (claude)"
     at = [next((i for i, x in enumerate(said) if x.startswith(w)), None) for w in (
-        one, f"started by {who}", "attempt 1 by codex", "check 1: passed", "ended: finished", two, f"judged right by {who}",
-        f"put into the project into work by {who}", f"taken back by {who}")]
+        one, f"started by {who}", "attempt 1 by codex", "check 1: passed", "ended: finished", two, f"taken back by {who}")]
     assert None not in at and at == sorted(at), said
     assert f"started by {who}, going on from {one}" in said
     for r in (one, two):
@@ -387,6 +385,19 @@ def test_one_of_the_job_whose_record_cannot_be_read(proj):  # noqa: F811
         said = story(proj, asked)
         assert [x for x in said if x in ids] == ids and sum("cannot be read" in x for x in said) == 2, said
         assert sum(x.startswith("attempt 1 by codex") for x in said) == 4, said
+
+
+def test_a_damaged_record_of_the_same_second_keeps_its_place(proj):  # noqa: F811
+    ids = [f"20260101-000000-{x}000" for x in "abc"]
+    for i, before in zip(ids, (None, *ids)):
+        (proj.runs / i).mkdir(parents=True)
+        (proj.runs / i / "run.json").write_text(json.dumps({"run_id": i, "task_id": ids[0], "ts": 5.0, "resumed_from": before, "state": "finished",
+                                                            "cwd": str(proj.work)}), encoding="utf-8")
+        events.append(proj.runs / i, "start", "ai", {"after": before} if before else {}, job=ids[0])
+    (proj.runs / ids[1] / "run.json").write_text("{", encoding="utf-8")
+    p = Paths(proj.hub)
+    said = [x.strip() for x in records._happened(p, ledger.read_record(proj.runs / ids[2] / "run.json"))]
+    assert [x for x in said if x in ids] == ids, said
 
 
 def test_a_fix_round_and_its_review_are_not_said_to_be_the_persons(ai):

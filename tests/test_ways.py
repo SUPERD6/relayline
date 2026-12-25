@@ -130,8 +130,9 @@ class TestFixNotStarted(unittest.TestCase):
     def test_the_build_and_what_the_planner_found_stay(self):
         import tempfile
         from ccx import diskroom, ways
-        from ccx.plan import DayUsedUp
-        for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today")):
+        from ccx.plan import DayUsedUp, NoRungLeft
+        for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today"),
+                    NoRungLeft("not started: its plan goes on for money")):
             with self.subTest(why=type(why).__name__), tempfile.TemporaryDirectory() as t:
                 def runner(**kw):
                     if kw.get("resume_run"):
@@ -144,6 +145,48 @@ class TestFixNotStarted(unittest.TestCase):
                 self.assertEqual((out["state"], out["run_id"], out["acceptance"]["verdict"]), ("failed", "bld", "issues"), out)
                 self.assertIn(str(why), out["error"])
                 self.assertEqual(out["next"], "ccx resume bld --brief-file FILE")
+
+
+class TestLaterStepNotStarted(unittest.TestCase):
+    """No space, or no budget or quota left, after a step that worked: what it did is told."""
+    def go(self, way, at, **roles):
+        import tempfile
+        from ccx import ways
+        from ccx.plan import NoRungLeft
+        ran = []
+        with tempfile.TemporaryDirectory() as t:
+            def runner(**kw):
+                ran.append(kw["to"])
+                if len(ran) == at:
+                    raise NoRungLeft("not started: no money")
+                return {"run_id": f"r{len(ran)}", "to": kw["to"], "cwd": t, "ok": True, "attempts": [], "kind": "ok",
+                        "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
+            return ways.run(Paths(Path(t) / "hub"), "task", {"way": way, "roles": roles}, cwd=Path(t), runner=runner, yes=True)
+
+    def test_plan_and_build(self):
+        roles = {"builder": "codex", "planner": "claude"}
+        out = self.go("plan_build", 2, **roles)
+        self.assertEqual((out["state"], [x["run_id"] for x in out["steps"]]), ("failed", ["r1", None]))
+        self.assertIn("the build step (codex): not started: no money", out["error"])
+        self.assertIn("plan", out)
+        out = self.go("plan_build", 3, **roles)
+        self.assertEqual((out["state"], out["run_id"], out["acceptance"]["verdict"], out["acceptance"]["error"]),
+                         ("done", "r2", "not-run", "not started: no money"))
+
+    def test_two_versions(self):
+        roles = {"builder": "codex", "second": "claude", "judge": "gemini"}
+        out = self.go("two_versions", 2, **roles)
+        self.assertEqual((out["pick"]["slot"], out["run_id"], list(out["versions"])), ("A", "r1", ["A"]))
+        self.assertIn("B was not started: not started: no money", out["pick"]["why"])
+        out = self.go("two_versions", 3, **roles)
+        self.assertEqual((out["state"], out["pick"]["slot"], out["pick"]["why"], list(out["versions"])),
+                         ("failed", None, "not started: no money", ["A", "B"]))
+        self.assertIn("compare the worktrees", out["next"])
+
+    def test_the_first_one_is_refused_as_before(self):
+        from ccx.plan import NoRungLeft
+        with self.assertRaises(NoRungLeft):
+            self.go("plan_build", 1, builder="codex", planner="claude")
 
 
 class TestTrack(unittest.TestCase):

@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from ccx import setup
 from vendor_combo import INSTALL_BASELINE, added_since, install_snapshot, installed, only_recorded
 
 
@@ -32,6 +33,10 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
     if os.environ.get("CCX_WRITE_VENDOR_BASELINE") != "1":
         meant(want)
     got = only_recorded(got, added_since(want))           # a tool added later is not in the recording (#1253)
+    look = setup.paid_todo(["codex", "claude"])            # said since quota.paid_overflow came
+    for key, lines in (("setup_yes", [*look, "", ""]), ("setup_plan", [*("  " + x for x in look), ""])):
+        assert got[key]["text"].count("\n".join(lines)) == 1, key
+        got[key]["text"] = got[key]["text"].replace("\n".join(lines), "")
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want

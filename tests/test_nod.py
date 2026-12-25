@@ -7,12 +7,13 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from _own_procs import end_own
-from ccx import ledger, nod, queue as wq
+from ccx import ledger, nod, oslock, queue as wq, stop
 from ccx.commands import workqueue
 from ccx.commands.workqueue import left_alone
 from ccx.queueruns import runner as wq_runner
@@ -321,6 +322,31 @@ class TestWhatTheYesCovers(NodEnv):
         self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "012"})
         self.ccx("stop", "--lift", "--yes")
         self.assertIn("was stopped", self.due()["say"])
+
+    def test_a_stop_that_comes_as_the_runner_ends(self):
+        """`ccx stop` has seen the runner's record, and asks just before the runner takes that record away."""
+        self.add("one")
+        request = stop.queue_request(paths(), "q-" + "3" * 32)
+        real = Path.unlink
+
+        def unlink(path, *args, **k):
+            if path == request.with_suffix(".json") and not came:
+                came.append(1)
+                request.touch()
+            real(path, *args, **k)
+        for held in (False, True):
+            came = []
+            self.q("nod")
+            self.assertEqual(self.due()["next"], "now")
+            with mock.patch.object(Path, "unlink", unlink), mock.patch.object(
+                    stop.nod, "stopped", side_effect=oslock.Busy("held") if held else nod.stopped):
+                with stop.queue_runner(paths(), request.stem, self.work):
+                    pass
+            self.assertEqual((came, request.exists(), request.with_suffix(".json").exists()), ([1], held, held))
+            if held:                                        # it could not be noted then: the next runner does it
+                nod.note_stop(self.work, request.with_name("q-another.stop"))
+                self.assertFalse(request.exists())
+            self.assertIn("was stopped", self.due()["say"])
 
     def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
         self.answers(dear=[DONE], two=[DONE])
@@ -745,7 +771,9 @@ class TestTheNextStart(NodEnv):
             self.now = self.start
             self.q("nod")
             self.assertEqual(self.starts(lambda now: {"results": rows})[:3], [0.2, 0.5, 1.2])
-        self.assertEqual(self.due()["next"], "no")
+        for said, then in (("", "no"), ("claude=ok", "now"), ("", "no")):       # a yes to paid use: news too, as long as it stands
+            self.assertEqual(self.ccx("config", "set", "quota.paid_overflow", said).returncode, 0)
+            self.assertEqual(self.due()["next"], then)
         self.assertEqual(self.ccx("config", "set", "run.paid_daily_usd", "5").returncode, 0)
         self.assertEqual(self.due()["next"], "now")         # more money a day: that is news
         f = self.hub / "ccx" / "tiers.toml"                 # one that makes no sense, of a tool nobody asked for, holds up nothing

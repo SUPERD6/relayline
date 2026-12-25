@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -14,13 +15,14 @@ from .holds import FOLDERS
 from .runroot import queue_piece
 
 TYPED, LOOKED, STOPPED = "typed-checks", "looked", "dispatch-stopped.json"
+QUEUES = "queues"                       # queuecopy.folder: the queue lines ccx wrote
 FIELDS = ("own_files_changed", "own_files_longer")
 
 
 def fixed(p: Paths) -> list[Path]:
     """Files only a person's own command writes: where the hub is, its settings, and what each project allows."""
     return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json",
-            p.state / "walk.json"]
+            p.state / "walk.json", p.state / "modules.json"]
 
 
 def growing(p: Paths) -> list[Path]:
@@ -52,6 +54,36 @@ def _hold(data: bytes | str) -> str:
         return _digest(data)
 
 
+def _whole(x: bytes | str) -> bytes | str:
+    """Up to the last end of line: another window may be in the middle of adding one."""
+    return x[:x.rfind(b"\n") + 1] if isinstance(x, bytes) else x
+
+
+def _queues(p: Paths) -> dict[Path, tuple[object, bytes | str]]:
+    """The queue records: (whose each is, its lines without the first one, which ccx changes when a folder moves)."""
+    out = {}
+    for f in (p.state / QUEUES).glob("*.jsonl"):
+        if re.fullmatch("[0-9a-f]{64}", f.stem):
+            head, _, lines = x.partition(b"\n") if isinstance(x := _whole(_read(f)), bytes) else (b"", b"", x)
+            try:
+                whose = [json.loads(head).get(k) for k in ("root", "node")]
+            except (ValueError, AttributeError, RecursionError):
+                whose = None
+            out[f] = whose, lines
+    return out
+
+
+def _lost(was: dict, now: dict) -> list[Path]:
+    """The queue records of which a line that was there is gone or another one. ccx itself adds lines, and gives a file
+    another name or first line when a folder moved; then its lines are looked for in the others. Only a queue that the person
+    begins anew loses what it had."""
+    def there(f: Path, whose, lines) -> bool:
+        if f in now and now[f][0] == whose:
+            return isinstance(now[f][1], bytes) and now[f][1].startswith(lines)
+        return any(isinstance(x, bytes) and x.startswith(lines) for g, (_, x) in now.items() if was.get(g) != now[g])
+    return [f for f, (whose, lines) in was.items() if isinstance(lines, bytes) and not there(f, whose, lines)]
+
+
 def _files(d: Path) -> dict[str, Path]:
     """The files in and below `d`, without the ones ccx is just writing."""
     return {os.path.relpath(os.path.join(at, n), d): Path(at, n)
@@ -64,10 +96,10 @@ def _holds(p: Paths) -> dict[Path, str]:
 
 def look(p: Paths) -> dict:
     lists = {f: _read(f) for f in growing(p)}
-    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED)]
+    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED, QUEUES)]
     return {"fixed": {f: _digest(_read(f)) for f in fixed(p)},
-            # up to the last end of line: another window may be in the middle of adding one
-            "growing": {f: x[:x.rfind(b"\n") + 1] if isinstance(x, bytes) else x for f, x in lists.items()},
+            "growing": {f: _whole(x) for f, x in lists.items()}, "queues": _queues(p),
+            "begun": _digest(_read(p.state / QUEUES / "begun.json")),
             "holds": _holds(p), "stopped": (p.state / STOPPED).exists(),
             **{x: set(_files(p.state / x)) for x in (TYPED, LOOKED)},
             # a link in place of one of them, with the same in it
@@ -101,6 +133,10 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
             longer.append(f.name)
     # a hold that appears is ccx's own; one that is gone, or is about something else now, lets work go on
     changed += [f for f, was in before["holds"].items() if now["holds"].get(f) != was]
+    if lost := _lost(before["queues"], now["queues"]):        # once more: another window may have been giving one its name
+        changed += [f for f in _lost(before["queues"], _queues(p)) if f in lost]
+    if before["begun"] not in ("FileNotFoundError", now["begun"]):
+        changed.append(p.state / QUEUES / "begun.json")
     if before["stopped"] and not now["stopped"]:
         changed.append(p.state / STOPPED)
     if before[TYPED] - now[TYPED]:
