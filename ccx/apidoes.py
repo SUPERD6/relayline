@@ -15,7 +15,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, landed, ledger, notin, oslock, stop, viewdata, waitlist, workspace
+from . import agents, decisions, filemoves, handoff_store, landed, ledger, nod, notin, oslock, stop, viewdata, waitlist, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -593,4 +593,5 @@ class Does:
         except ValueError as exc:
             raise Refused("changed" if "conflict" in str(exc) else "cannot", clean(exc)) from None
         self._note(a, caller, job=need.get("job") or "-")
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1]))
+        yes = nod.standing(self.reads.queues[to[1]])
+        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], bool(yes and yes.halted)))

@@ -224,7 +224,7 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: cmd for root in self.queues if (held := self._held(root)) for cmd in [self.list_goes_on(root)] for rid in held}
+        listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad = {}, {}
         for job in jobs.values():
@@ -232,22 +232,27 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
-                good[job.id].listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and good[job.id].goes_on_by_itself(rid)), None)
+                if not (f := good[job.id]).running:
+                    f.listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and f.goes_on_by_itself(rid)), None)
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
 
-    def _held(self, root: Path) -> list[str]:
-        """The runs that list takes up again by itself: of the pieces to be done (once more), and of those cut off under a yes."""
-        q = self.queues[root]
-        yes = any(it["status"] == "doing" for it in q["items"].values()) and nod.standing(q)
-        return [rid for it in q["items"].values() if (rid := it.get("run") if it["status"] == "todo" else
-                                                      it.get("live") if it["status"] == "doing" and yes else None)]
+    def _held(self, root: Path) -> dict[str, str]:
+        """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
+        done (once more) and of those cut off under a yes, with their earlier tries."""
+        q, out = self.queues[root], {}
+        yes = nod.standing(q)
+        for it in q["items"].values():
+            if it["status"] == "todo" or it["status"] == "doing" and yes:
+                last = it.get("run" if it["status"] == "todo" else "live")
+                out |= dict.fromkeys(filter(None, (last, *(t.get("run") for t in it.get("tries") or ()))),
+                                     self.list_goes_on(root, bool(yes) and not yes.allows(it)))
+        return out
 
-    def list_goes_on(self, root: Path) -> str:
-        """The command with which that list (`ccx q`) goes on: once it was stopped, the person says yes to it again."""
-        yes = nod.standing(self.queues[root])
-        return f"ccx q{in_folder(root)} {'nod' if yes and yes.halted else 'run'}"
+    def list_goes_on(self, root: Path, asks: bool = False) -> str:
+        """The command with which that list (`ccx q`) goes on; `asks`: the person has to say yes to it (again) first."""
+        return f"ccx q{in_folder(root)} {'nod' if asks else 'run'}"
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
@@ -301,7 +306,7 @@ class Reads:
     def _neutral(f: Facts | None, row: dict) -> dict:
         """The row without its sentences, which two callers may read in two languages; with what they are made from."""
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
-        return unsaid(rest) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
+        return unsaid(rest) | ({"list": f.listed} if f and f.listed else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
     def _projects(self, good, rows) -> list[dict]:
         last, open_, roots = {}, {}, {}

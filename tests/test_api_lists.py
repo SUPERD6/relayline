@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import ledger, queue as wq, stop
+from ccx import ledger, nod, queue as wq, stop
 from test_api_starts import ME
 from test_api_writes import Writes
 from test_ccx import ROOT
@@ -49,9 +49,10 @@ class TestBesideAList(NodEnv, Writes):
         run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work, env=self.env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         until, rec = time.time() + 60, {}
-        while not (self.asked("slow") and rec.get("session_id") and rec.get("pid")) and time.time() < until:
+        while not ((row := next(iter(self.ask("look")["jobs"]), {})) and self.asked("slow") and rec.get("session_id") and rec.get("pid")) and time.time() < until:
             time.sleep(0.1)
             rec = ledger.look_record(self.p.runs / str(self.item(piece).get("live")) / "run.json")[0] or {}
+        self.assertEqual((row["lane"], row.get("proof_why")), ("doing", None))         # at work: nothing to say yet
         run.kill()
         run.wait()
         end_own(rec["pid"], rec.get("pid_start"))
@@ -71,6 +72,17 @@ class TestBesideAList(NodEnv, Writes):
         self.assertEqual(self.item(piece)["status"], "todo")
         [row] = self.ask("look")["jobs"]
         self.assertEqual(("go_on" in row["can"], " run`" in row["proof_why"]), (False, True))
+        self.q("nod")
+        upto = self.ask("look")["upto"]
+        nod.stopped(self.work)                              # as `ccx stop` does: it asks for a new yes, and that is news
+        [row] = self.ask("changes", since=upto)["jobs"]
+        self.assertIn(" nod`", row["proof_why"])
+        self.q("nod")
+        self.answers(bad=[{"status": "failed", "summary": "never"}] * 2)
+        self.ccx("q", "run", "--from", "claude")
+        wq.update(self.work, piece, status="todo")          # to be done once more: neither try is gone on with here
+        rows = self.ask("look")["jobs"]
+        self.assertEqual([(len(rows) > 1, "go_on" in r["can"]) for r in rows], [(True, False)] * len(rows))
 
     def test_a_piece_cut_off_in_its_fix_round_is_its_list_s_too(self):
         self.answers(one=[DONE])
