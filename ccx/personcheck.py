@@ -115,10 +115,10 @@ def _place(folder: str) -> str:
     return ("…" if cut else "") + _word(folder[cut:])
 
 
-def check(what: str, argv: list[str], folder: str, again: bool = False) -> tuple[str, str]:
+def check(what: str, argv: list[str], folder: str, later: bool = False) -> tuple[str, str]:
     """(answer, why) for the command line `ccx *argv` typed in `folder`, which would do `what` (a word of onlyperson.WORDS).
     The answer: "off" (not switched on), "ok" (the person agreed), "no" (they did not), "unavailable" (nobody could be asked,
-    or nobody answered). Only "off" and "ok" may go on. `again`: a list that goes on by itself does so with this line."""
+    or nobody answered). Only "off" and "ok" may go on. `later`: a list may go on by itself with this line."""
     try:
         if not _on(repair=what == "settings"):
             return "off", ""
@@ -129,7 +129,6 @@ def check(what: str, argv: list[str], folder: str, again: bool = False) -> tuple
     if why := _too_old():
         return "unavailable", why
     zh, en = SAYS.get(what, (what, what))
-    later = again and (load_config(paths()).get("run") or {}).get("go_on") is True
     cwd = [y for x, y in zip(argv, argv[1:]) if x == "--cwd"] + [x[6:] for x in argv if x.startswith("--cwd=")]
     named = len(cwd) == 1 and _same(cwd[0]) == _same(folder)            # the command says it already
     text = " · ".join([f"同意 ccx {zh}吗？ / Let ccx {en}?", " ".join(["ccx", *map(_word, argv)]),

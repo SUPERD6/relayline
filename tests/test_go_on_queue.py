@@ -312,6 +312,29 @@ class TheList(Alarmed):
             self.assertIn(f"--max-usd {usd}", self.windows_asked[-1])
             self.assertEqual(personcheck.LATER in self.windows_asked[-1], says)
 
+    def test_nor_does_it_without_a_yes_to_the_list_and_then_the_cap_is_not_kept(self):
+        """Also when that yes comes while the window is open: this run has the cap, a later one by itself has not."""
+        self.switch()
+        self.raised(one=[DONE])                             # for the made-up window
+        for comes in (False, True):
+            with self.subTest(comes=comes):
+                self.ccx("q", "nod", "--off")
+                self.answers(two=[LIMIT, DONE], three=[LIMIT, DONE])
+                two, three = self.add("two"), self.add("three")
+                window = hello.HelloVerifier.__call__
+
+                def verify(it, text):
+                    if comes:
+                        nod.give(self.work)
+                    return window(it, text)
+                with mock.patch.object(hello.HelloVerifier, "__call__", verify):
+                    self.ccx("q", "run", "--from", "codex", "--max", "1", "--max-usd", "2")
+                self.assertNotIn(personcheck.LATER, self.windows_asked[-1])
+                self.assertEqual(self.cap(two), 2)
+                self.assertEqual([e["agreed"] for e in self.lists().values()], [{}] * comes)
+                for i in (two, three):
+                    wq.update(self.work, i, status="done")
+
     def test_a_lower_cap_named_later_for_a_piece_needs_no_window_either(self):
         """The list's own cap raises nothing then, although it is higher."""
         (one,), _ = self.waiting("--max", "1", "--max-usd", "2", one=[LIMIT, LIMIT, DONE])

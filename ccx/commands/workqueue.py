@@ -227,7 +227,7 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     agreed = listwake.agreed(p, root, how) if came else {
         i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
     again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
-             "agreed": agreed}
+             "agreed": agreed if came or getattr(a, "agreed_later", False) else {}}
     yes.capped = agreed if personcheck.asks() else None
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))
 

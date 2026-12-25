@@ -129,8 +129,10 @@ def _later(a) -> bool:
     if a.cmd != "q" or a.q_cmd not in ("run", "resume") or a.approved or a.once or getattr(a, "retry", None) is not None:
         return False
     from . import nod, queue, queuerules
+    from .config import load_config, paths
     with contextlib.suppress(OSError, ValueError):
-        return nod.standing(queue.load(queuerules.root_of(a))) is not None
+        return ((load_config(paths()).get("run") or {}).get("go_on") is True
+                and nod.standing(queue.load(queuerules.root_of(a))) is not None)
     return False
 
 
@@ -204,7 +206,8 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
     if tell:                                                # off unless the person has switched it on
-        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], _later(a))
+        later = _later(a) if not again else again.get("later") is True
+        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
@@ -214,9 +217,10 @@ def through(a, argv: list[str], run) -> int:
                               "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
                              ensure_ascii=False, indent=2))
             return 2
-        personcheck.passed(argv, row["folder"], answer == "ok")
+        personcheck.passed(argv, row["folder"], answer == "ok", later=later)
         # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
         a.person_agreed = answer == "ok" and not (again or {}).get("by_itself")
+        a.agreed_later = later                              # the window said so
     who = _who() if tell and not again else "user"
     # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
     begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""

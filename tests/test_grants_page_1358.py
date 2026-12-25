@@ -1054,6 +1054,34 @@ def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path,
         browser.close()
 
 
+def test_the_answer_says_that_the_person_pressed_cancel(page):
+    srv, _, check = page
+    for answer, more in ("hello:Canceled", {"canceled": True}), ("hello:RetriesExhausted", {}):
+        check.answer = answer
+        srv.prompts.retry_at = 0
+        assert confirm(srv, preview(srv)) == (403, {"error": "not_verified", **more})
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_says_only_that_the_person_pressed_cancel(page, tmp_path, lang):
+    srv, _, check = page
+    settings.set_setting(srv.p, "ui.lang", lang)
+    check.answer, table = "hello:Canceled", agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "canceled")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("document.querySelector('#decisions button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+        said = browser.evaluate("receipt.textContent")
+        assert table["af_canceled"] in said and table["af_not_verified"] not in said
+    finally:
+        browser.close()
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_browser_classic_runs_page_only_copies(page, tmp_path):
     srv, _, check = page
