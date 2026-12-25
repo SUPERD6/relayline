@@ -18,7 +18,8 @@ from .runners import real_objects
 from .untracked import blocked_parents, undo_path
 
 FILE = "ends.json"
-LOOK_S = 4.0                    # seconds to read files for this before a run; of those after that only the size is kept
+LOOK_S = 4.0                    # seconds to read files for this before a run; of those after that only the size is kept,
+LOOK_BYTES = 20_000_000         # and of a file above this
 NO_FILTER = (b"unspecified", b"unset")
 
 
@@ -34,7 +35,7 @@ def look(top: Path, rows: list[bytes], tree: str) -> tuple[dict, list[bytes]]:
     """How the tracked files are on disk, from the `rows` of `git ls-tree -r -l -z` of what git keeps of them now -> (what goes
     into FILE, the files that are neither as git has them nor that with CRLF throughout: their text has to be kept too).
     A file is read only when its size is not the one git has."""
-    same, crlf, sizes, other, unread, until = [], [], {}, [], [], time.monotonic() + LOOK_S
+    same, crlf, sizes, other, unread, differ = [], [], {}, [], [], []
     for row in rows:
         said, _, name = row.partition(b"\t")
         mode, _, _, size = said.split()
@@ -47,16 +48,26 @@ def look(top: Path, rows: list[bytes], tree: str) -> tuple[dict, list[bytes]]:
                 continue
             if st.st_size == int(size):
                 same.append(rel)
-            elif time.monotonic() > until:
-                sizes[rel] = st.st_size
             else:
-                ends = (data := f.read_bytes()).count(b"\r\n")
-                if ends == data.count(b"\n") and len(data) - ends == int(size):
-                    crlf.append(rel)
-                else:
-                    other.append(name)
+                differ.append((name, rel, f, st.st_size, int(size)))
         except (OSError, ValueError):
             unread.append(rel)
+    own, until = _own(top, [rel for _, rel, *_ in differ]), time.monotonic() + LOOK_S
+    for name, rel, f, there, size in differ:
+        if rel in own:                              # git-lfs, git-crypt: what is in git is not its text
+            unread.append(rel)
+        elif there > LOOK_BYTES or time.monotonic() > until:
+            sizes[rel] = there
+        else:
+            try:
+                ends = (data := f.read_bytes()).count(b"\r\n")
+            except OSError:
+                unread.append(rel)
+                continue
+            if ends == data.count(b"\n") and len(data) - ends == size:
+                crlf.append(rel)
+            else:
+                other.append(name)
     most, less = ("crlf", same) if len(crlf) > len(same) else ("same", crlf)
     return {"tree": tree, "most": most, "less": less, "sizes": sizes, "other": [os.fsdecode(n) for n in other], "unread": unread}, other
 
@@ -65,6 +76,14 @@ def _git(repo: Path, *args: str, data: bytes = b"") -> bytes:
     r = subprocess.run([git_exe(repo), "-c", "core.quotepath=off", "--literal-pathspecs", *args], cwd=repo, input=data,
                        capture_output=True, env=real_objects(), check=True)
     return r.stdout
+
+
+def _own(repo: Path, names: list[str]) -> set[str]:
+    """Those that a program of the project's writes: a filter in .gitattributes."""
+    if not names:
+        return set()
+    said = _git(repo, "check-attr", "-z", "--stdin", "filter", data=b"".join(os.fsencode(n) + b"\0" for n in names)).split(b"\0")
+    return {os.fsdecode(n) for n, x in zip(said[::3], said[2::3]) if x not in NO_FILTER}
 
 
 def _ids(repo: Path, tree: str, names: list[str]) -> dict[str, bytes]:
@@ -105,8 +124,7 @@ def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str
         kept = _ids(repo, ends["exact"], [n for n in names if n in other]) if ends.get("exact") else {}
     except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
         less, other, sizes, known = set(), set(), {}, set()
-    said = _git(repo, "check-attr", "-z", "--stdin", "filter", data=b"".join(os.fsencode(n) + b"\0" for n in ids)).split(b"\0")
-    own = {os.fsdecode(n) for n, x in zip(said[::3], said[2::3]) if x not in NO_FILTER}          # a program of the project's writes it
+    own = _own(repo, list(ids))
 
     def one(rel: str, text: bytes) -> bool:
         f = undo_path(repo / rel)

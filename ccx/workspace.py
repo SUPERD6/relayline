@@ -3606,6 +3606,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
+        # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
+        done["as_before"] = not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy) and (
+            all((snap.get("untracked_marks") or {}).get(n) is not None for n in snap.get("untracked") or [] if not n.startswith(".ccx/"))
+            and not untracked_changed(snap))
         atomic_json(p.runs / run_id / "undone.json", done)
         waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,

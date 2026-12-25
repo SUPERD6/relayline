@@ -200,6 +200,11 @@ class TestReads(AdapterEnv):
         (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_undone": []}), encoding="utf-8")
         row = self.row(rid)
         self.assertEqual((row["undone"], row["in_folder"]), (True, "no"))
+        self.assertNotIn("as_before", row)                     # undone by a ccx that did not compare
+        (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_compared": ["b.sh"], "as_before": False}), encoding="utf-8")
+        row, step = self.row(rid), self.ask("job", {"id": rid})["steps"][-1]
+        self.assertEqual((row["undone"], "as_before" in row, step["ok"]), (True, False, True))
+        self.assertIn("b.sh", step["say"])
 
     # ---- a job is what went on from it ----
 

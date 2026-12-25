@@ -59,7 +59,7 @@ def test_byte_for_byte(proj, autocrlf, attributes):  # noqa: F811
     assert all(after[n] == before[n] + b"more\n" for n in FILES)
     out, note = undo(proj, run)
     assert everything_of(proj) == before
-    assert note["not_compared"] == [] and "not_compared" not in out
+    assert note["not_compared"] == [] and note["as_before"] is True and "not_compared" not in out
     assert proj.git("status", "--porcelain") == ""                       # and nothing of ccx's own to commit by mistake
     p = Paths(proj.hub)
     filemoves.note_undo(p, run, out, proj.work)                          # as the page does
@@ -114,11 +114,20 @@ def test_not_known_is_said(proj, bad):  # noqa: F811
     now = everything_of(proj)
     assert {n: x.replace(b"\r\n", b"\n") for n, x in now.items() if n != "pic.bin"} == {
         n: x.replace(b"\r\n", b"\n") for n, x in before.items() if n != "pic.bin"}
-    assert note["not_compared"] == out["not_compared"] and "mixed.txt" in out["warning"]
+    assert note["not_compared"] == out["not_compared"] and note["as_before"] is False and "mixed.txt" in out["warning"]
     assert {n for n in FILES if now[n] != before[n]} <= set(out["not_compared"])
     assert set(out["not_compared"]).isdisjoint({"one line.txt", "none.txt", "pic.bin"})
     if bad == "short of time":
         assert out["not_compared"] == ["mixed.txt"]
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_file_of_the_persons_that_git_does_not_track(proj, ours):  # noqa: F811
+    """`ccx undo` leaves such a file as the run left it: then the folder is not as it was, whatever else was compared."""
+    start(proj)
+    proj.put({"notes.txt": b"mine\n"})
+    out, note = undo(proj, write(proj, "open('index.html', 'wb').write(b'x')" + ("; open('notes.txt', 'wb').write(b'y')" if ours else "")))
+    assert note["not_compared"] == [] and note["as_before"] is not ours
 
 
 def test_a_program_of_the_projects_writes_the_file(proj):  # noqa: F811
@@ -137,7 +146,7 @@ def test_a_folder_without_git(home):  # noqa: F811
     run = write(home, ALL, "run", "--to", "codex", "--mode", "write", "--no-escalate", "do it")
     after = everything(home.work)
     out, note = undo(home, run)
-    assert everything(home.work) == before and note["not_compared"] == []
+    assert everything(home.work) == before and note["not_compared"] == [] and note["as_before"] is True
     filemoves.note_undo(Paths(home.hub), run, out, home.work)
     filemoves.bring_back(Paths(home.hub), run)
     assert everything(home.work) == after

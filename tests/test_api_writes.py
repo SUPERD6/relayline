@@ -231,6 +231,7 @@ class TestAccept(Writes):
         self.assertEqual((ask["did"], (self.work / "b.py").exists()), (False, True))
         done = self.ask("confirm", token=ask["confirm"]["token"])["done"]
         self.assertEqual((done["did"], (self.work / "b.py").exists(), done["job"]["undone"], done["job"]["in_folder"]), (True, False, True, "no"))
+        self.assertIs(done["job"]["as_before"], True)
         self.assertIn("bring_back", done["job"]["can"])
         back = self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="3")["done"]
         self.assertEqual(((self.work / "b.py").read_text(), "undone" in back["job"]), ("y = 2", False))
@@ -899,6 +900,7 @@ class TestUndo(Writes):
                 self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text().strip()), (False, "x = 2" if committed else "x = 0"))
                 self.assertEqual(("undone" in done["job"], done["job"]["in_folder"], "bring_back" in done["job"]["can"]),
                                  (not committed, "yes" if committed else "no", True))
+                self.assertEqual(done["job"].get("as_before"), None if committed else True)
                 self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id=f"b{committed}")
                 self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text()), (True, f"x = {1 + committed}"))
                 (self.work / "b.py").unlink()
@@ -966,6 +968,7 @@ class TestNoGit(Calls):
         self.assertEqual((done["did"], (self.work / "a.py").read_text(), done["job"]["undone"]), (True, "x = 0\n", True))
         self.assertIn("big.bin", ask["confirm"]["say"])
         self.assertIn("big.bin", done["say"])
+        self.assertNotIn("as_before", done["job"])
         self.assertIn("bring_back", done["job"]["can"])
         self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")

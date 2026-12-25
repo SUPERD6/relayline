@@ -5,6 +5,8 @@ goes on when it is asked for again. Nothing is committed, and no edit made since
 from __future__ import annotations
 
 import contextlib
+import errno
+import filecmp
 import hashlib
 import json
 import os
@@ -131,6 +133,8 @@ def _place(src: Path, target: Path) -> None:
     new = _beside(target)
     try:
         _copy(src, new)
+        if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
+            raise OSError(errno.EIO, "what was written is not what was kept")
         replace(new, target)
     finally:
         with contextlib.suppress(OSError):

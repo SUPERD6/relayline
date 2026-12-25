@@ -204,8 +204,8 @@ def _new_keys(g: Git, head: str | None, tree: str | None = None) -> list[bytes]:
 
 
 def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]], ends: bool = False) -> dict:
-    """The whole folder as it is now -> {"tree", "exact"?, "ends"? (asked for: see ccx/lineends.py)}, or {"tree": None, "no_tree": why}. What is left out goes into
-    `skip`: [(name, its row in the record)]."""
+    """The whole folder as it is now -> {"tree", "exact"?, "ends"? (asked for with `ends`: what ccx/lineends.py keeps)}, or
+    {"tree": None, "no_tree": why}. What is left out goes into `skip`: [(name, its row in the record)]."""
     top = g.store.top
     if keys := _new_keys(g, head):                  # staged, never committed: as new as one that was not staged
         g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(keys) + b"\0")
@@ -248,7 +248,10 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]],
         gone = set(missed)
         take = [n for n in take if n not in gone]
     tree = g.line("write-tree")
-    how, odd = lineends.look(top, g.names("ls-tree", "-r", "-l", "-z", tree), tree) if ends else (None, [])
+    how, odd = None, []
+    if ends:
+        with suppress(OSError, ValueError, subprocess.SubprocessError):         # then `ccx undo` names what it cannot vouch for
+            how, odd = lineends.look(top, g.names("ls-tree", "-r", "-l", "-z", tree), tree)
     exact = _exact(g, tree, list(dict.fromkeys(take + odd)), tmp)
     return {"tree": tree, **({"exact": exact} if exact else {}), **({"ends": {**how, "exact": exact}} if how else {})}
 

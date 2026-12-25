@@ -226,6 +226,8 @@ class Sample:
         for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved"):
             if j.get(k):
                 row[k] = j[k]
+        if j["undone"]:
+            row["as_before"] = True
         if j["need"]:
             row["need"] = j["need"]["id"]
         return row
