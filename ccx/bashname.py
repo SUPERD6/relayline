@@ -4,7 +4,7 @@ PowerShell and cmd find `ccx.cmd`; Bash looks for `ccx` or `ccx.exe` and says "c
 Code runs its commands in. `ccx sync --apply` then puts a small `ccx` next to that file, as npm does for its commands: it
 starts what the `ccx.cmd` starts, which is read from its text. Only the plain form is read, one command that hands its
 arguments on; anything more is said and not guessed. A name that is taken is left alone, a file of ours that no longer
-fits goes, and `ccx uninstall --apply` takes the rest away. pip, pipx, uv and the `bin/` of a clone bring a name of their
+fits goes when it hides the right one, and `ccx uninstall --apply` takes the rest away. pip, pipx, uv and the `bin/` of a clone bring a name of their
 own for Bash and need nothing."""
 from __future__ import annotations
 
@@ -51,14 +51,15 @@ def _read(path: Path) -> str:
 
 
 def ours(path: Path) -> bool:
-    """A file this module wrote and nobody has changed since."""
+    """A file of the form this module writes; with a line of a person's own in it, it is theirs."""
     return os.path.isfile(path) and bool(_OURS.fullmatch(_read(path)))      # os.path: a folder nobody may read is only a no
 
 
 def _theirs(folder: Path) -> bool:
-    """Whether Bash finds a ccx in this folder that is not ours: an .exe, or a file that says what runs it."""
+    """Whether Bash finds a ccx in this folder that is not ours: a file that says what runs it, or an .exe (the plain name
+    comes first)."""
     file = folder / "ccx"
-    return os.path.isfile(folder / "ccx.exe") or os.path.isfile(file) and _read(file)[:2] in ("#!", "MZ") and not ours(file)
+    return not ours(file) and (os.path.isfile(folder / "ccx.exe") or os.path.isfile(file) and _read(file)[:2] in ("#!", "MZ"))
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -119,11 +120,16 @@ def look(p) -> list[tuple[str, Path, str]]:
         return []
     made = launcher.suffix.lower() != ".exe"
     want, text = launcher.parent / "ccx", script(launcher) if made else None
-    steps = [("drop", f / "ccx", f"it is out of date: {launcher} is the ccx of PowerShell and cmd") for f in folders
-             if ours(f / "ccx") and not (text and _same(f, want.parent))]
-    mine = ours(want)
-    if not made or any(map(_theirs, folders)) and not (text and mine):
+    # one of ours further down PATH stays: nothing sees it now, and it is right again when this session's PATH (a virtual
+    # environment, say) is gone
+    at = folders.index(launcher.parent)
+    near = folders[:at] if text else folders if made else folders[:at + 1]
+    old = [f for f in near if ours(f / "ccx") and not (text and _same(f, want.parent))]
+    steps = [("drop", f / "ccx", f"PowerShell and cmd start {launcher}") for f in old]
+    first = next((f for f in folders if f not in old and (_theirs(f) or ours(f / "ccx"))), None)
+    if not made or first and _theirs(first):
         return steps
+    mine = ours(want)
     if text is None or not mine and os.path.lexists(want):
         why = f"ccx cannot tell what {launcher} starts" if text is None else "something else has that name"
         return [*steps, ("leave", want, f"{why}. In Git Bash type `{launcher.name}`")]
@@ -134,7 +140,7 @@ def add(p, plan) -> None:
     """`ccx sync`: write the missing file, or put right what an earlier one of ours does wrong."""
     for what, path, text in look(p):
         if what == "leave":
-            plan.warnings.append(f"Git Bash does not find `ccx`, and {path} is not written: {text}")
+            plan.warnings.append(f"Git Bash does not find the `ccx` that PowerShell and cmd do, and {path} is not written: {text}")
         elif what == "drop":
             plan.do(f"remove {path} (the `ccx` for Git Bash; {text})", lambda path=path: _drop(plan, path))
         else:
@@ -173,7 +179,7 @@ def row(p) -> tuple[str, str] | None:
         return None
     what, path, text = steps[-1]
     if what == "leave":
-        return "info", f"not found there, and ccx does not write {path}: {text}"
+        return "info", f"not the one PowerShell and cmd find, or none, and ccx does not write {path}: {text}"
     if what == "drop":
         return "missing", f"{path} starts another ccx than PowerShell and cmd do: {text}"
     return "missing", (f"PowerShell and cmd find ccx, Git Bash needs {path}, which is not there or out of date. Where ccx "
