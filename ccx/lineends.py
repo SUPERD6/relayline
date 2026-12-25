@@ -206,7 +206,7 @@ def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[
             if rel not in then.absent:
                 gone.add(rel)
             continue
-        if then.stamps.get(rel, now := [st.st_size, st.st_mtime_ns]) != now:
+        if then.stamps.get(rel, now := [st.st_size, st.st_mtime_ns]) != now or rel in then.absent:
             out.append((rel, now, "text"))
             continue
         if rel in then.sizes:
@@ -215,7 +215,7 @@ def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[
             other_size = st.st_size != then.kept.get(rel, (None, -1))[1]
         else:                                       # with CRLF it is bigger than in git
             other_size = rel in then.known and size and (then.crlf == (rel in then.less)) != (st.st_size == size)
-        if other_size or rel in then.absent or max(st.st_mtime, st.st_ctime) >= then.ts - 2:     # 2: a disk may keep even seconds
+        if other_size or max(st.st_mtime, st.st_ctime) >= then.ts - 2:     # 2: a disk may keep even seconds
             look_at[rel] = st
     own, seen = _own(then.repo, list(look_at)), set()
     for rel, text, texts in then.each(list(look_at)):
@@ -232,14 +232,20 @@ def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[
     return out + [(rel, [st.st_size, st.st_mtime_ns], None) for rel, st in look_at.items() if rel not in seen], gone, sure
 
 
-def wrote(repo: Path, run_dir: Path) -> dict[str, list[int]] | None:
+def wrote(repo: Path, run_dir: Path, first: Path) -> dict[str, list[int]] | None:
     """{name: its stamp} of the files that the run of `run_dir`, which ends now, left with other bytes than it found; no stamp
-    for one that is gone."""
+    for one that is gone. `first`: the run that this one goes on from began it: what was there then, and was gone when this one
+    began, is its work too."""
     if keptgit.active() or not (run_dir / FILE).is_file():
         return None
     try:
         rows, gone, _ = _written(then := _Then(repo, None, None, run_dir))
-        return {**dict.fromkeys(gone, []), **{rel: mark for rel, mark, state in rows if state != "same" and (state or rel not in then.stamps)}}
+        back = {}
+        for rel in _tree(repo, read_json(first / FILE)[0]["tree"]).keys() - then.now.keys() if first != run_dir else ():
+            with suppress(OSError, ValueError):
+                st = os.lstat(undo_path(repo / rel))
+                back[rel] = [st.st_size, st.st_mtime_ns]
+        return {**dict.fromkeys(gone, []), **back, **{rel: mark for rel, mark, state in rows if state != "same" and (state or rel not in then.stamps)}}
     except FAILS:
         return None
 
@@ -304,6 +310,8 @@ def _one(then: _Then, rel: str, text: bytes, texts: dict, done: list[str]) -> bo
     now = f.read_bytes()
     if keptgit.active():
         return now == text
+    if rel in then.unread or rel in then.absent:    # it was seen that it could not be told
+        return False
     if rel not in then.known:                       # nobody looked: is there only one way that git would call the same?
         return now == text and all(_git(repo, "hash-object", "--stdin", f"--path={rel}", data=x).strip() != then.now[rel][0]
                                    for x in {_lf(text), _crlf(_lf(text))} - {text})

@@ -1398,7 +1398,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                     snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
-                if (wrote := lineends.wrote(Path(str(snap["repo"])), run_dir)) is not None:
+                if (wrote := lineends.wrote(Path(str(snap["repo"])), run_dir, run_dir.parent / (snap.get("chain_from") or run_dir.name))) is not None:
                     snap["wrote"] = wrote
                 snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
@@ -3108,8 +3108,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     hidden = [n for n in lineends.hidden(repo, others)
               if ends is None or any(s.get("wrote") is None or n in s["wrote"] for s in of_group)]
     all_seen = all_seen and not others
-    # `[]`: a run took it away, and a later one, or the person, had git write it again
-    ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) in (mark, []) for s in of_group)]
+    ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) == mark for s in of_group)]
     restore = [x for x in changed if x] + ours
     if declared is not None:
         from .pieces import restrict

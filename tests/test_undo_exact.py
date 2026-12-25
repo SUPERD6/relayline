@@ -236,6 +236,34 @@ def test_a_file_that_one_round_took_away_and_the_next_brought_back(proj):  # noq
     assert everything_of(proj) == before and "line_ends_left" not in out and note["as_before"] is True
 
 
+def test_a_file_that_the_run_took_away_and_the_person_brought_back(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, "import os; os.remove('index.html'); open('a.txt', 'a').write('x')")
+    proj.git("checkout", "--", "index.html")
+    assert ui.undo_preview(Paths(proj.hub), run)["restore"] == ["a.txt"]                     # the page offers the rest
+    out, note = undo(proj, run)
+    assert out["line_ends_left"] == ["index.html"] and note["as_before"] is False and "not_undone" not in note
+
+
+@pytest.mark.parametrize("then", ["; open('one line.txt', 'wb').write(b'new')", ""])
+def test_a_file_that_the_run_showed_to_git_again(proj, then):  # noqa: F811
+    """What the person had in it was not looked at, and git has another text."""
+    start(proj, "false")
+    proj.git("update-index", "--skip-worktree", "one line.txt")
+    proj.put({"one line.txt": b"mine"})
+    out, note = undo(proj, write(proj, "import subprocess; subprocess.run(['git', 'update-index', '--no-skip-worktree', 'one line.txt'], check=True)" + then))
+    assert note["not_compared"] == ["one line.txt"] and note["as_before"] is False
+    assert then or (Path(out["moved_to"]) / "one line.txt").read_bytes() == b"mine"
+
+
+def test_a_hidden_file_that_was_not_there_and_the_run_made(proj):  # noqa: F811
+    start(proj)
+    proj.git("update-index", "--skip-worktree", "one line.txt")
+    (proj.work / "one line.txt").unlink()
+    out, note = undo(proj, write(proj, "open('one line.txt', 'wb').write(b'x'); open('index.html', 'ab').write(b'x')"))
+    assert out["hidden_from_git"] == ["one line.txt"] and note["as_before"] is False
+
+
 def test_a_file_hidden_from_git_that_the_person_changed_later(proj):  # noqa: F811
     start(proj)
     proj.git("update-index", "--assume-unchanged", "one line.txt")
