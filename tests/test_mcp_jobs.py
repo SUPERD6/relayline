@@ -129,8 +129,10 @@ class JobsEnv(AdapterEnv):
         until = time.time() + 60
 
         def going():
-            rec = ledger.read_record(Paths(self.hub).runs / rid / "run.json")       # one begun by hand has no bg.pid
-            return rid in self._going() or runners.ccx_alive(rec) and not runners.unreaped(rec["ccx_pid"])
+            if rid in self._going():                       # also while it has no record yet
+                return True
+            rec = ledger.look_record(Paths(self.hub).runs / rid / "run.json")[0] or {}       # begun by hand: no bg.pid
+            return runners.ccx_alive(rec) and not runners.unreaped(rec["ccx_pid"])
         while (still := going()) and time.time() < until:
             time.sleep(0.05)
         self.assertFalse(still, f"{rid} has not ended")
