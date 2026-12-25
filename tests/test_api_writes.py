@@ -400,6 +400,9 @@ class TestAccept(Writes):
         self.assertEqual(notin.taken_in(self.p.runs / rid), "out")
         said = self.ccx("q", "accept", rid, "--cwd", str(self.work))
         self.assertTrue((self.work / "b.py").exists(), said.stdout + said.stderr)
+        note, out = self.p.runs / rid / "merge.json", next(self.p.runs.glob("*/taken.json"))
+        moved = json.loads(out.read_text(encoding="utf-8"))["moved"]
+        note.write_text(json.dumps({**json.loads(note.read_text(encoding="utf-8")), "ts": moved + 0.2}), encoding="utf-8")       # a fast computer
         now = self.ask("job", id=rid)["job"]
         self.assertEqual((now["in_folder"], "undone" in now, "bring_back" in now["can"]), ("yes", False, False), now)
         self.assertEqual(self.error("undo", now), ("cannot", f"ccx undo {rid}"))
