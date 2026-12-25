@@ -17,6 +17,7 @@ from pathlib import Path
 from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
+from .jsonfile import read_json
 from .lang import say
 from .mcp_jobs import Jobs, _moved
 from .metering import cost_unknown
@@ -382,7 +383,7 @@ class Facts:
     def as_before(self) -> bool:
         """Was every file compared, in each part of the job that was undone on its own?"""
         return self.undo.get("as_before") is True and (self.apart or all(
-            _dict(filemoves._json(self.p.runs / r["run_id"] / filemoves.UNDONE)).get("as_before") is True for r in self.parts[:-1]))
+            _dict(read_json(self.p.runs / r["run_id"] / filemoves.UNDONE)[0]).get("as_before") is True for r in self.parts[:-1]))
 
     @property
     def waits(self) -> bool:
