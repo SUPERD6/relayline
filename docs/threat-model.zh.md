@@ -102,6 +102,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
+  级别读不出，或者分不清是给哪个文件夹设的，就按可能的最严一档算；拒绝时和 `ccx doctor` 都会说怎么恢复。
 - **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。
   Claude 的 read 是一份允许清单（Read/Grep/Glob、`git status|diff|log`、`ls`），外加两道检查，防 `git diff --output=<文件>` 这类写文件或执行程序的命令（#650）。
   第一道是 PreToolUse hook（`ccx/readguard.py`，#706）：按 bash 规则把每条 Bash 命令拆成参数（引号、反斜杠、`;`/`&&`/`|`、子 shell；

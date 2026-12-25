@@ -454,6 +454,90 @@ def dry_run_flag(a) -> bool:
     return bool(getattr(a, "dry_run", False))
 
 
+def _asked(repo: Path, part: Path, listed: dict) -> tuple[list[Path], dict]:
+    """The folders that have a say over a merge into `repo` of a run given in its folder `part` (relative; it may be gone by
+    now), and those of them that `listed` (`projects.by_folder`) has: from there up to the top of the working tree and, for
+    a linked worktree, the same in its main checkout. Where neither the working tree nor the main checkout has a listed
+    one, on to the next repository or project around, which is asked likewise."""
+    from .. import autonomy
+    folders, known, todo, seen = [], {}, [(repo, part)], set()
+    while todo:
+        at, part = todo.pop()
+        if at in seen:
+            continue
+        seen.add(at)
+        tops = [x.resolve() for x in autonomy.git_tops(at)] or [at]
+        if tops[0] in at.parents:              # a folder around, inside a repository of its own
+            part = at.relative_to(tops[0])
+        chains = [[top / x for x in (part, *part.parents)] for top in tops]
+        found = [{f: e for f in chain if (e := listed.get(os.path.normcase(f)))} for chain in chains]
+        for chain, has in zip(chains, found):
+            folders += chain
+            known.update(has)
+            for f in chain[-1].parents if not has and not found[-1] else ():
+                folders.append(f)
+                if os.path.normcase(f) in listed or (f / ".git").exists():
+                    todo.append((f, Path()))
+                    break
+    return list(dict.fromkeys(folders)), known
+
+
+def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str | None = None,
+                 apply: bool | None = None) -> tuple[dict, dict]:
+    """The L2 merge of a run -> (the autonomy info it went by, what `automerge.merge` says). `named` (a catalog entry; none:
+    the project of the repository it goes into) and every folder of `_asked` have to allow it: level, leave to merge, rules
+    on approval. Asked are that repository, always, and the folder in it that the run was given in. A listed project has to
+    be among them. `apply` None: when they allow it."""
+    from .. import automerge, autonomy, projects
+    rec = ledger.load_run(p, run_id)
+    cat, lost = projects.look(p)
+    if lost:                                     # whose word counts is not known, also with --autonomy
+        return (autonomy.no_catalog(lost, named and named["name"]),
+                {"run_id": run_id, "can_merge": False, "merged": False, "why_not": [lost]})
+    at = Path(rec.get("cwd") or ".")
+    repo = autonomy.repo_of(at) if at.is_dir() else None
+    if not repo:                                 # gone: the merge says so
+        info = {**autonomy.level_for(named, p, cfg, flag=flag), "auto_merge": False}
+        return info, automerge.merge(p, run_id, info, cfg)
+    repo = Path(repo).resolve()
+    given = Path(rec.get("asked_in") or at)      # not resolved: what is there now may be a link to somewhere else
+    part = given.relative_to(repo) if repo in given.parents else Path()
+    folders, known = _asked(repo, part, projects.by_folder(cat))
+    around = next(iter(known.values()), None)
+    named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
+
+    def rules(e: dict, f) -> list[dict]:           # the files as they are now too, not only those the last scan saw
+        return projects.approval_rules({"rules": dict.fromkeys([*(e.get("rules") or []),
+                                                                *(str(Path(f) / x) for x in projects.RULE_FILES)])})
+    asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
+             (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
+    for f in folders:
+        if e := known.get(f):
+            info = autonomy.level_for(autonomy.in_folder(e, f), p, cfg, flag=flag)
+        else:                                  # not listed: what was set for it, or it says itself, can only take away
+            e = {"name": None, "path": str(f)}
+            info = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}, flag=flag)
+            info["auto_merge"] = autonomy.leave_kept(p, e)
+        asked.append((e["name"] or str(f), info, rules(e, f)))
+    info = min((x for _, x, _ in asked), key=lambda x: (autonomy.LEVELS.index(x["level"]), x["auto_merge"]))
+    info = {**info, "auto_merge": bool(known) and all(x["auto_merge"] for _, x, _ in asked)}
+    out = automerge.merge(p, run_id, info, cfg, rules=[r for *_, said in asked for r in said],
+                          apply=info["auto_merge"] if apply is None else apply)
+    if out.get("why_not"):
+        said = [f"{who}: {x['level']}, {'may' if x['auto_merge'] else 'no leave to'} merge"
+                + "".join(f"; {r['file']}:{r['line']}" for r in quoted[:2])
+                for who, x, quoted in asked if who and (x["level"] != "L2" or not x["auto_merge"] or quoted)]
+        if not known:
+            said.append(autonomy.gone(p, cat=cat) or
+                        f"the list of projects has neither the repository of this run ({repo}) nor one around it: add the "
+                        "folder it is in to projects.roots, then `ccx projects scan`")
+        elif not named:
+            said.append("the repository of this run is not in the list of projects itself: add "
+                        f"--project \"{around['name']}\", the listed one it goes by")
+        out["why_not"] += dict.fromkeys(said)
+    return info, out
+
+
 GRANT_HELP = ("one-use verified dispatch grant or recorded cli_dispatch grant. "
               "Never falls back to --approved")
 
@@ -709,7 +793,10 @@ def _run_task(a, admission, held) -> int:
     auto = None
     from .. import autonomy
     if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
-        auto = autonomy.level_for(proj["name"] if proj else None, p, cfg, flag=a.autonomy)
+        auto = autonomy.level_for(proj, p, cfg, flag=a.autonomy)
+        if proj and not a.autonomy:              # a linked worktree listed by itself: its repository's level too
+            at = Path(proj["path"]).resolve()
+            auto = min([auto, *autonomy.set_around(p, at, at)], key=lambda x: autonomy.LEVELS.index(x["level"]))
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check
@@ -1004,10 +1091,11 @@ def _run_task(a, admission, held) -> int:
     if auto:
         res["autonomy"] = {k: auto[k] for k in ("level", "source")}
         if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
-            from .. import automerge
-            res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg,
-                                                       rules=(proj or {}).get("approval_rules"),
-                                                      apply=auto["auto_merge"])
+            if proj:                             # as `ccx autonomy merge` asks: the repository around it too
+                _, res["autonomy"]["merge"] = merge_asking(p, rec["run_id"], cfg, proj, a.autonomy)
+            else:
+                from .. import automerge
+                res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"

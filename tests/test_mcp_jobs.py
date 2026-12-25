@@ -17,7 +17,8 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
+from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -959,6 +960,46 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.ccx(*shlex.split(out["only_the_person"].split("run: ccx ")[1])).returncode, 0)
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
+
+    def test_the_list_of_projects_is_needed_once_there_is_one(self):
+        self._waits_for_the_person()
+        listed = Paths(self.hub).state / "projects.json"
+        good, c = listed.read_text(encoding="utf-8"), self.client()
+        mend = "run `ccx doctor` and put the file it names right"
+        listed.write_text(good[:40], encoding="utf-8")
+        for task, mode in (("add half.py", "write"), ("Compare how the three parsers treat broken input and list each one", "read")):
+            out = c.call("run", task=task, to="codex", mode=mode)
+            self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", mend), out)
+            self.assertIn("cannot be read", out["why"])
+        for text in ("{}", '{"roots": []}'):
+            listed.write_text(text, encoding="utf-8")
+            self.assertEqual(c.call("run", task="add half.py", to="codex").get("only_the_person"), mend)
+        self.assertEqual(self.runs(), [])
+        listed.write_text(good, encoding="utf-8")
+        self.assertIn("ccx autonomy set L2", c.call("run", task="add half.py", to="codex")["only_the_person"])
+        self.assertEqual(self.ccx("autonomy", "set", "L1", "--project", self.repo.name).returncode, 0)
+        for text in ('{"projects": []}', json.dumps({"projects": [{"name": "top", "path": str(self.top)}]})):
+            listed.write_text(text, encoding="utf-8")
+            out = c.call("run", task="add half.py", to="codex")
+            self.assertEqual(out["state"], "needs the person", out)
+            self.assertEqual(out["only_the_person"], f'run: ccx autonomy set L2 --project "{self.repo.name}"')
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)  # as it was told to
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", "top").returncode, 0)
+        self.assertEqual(c.call("run", task="add half.py", to="codex")["state"], "running")
+        half = json.loads(good) | {"projects": [{"name": self.repo.name}, {"name": "top", "path": str(self.top)}]}
+        listed.write_text(json.dumps(half), encoding="utf-8")              # the folder around it is no answer for it
+        self.assertEqual(c.call("run", task="add half.py", to="codex").get("only_the_person"), mend)
+        listed.unlink()                                                    # gone, although levels were set
+        out = c.call("run", task="add half.py", to="codex")
+        self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", HOW), out)
+        self.assertIn("is not there", out["why"])
+        listed.write_text(good, encoding="utf-8")
+        job, first, real = self._jobs(), [({}, "")], projects.look         # it is back a moment after it was read
+        with mock.patch.object(projects, "look", lambda p: first.pop() if first else real(p)):
+            self.assertEqual(job._consent("read", None).get("only_the_person"), HOW)
+        listed.unlink()
+        (Paths(self.hub).state / "autonomy.json").unlink()
+        self.assertEqual(c.call("run", task="add third.py", to="codex")["state"], "running")     # as where there never was one
 
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")

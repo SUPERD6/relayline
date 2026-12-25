@@ -62,10 +62,18 @@ def _configured(cfg: dict, key: str) -> list[str]:
 def _read_catalog(p) -> tuple[dict, str]:
     """(the catalog, "") or ({}, why it cannot be read). No catalog: ({}, "")."""
     cat, wrong = read_json(store(p))
-    if cat and not (isinstance(cat.get("projects", []), list) and all(
-            isinstance(e, dict) and isinstance(e.get("path"), str) for e in cat.get("projects", []))):
-        cat, wrong = None, "it does not hold a list of projects"
+    if cat is not None and not (isinstance(cat.get("projects"), list) and all(map(_sound, cat["projects"]))):
+        cat, wrong = None, "it does not hold a list of projects, each with its name and folder"
     return cat or {}, wrong
+
+
+def _sound(e) -> bool:
+    """Has this entry the names and folders that every look at the catalog goes by?"""
+    try:
+        return all(isinstance(v, str) for x in (e, *(e.get("worktrees") or []))
+                   for v in (x["name"], x["path"], *(x.get("aliases") or []), *(x.get("also_at") or [])))
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def load(p) -> dict:
