@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
 from .metering import cost_unknown, cost_words
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, atomic_text
 
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
 
@@ -113,15 +113,19 @@ journal = _file             # its public name, for who reads it a few new lines 
 
 def _json(f: Path) -> dict:
     try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _cursors(f: Path) -> dict:
+    """Up to which message each reader has read. What is not a number (a damaged file) counts as nothing read."""
+    return {who: n for who, n in _json(f).items() if type(n) is int}
 
 
 def _save(f: Path, data: dict) -> None:
-    # A reader may have it open (Windows): asked again for up to 3 s, in a hook for 0.5 s at most. Waiting out the
-    # hook's whole time here would cut it off before it can take back what it could not mark (#2018).
-    atomic_json(f, data, time.monotonic() + hookbudget.lock_wait(3.0))
+    atomic_json(f, data)                # a reader may have it open (Windows)
 
 
 # #1526: an OS lock (oslock.hold) the system releases when its holder dies, under its own name: an older ccx still
@@ -337,7 +341,7 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
         return []                       # no board here: nothing to read, and no lock file made in this project
     with _lock(root):
         es = entries(root)
-        cur = _json(cf)
+        cur = _cursors(cf)
         start = int(cur.get(reader, cur.get(v, 0)))
         own = int(cur.get(reader, 0))          # messages to this very session: from its own cursor, never skipped
         new = [e for e in es if e["id"] > start or (e["id"] > own and e.get("to") == reader)]
@@ -353,8 +357,13 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
                 bad.append(type(err).__name__)
         if advance and es and (new or reader not in cur):
             last = es[-1]["id"]
-            if later is None or not out:
+            if later is None:
                 _move(cf, cur, reader, last)
+            elif not out:           # nothing to say, so nothing to lose: at once, and a failure is not worth a line
+                try:
+                    _move(cf, cur, reader, last)
+                except OSError as e:
+                    hooktimeout.note(e, "board cursor")
             else:
                 later.append(lambda: _read_up_to(root, cf, reader, last))
     memory.say_skipped("board message", bad)
@@ -369,7 +378,7 @@ def _move(cf: Path, cur: dict, reader: str, last: int) -> None:
 
 def _read_up_to(root: Path, cf: Path, reader: str, last: int) -> None:
     with _lock(root):
-        _move(cf, _json(cf), reader, last)
+        _move(cf, _cursors(cf), reader, last)
 
 
 def thread(root: Path, name: str) -> list[dict]:
@@ -458,7 +467,7 @@ def context_changes(root: Path, reader: str, advance: bool = True, later: list |
 
     def looked():
         _seen_dir(root)
-        seen.write_text(now, encoding="utf-8")
+        atomic_text(seen, now, cache=True)      # in one step: half a copy would show the whole document as new
     if advance and (later is None or not diff):
         looked()
     elif advance:
@@ -480,15 +489,16 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
     marked is taken out again, or every turn would say it."""
     from . import project
     parts, used = [], 0
+    keep = save or (lambda text, then: then())
 
-    def say(piece: str, later: list) -> None:
+    def say(name: str, piece: str, later: list) -> None:
         parts.append(piece)
-        keep = save or (lambda text, then: then())
         try:
             keep("\n\n".join(parts), lambda: [mark() for mark in later])
         except Exception:
             parts.pop()
             keep("\n\n".join(parts), lambda: None)      # a cut from here on does not print it either
+            hookbudget.part(name)                               # and its log says that this is left out
             raise
     hookbudget.part("board messages")
     try:
@@ -502,7 +512,7 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
                     break
                 out.append(ln)
                 n += len(ln)
-            say("\n".join(out), later)
+            say("board messages", "\n".join(out), later)
             used = n
     except Busy as e:           # #1526: the cursor did not move: they show at a later turn
         hooktimeout.busy("board messages", e)
@@ -513,6 +523,7 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
         hooktimeout.note(e, "board messages")
         parts.append(f"[ccx board: unread messages could not be shown ({type(e).__name__}): `ccx board --peek`]")
         used += len(parts[-1])
+        keep("\n\n".join(parts), lambda: None)
     # the notes first: a handoff is named in them, and what comes last is cut
     for name, step in (("project notes",
                         lambda later: project.delta_text(root, vendor_of(reader), in_a_turn=True, later=later)),
@@ -525,7 +536,7 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
                 continue
             if used + len(extra) > budget:
                 extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md, `ccx board`)"
-            say(extra, later)
+            say(name, extra, later)
         except Busy as e:       # #1526: the project journal was busy: its lines come at a later turn (cursor kept)
             hooktimeout.busy(name, e)
             continue
