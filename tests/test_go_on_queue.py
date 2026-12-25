@@ -304,10 +304,10 @@ class TheList(Alarmed):
 
     def test_the_window_says_that_the_cap_holds_later_too(self):
         self.switch()
-        self.raised(one=[LIMIT, LIMIT, DONE])
+        self.raised(one=[LIMIT, LIMIT, LIMIT, LIMIT, DONE])
         self.assertIn(personcheck.LATER, self.windows_asked[-1])
         self.assertNotIn(personcheck.LATER, self.windows_asked[0])
-        for usd, more, says in ("3", (), True), ("4", ("--approved",), False):
+        for usd, more, says in ("3", (), True), ("4", ("--approved",), False), ("5", ("--once",), False):
             self.ccx("q", "--cwd", str(self.work), "run", "--from", "codex", "--max-usd", usd, *more)
             self.assertIn(f"--max-usd {usd}", self.windows_asked[-1])
             self.assertEqual(personcheck.LATER in self.windows_asked[-1], says)

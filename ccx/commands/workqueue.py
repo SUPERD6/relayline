@@ -862,7 +862,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cap_since):
+        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
             max_usd = None                                   # it keeps the cap it has
         named = wq.named_cap(it, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)

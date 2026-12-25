@@ -272,7 +272,31 @@ def test_by_hand_check_never_asks_and_try_asks_once(ps, monkeypatch, capsys):
     assert code == 1 and "answer" not in out and len(ps()) == 3
 
 
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("sub", ["run", "resume"])
+def test_a_raised_cap_gets_through_both_commands_that_start_a_queue(project, ps, monkeypatch, sub, on):
+    queue.add(project, "one", "one")
+    queue.update(project, "q1", max_usd=2)
+    if on:
+        switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Verified")
+    argv = ["q", sub, "--max-usd", "50"]
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 7) == 7 and len(ps()) == on
+
+
 # ---- the detached half of `ccx q run --bg` ----
+
+def test_a_word_for_a_list_that_goes_on_by_itself_is_no_yes_of_its_own(project, ps, monkeypatch):
+    switch()
+    queue.add(project, "one", "one")
+    for cap in (2, 90):                                     # raised, or not
+        queue.update(project, "q1", max_usd=cap)
+        argv, seen = ["q", "run", "--max-usd", "50"], []
+        monkeypatch.setenv("CCX_QUEUE_BG", personcheck.again(paths(), argv, str(project)))
+        assert onlyperson.through(cli.parse(argv), argv, lambda a: seen.append(getattr(a, "person_agreed", False)) or 0) == 0
+        assert (seen, ps()) == ([False], [])
+        assert not [*(paths().state / "only-person").glob("*.passed")]
+
 
 def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypatch, capsys):
     queue.add(project, "one", "one")

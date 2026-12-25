@@ -164,9 +164,9 @@ def _line(argv: list[str]) -> list[str]:
     return [x for x in argv if x != "--bg"]                 # as commands/common.py `detach` types it again
 
 
-def passed(argv: list[str], folder: str, agreed: bool) -> None:
+def passed(argv: list[str], folder: str, agreed: bool, **more) -> None:
     """This process lets the line through. `agreed`: the person was asked and said yes, not only that nobody had to be."""
-    _passed.append({"line": _line(argv), "folder": folder, "agreed": agreed})
+    _passed.append({"line": _line(argv), "folder": folder, "agreed": agreed, **more})
 
 
 def hand_on(p, argv: list[str]) -> str:
@@ -189,7 +189,7 @@ def hand_on(p, argv: list[str]) -> str:
 
 def again(p, argv: list[str], folder: str) -> str:
     """The same for a list that ccx starts once more by itself. listwake.py has looked: there is nothing left to ask."""
-    passed(argv, folder, True)
+    passed(argv, folder, True, by_itself=True)
     return hand_on(p, argv)
 
 

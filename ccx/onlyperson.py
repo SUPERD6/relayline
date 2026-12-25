@@ -114,20 +114,30 @@ def _raises(a) -> bool:
 def _lifts(a) -> bool:
     """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
     from . import queue, queuerules
+    from .config import load_config, paths
     try:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
         return lifts([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
-                     a.max_usd, alone=bool(one))
+                     a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
 
 
-def lifts(items: list[dict], usd: float, since: float | None = None, alone: bool = False) -> bool:
+def _later(a) -> bool:
+    """Does this start a list that has the person's yes, and so may go on by itself with the same line?"""
+    if a.cmd != "q" or a.q_cmd not in ("run", "resume") or a.approved or a.once or getattr(a, "retry", None) is not None:
+        return False
+    from . import nod, queue, queuerules
+    with contextlib.suppress(OSError, ValueError):
+        return nod.standing(queue.load(queuerules.root_of(a))) is not None
+    return False
+
+
+def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
     """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
     from . import queue
-    from .config import load_config, paths
-    usual = (load_config(paths()).get("run") or {}).get("max_usd")
+    usual = (cfg.get("run") or {}).get("max_usd")
     have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)) for it in items]
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
@@ -181,7 +191,7 @@ def through(a, argv: list[str], run) -> int:
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
     again = None                                            # the detached half of `q run --bg`: the first one came through here
-    if tell:
+    if tell or os.environ.get("CCX_QUEUE_BG"):              # used up also where nothing has to be asked
         from . import personcheck
         again = personcheck.handed_on(p, argv, row["folder"])
     if why and not (unclear and (again or not tell or a_person())):
@@ -194,8 +204,7 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
     if tell:                                                # off unless the person has switched it on
-        later = a.cmd == "q" and a.q_cmd in ("run", "resume") and a.retry is None and not a.approved
-        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
+        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], _later(a))
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
@@ -206,7 +215,8 @@ def through(a, argv: list[str], run) -> int:
                              ensure_ascii=False, indent=2))
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok")
-        a.person_agreed = answer == "ok"                    # for a list that goes on by itself with the same line
+        # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
+        a.person_agreed = answer == "ok" and not (again or {}).get("by_itself")
     who = _who() if tell and not again else "user"
     # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
     begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
