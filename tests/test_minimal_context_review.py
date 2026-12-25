@@ -90,7 +90,7 @@ def test_minimal_turn_keeps_board_maintenance_and_completion_delivery(tmp_path, 
         calls.append("entries")
         return original_entries(path)
     monkeypatch.setattr(board, "entries", entries)
-    monkeypatch.setattr(board, "turn_text", lambda *args: pytest.fail("must not consume hidden messages"))
+    monkeypatch.setattr(board, "turn_text", lambda *args, **kw: pytest.fail("must not consume hidden messages"))
     notice = wake.text("fixture-run", "finished successfully")
     wake._pending(p, "fixture-run", "claude", "fixture-session", str(root), notice)
     data = {"cwd": str(root), "session_id": "fixture-session", "prompt": "continue"}

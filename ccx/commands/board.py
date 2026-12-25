@@ -271,8 +271,8 @@ def cmd_board(a) -> int:
     return 0
 
 
-TURN_PARTS = ("finished runs", "board messages and project notes", "the other tools' work", "long-conversation hint",
-              "ccx now card")             # what a turn says, in order (hookbudget.plan)
+TURN_PARTS = ("finished runs", "board messages", "project notes", "shared document", "the other tools' work",
+              "long-conversation hint", "ccx now card")     # what a turn says, in order (hookbudget.plan)
 
 
 def turn_output(agent: str, data: dict, threshold: int) -> str:
@@ -308,18 +308,22 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                         .startswith(board.MARK):
                     try:
                         board.human_turn(root, reader)               # a person typed this turn
-                    except board.Busy as e:     # #1526: the count of machine messages starts again next time
+                    except (board.Busy, OSError) as e:  # #1526: the count of machine messages starts again next time
                         hooktimeout.busy("person's turn mark", e)
-                part("board messages and project notes")
-                if not minimal:
+                if not minimal:                                  # board messages, project notes, shared document
                     parts.append(board.turn_text(
                         root, reader, save=lambda text, then: hints([*parts, text, *late], agent, then)))
                     hints(parts + late, agent)
                 part("the other tools' work")
                 if not minimal and context_share.setting(load_config(paths()), "turn", True):
                     seen: list = []
-                    parts.append(context_share.turn_delta(paths(), root, reader, later=seen))   # what they just did
-                    hints(parts + late, agent, lambda: [mark() for mark in seen])
+                    did = context_share.turn_delta(paths(), root, reader, later=seen)   # what they just did
+                    try:
+                        hints([*parts, did, *late], agent, lambda: [mark() for mark in seen])
+                        parts.append(did)
+                    except OSError as e:        # cannot be marked: not said, or every turn would say it (#2018)
+                        hooktimeout.note(e, "the other tools' work")
+                        hints(parts + late, agent)
                 sync_in_background(root)                             # the private GitHub copy, when configured
                 check()
         parts.extend(late)

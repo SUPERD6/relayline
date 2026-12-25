@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import ROOT, Env  # noqa: E402
 from test_incremental_hook import DeltaBase  # noqa: E402
 
-from ccx import board, context_share, hooktimeout, memory, project, wake  # noqa: E402
+from ccx import board, context_share, hookbudget, hooktimeout, memory, project, wake  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 MESSAGE, NOTE, DOCUMENT, NOTICE = "a message for claude", "a note of codex", "a new line in the document", "run x ended"
@@ -60,11 +60,14 @@ class TestTurn(Env):
         self.assertEqual(self.turn(), "")
 
     def test_cut_off_anywhere_the_rest_comes_next_time_and_then_no_more(self):
-        for module, name, now in (("board", "read", [NOTICE]), ("project", "delta_text", [NOTICE, MESSAGE]),
-                                  ("board", "context_changes", [NOTICE, MESSAGE, NOTE])):
+        for module, name, now, part in (("board", "read", [NOTICE], "board messages"),
+                                        ("project", "delta_text", [NOTICE, MESSAGE], "project notes"),
+                                        ("board", "context_changes", [NOTICE, MESSAGE, NOTE], "shared document")):
             with self.subTest(name):
                 self.assertEqual(self.said(self.turn(cut_in(module, name), "5")), now)
                 self.assertTrue((self.hub / "stood-still").exists())
+                log = (self.hub / "ccx" / "hook-timeouts.jsonl").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(log[-1])["left_out"][0], part)
                 self.assertEqual(self.said(self.turn()), [x for x in (NOTICE, MESSAGE, NOTE, DOCUMENT) if x not in now])
                 self.assertEqual(self.turn(), "")
             (self.hub / "stood-still").unlink()
@@ -93,6 +96,39 @@ class TestTurn(Env):
         self.assertLessEqual({"board messages", "project notes", "shared document"}, steps)
         self.assertEqual(self.said(self.turn()), [NOTICE, MESSAGE, NOTE, DOCUMENT])      # it can again: said, once
         self.assertEqual(self.turn(), "")
+
+    def test_files_that_cannot_be_replaced_cost_only_their_own_lines(self):
+        refuse = ("import os\nreal = os.replace\ndef refused(a, b, **k):\n"
+                  "    if os.path.basename(b) in ('board.cursors.json', 'cursors.json', 'board.humans.json'):\n"
+                  "        raise PermissionError(13, 'in use')\n    return real(a, b, **k)\nos.replace = refused\n")
+        out = self.turn(refuse)
+        self.assertEqual(self.said(out), [NOTICE, DOCUMENT])
+        self.assertIn("could not be shown (PermissionError)", out)
+        self.assertEqual(self.said(self.turn(refuse)), [])
+        self.assertEqual(self.said(self.turn()), [MESSAGE, NOTE])
+        self.assertEqual(self.turn(), "")
+
+    def test_in_a_hook_a_mark_that_is_refused_gives_up_long_before_the_limit(self):
+        later: list = []
+        board.read(self.work, "claude:s1", later=later)
+        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")), hookbudget.using(hookbudget.Budget(2)):
+            began = time.monotonic()
+            with self.assertRaises(PermissionError):
+                later[0]()
+        self.assertLess(time.monotonic() - began, 1.9)          # it waited 3 s: cut off, and said again at every turn
+
+    def test_what_was_taken_back_is_not_printed_by_a_cut_later_on(self):
+        refused = "import ccx.board as b\ndef no(*a):\n    raise OSError('disk full')\nb._read_up_to = no\n"
+        self.assertEqual(self.said(self.turn(refused + cut_in("project", "delta_text", before=True), "5")), [NOTICE])
+        self.assertTrue((self.hub / "stood-still").exists())
+        self.assertEqual(self.said(self.turn()), [MESSAGE, NOTE, DOCUMENT])
+
+    def test_my_own_notes_on_a_full_disk_do_not_fail_the_reader(self):
+        notes = project.ProjectPaths(self.work)
+        memory.delta(notes, "claude")
+        memory.add(notes, "my own", "claude")
+        with mock.patch("ccx.tailread.save_json", side_effect=OSError(28, "disk full")):
+            self.assertEqual(memory.delta(notes, "claude", later=[]), [])
 
     def test_nothing_for_this_reader_is_marked_at_once(self):
         later: list = []
@@ -126,6 +162,16 @@ class TestTheOtherTools(DeltaBase):
         self.assertIn("person asked", said[1])
         later[0]()
         self.assertEqual(context_share.turn_delta(self.p, self.root, "claude:x", later=later), "")
+
+    def test_what_they_did_is_not_said_when_it_cannot_be_marked(self):
+        from ccx.commands import board as turn
+        self.add(self.line("UserMessage", "请把接口改成新的做法，不要再用旧的"))
+        data = {"session_id": "x", "cwd": str(self.root)}
+        with mock.patch.object(turn, "paths", return_value=self.p):
+            with mock.patch.object(context_share, "atomic_json", side_effect=OSError(28, "disk full")):
+                self.assertNotIn("person asked", turn.turn_output("claude", data, 10 ** 9))
+            self.assertIn("person asked", turn.turn_output("claude", data, 10 ** 9))
+            self.assertNotIn("person asked", turn.turn_output("claude", data, 10 ** 9))
 
     def test_the_turn_runs_that_step_after_saving(self):
         from ccx.commands import board as turn
