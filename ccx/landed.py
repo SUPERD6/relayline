@@ -12,7 +12,7 @@ from . import autonomy, events, landing, ledger, notin, queue as wq, takeout, un
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
-from .stillthere import merge_tree, taken_out
+from .stillthere import merge_tree, own_way, taken_out
 
 PUT = ("merged", "by_hand")
 FILES_MAX = 20                  # named in an answer
@@ -190,7 +190,7 @@ def _merge_of(project: Path, x: dict) -> str | None:
     ref = f"refs/heads/{into}"
     if rc := _git(project, "merge-base", "--is-ancestor", head, ref)[0]:
         return "gone" if rc == 1 else None
-    return "out" if merge_tree(project, ref, f"{head}^1", f"--merge-base={head}") == tip else "in"
+    return "out" if merge_tree(project, ref, f"{head}^1", f"--merge-base={head}") == tip and not own_way(project, head, ref) else "in"
 
 
 def _left_behind(p, project: Path, copy: Path, runs) -> str | None:

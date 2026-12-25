@@ -4,8 +4,6 @@ with a space and Chinese in their names."""
 import json
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -95,7 +93,9 @@ def test_a_file_that_git_merges_in_a_way_of_its_own(proj):  # noqa: F811
     run = put(proj, "open('话 1.log','a',encoding='utf-8').write('run\\n')")
     proj.commit({"话 1.log": "one\nrun\nmine\n"})
     out = refused(proj, run)
-    assert "话 1.log" in out["in_project"] and "way of their own" in out["in_project"]
+    assert "way of their own" in out["in_project"] and "1.log" in out["in_project"], out["in_project"]
+    proj.commit({"话 1.log": "one\n"})
+    assert "not there any more" in refused(proj, run)["in_project"]
 
 
 def test_a_file_of_the_persons_that_git_does_not_look_after(proj):  # noqa: F811

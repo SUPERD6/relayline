@@ -10,7 +10,7 @@ from pathlib import Path
 from . import accept, autonomy, events, folderhold, happened, lead, ledger, queue as wq, unfinished
 from .config import load_config
 from .jsonfile import read_json
-from .stillthere import few, names, runs_of
+from .stillthere import few, own_way, runs_of
 
 GOING = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 
@@ -41,15 +41,6 @@ def _in_the_way(p, root: Path, into: str) -> str | None:
     return folderhold.at_work(p, root, doubts=False)
 
 
-def _own_way(root: Path, files: list[str]) -> list[str]:
-    """Those that git does not merge line by line with a conflict where both sides changed the same place."""
-    out = []
-    for i in range(0, len(files), 50):
-        rows = _git(root, "check-attr", "-z", "merge", "--", *files[i:i + 50])[1].split("\0")
-        out += [name for name, how in zip(rows[::3], rows[2::3]) if how not in ("unspecified", "set", "unset", "text", "binary")]
-    return out
-
-
 def plan(p, root: Path, into: str, head: str) -> tuple[dict | None, str]:
     """({tip, tree, files}, ""): what the branch would be without what the merge `head` brought, or (None, why not)."""
     if why := _in_the_way(p, root, into):
@@ -58,8 +49,7 @@ def plan(p, root: Path, into: str, head: str) -> tuple[dict | None, str]:
     if rc or any("160000" in x.split()[:2] or x.startswith(":160000") for x in raw.split("\0")[::2]):
         return None, "it changed a submodule, which ccx does not take back (改到了子模块)"
     tip = _git(root, "rev-parse", "HEAD")[1]
-    if own := _own_way(root, sorted(names(root, "diff-tree", "-r", "--name-only", f"{head}^1", head)
-                                    & names(root, "diff-tree", "-r", "--name-only", head, tip))):
+    if own := own_way(root, head, tip):
         return None, ("these files were changed since and git merges them in a way of their own (`merge=` in .gitattributes), which "
                       f"may leave some of it in (这些文件后来改过，又设了自己的合并方式，怕撤不干净): {few(own)}")
     rc, out = _git(root, "-c", "core.quotepath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages",

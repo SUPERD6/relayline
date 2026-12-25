@@ -29,6 +29,18 @@ def merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
     return out.splitlines()[0] if rc == 0 and out else None
 
 
+def own_way(root: Path, merge: str, tip: str) -> list[str]:
+    """The files of a merge that were changed since, not just put back, and that git merges in a way of their own (`merge=` in
+    .gitattributes): it need not say so when both sides changed the same place, so a clean merge_tree proves nothing."""
+    files = sorted(set.intersection(*(names(root, "diff-tree", "-r", "--name-only", a, b)
+                                      for a, b in ((f"{merge}^1", merge), (merge, tip), (f"{merge}^1", tip)))))
+    out = []
+    for i in range(0, len(files), 50):
+        rows = autonomy._git(root, "check-attr", "-z", "merge", "--", *files[i:i + 50])[1].split("\0")
+        out += [name for name, how in zip(rows[::3], rows[2::3]) if how not in ("unspecified", "set", "unset", "text", "binary")]
+    return out
+
+
 def taken_out(p, root: Path, runs, at: str = "HEAD") -> dict | None:
     """What `ccx undo` wrote into merge.json of one of these runs when it took their work out of the project ({commit, merge,
     into, run}), while that still holds in `at`: the commit is there and was not reverted itself. When git cannot tell, it holds."""
