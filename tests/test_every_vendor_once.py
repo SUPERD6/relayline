@@ -125,6 +125,9 @@ class Three(moves.Moves):
         out, rec = self.go(*job, "--no-fallback", "look", env={"FAKE_STATUS_CODEX": "quota_real"})
         self.assertEqual(self.went(rec), [("codex", "quota")])
         self.assertFalse(out["ok"])
+        told = " ".join(self.ccx("run", "-h").stdout.split())                    # and the help says which is for which wish
+        for rule in ("for \"X only with this model\". Another agent may still go on", "A name does not mean that, nor does a named model"):
+            self.assertIn(rule, told)
 
     def test_the_cap_is_the_jobs_and_starts_no_third_one_when_it_is_spent(self):
         env = {"FAKE_STATUS_CODEX": "quota_real", "FAKE_STATUS_CLAUDE": "vanish"}

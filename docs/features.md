@@ -1909,8 +1909,9 @@ one that would go on for money is passed over (`passed_over` in the receipt) or,
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
-on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one" or "only this model" (then `--no-escalate` too). `--no-escalate` alone keeps the
-agent on its model and still lets another agent go on. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one", or "only this model, or wait" (then `--no-escalate` too). `--no-escalate` alone
+is for "X only with this model": no stronger one after a failure, and another agent may still go on. Neither stops the swap of a model the account lacks;
+`security.allowed_models` says which may be used at all. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
 
