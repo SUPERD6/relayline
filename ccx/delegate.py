@@ -1586,6 +1586,14 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
 
 @quota.reading_scope()
 @_with_beat
+def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_from: str | None) -> None:
+    """A one-time yes that this run came with is used up here, and not for a run that would not start for want of a copy."""
+    if req.before_start:
+        folders.before_a_yes(p, cfg, req.mode, req.no_copy, req.cwd.resolve(), on_from)
+        req.before_start(req, prev, not_held)
+        req.before_start = None
+
+
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
@@ -1701,10 +1709,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
-    if req.before_start:
-        folders.before_a_yes(p, cfg, req.mode, req.no_copy, req.cwd.resolve(), on_from)
-        req.before_start(req, prev, not_held)
-        req.before_start = None
+    _use_yes(req, p, cfg, prev, not_held, on_from)
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)

@@ -668,7 +668,7 @@ def test_which_settings_are_a_yes_of_the_person(key, what):
 # Settings that decide how ccx works, not what an AI may do, what may be spent or who looks at the work: whoever leads may
 # change them without a word at the next start.
 PLAIN = set("""
-    brief.slim defaults.ab_self_rate defaults.focused_retry defaults.max_parallel defaults.timeout_reminder
+    backup.before_upgrade brief.slim defaults.ab_self_rate defaults.focused_retry defaults.max_parallel defaults.timeout_reminder
     defaults.timeout_sec delegate.user_words delegate.user_words_max_chars dispatch.cheap_first git.auto_stage_resolved
     handoff.auto_wake hooks.takeover intake.label lanes.default lanes.max_blocks lanes.max_tokens lead.claude lead.codex
     lead.model_by_task lead.now_inject lead.route_map lead.slim_small memory.by_kind memory.start_scene
