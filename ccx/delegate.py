@@ -1584,6 +1584,14 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     return snap
 
 
+def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_from: str | None) -> None:
+    """A one-time yes that this run came with is used up here, and not for a run that would not start for want of a copy."""
+    if req.before_start:
+        folders.before_a_yes(p, cfg, req.mode, req.no_copy, req.cwd.resolve(), on_from)
+        req.before_start(req, prev, not_held)
+        req.before_start = None
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
@@ -1700,9 +1708,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
-    if req.before_start:
-        req.before_start(req, prev, not_held)
-        req.before_start = None
+    on_from = req.resume_run if prev and not cont and not req.side_message else None
+    _use_yes(req, p, cfg, prev, not_held, on_from)
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
@@ -1726,7 +1733,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
-    beat.copied = folders.begin(p, cfg, req, run_dir, cwd, req.resume_run if prev and not cont and not req.side_message else None)
+    beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None

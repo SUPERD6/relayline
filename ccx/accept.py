@@ -24,10 +24,10 @@ import time
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, lead, ledger, notin, own_files, plan_check,
-               queue as wq, staging, unfinished)
+               queue as wq, staging, stillthere, unfinished)
 from .assessment import assess, late_problems
 from .config import paths
-from .stillthere import _came_in, _few, merge_tree, _names, _rec, _taken_out
+from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
@@ -78,6 +78,13 @@ def already_in(root: Path, q: dict, it: dict) -> str:
     return what + ": fix or revert that yourself (内容已经合进去了，要自己改或撤回)"
 
 
+def _drop(root: Path, it: dict) -> str:
+    """The command that says a piece is not wanted; by its run, when the queue does not have this run as that piece."""
+    run = it.get("latest_run") or it.get("run")
+    kept = wq.load(root)["items"].get(it["id"]) or {} if it.get("adopted") else it
+    return f"ccx q done {it['id']} --ok 0" if run in stillthere.own_runs(kept) else f"ccx verify {run} --ok 0"
+
+
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
             tree: str | None = None) -> str | None:
     """Why this piece cannot be accepted now, or None. joint: a --check is given here (it counts as evidence).
@@ -101,6 +108,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return FAILED_WHY.get(kind, f"it failed ({kind or 'failed'})")
     if st not in ("done", "unverified"):
         return f"it is {st}, not done"
+    if out := stillthere.not_wanted_back(p, root, stillthere.own_runs(it), _drop(root, it), before=not it.get("merged")):
+        return out + (". The queue still has it as accepted: `ccx undo` of the run again writes it down" if it.get("merged") else "")
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
         if wq.repair_to_judge(it):
@@ -337,7 +346,7 @@ def _gone(p, root: Path, meet: set[str], chain: list[str], start: str, tip: str,
         (x for x in autonomy._merged_before(p, mine, root) if _meet(root, x, tip) == {x}), None)
     if not mine or not part:
         return set()
-    base, work = _came_in(root, part, tip)
+    base, work = came_in(root, part, tip)
     once = _commit(root, f"{work}^{{tree}}", base or start)
     again = [(at, _merged(root, at, once)) for at in (tip, _commit(root, landed, tip))]
     left = [_differ(root, at, m[0]) if m else None for at, m in again]
@@ -495,6 +504,8 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
     not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
+    if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
+        return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
     wt = it.get("worktree")
@@ -590,7 +601,7 @@ def _order(q: dict, ids: list[str]) -> list[str]:
     return out
 
 
-def _upstream(q: dict, i: str) -> set[str]:
+def waited_on(q: dict, i: str) -> set[str]:
     """Every piece i waits on, directly or through others."""
     items, out, todo = q["items"], set(), list(q["items"].get(i, {}).get("deps", []))
     while todo:
@@ -601,7 +612,7 @@ def _upstream(q: dict, i: str) -> set[str]:
     return out
 
 
-def _writer_here(p, q: dict, root: Path) -> str | None:
+def writer_here(p, q: dict, root: Path) -> str | None:
     """A piece writing in the project folder right now (not in a worktree): merging under it would mix its edits
     with the merge."""
     for i in q["order"]:
@@ -727,7 +738,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     # a piece waiting on another that is not accepted, and not landing here before it, cannot land first
     order = _order(q, ok_ids)
     for i in list(order):
-        waiting = [d for d in _upstream(q, i) if d in items and d not in order]
+        waiting = [d for d in waited_on(q, i) if d in items and d not in order]
         missing = [d for d in waiting if not wq.accepted(items[d], q=q)]
         why = _dependency_error(q, waiting, known)
         if why or missing:
@@ -750,7 +761,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                     "or add --into-protected once the person said yes")
         else:
             dirty_project = merging and bool(autonomy._git(root, "status", "--porcelain", "--untracked-files=no")[1])
-            w = _writer_here(p, q, root)
+            w = writer_here(p, q, root)
             if w:
                 stop = f"{w} is writing in the project folder right now: accept after it has finished"
             elif merging:                            # and a run nobody queued. A record that cannot be read stops only
@@ -767,7 +778,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             order.remove(i)
             out["refused"].append({"id": i, "why": "the project has uncommitted changes: commit or stash them first"})
             continue
-        held = sorted(_upstream(q, i) & lost)
+        held = sorted(waited_on(q, i) & lost)
         if not items[i].get("worktree"):
             if held:
                 lost.add(i)
@@ -816,7 +827,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if halt:                                     # the project is not in a known state: touch nothing more
             out["refused"].append({"id": i, "why": halt})
             continue
-        held = sorted(_upstream(q, i) & not_landed)
+        held = sorted(waited_on(q, i) & not_landed)
         if held:
             out.setdefault("skipped", []).append({"id": i, "why": f"it waits on {', '.join(held)}, which did not "
                                                                     "land"})
@@ -992,7 +1003,7 @@ def _mixed(root: Path, ref: str, head: str, prev: str) -> set[str]:
                                                                                head, ref)
 
 
-def _rebasing(root: Path, ref: str) -> str | None:
+def rebasing(root: Path, ref: str) -> str | None:
     """Where `ref` was when a rebase of it began that has not ended, here or in another worktree (HEAD is detached until
     then, unless somebody just left it); None without one."""
     common = Path(root, autonomy._git(root, "rev-parse", "--git-common-dir")[1])
@@ -1007,7 +1018,7 @@ def _rebasing(root: Path, ref: str) -> str | None:
 def _held(root: Path, target: str, ref: str) -> str | None:
     """Why `ref`, which the project is not on, must stay where it is: another worktree is on it, or a rebase writes it
     when it ends."""
-    if _rebasing(root, ref):
+    if rebasing(root, ref):
         return f"{target} is in the middle of a rebase (正在 rebase)"
     _, out = autonomy._git(root, "worktree", "list", "--porcelain")
     at = next((b.splitlines()[0][9:] for b in out.split("\n\n") if f"branch {ref}" in b.splitlines()), None)
@@ -1071,7 +1082,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     no file name is written into a command. `keep`: the piece, when its merge may stay instead."""
     root = _top(root)
     g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
-    began = _rebasing(root, ref)
+    began = rebasing(root, ref)
     if keep and (False, began) == _look(root, ref):     # HEAD and the files are the rebase's: no steps from them
         return (f"finish or abort the rebase of {autonomy.shown(branch)} first, then, with the project on that branch, "
                 f"run `ccx q accept {keep}` again; either way this piece's changes are still in the branch after the "
@@ -1343,7 +1354,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     moved = autonomy.project_moved(root, target, tip)
     if moved or old is None:
         return refused(changed(moved or "git cannot tell whether this commit was merged before"))
-    lost = None if new else _taken_out(p, root, it, sha, tip)
+    lost = None if new else not_all_there(p, root, it, sha, tip)
     if lost:
         return refused(f"{target} has this commit already, but {lost}")
     head = at = tip                                             # `at`: where the branch has to be from here on

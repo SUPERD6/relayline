@@ -40,8 +40,8 @@ use the actual Python / ccx executable path, so discovery works without ccx on P
 snapshot and `slim_small` guidance are omitted. SessionStart (including the Claude plugin) runs the unchanged
 `ccx mem delta` command, which omits the entry lines in managed snapshot mode to avoid duplicates.
 Only external snapshot mode prints the two-line entry at SessionStart; both commands expand to the same actual
-Python / ccx path used in managed blocks. With work left by another session it adds a line, and nothing otherwise: a
-handoff to this tool (or to `any`) is named once, at the first new conversation (a resume or compact before that
+Python / ccx path used in managed blocks. With work left by another session, or when a leading AI changed something
+that only you decide, it adds a line, and nothing otherwise: a handoff to this tool (or to `any`) is named once, at the first new conversation (a resume or compact before that
 names it too), with its file and first line of text but not whole; an unfinished turn or relay packet is told as at a
 normal start. UserPromptSubmit (`ccx turn`) suppresses memory notes, handoffs,
 unfinished tasks, board messages, shared-context deltas and advice, but **retains short background completion

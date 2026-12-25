@@ -335,7 +335,8 @@ def models_in_use(p) -> dict:
         return {}
 
 
-def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
+def load_config(p: Paths | None = None, *, documents: dict | None = None, unread: list | None = None) -> dict:
+    """`unread`: a file that cannot be read is put into it and left out, where it is an error otherwise."""
     p = p or paths()
     snapshot = current_snapshot(p)
     if snapshot is not None and documents is None:
@@ -350,8 +351,14 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
         if f.exists():
-            with open(f, "rb") as fh:
-                over = tomllib.load(fh)
+            try:
+                with open(f, "rb") as fh:
+                    over = tomllib.load(fh)
+            except (OSError, ValueError):
+                if unread is None:
+                    raise
+                unread.append(f)
+                continue
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
@@ -484,6 +491,11 @@ ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
 # check = host-shell acceptance command, adopted only from global defaults or explicit --check.
+# loosest first: a project's own role file, or a backup put back, may only go to the right of your setting, or of
+# ROLE_UNSET where you have none. Without a mode the words of the task decide, so neither can make a task that only
+# reads one that may write.
+ROLE_STRICTNESS = {"mode": ("write", "read"), "review": ("off", "auto", "on"), "worktree": (False, True)}
+ROLE_UNSET = {"mode": "read", "review": "auto", "worktree": False}
 
 
 def check_no_cwd_exe(cfg: dict) -> bool:

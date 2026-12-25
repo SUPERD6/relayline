@@ -86,6 +86,8 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 - A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
 - `undo` takes back a job as a whole, over all its rounds and AIs, or everything it brought in from a copy. When somebody committed or
   edited in between, it takes back what came after that; its question says what stays.
+- What git merged into the project (a piece of a queue, or `ccx q accept`) is not taken back here: the answer names `ccx undo RUN`,
+  which does it in a terminal with one new commit. The row then says `undone`, and to have it back you revert that commit.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed
   just as an undo ends, `back` is not offered either; killed while `back` puts files into the folder it worked in, the row does not tell; the files are then still under `.ccx/undo/`.
 - What git ignores, and a repository inside the project, is not brought in from a copy: a repository inside is named and turned down,

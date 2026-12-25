@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, metering, needsyou, recover  # noqa: E402
+from ccx import daymoney, ledger, metering, needsyou, recover, snapshots  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -341,8 +341,10 @@ class TestHeld(Day):
         rec = self.dead("dsh")
         rec["ccx_pid"], rec["ccx_start"] = rec["started_by"]["pid"], rec["started_by"]["start"]
         self.put(rec)
-        self.assertAlmostEqual(self.left()[0], 0.5)
+        with mock.patch.object(snapshots, "late") as late:                # what closes it owes it the second snapshot (#1971)
+            self.assertAlmostEqual(self.left()[0], 0.5)
         self.assertNotEqual(self.rec(rec["run_id"])["state"], "running")
+        late.assert_called_once_with(self.p, rec["run_id"])
 
     def test_a_dead_run_that_cannot_be_closed_counts_for_its_day_only(self):
         self.cap(1)

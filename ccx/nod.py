@@ -344,7 +344,7 @@ def _view(p, q: dict, cfg: dict) -> dict:
 def _stands(view: dict, nod: Nod) -> str:
     """How far the list is: what a try, an answer, a verdict, another budget (the day's too) or tool changes; starting in vain does not."""
     said = [view["budget_usd"], view["day_money"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
-        [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected"))]
+        [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected", "merged"))]
         for i, it in view["items"].items())]
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
 

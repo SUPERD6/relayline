@@ -743,6 +743,15 @@ class TestTheNextStart(NodEnv):
                     at = self.starts(lambda now: first if now == self.start else later, dated=False)
                     self.assertEqual(at, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, hours])
 
+    def test_what_was_put_into_the_project_or_taken_out_again_is_news(self):
+        """`ccx undo` and an accept change neither the status nor the verdict of a piece."""
+        two = self.add("two")
+        for merged in ("a" * 40, None, "b" * 40):
+            before = nod.begins(paths(), self.work, load_config(paths()), nod.standing(wq.load(self.work)), False)
+            self.assertEqual(self.ends(before, {"stopped": "backpressure"})["next"], "at")
+            wq.put(self.work, lambda q, merged=merged: [{"ev": "update", "id": two, "merged": merged}])
+            self.assertEqual(self.due()["next"], "now")
+
     def test_a_piece_not_started_near_the_end_of_a_plan_waits_for_the_reset_of_the_tool_it_names(self):
         """One for any tool is tried before that too: another may be back sooner."""
         row = {"id": "q1", "status": "todo", "skipped": "it could cost real money", "refused": "no_quota",

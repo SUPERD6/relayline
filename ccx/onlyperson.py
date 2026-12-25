@@ -29,13 +29,18 @@ WORDS = {"merge": "land work in the project's branch", "cap": "change what may b
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
 # Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked, review.late: work
-# starts unasked. avoid_above: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
-        "defaults.max_escalations", "board.max_machine_turns")
-# What an AI may do or start, and what leaves this machine for GitHub.
-RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
-          "check.skip_new_programs", "acp.agents", "modules.on", "wake.trust_socket",
-          "board.github", "intake.github", "report.publish_dir")
+# starts unasked. quota.: also how full a window may get before other tools are asked, and how fresh the reading of it is.
+CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.", "defaults.max_escalations",
+        "defaults.tradeoff", "board.max_machine_turns")
+# What an AI may do or start, who looks at its work, what leaves this machine for GitHub, and what a start says.
+RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.", "review.", "escalate.on_self_checked",
+          "codex_subagent.", "claude_subagent.", "modules.", "acp.agents", "defaults.crash_fallback",
+          "defaults.capacity_fallback", "wake.trust_socket", "ui.agent_friendly", "hooks.antigravity_start",
+          "hooks.timeout_s", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
+# Of these the next start tells too, and yet they come back with a backup as any other: they loosen no limit and no right,
+# and do not decide who reviews or what counts. Every other one, a new one too, is held to what is set here (`a_yes`).
+TOLD_ONLY = {"defaults.tradeoff", "ui.agent_friendly", "hooks.antigravity_start", "hooks.timeout_s", "lead.slim_context",
+             "review.cache_ttl", "review.contract_diag"}
 
 
 def _setting(a) -> str:
@@ -43,7 +48,8 @@ def _setting(a) -> str:
 
 
 def a_yes(key: str) -> bool:
-    return key.startswith((*CAPS, *RIGHTS)) or key.endswith("_usd")         # `providers.<name>.daily_usd`, by hand only
+    """Is a backup put back held to what is set here? `providers.<name>.daily_usd`: by hand only."""
+    return key.startswith((*CAPS, *RIGHTS)) and key not in TOLD_ONLY or key.endswith("_usd")
 
 
 def _hub(a) -> bool:
