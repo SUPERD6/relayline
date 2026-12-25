@@ -24,7 +24,7 @@ from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_fil
 from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
-from .paidreview import limits, not_payable, not_today, per_token
+from .paidreview import NotPayable, limits, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
@@ -541,7 +541,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`).
     `unusable` gets each reviewer the person wrote that cannot be asked, and why (#1791); not one of the writer's vendor
     that is written for another writer or in `also` (nothing is wrong with it), nor `also` as shipped."""
-    from .agents import others, vendor
+    from .agents import NAMES, others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
@@ -565,6 +565,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     out, pinned = [], set(filter(None, by.values()))
     also = rc.get("also") or []
     told: dict = {}
+    past: dict = {}
     if isinstance(also, str):
         told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
@@ -572,6 +573,11 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
+            agent, _, rest = str(rung).partition(":")
+            if (agent in NAMES and installed(agent) and not per_token(cfg, agent)
+                    and writer_vendor(agent, writers, cfg) is False
+                    and (allow is None or allow(agent, rest.rpartition(":")[0]))):
+                past.setdefault(agent, rung)       # its plan is nearly used up: the person can say yes to it
             continue
         agent, model, effort = split_rung(rung)
         if writer_vendor(agent, writers, cfg) is not False:
@@ -585,7 +591,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
                 continue
             out.append((agent, model, effort))
     if unusable is not None:
-        unusable.update({rung: why for rung, why in told.items() if rung in theirs})
+        unusable.update({rung: why for rung, why in told.items()
+                         if rung in theirs or rung in past.values()})
     return out
 
 
@@ -607,7 +614,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; then the ones
     billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged
     out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
-    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh)."""
+    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh). A subscription that
+    would go on for money past its plan is not among `cands` (`reviewers`)."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
@@ -648,6 +656,10 @@ def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str)
     return group(model) == group(other_model) if group else same_vendor(agent, other, cfg)
 
 
+class NoModel(ValueError):
+    """The tool named as the reviewer has none that ccx knows of."""
+
+
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
@@ -684,7 +696,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"({agent} allows: {', '.join(verdict['allowed_models'])})")
     else:
         if not known:
-            raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
+            raise NoModel(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
         known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
                  or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
         if not known:
@@ -692,7 +704,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
     if why := not_payable(cfg, agent, model, paths()):
-        raise ValueError(f"{say}{why}")
+        raise NotPayable(f"{say}{why}", f"{agent}:{model}")
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
     return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
 
@@ -742,12 +754,13 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
     `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
-    from .agents import NAMES, get, unsafe_to_read, vendor
+    from .agents import NAMES, get, not_proven, unsafe_to_read, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
-        if vendor(agent, cfg) == worker_vendor and installed(agent) and not (p and unsafe_to_read(p, cfg, agent)):
+        if vendor(agent, cfg) == worker_vendor and installed(agent) and not not_proven(agent) \
+                and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 if p is not None and allow is not None and not allow(agent, t1["model"]):
@@ -1303,12 +1316,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         for line in lines:
             warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
         return lines + passed_over
+    other_than = () if saved and req.reviewer else writers       # one named for a part may have written another part
     if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
         except ValueError as e:       # it was usable when the run began
-            waiting = not_today(p, cfg, {req.reviewer: str(e)}, writers, named=True) if late else []
-            record["review"] = owed.mark(why, str(e), waiting) if waiting else {
+            waiting = not_today(p, cfg, {getattr(e, "rung", req.reviewer): str(e)}, other_than, named=True) if late else []
+            record["review"] = owed.mark(why, str(e), waiting, quota=True) if waiting else {
                 "verdict": "not-run", "reason": why, "error": str(e)}
             return
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
@@ -1334,9 +1348,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             if several and not waiting:
                 said = ("more than one company wrote this change and there is no other one here: each part is reviewed by "
                         "a company that did not write it")
-                waiting = owed.able(p, cfg, [c for w in writers for c in
-                                             rv.reviewers(cfg, w, find_bin, p, cheapest=True)[:1]])[1]
-            record["review"] = owed.mark(why, said, waiting)
+                out: dict[str, dict] = {}
+                for w in writers:
+                    barred: dict[str, str] = {}
+                    can, busy = owed.able(p, cfg, rv.reviewers(cfg, w, find_bin, p, cheapest=True, unusable=barred)[:1])
+                    out.update({x["who"]: x for x in busy or ([] if can else not_today(p, cfg, barred, (w,)))})
+                waiting = list(out.values())
+            record["review"] = owed.mark(why, said, waiting, quota=bool(waiting))
             if unusable:
                 record["review"]["passed_over"] = not_asked()
             if edited:
@@ -1444,7 +1462,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not tried:
         not_run(f"no reviewer was started: {stopped}")
         if late:
-            record["review"].update(owed.mark(why, stopped, [{"who": a} for a in dict.fromkeys(no_money)]))
+            waits = {x["who"]: x for x in not_today(p, cfg, unusable, other_than, named=bool(req.reviewer))}
+            record["review"].update(owed.mark(why, stopped, [waits.get(a) or {"who": a} for a in dict.fromkeys(no_money)],
+                                              quota=bool(waits)))       # that one is no failed try
         return
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
@@ -1466,10 +1486,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = [(c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                    for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left]
+            more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left), None)
             if more and not (cancel is not None and cancel.is_set()):
-                (agent, model, effort), within = more[0]
+                (agent, model, effort), within = more
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail

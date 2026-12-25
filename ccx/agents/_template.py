@@ -108,6 +108,7 @@ ADAPTER = Adapter(
     repo_files=(),                        # files and folders of a repository it loads by itself and that can start
                                           # programs (hooks, MCP servers); find out before the first real use, see
                                           # CONTRIBUTING.md
+    repo_files_always=False,              # True: the same files can undo the permissions of a run; asked before a write run too
     repo_files_off=False,                 # True: `invocation` leaves them out of read runs; False: ccx asks a person
     services=(),                          # where its model is reached, e.g. ("https://api.example.com",)
     label="",                             # the name people read ("" = NAME), e.g. "Example CLI"

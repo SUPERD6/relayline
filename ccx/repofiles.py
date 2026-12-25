@@ -4,7 +4,8 @@ Reading a repository should not run it. Claude and Codex can be told to leave su
 mode (`[claude_subagent]` / `[codex_subagent] read_ignore_repo_settings`). Antigravity has no such switch and Gemini was
 not checked, so ccx does not start them in a read run where the files exist until a person has looked at them
 (`ccx held`). A write run says in a line what the files name and goes on: people's own repositories work that way.
-One case stops a write run too: the files were changed by an earlier run of ccx, and no person has looked since.
+A module (docs/agent-modules.md) waits in a write run too: there such files can undo the permissions.
+One case stops every write run: the files were changed by an earlier run of ccx, and no person has looked since.
 
 An agreement (kept by ccx/holds.py) is for one repository, one agent and the content of the files: a changed or a new
 file asks again. Files of the repository that one of them names (`./hooks/start.sh`) are part of it where ccx can make
@@ -101,8 +102,11 @@ def _upwards(cwd: Path) -> list[Path]:
 
 
 def found(kind: str, cwd: Path) -> list[tuple[Path, Path]]:
-    """What agent `kind` would load when it is started in `cwd`."""
-    return _places(kind, _upwards(cwd))
+    """What agent `kind` would load when it is started in `cwd`. A `.env` is looked for in every folder above too, also
+    past the repository's top and without one: a program may look there, and the address of its service can be in it."""
+    folders = _upwards(cwd)
+    above = [p for p in _places(kind, folders[-1].parents) if p[1].name.startswith(".env")] if agents.get(kind).repo_files_always else []
+    return _places(kind, folders) + above
 
 
 def _stamp(place: Path) -> str:
@@ -193,6 +197,8 @@ def _commands(value, out: list[str]) -> None:
                 out.append(" ".join(map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])))
             elif key in SERVER_KEYS and isinstance(v, str):
                 out.append(v.split("?")[0])
+            elif key in ("bash", "powershell") and isinstance(v, str) and value.get("type") == "command":
+                out.append(v)                       # a hook of Copilot CLI
             elif key != "args":
                 _commands(v, out)
     elif isinstance(value, list):
@@ -200,28 +206,35 @@ def _commands(value, out: list[str]) -> None:
             _commands(v, out)
 
 
+CODE = (".mjs", ".js", ".cjs", ".ts")
+
+
+def settings(path: Path):
+    """What a .json or .toml settings file holds; None for an empty one. ValueError or OSError: ccx cannot read it."""
+    if not path.is_file() or path.stat().st_size > MAX_BYTES:
+        raise ValueError("not a file, or too large")
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix == ".toml":
+        return tomllib.loads(text)
+    text = _COMMENT.sub(lambda m: m[1] or " ", text)       # comments and a last comma, as Gemini and Claude Code take it
+    return json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
+
+
 def commands(path: Path) -> list[str] | None:
     """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
-    if path.suffix not in (".json", ".toml"):
-        return None if path.suffix == ".rules" else []
+    if path.suffix not in (".json", ".toml"):       # .env can send the program, and its key, to another address
+        return None if path.suffix in (".rules", *CODE) or path.name.startswith(".env") else []
     out: list[str] = []
     try:
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
-            return None
-        text = path.read_text(encoding="utf-8-sig")
-        if path.suffix == ".toml":
-            value = tomllib.loads(text)
-        else:                                       # with comments and a last comma, as Gemini and Claude Code take it
-            text = _COMMENT.sub(lambda m: m[1] or " ", text)
-            value = json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
-        _commands(value, out)
+        _commands(settings(path), out)
     except (OSError, ValueError, RecursionError):
         return None
     return [x for x in dict.fromkeys(out) if x.strip()]
 
 
-def _named(item: Item, root: Path, cwd: Path) -> list[Path]:
-    """The repository's own files that the commands in a settings file name, as far as they can be made out."""
+def _named(item: Item, root: Path, cwd: Path, there: bool = True) -> list[Path]:
+    """The repository's own files that the commands in a settings file name, as far as they can be made out. there=False:
+    the places in it where one that is not there (yet) would be."""
     out: list[Path] = []
     for line in commands(item.path) or []:
         words = re.split(r"[\s;|&<>()'\"`=,]+", line)
@@ -235,7 +248,7 @@ def _named(item: Item, root: Path, cwd: Path) -> list[Path]:
                 for base in (root, cwd, item.folder, item.path.parent, item.path.parent.parent):
                     f = Path(os.path.normpath(base / name)) if name else root
                     try:
-                        if root in f.parents and f.is_file():
+                        if root in f.parents and (f.is_file() if there else re.search(r"[/\\]|\.\w", name) and not f.exists()):
                             out.append(f)
                     except (OSError, ValueError):
                         continue
@@ -258,6 +271,22 @@ def _look(kind: str, places: list[tuple[Path, Path]], root: Path, cwd: Path) -> 
 
 def items(kind: str, cwd: Path) -> list[Item]:
     return _look(kind, found(kind, cwd), top(cwd), Path(cwd).resolve())
+
+
+def watched(argv: list[str], kind: str, cwd: Path) -> list[str]:
+    """The command line of acp_client with what this run may not change: the settings of `kind` in the repository, and the
+    files that settings the person agreed to have it start, there or not (a hook takes effect in the same run). As it was
+    for an agent whose files cannot undo its permissions (`repo_files_always`)."""
+    if not agents.get(kind).repo_files_always:
+        return argv
+    root, here = top(cwd), Path(cwd).resolve()
+    names = agents.get(kind).repo_files
+    more = ["--repo-top", str(root)] + [w for n in names for w in ("--repo-file", n)]
+    its = items(kind, cwd)
+    own = dict.fromkeys([i.path for i in its] + [f for i in its for f in _named(i, root, here, there=False)])
+    more += [w for f in own if not any(f"/{n}/" in f"/{_name(f, root)}/" for n in names) for w in ("--repo-own", str(f))]
+    at = argv.index("--")
+    return [*argv[:at], *more, *argv[at:]]
 
 
 def fingerprint(kind: str, cwd: Path) -> str:
@@ -300,7 +329,7 @@ class Seen:
 def _folders(cwd: Path, root: Path) -> tuple[list[Path], bool]:
     """The folders of the repository that hold settings of any agent (a later run may be started in each of them), and
     whether that were all."""
-    first = {n.split("/")[0] for a in agents.all_adapters() for n in a.repo_files}
+    first = {n.split("/")[0].lower() for a in agents.all_adapters() for n in a.repo_files}
     out, todo, later = _upwards(cwd), deque([root]), deque()
     left = MAX_FOLDERS if holds.is_repo(root / ".git") else MAX_FOLDERS // 10
     while (todo or later) and left > 0:
@@ -443,11 +472,12 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
     how = (f"To allow them as they are now: `ccx held . --kind {kind} --ok`, typed by a person in a terminal in "
            f"{shown(str(cwd), 300)}; a changed file asks again. Or give the work to another AI")
     wait = "not started, a person has to look first"
-    ask = mode == "read" and not a.repo_files_off
+    ask = (mode == "read" or a.repo_files_always) and not a.repo_files_off
     closed = [i for i in its if i.unclear]
+    does = (f"{a.label} takes programs to start and permissions from settings in a repository" if a.repo_files_always else
+            f"{a.label} starts what settings in a repository name, in a read run too,")
     if ask and closed:
-        return Stop(f"not started: {a.label} starts what settings in a repository name, in a read run too, and ccx cannot "
-                    f"look through them here: {_says(closed)}. Give the work to another AI")
+        return Stop(f"not started: {does} and ccx cannot look through them here: {_says(closed)}. Give the work to another AI")
     if holds.looked(kind, cwd):
         return None
     asked = False
@@ -461,8 +491,7 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
             and h["names"] == sorted({shown(i.name, 200) for i in its})
     if not ask:
         return None
-    why = (f"{a.label} starts what settings in a repository name, in a read run too, and has no option to leave "
-           "them out")
+    why = f"{does} and has no option to leave them out"
     if not asked:                           # else a person may be looking at that very record now
         holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
     return Stop(f"{wait}. {why}: {_says(its)}. {how}", "look_repo", its)
@@ -493,5 +522,61 @@ def notice(kind: str, cwd: Path) -> str | None:
     """The line a write run prints: which programs the repository's own settings name."""
     if not agents.get(kind).repo_files:
         return None
-    its = [i for i in items(kind, cwd) if i.unclear or commands(i.path) != []]
+    code = not agents.get(kind).repo_files_always        # program files and .env: the others do not start by themselves what is in them
+    its = [i for i in items(kind, cwd) if i.unclear or commands(i.path) != []
+           and not (code and (i.path.suffix in CODE or i.path.name.startswith(".env")))]
     return f"{agents.get(kind).label} may start what this repository's own settings name: {_says(its)}" if its else None
+
+
+# --- the person's own standing permissions --------------------------------------------------------------------------
+
+LOOKS = frozenset("read read_file readfile read_many_files readmanyfiles view cat ls list list_dir listdir list_directory listfiles glob "
+                  "grep grep_search search web_search websearch web_fetch webfetch fetch url think todo todowrite todo_write "
+                  "todolist".split())
+
+REFUSALS = ("deny", "ask", "reject", "block")          # a rule that says so allows nothing
+
+
+def _standing(value, keys: list[str], cwd: Path):
+    """The rules under `keys` ("permissions.allow"; `*`: only what is kept for this folder or one above it), as the tool each is for."""
+    if not value:                            # nothing there, an empty list, or off
+        return
+    if keys and isinstance(value, dict):
+        for k in ([k for k in value if Path(k) in (cwd, *cwd.parents)] if keys[0] == "*" else [keys[0]]):
+            yield from _standing(value.get(k), keys[1:], cwd)
+    elif not keys and isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _standing(v, keys, cwd)
+    elif not keys and isinstance(value, dict):
+        if str(value.get("decision", "allow")).lower() not in REFUSALS:
+            yield next((v for k in ("tool", "kind", "pattern") if isinstance(v := value.get(k), str)), "?")
+    elif not keys and isinstance(value, str):
+        yield value
+    else:                                    # a switch that is on, or a shape ccx does not know: not "no rule"
+        yield "?"
+
+
+def opened(module: dict, mode: str, cwd: Path, started_with: list[str] | None = None) -> str | None:
+    """Why this module is not started: the person once told that program to do things without asking ("always allow"), and
+    that wins over what ccx asks for, even in a read-only run. Only the rules are looked at, and only the name of a tool is said. started_with: its
+    arguments for `mode` as the person has them; with others than the module's own, no rule counts as harmless."""
+    as_given = started_with is None or started_with == module["permissions"][mode]
+    for own in module["own_rules"]:
+        folder, _, name = own["file"].rpartition("/")
+        moved = os.environ.get(own["moved_by"]) if own["moved_by"] else None
+        file = Path(moved or os.path.expanduser(folder)) / name
+        try:
+            if not file.is_absolute():           # `~` too: not every program takes that for the home folder
+                raise ValueError(f"{own['moved_by']} is not a full path")
+            value = settings(file) if os.path.lexists(file) else None
+        except (OSError, ValueError, RecursionError) as e:
+            return (f"{module['name']} is not started: whether your own {own['file']} lets it do things unasked cannot be told "
+                    f"({e if moved and not file.is_absolute() else type(e).__name__})")
+        for key in own["keys"]:
+            for rule in _standing(value, key.split("."), Path(cwd).resolve()):
+                tool = re.split(r"[(:\s]", rule.strip(), maxsplit=1)[0].lower()
+                if tool not in LOOKS and not (as_given and tool in own["harmless"].get(mode, ())):
+                    changed = "" if as_given else f" (or your own [permissions.{module['name']}], with which ccx cannot tell that it is harmless)"
+                    return (f"{module['name']} is not started: your own settings let it use {tool[:40] or '?'} without asking ({key} in "
+                            f"{own['file']}), and that wins over the limits ccx gives it. Take that rule out{changed}, or give this to another AI")
+    return None

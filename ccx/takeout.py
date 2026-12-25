@@ -90,9 +90,10 @@ def _in_the_way(p, root: Path, x: dict, queues: list[Path]) -> str | None:
 
 
 def _queues(p, root: Path, x: dict) -> list[Path]:
-    """The folders whose queue may have the piece: the project may be a folder of a bigger repository, with its own."""
+    """The folders whose queue may have the piece: the project may be a folder of a bigger repository, with its own. One that was
+    renamed is not made anew."""
     own = (read_json(p.runs / x["run"] / "merge.json")[0] or {}).get("repo")
-    return [root, *([Path(own)] if isinstance(own, str) and Path(own).is_dir() and canonical(own) != canonical(root) else [])]
+    return [*([root] if root.is_dir() else []), *([Path(own)] if isinstance(own, str) and Path(own).is_dir() and canonical(own) != canonical(root) else [])]
 
 
 def plan(p, root: Path, x: dict) -> tuple[dict | None, str]:
@@ -224,7 +225,7 @@ def take_out(p, root: Path, run_id: str, x: dict, todo: dict, runs: list[str], w
         out["not_written_down"] = (f"it is out of the project, but not all of it could be written down ({type(e).__name__}: {e}) "
                                    f"(已经撤了，只是没记全): `ccx undo {run_id} --apply` again adds what is missing"
                                    + (f", and `ccx verify {run_id} --ok 0` the verdict" if wrong else ""))
-    return {**out, "back": f"git revert {new}", "note": (
+    return {**out, "back": f"git revert {new[:12]}", "note": (
         f"taken out of {autonomy.shown(x['into'])} with one new commit, the history is as it was and nothing was pushed; the run's "
         "own copy still has the work. No check was run on the project after it (已从项目里撤掉，多了一个提交；它自己的副本没动；"
         "撤完没跑检查)")}

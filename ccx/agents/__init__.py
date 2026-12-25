@@ -14,9 +14,10 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from .. import config, modules
 from ..config import DELEGATE_AGENTS
 from ..jsonfile import atomic_json
-from ..osproc import which
+from ..osproc import ask, which
 from .base import Adapter
 
 # The order breaks ties (others(), official first) and decides who is taken as the lead when several tools' variables
@@ -27,7 +28,45 @@ NAMES = DELEGATE_AGENTS
 def get(name: str) -> Adapter:
     if name not in NAMES:
         raise KeyError(f"no adapter for {name!r}; known: {', '.join(NAMES)}")
+    if name in config.MODULES:
+        return _declared(name)
     return importlib.import_module(f".{name}", __name__).ADAPTER
+
+
+@lru_cache(maxsize=None)
+def _declared(name: str) -> Adapter:
+    # by name, like the adapters themselves: they import this package, not the other way round
+    return importlib.import_module(".declared", __name__).adapter(config.MODULES[name])
+
+
+def not_proven(name: str) -> str:
+    """"" for an agent that was tried with a real account, else one line for the person who named it: a module that only
+    passed with a made-up model stops what it should stop, but how good its work or its review is nobody has seen."""
+    m = config.MODULES.get(name)
+    if m is None or m["proof"]["level"] == "real":
+        return ""
+    return f"{name}: {modules.PROOF[m['proof']['level']]}; how good its work is has not been seen"
+
+
+def note_proof(record: dict, name: str) -> None:
+    """Kept with the run: the module may be off or changed when it is read."""
+    record.pop("agent_not_proven", None)
+    if unseen := not_proven(name):
+        record["agent_not_proven"] = unseen
+
+
+def gone(name: str | None, cfg: dict) -> str:
+    """Why an agent of an earlier run cannot be started any more (its module is off or away); "" when it can."""
+    if name in (cfg.get("providers") or {}):
+        try:
+            config.provider_cli(cfg, name)
+        except ValueError as e:
+            return str(e)
+        return ""
+    if not name or name in NAMES:
+        return ""
+    return (f"{name} is not one of ccx's agents now: if it was a module, turn it on again (`ccx config set modules.on "
+            f"\"...\"`, the whole list) and repeat this; or give the task to another agent with `ccx run`")
 
 
 def all_adapters() -> list[Adapter]:
@@ -144,10 +183,13 @@ def missing(agent: str) -> str | None:
 
 
 def bin_argv(agent: str) -> list[str]:
-    """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
+    """argv prefix for the agent; a .py override is started with this Python. A path is given whole: the program is not
+    started in the folder ccx was called in."""
     b = find_bin(agent)
     if not b:
         raise FileNotFoundError(missing(agent))
+    if b.endswith(".py") or os.path.dirname(b):
+        b = os.path.abspath(b)
     if b.endswith(".py"):
         return [sys.executable, b]
     return [b]
@@ -156,9 +198,9 @@ def bin_argv(agent: str) -> list[str]:
 @lru_cache(maxsize=None)
 def cli_version(agent: str) -> str:
     """First line of `<agent> --version`, "" when unknown. Cached per process."""
+    from ..childenv import for_questions
     try:
-        r = subprocess.run([*bin_argv(agent), "--version"], capture_output=True, text=True, timeout=20,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        r = ask([*bin_argv(agent), "--version"], env=for_questions(agent))
     except (OSError, subprocess.SubprocessError):
         return ""
     return (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
@@ -171,6 +213,8 @@ def installed(names=None) -> list[str]:
 def has_model(name: str, cfg: dict, tier: str | None = None) -> bool:
     """Whether ccx may pick `name` on its own. An adapter that ships no model (needs_tier_model) needs the tiers
     table to give it one: for `tier` when the caller only uses that one, else for every tier that delegates."""
+    if not_proven(name):
+        return False
     if name not in NAMES or not get(name).needs_tier_model:
         return True
     tiers = cfg.get("tiers") or {}
@@ -187,8 +231,12 @@ def has_any_model(name: str, cfg: dict) -> bool:
 def model_hint(name: str, tier: str | None = None) -> str:
     """What to add to a "no model configured" message for an adapter that ships none; "" for the others. `tier`: the one
     that lets it take over the job at hand."""
+    if name not in NAMES and name in config.module_names():
+        return f": {gone(name, {})}"
     if name not in NAMES or not get(name).needs_tier_model:
         return ""
+    if not_proven(name):
+        return f": it was never tried with an account, so only you pick it, by name (--to {name})"
     if tier:
         return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.{tier}] in tiers.toml (the ccx folder '
                 "of your hub) and it can take over")
@@ -382,6 +430,9 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
                "home": key, "binary": str(found), "installed": bool(found), "logged_in": logged,
                "login_state": "unknown" if logged is None else "logged_in" if logged else "not_logged_in",
                "ready": bool(found and logged), "source": source, "login_file_at": login_mtime}
+        said = cached.get("ts") if cached.get("source") == "doctor" and cached.get("logged_in") is True else cached.get("said_yes_at")
+        if type(said) in (int, float) and 0 < said <= now and cached.get("home") == key:       # too old to say yes now, but a refusal before it is settled
+            row["said_yes_at"] = said
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")

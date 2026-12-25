@@ -1,0 +1,301 @@
+"""`plan` and `start` of the one interface (ccx/apistart.py, ccx/apidoes.py) with fake AIs: nothing starts before `start`, what
+starts is what was shown, and a request sent twice starts one job."""
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from unittest import mock
+
+from ccx import apispec, apistart, config, ledger, modules, projects, quota
+from ccx.api import Caller
+from ccx.config import Paths
+from test_adapters import FAKES, AdapterEnv
+from test_api_reads import Api
+from test_modules import on, plugin, put
+
+SPEC = apispec.load()
+ME, LINE = Caller("person"), Caller("line")
+
+
+class Calls(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        self.p = Paths(self.hub)
+        env = mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if isinstance(v, str)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.api = Api(self.p, {"fine": "exit 0"})
+        self.pid = self.known(self.work)
+
+    def known(self, folder, name=None, **more):
+        """The folder as a project of the catalog; its id."""
+        cat = projects.load(self.p) or {}
+        cat.setdefault("projects", []).append({"name": name or Path(folder).name, "path": str(folder), "aliases": [], "last_active": time.time(), **more})
+        projects.save(self.p, cat)
+        from ccx import viewdata
+        return viewdata.project_key(viewdata.shown_project(Path(folder)))
+
+    def ask(self, name, caller=ME, **args):
+        answer = self.api.call(name, args, caller)
+        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertTrue(answer["ok"], answer)
+        return answer["data"]
+
+    def no(self, code, name, caller=ME, **args):
+        answer = self.api.call(name, args, caller)
+        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertFalse(answer["ok"], answer)
+        self.assertEqual(answer["error"]["code"], code, answer)
+        return answer["error"]["say"]
+
+    def ended(self, jid, caller=ME):
+        until = time.time() + 60
+        while time.time() < until:
+            row = self.ask("job", caller, id=jid)["job"]
+            if row["lane"] not in ("doing", "reviewing"):
+                return row
+            time.sleep(0.2)
+        self.fail(f"still at work: {row}")
+
+    def runs(self):
+        return sorted(f.parent.name for f in ledger.record_files(self.p))
+
+
+class TestPlan(Calls):
+    def test_a_wish_becomes_the_line_and_starts_nothing(self):
+        got = self.ask("plan", wish={"task": "修一下翻页少一条的毛病", "to": {"agent": "codex"}, "reviewer": {"agent": "claude"}}, lang="zh")
+        plan = got["plan"]
+        self.assertEqual((plan["by"]["agent"], plan["reviewer"]["agent"], plan["why"], plan["why_review"], plan["mode"], plan["project"]["id"]),
+                         ("codex", "claude", "named", "named", "write", self.pid))
+        self.assertEqual(plan["title"], "修一下翻页少一条的毛病")
+        self.assertEqual((plan["cost"], plan["can_undo"]), ({}, "yes"))
+        self.assertGreater(plan["until"], time.time() + 600)
+        self.assertEqual(self.runs(), [])
+
+    def test_nobody_named(self):
+        plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
+        self.assertEqual(plan["why_review"], "if_big")
+        self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
+        read = self.ask("plan", wish={"task": "what does list.py do?"})["plan"]
+        self.assertEqual((read["mode"], read["why"], read["why_review"], "reviewer" in read), ("read", "read", "read", False))
+
+    def settings(self, text=""):
+        self.p.user_tiers.write_text(text, encoding="utf-8")
+        self.api = Api(self.p)
+
+    def with_antigravity(self):
+        bin_ = mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")})
+        bin_.start()
+        self.addCleanup(bin_.stop)
+
+    def test_out_of_quota_is_only_said_of_the_quota(self):
+        self.with_antigravity()
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "antigravity"}}
+        for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # none, or not for every tier
+            self.settings(more)
+            plan = self.ask("plan", wish=wish)["plan"]
+            self.assertEqual((plan["by"]["agent"], "quota_out" in plan["notes"]), ("antigravity", False))
+        self.settings()
+        quota.log_stop(self.p, "r", {"agent": "antigravity", "model": "default", "retry_after": time.time() + 3600}, {})
+        self.assertIn("quota_out", self.ask("plan", wish=wish)["plan"]["notes"])
+        row = next(x for x in self.ask("look")["agents"] if x["agent"] == "antigravity")
+        self.assertEqual((row["usable"], "fix" in row), ("no", False))         # a model would not help
+
+    def test_nobody_signed_in_is_said(self):
+        with self.p.ledger.open("a", encoding="utf-8") as f:
+            for who in ("codex", "claude"):
+                f.write(json.dumps({"run_id": "r-" + who, "ts": time.time() - 1, "ok": False, "kind": "auth", "to": who,
+                                    "rungs": [f"{who}:m:medium"], "ae_by_agent": {}}) + "\n")
+        notes = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]["notes"]
+        self.assertEqual({"signed_out", "quota_out"} & set(notes), {"signed_out"})
+
+    def test_a_reviewer_without_a_model(self):
+        self.with_antigravity()
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "reviewer": {"agent": "antigravity"}}
+        for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # it reviews with the one of T1
+            self.settings(more)
+            self.assertRegex(self.no("cannot", "plan", wish=wish, lang="zh"), "antigravity 没有审查用的型号：在 .*tiers.toml 的 T1 里")
+            self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "antigravity", "effort": "high"}})
+        self.p.user_tiers.write_text('[tiers.T1]\nantigravity = { model = "m1", effort = "default" }\n', encoding="utf-8")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["reviewer"]["model"], "m1")             # at once, as it was told
+        self.settings()
+        for more in ({"mode": "read"}, {"tell_first": True}, {"no_review": True}):                      # nobody reviews
+            self.assertIn("plan", self.ask("plan", wish={**wish, **more}), more)
+        got = self.ask("plan", wish={**wish, "to": {"agent": "antigravity"}})                          # asked first
+        self.assertIn("ask", got)
+        self.settings('[review]\nalso = ["antigravity:mm:high"]\n[security]\nallowed_models = ["codex:other", "antigravity:mm"]\n')
+        self.assertNotIn("antigravity", self.no("cannot", "plan", wish=wish))      # it has one; the refusal is about codex
+
+    def test_a_reviewer_with_an_effort_and_no_model(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}}
+        plain = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude"}})["plan"]["reviewer"]
+        got = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude", "effort": "low"}})["plan"]["reviewer"]
+        self.assertEqual(got, {**plain, "effort": "low"})
+        self.settings('[security]\nallowed_models = ["claude:none", "codex:*"]\n')
+        said = [self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "claude", **more}}) for more in ({}, {"effort": "low"})]
+        self.assertEqual(said[0], said[1])                  # the reason, not how to write it
+
+    def test_who_is_left_out_takes_no_part(self):
+        first = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
+        for who in (first["by"]["agent"], first["reviewer"]["agent"]):
+            with self.subTest(who):
+                plan = self.ask("plan", wish={"task": "fix the pager in list.py", "not_these": [who]})["plan"]
+                self.assertNotIn(who, (plan["by"]["agent"], plan.get("reviewer", {}).get("agent")))
+
+    def test_what_only_a_person_picks_is_not_picked(self):
+        """A module nobody tried with a real account, turned on: named it does the work, else ccx says that nobody is left."""
+        put(self.hub / "modules")
+        self.env["CCX_DEMO_BIN"] = str(FAKES / "fake_acp.py")
+        self.assertEqual(self.ccx("config", "set", "modules.on", "demo").returncode, 0)
+        task = {"task": "fix the pager in list.py"}
+        with mock.patch.dict(os.environ, {"CCX_DEMO_BIN": self.env["CCX_DEMO_BIN"]}), on(modules.check(plugin(), "demo", set(), "0.8.2")), \
+                mock.patch.object(apistart, "NAMES", (*apistart.NAMES, "demo")), mock.patch.object(config, "DELEGATE_AGENTS", (*config.DELEGATE_AGENTS, "demo")):
+            others = [x["agent"] for x in self.ask("look")["agents"] if x["agent"] != "demo"]
+            self.assertIn("only when you name it", self.no("cannot", "plan", wish={**task, "not_these": others}))
+            self.assertEqual(self.ask("plan", wish={**task, "to": {"agent": "demo"}})["plan"]["by"]["agent"], "demo")
+            plan = self.ask("plan", wish={**task, "not_these": [x for x in others if x != "claude"]})["plan"]
+            self.assertEqual((plan["by"]["agent"], plan["why"] == "only_one"), ("claude", False))          # demo could, too
+            ask = self.ask("plan", wish={**task, "reviewer": {"agent": "claude"}, "not_these": [x for x in others if x != "claude"]})["ask"]
+            self.assertIn("review:demo", [o["key"] for o in ask["options"]])
+
+    def test_no_review_and_pace(self):
+        plan = self.ask("plan", wish={"task": "fix the pager in list.py", "no_review": True, "pace": "best"})["plan"]
+        self.assertEqual((plan["why_review"], "reviewer" in plan, plan["why"]), ("told_not_to", False, "big"))
+        plan = self.ask("plan", wish={"task": "fix the pager in list.py", "to": {"agent": "claude", "model": "opus", "effort": "low"}})["plan"]
+        self.assertEqual(plan["by"], {"agent": "claude", "model": "opus", "effort": "low"})
+        plan = self.ask("plan", wish={"task": "fix the pager in list.py", "to": {"agent": "claude", "effort": "high"}})["plan"]
+        self.assertEqual((plan["by"]["agent"], plan["by"]["effort"]), ("claude", "high"))
+
+    def test_what_ccx_cannot_do_yet_is_said(self):
+        plan = self.ask("plan", wish={"task": "rework sign-in and payment", "split": True, "tell_first": True})["plan"]
+        self.assertEqual(plan["mode"], "read")
+        self.assertLessEqual({"not_split", "says_first"}, set(plan["notes"]))
+
+    def test_it_asks_back_and_takes_the_answer(self):
+        task, ai = "fix the pager in list.py", Caller("ai", "claude", self.work)
+
+        def keys(wish, caller=ME, **more):
+            got = self.ask("plan", caller, wish={"task": task, **wish}, **more)
+            self.assertNotIn("plan", got)
+            self.assertTrue(all(o["say"] and "{" not in o["say"] for o in got["ask"]["options"]) and "{" not in got["ask"]["ask"])
+            return [o["key"] for o in got["ask"]["options"]]
+
+        def then(wish, picked):
+            got = self.ask("plan", wish={"task": task, **wish}, picked=picked)
+            return got["wish"], got.get("plan")
+        gone = {"to": {"agent": "nobody"}}
+        self.assertEqual((set(keys(gone)) >= {"do:codex", "do:claude", "any"}, keys(gone)[-1]), (True, "any"))
+        self.assertEqual(then(gone, "do:claude")[1]["by"]["agent"], "claude")
+        self.assertNotIn("to", then(gone, "any")[0])
+        self.no("bad_request", "plan", wish={"task": task, **gone}, picked="do:nobody")
+        self.no("bad_request", "plan", wish={"task": task}, picked="any")
+
+        same = {"to": {"agent": "codex"}, "reviewer": {"agent": "codex"}}
+        self.assertEqual((keys(same)[-1], "review:claude" in keys(same), "review:codex" in keys(same)), ("no_review", True, False))
+        self.assertEqual(then(same, "review:claude")[1]["reviewer"]["agent"], "claude")
+        self.assertEqual(then(same, "no_review")[1]["why_review"], "told_not_to")
+        self.assertNotIn("no_review", keys(same, ai))                  # not an AI's to say
+        self.no("bad_request", "plan", ai, wish={"task": task, **same}, picked="no_review")
+        self.assertIn("plan", self.ask("plan", wish={"task": "what is this?", "mode": "read", **same}))
+
+        model = {"to": {"agent": "claude", "model": "opuss"}}
+        self.assertEqual((keys(model)[-1], "do:claude:opus" in keys(model)), ("as_typed", True))
+        self.assertEqual(then(model, "do:claude:opus")[1]["by"]["model"], "opus")
+        self.assertEqual(then(model, "as_typed")[1]["by"]["model"], "opuss")
+        self.no("bad_request", "plan", wish={"task": task, "to": {"agent": "codex"}, "not_these": ["codex"]})
+        self.no("bad_request", "plan", wish={"task": task, "reviewer": {"agent": "codex"}, "not_these": ["codex"]})
+        both = {**model, "reviewer": {"agent": "claude"}}  # two questions, one after the other
+        wish = then(both, "review:codex")[0]
+        plan = self.ask("plan", wish=wish, picked="as_typed")["plan"]
+        self.assertEqual((plan["by"]["model"], plan["reviewer"]["agent"]), ("opuss", "codex"))
+        for who in ("codex", "claude"):                    # nobody is named to do it: not the one that is to review it
+            plan = self.ask("plan", wish={"task": task, "reviewer": {"agent": who}})["plan"]
+            self.assertNotEqual((plan["by"]["agent"], plan["reviewer"]["agent"]), (who, who))
+
+    def test_which_project(self):
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        pid = self.known(other, "Harbour")
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager in Harbour"}, open=self.pid)["project"], pid)
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager"}, open=self.pid)["project"], self.pid)
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager in Harbour"}, project=self.pid)["project"], self.pid)
+        got = self.ask("plan", wish={"task": "fix the pager"})
+        self.assertEqual({o["key"] for o in got["ask"]["options"]}, {pid, self.pid})
+        got = self.ask("plan", wish=got["wish"], picked=pid)
+        self.assertEqual((got["project"], got["plan"]["can_undo"]), (pid, "no"))            # it is no git repository
+        self.assertIn("no_undo", got["plan"]["notes"])
+        self.no("not_found", "plan", wish={"task": "fix the pager"}, project="p-000000")
+
+    def test_a_key_is_not_kept(self):
+        key = "sk-ant-" + "a1B2" * 12
+        self.no("secret", "plan", wish={"task": f"use {key} to call it"})
+        self.assertNotIn(key.encode(), b"".join(f.read_bytes() for f in self.p.state.rglob("*") if f.is_file()))
+        self.assertIn("plan", self.ask("plan", wish={"task": f"use {key} to call it"}, not_secret=True))
+        ai = Caller("ai", "claude", self.work)
+        self.no("secret", "plan", ai, wish={"task": f"use {key} to call it"}, not_secret=True)
+        self.no("not_allowed", "plan", ai, wish={"task": "fix x", "no_review": True})
+
+    def test_bad_wishes(self):
+        for wish in ({"task": "x", "to": {"agent": "a b"}}, {"task": "x" * 30000}, {"task": "x", "check": "rm -rf ."}, {"task": " "}, {}):
+            self.no("bad_request", "plan", wish=wish)
+        self.no("bad_request", "plan", text="fix x")       # sentences are for who asks to make sense of
+
+
+class TestStart(Calls):
+    def plan(self, caller=ME, **wish):
+        return self.ask("plan", caller, wish={"task": "add x to a.py", "mode": "write", "to": {"agent": "codex"}, **wish})["plan"]
+
+    def test_what_was_shown_starts_once(self):
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "a.py=x = 1"}):
+            plan = self.plan(reviewer={"agent": "claude"}, check="fine")
+            got = self.ask("start", plan=plan["id"], request_id="w 1/ü")
+        job = got["done"]["job"]
+        self.assertTrue(got["done"]["did"])
+        again = self.ask("start", plan=plan["id"], request_id="w 1/ü")
+        self.assertEqual(again["done"]["job"]["id"], job["id"])
+        row = self.ended(job["id"])
+        self.assertEqual((row["state"], row["by"], row["reviewer"]["agent"], row["asked_by"], row["title"]),
+                         ("done", plan["by"], "claude", "page", "add x to a.py"))
+        self.assertEqual(self.ask("job", request_id="w 1/ü")["job"]["id"], job["id"])
+        self.assertEqual(self.ask("start", plan=plan["id"], request_id="w 1/ü")["done"]["job"]["state"], "done")
+        self.no("bad_request", "start", plan="plan-other", request_id="w 1/ü")
+        self.no("not_found", "job", LINE, request_id="w 1/ü")                 # another caller's number
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+
+    def test_a_plan_that_no_longer_holds(self):
+        plan = self.plan()
+        self.no("changed", "start", LINE, plan=plan["id"], request_id="1")               # it was shown to somebody else
+        with mock.patch("ccx.apistart.VALID", -5):
+            self.no("changed", "start", plan=plan["id"], request_id="2")
+        real = __import__("ccx.apistart", fromlist=["Starts"]).Starts.dry
+        with mock.patch("ccx.apistart.Starts.dry", lambda s, a: real(s, a) | {"first_rung": "claude:opus:high"}):
+            self.assertIn("claude", self.no("changed", "start", plan=plan["id"], request_id="3"))
+        self.assertEqual(self.runs(), [])
+
+    def test_the_review_was_switched_off_meanwhile(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "mode": "write"}
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertIn("reviewer", plan)
+        self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        with self.p.user_tiers.open("a", encoding="utf-8") as f:
+            f.write('\n[review]\nmode = "off"\n')
+        self.no("changed", "start", plan=plan["id"], request_id="1")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_review"], "told_not_to")
+
+    def test_the_click_is_the_yes_a_careful_project_asks_for(self):
+        cat = projects.load(self.p)
+        (self.work / "AGENTS.md").write_text("Every change needs approval by the owner.\n", encoding="utf-8")
+        cat["projects"][0]["approval_rules"] = ["Every change needs approval by the owner."]
+        projects.save(self.p, cat)
+        (self.work / ".ccx").mkdir()
+        (self.work / ".ccx/autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+        plan = self.plan(LINE)
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "a.py=x = 1"}):
+            got = self.ask("start", LINE, plan=plan["id"], request_id="1")
+        row = self.ended(got["done"]["job"]["id"], LINE)
+        self.assertIn(row["state"], ("done", "said_done"), self.ask("job", LINE, id=row["id"]))
+        self.assertEqual(row["asked_by"], "line")

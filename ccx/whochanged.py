@@ -19,7 +19,7 @@ from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
 from .printed import one_line
 from .runners import git_exe, real_objects
-from .stillthere import taken_out
+from .stillthere import taken_out, tip_of
 
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 BAD = (OSError, ValueError, TypeError, KeyError, AttributeError)         # what a damaged record of one run may raise
@@ -294,12 +294,19 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
         _, put, later = landed.recorded(p, r.id, where)                          # itself, or a later run took its work along
         if put:
             into, project = put[0].get("into"), notin.project_of(r.rec)
-            gone = taken_out(p, project, [put[0]["run"]], f"refs/heads/{into}") if into and project else None
+            gone = taken_out(p, project, [put[0]["run"]], tip_of(project, into)) if into and project else None
             return (f"was put into {one_line(into or 'the project', 80)}"
                     + (f" and taken out again with commit {gone['commit'][:12]} (收下以后又撤掉了)" if gone else " (收下了)"))
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
+        on_page = notin.taken_in(p.runs / r.id)
+        if on_page == "in":                                # also after `ccx undo`: that one works in the copy
+            return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
+        if on_page == "unclear":
+            return notin.CUT_OFF + " (放到一半断了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
+        if on_page == "out":
+            return "taken back on the chat page (撤回了)"
         if notin.project_of(r.rec):
             if lost := [i for i in later if not isinstance(ledger.look_record(p.runs / i / "run.json", 0)[0], dict)]:
                 return (f"ccx cannot tell whether it was put into the project: it does not find it written down, and the record "

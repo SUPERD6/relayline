@@ -8,11 +8,11 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, queue as wq, takeout, untracked, workspace
+from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
-from .stillthere import merge_tree, own_way, taken_out
+from .stillthere import merge_tree, own_way, taken_out, tip_of
 
 PUT = ("merged", "by_hand")
 FILES_MAX = 20                  # named in an answer
@@ -227,7 +227,7 @@ def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
             f"(收的时候合进去了，没退干净): `ccx q accept` says what to do about it. {log}")} if into else None), None
     done = {}
     for n, x in enumerate(puts):
-        gone = taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}") if x.get("into") else None
+        gone = taken_out(p, project, [x["run"]], tip_of(project, x["into"])) if x.get("into") else None
         if gone and gone["merge"] and x.get("head") in (None, gone["merge"]):
             puts[n], done[gone["merge"]] = {**x, "head": gone["merge"]}, gone["commit"]
     states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]
@@ -288,6 +288,7 @@ def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | Non
     out, go = look(p, run_id)
     if not out:
         return None
+    from . import takeout                                   # here: it loads all that `ccx q accept` needs
     if go and go.get("new"):
         if apply and not here:                              # a cut-off may have come before this was written down
             out |= takeout.write_down(p, go["root"], run_id, go["runs"], go["x"], go["new"])
@@ -321,6 +322,10 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
         out |= {"still_in_project": some[:FILES_MAX], "still_in_project_note": (
             f"the project has these files as the run left them, whoever put them there, and they stay (项目里这几个文件和它改完的"
             f"一样，不会被撤): {', '.join(some[:FILES_MAX])}{more}")}
+    if page := sorted(i for i in runs if notin.taken_in(p.runs / i) in ("in", "unclear")):          # changed since, maybe
+        said = (f"what the chat page moved into the project folder of the work of {', '.join(page)} is not touched here: that page "
+                "says how it stands, and whether it can still take it out (聊天页搬进项目的那些，这里不碰；现在怎么样、还能不能撤，看聊天页)")
+        out["still_in_project_note"] = "; ".join(filter(None, (out.get("still_in_project_note"), said)))
     return out
 
 

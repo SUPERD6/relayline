@@ -1,0 +1,87 @@
+{
+ "call": "plan",
+ "asked": {
+  "wish": {
+   "task": "refactor sign-in and payment",
+   "to": {
+    "agent": "codex"
+   },
+   "reviewer": {
+    "agent": "claude"
+   },
+   "no_review": false,
+   "not_these": [
+    "antigravity"
+   ],
+   "split": true,
+   "pace": "best",
+   "mode": "write",
+   "check": "shop-tests",
+   "tell_first": false
+  },
+  "open": "p-3f9a12",
+  "not_secret": false,
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "wish": {
+    "task": "refactor sign-in and payment",
+    "to": {
+     "agent": "codex"
+    },
+    "reviewer": {
+     "agent": "claude"
+    },
+    "no_review": false,
+    "not_these": [
+     "antigravity"
+    ],
+    "split": true,
+    "pace": "best",
+    "mode": "write",
+    "check": "shop-tests",
+    "tell_first": false
+   },
+   "project": "p-3f9a12",
+   "plan": {
+    "id": "plan-9c1e",
+    "project": {
+     "id": "p-3f9a12",
+     "name": "shop-api",
+     "last_at": 1798091980,
+     "git": true,
+     "open": 3
+    },
+    "title": "Refactor sign-in and payment",
+    "mode": "write",
+    "by": {
+     "agent": "codex",
+     "model": "gpt-6.3-astra",
+     "effort": "high"
+    },
+    "why": "named",
+    "why_say": "you named codex",
+    "reviewer": {
+     "agent": "claude",
+     "model": "sonnet",
+     "effort": "medium"
+    },
+    "why_review": "named",
+    "cost": {
+     "usd": 0.77
+    },
+    "can_undo": "yes",
+    "notes": [
+     "quota_low"
+    ],
+    "until": 1798092900
+   }
+  },
+  "made_up": true
+ }
+}

@@ -140,11 +140,11 @@ def prompt(rid, text):
         say("\n\u26a0 agent executor error: generating and executing: Error 429, Message: You exceeded your current "
             'quota, Status: RESOURCE_EXHAUSTED, Details: [{"reason": "x"}]\n', 1)
         return end(rid, usage=None)
+    if os.environ.get("FAKE_WORKED"):
+        tool("list_dir", "read", "List .")
     if status in ("retries", "busy_once"):   # as Qwen Code 0.30.9 tells it: refused by the service, and trying again
         if status == "retries":
             children()
-        if os.environ.get("FAKE_WORKED"):
-            tool("list_dir", "read", "List .")
         for n in range(1, 8 if status == "retries" else 2):
             put({"method": "demo/notify/retry-status", "params": {
                 "sessionId": sid, "active": True, "attempt": n, "statusCode": int(os.environ.get("FAKE_CODE", "429")),

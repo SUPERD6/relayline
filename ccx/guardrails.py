@@ -471,7 +471,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             protected_run_ids.add(d.name)
         else:
             ts = rec.get("ts")
-            if ledger._is_finite_num(ts) and ts < cutoff:
+            if ledger.is_finite_num(ts) and ts < cutoff:
                 old_finished += 1
             if raw := tidy.raw_state(d, rec):
                 output.append(raw)

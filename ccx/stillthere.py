@@ -2,6 +2,7 @@
 clean-up of an accept that was cut off asks the same (ccx/unfinished.py). Reads git and the run's record only."""
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from . import autonomy, events, ledger
@@ -59,6 +60,16 @@ def _back(root: Path, out: str, at: str) -> str | None:
     return "some" if any(files - names(root, "diff-tree", "-r", "--name-only", f"{out}^1", c) for c in (at, *commits)) else None
 
 
+def tip_of(root: Path, into: str) -> str:
+    """The commit that branch is at, or the one checked out when the branch is gone: deleted, after it was merged on, say."""
+    with contextlib.suppress(OSError):                      # the project's folder is gone
+        for at in (f"refs/heads/{into}", "HEAD"):
+            rc, sha = autonomy._git(root, "rev-parse", "--verify", "-q", at)
+            if rc == 0:
+                return sha
+    return "HEAD"
+
+
 def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> dict | None:
     """The commit with which `ccx undo` took the work of one of these runs out of the project ({commit, merge, into, run}), while
     that still holds in `at`: the commit is there and nothing of what it took out was put back (`some`: not all of it). By merge.json, written before the
@@ -67,16 +78,22 @@ def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> d
         d = Path(p.runs) / run
         noted = (read_json(d / "merge.json")[0] or {}).get("taken_out")
         found: dict[str, dict] = {}                                     # the oldest first
+        gone = bool(root) and not Path(root).is_dir()                   # renamed, say: then by what was written down once it was done
+        undone = []
         try:
-            undone = [r.get("data") for r in events.read(d)[0] if r["kind"] == "undo"]
+            for r in events.read(d)[0]:
+                if r["kind"] == "undo":
+                    undone.append(r.get("data"))
+                elif gone and r["kind"] == "accept" and isinstance(x := r.get("data"), dict) and x.get("result") in ("merged", "by_hand"):
+                    undone = []                                         # it was put in again
         except OSError:                                                 # held by another program for the moment
             undone = []
-        for x in (*undone, noted):
+        for x in (*undone, *([] if gone else [noted])):
             if isinstance(x, dict) and x.get("into") and isinstance(out := x.get("commit") or x.get("head"), str):
                 found.pop(out, None)
                 found[out] = x
         for out, x in reversed(found.items()):
-            if autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
+            if gone or autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
                     _back(root, out, at) in ((None, "some") if some else (None,))):
                 return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None
@@ -87,22 +104,23 @@ def own_runs(it: dict) -> list[str]:
     return [run for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run]
 
 
-def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True) -> str | None:
+def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True, *, earlier=(), some: bool = False) -> str | None:
     """Why this work is not put in: `ccx undo` took it, or a run that it goes on from, out of the project; and what to do.
-    `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from."""
-    chain = []
+    `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from.
+    `earlier`: such runs that the caller knows of. `some`: see `taken_out`."""
+    chain = [*earlier]
     for run in runs if before else ():
         for i in autonomy.run_chain(p, record(p, run) or {}, run):
             chain.append(i)
             if (record(p, i) or {}).get("continued"):                   # before it is other work in the same copy
                 break
-    if not (out := taken_out(p, root, (*runs, *chain))):
+    if not (out := taken_out(p, root, (*runs, *chain), some=some)):
         return None
     into = autonomy.shown(str(out["into"] or "the project"))
     what = "it was" if out["run"] in runs else (f"run {out['run']}, which it goes on from, was")
     return (f"{what} taken out of {into} again with `ccx undo` "
             f"({'收下以后又撤掉了' if out['run'] in runs else '它接着的那次收下以后又撤掉了，git 不会把那部分带回来'}): to have "
-            f"{'it' if out['run'] in runs else 'that'} back, `git revert {out['commit']}` in the project, and then accept it; when it "
+            f"{'it' if out['run'] in runs else 'that'} back, `git revert {out['commit'][:12]}` in the project, and then accept it; when it "
             f"is not wanted, `{drop}`")
 
 

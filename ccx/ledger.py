@@ -23,7 +23,7 @@ from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_text
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, to_disk, write_log_text
-from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
+from .metering import (_bad_num, _count, is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
 from .rungs import model_of
 
@@ -96,16 +96,24 @@ def _are_tokens(use, unknown: bool = False) -> bool:
     return isinstance(use, dict) and all(isinstance(v, (int, float)) or unknown and v is None for v in use.values())
 
 
-def new_run_id(p: Paths) -> str:
-    """A fresh run id (YYYYMMDD-HHMMSS-xxxx) whose folder this call created, so no other run can have it: two runs
-    started in the same second drew the same 4 hex digits once in a while (1 in 65536 per pair), shared one run
-    folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
+def _run_id(in_order: bool = True) -> str:
+    """YYYYMMDD-HHMMSS-xxxx: the last four are the part of the second in 1/256 and two drawn ones, so that of two runs of a
+    job that begin in the same second the later one has the larger id (#1975), 4 ms apart (16 on Windows before Python 3.13)."""
     import uuid
+    now, drawn = time.time(), uuid.uuid4().hex[:4]
+    return time.strftime("%Y%m%d-%H%M%S-", time.localtime(now)) + (f"{int(now % 1 * 256):02x}{drawn[:2]}" if in_order else drawn)
+
+
+def new_run_id(p: Paths) -> str:
+    """A fresh run id whose folder this call created, so no other run can have it: two runs that drew the same one shared one
+    run folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
     if getattr(p, "runs", None) is None:         # no hub paths (a caller's stand-in): an id, nothing reserved
-        return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        return _run_id()
     p.runs.mkdir(parents=True, exist_ok=True)
+    tries = 0
     while True:
-        rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        tries += 1
+        rid = _run_id(in_order=tries < 200)      # a clock that stands still has only 256 of them
         try:
             (p.runs / rid).mkdir()
         except FileExistsError:
@@ -523,6 +531,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["day_ts"] = part.get("till") or part.get("since")
         if lost := day_lost(record):
             slim["day_lost"] = lost
+        if part.get("module"):                                 # turned off, it is in no list of who shares this money
+            slim["day_with"] = part["with"]
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}
@@ -533,6 +543,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)
+    if refused := {a["agent"]: a["login_refused"] for a in atts if a.get("agent") and is_finite_num(a.get("login_refused")) and a["login_refused"] is not True}:
+        slim["login_refused"] = refused       # when, also of one that another agent went on for (ccx/available.py)
     slim["status"] = (record.get("result") or {}).get("status", "error")
     slim["usage"] = sum_usage(atts)
     u4: dict[str, int] = {}
@@ -540,7 +552,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+    elapsed = [a["seconds"] for a in atts if is_finite_num(a.get("seconds"))
                and not (a.get("recovered") and a.get("seconds_unknown") is True)]
     slim["seconds"] = round(sum(elapsed), 1)
     if len(elapsed) < len(atts):
@@ -722,7 +734,7 @@ def midnight() -> float:
 
 def day_of(row: dict) -> float:
     """When a run counts for the day's money: its last paid attempt's end, for one that took no part of it its start."""
-    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if _is_finite_num(t)), 0.0)
+    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if is_finite_num(t)), 0.0)
 
 
 def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> float:
@@ -733,7 +745,7 @@ def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> floa
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
     amounts = ((r.get("ae_by_agent") or {}).get(a, 0.0) for r in (rows(p) if among is None else among)
                if day_of(r) >= since for a in agents)
-    return sum(v for v in amounts if _is_finite_num(v))
+    return sum(v for v in amounts if is_finite_num(v))
 
 
 EVAL_PREFIX = "eval-"                       # runs an evaluation script made (scripts/eval, A/B rounds)

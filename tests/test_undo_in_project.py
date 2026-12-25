@@ -63,6 +63,38 @@ def test_put_in_and_taken_out(proj):  # noqa: F811
     assert proj.git("log", "--format=%an <%ae>", "-1") == "t <t@t>"
 
 
+def test_the_branch_is_deleted_after_it_was_merged_on(proj):  # noqa: F811
+    """What is checked out has the commit that took it out, so it is said as before."""
+    run = put(proj)
+    out = taken(proj, run)
+    proj.git("switch", "-qc", "later"), proj.git("branch", "-qD", "work")
+    assert "taken out again with commit " + out["commit"][:12] in now_of(proj, "a.txt")
+    assert "taken out again with commit " + out["commit"][:12] in refused(proj, run)["in_project"]
+
+
+def test_the_folder_of_the_project_was_renamed(proj):  # noqa: F811
+    """Both still say what the records have, before and after it was taken out, and when it was put in again."""
+    run = put(proj)
+    old, moved = proj.work, proj.work.with_name("moved")
+    taken_before = False
+    for out in (None, "taken out again with commit ", None):
+        if out:
+            commit = taken(proj, run)["commit"]
+            out += commit[:12]
+        elif taken_before:
+            proj.git("revert", "--no-edit", commit)
+            proj.accept(run)
+        taken_before = True
+        old.rename(moved)
+        proj.work = moved
+        said, (_, answer) = now_of(proj, "a.txt"), undo(proj, run, "--apply")
+        assert "was put into work" in said and (out or "") in said and ("taken out again" in said) is bool(out)
+        assert not answer["applied"] and "was put into work" in answer["in_project"] and (out or "") in answer["in_project"], answer
+        assert not old.exists(), (out, list(old.rglob("*")))
+        moved.rename(old)
+        proj.work = old
+
+
 def test_the_middle_one_of_three(proj):  # noqa: F811
     proj.commit({"ten.txt": TEN})
     line = "t=open('ten.txt').read().splitlines(); t[{0}]='run {0}'; open('ten.txt','w').write('\\n'.join(t)+'\\n'); open('f{0}.txt','w').write('x')"
@@ -187,7 +219,7 @@ def test_the_queue_after_it_and_put_in_again(proj):  # noqa: F811
         not_in()
     for asked in ("q1", one):
         said = proj.accept(asked, code=2)["refused"][0]["why"]
-        assert f"git revert {out['commit']}" in said and "taken out of work again" in said
+        assert f"git revert {out['commit'][:12]}" in said and "taken out of work again" in said
         not_in()
     proj.ccx("q", "done", "q2", "--ok", "0")
     assert "taken out of work again" in proj.ccx("q", "accept", "--all-ready").stdout
@@ -236,7 +268,7 @@ def test_a_yes_to_the_other_run_that_went_out_with_it(proj, before):  # noqa: F8
         return
     said = json.loads(proj.ccx("verify", one, "--ok", "1").stdout)
     assert "in_project" not in said and not (proj.runs / one / "merge.json").exists(), said
-    assert out["commit"] in proj.accept(one, code=2)["refused"][0]["why"]
+    assert out["commit"][:12] in proj.accept(one, code=2)["refused"][0]["why"]
 
 
 def test_both_accepted_and_one_merge_brought_them(proj):  # noqa: F811
@@ -274,7 +306,7 @@ def test_a_later_run_that_was_not_put_in(proj):  # noqa: F811
     assert "itself was not put there" in out["in_project"] and f"`ccx undo {one} --apply`" in out["in_project"]
     gone = taken(proj, one)
     said = proj.accept(two["run_id"], code=2)["refused"][0]["why"]
-    assert f"run {one}, which it goes on from, was taken out" in said and gone["commit"] in said
+    assert f"run {one}, which it goes on from, was taken out" in said and gone["commit"][:12] in said
     assert f"`ccx verify {two['run_id']} --ok 0`" in said                                 # the queue has q1 as `one` still
     code, out = undo(proj, two["run_id"], "--apply")                                     # nothing of it is in the project now
     assert code == 0 and out["applied"] and not (Path(two["cwd"]) / "b.txt").exists(), out
@@ -587,4 +619,4 @@ def test_autonomy_merge_put_it_in(tmp_path):
     out = landed.undo(paths(), run, True)
     assert out["applied"] and git(repo, "rev-parse", "HEAD^{tree}") == was, out
     no = automerge.merge(paths(), run, L2, apply=True)
-    assert not no["merged"] and f"git revert {out['commit']}" in str(no["why_not"]), no
+    assert not no["merged"] and f"git revert {out['commit'][:12]}" in str(no["why_not"]), no

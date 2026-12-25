@@ -77,7 +77,7 @@ def _dated(ts) -> bool:
     """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
     or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
     and a `NaN` always were."""
-    if not ledger._is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
+    if not ledger.is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
         return False
     try:
         time.localtime(ts)
@@ -94,7 +94,7 @@ def _difficulty(b):
     """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). A
     finite one is not known either when `b * 1e9` is not finite: the 1e9 is headroom for pricing it, as the token
     figure worked out from it (1000 * b) is then multiplied by a price, and that product can overflow."""
-    return b if ledger._is_finite_num(b) and ledger._is_finite_num(b * 1e9) else None
+    return b if ledger.is_finite_num(b) and ledger.is_finite_num(b * 1e9) else None
 
 
 def _soft_note(st: dict | None) -> str:

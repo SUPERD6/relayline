@@ -49,6 +49,15 @@ def need(cond, why):
     return cond
 
 
+def text_now(f):
+    """What is in the fake's session file; nothing yet while the fake writes: it locks the file (fake_log.locked_append), and on
+    Windows a locked file cannot be read (#1942)."""
+    try:
+        return f.read_text(encoding="utf-8")
+    except PermissionError:
+        return ""
+
+
 @contextmanager
 def getting_there():
     """An assert that fails on the way to a situation is Broken too: an xfail drill must not count it as its finding."""
@@ -300,8 +309,7 @@ class TestSubAgentLost(Drill):
     def agent_dies(self):
         run_id, rec = self.background(*CODEX, "--mode", "write", "--review", "off", "--no-escalate", "x")
         # the fake writes its first token count at once, then every 2 s
-        need(wait_for(lambda: any("token_count" in f.read_text(encoding="utf-8")
-                                  for f in self.home_codex.rglob("rollout-*.jsonl"))), "no usage on disk yet")
+        need(wait_for(lambda: any("token_count" in text_now(f) for f in self.home_codex.rglob("rollout-*.jsonl"))), "no usage on disk yet")
         kill_tree(rec["pid"])
         need(wait_for(lambda: not pid_alive(rec["ccx_pid"])), "ccx did not end after its sub-agent")
         return run_id, rec

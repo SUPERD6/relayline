@@ -1,0 +1,53 @@
+{
+ "call": "start",
+ "asked": {
+  "plan": "plan-9c1e",
+  "request_id": "w-1001",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "done": {
+    "did": true,
+    "say": "codex begins when \"Remember me\" on the login page has ended.",
+    "job": {
+     "id": "20261224-060010-a7b4",
+     "rev": "r813",
+     "project": "p-3f9a12",
+     "title": "Refactor sign-in and payment",
+     "state": "running",
+     "lane": "doing",
+     "proof": "not_yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "not_yet",
+     "review": "not_yet",
+     "spent": {},
+     "cap": 2.0,
+     "changed_at": 1798092010,
+     "started_at": 1798092010,
+     "in_folder": "no",
+     "can": [
+      "stop"
+     ],
+     "step": "waits for another job to end"
+    }
+   }
+  },
+  "made_up": true
+ }
+}

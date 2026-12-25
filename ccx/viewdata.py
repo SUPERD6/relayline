@@ -97,11 +97,11 @@ def _work_folder(path: str) -> Path:
     return c
 
 
-def _pid(root: Path) -> str:
+def project_key(root: Path) -> str:
     return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
 
 
-def _brief_of(run_dir: Path, rd: Reader | None = None) -> str:
+def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
     f = run_dir / "prompt.md"
     try:
         st = f.stat()
@@ -149,7 +149,7 @@ def _q(s: str) -> str:
     return '"' + s + "\\" * tail + '"'
 
 
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
+def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
@@ -179,7 +179,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-def _catalog(rd: Reader) -> dict[Path, dict]:
+def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
     return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
