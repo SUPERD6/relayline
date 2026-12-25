@@ -38,7 +38,7 @@ def auto_quota_agents(cfg: dict, agents: list[str]) -> list[str]:
 def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None = None) -> dict:
     """Stable partition: tight subscriptions last; unknown readings remain eligible, explicitly labelled.
     Filtering the first group before the cost pick prevents a cheap but exhausted subscription winning again."""
-    from . import available, quota
+    from . import available, overflow, quota
     from .agents import readiness, require_ready
     agents = list(dict.fromkeys(agents))
     states = readiness(p, cfg, agents) if require_ready(cfg) else {}
@@ -69,7 +69,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     opts = cfg.get("quota") or {}
     # nearly used up, and then for real money: never picked, whatever quota.routing says, unless the person agreed
     over = {ag: got for ag in agents if (got := available.over_plan(p, cfg, ag))}
-    held = {ag for ag, (paid, _, _) in over.items() if not paid["agreed"]}
+    held = {ag for ag, (paid, _, _) in over.items() if overflow.held(paid)}
     if not quota_routing(cfg):
         return {"candidates": agents, "eligible": [ag for ag in eligible_agents if ag not in held] or eligible_agents,
                 "tight": {}, "all_tight": False, **readiness_info}
@@ -131,7 +131,9 @@ def _provider_envs(cfg: dict, plan: list[dict]) -> dict:
 
 
 class NoRungLeft(ValueError):
-    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
+    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round).
+    `resets_at`: when the first of the plans that are nearly used up is full again, where a tool said so."""
+    resets_at: float | None = None
 
 
 class DayUsedUp(NoRungLeft):
@@ -168,7 +170,10 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         else:
             keep.append(spec)
     if not keep:
-        raise (DayUsedUp if today else NoRungLeft)(why)
+        no = (DayUsedUp if today else NoRungLeft)(why)
+        no.resets_at = min((h[2]["resets_at"] for key, said in past.items() if said and (h := available.paid_hold(p, cfg, *key))
+                            and h[2]["resets_at"]), default=None)
+        raise no
     return keep
 
 

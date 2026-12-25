@@ -15,11 +15,13 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, landed, ledger, nod, notin, oslock, stillthere, stop, viewdata, waitlist, workspace
+from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, stillthere, stop, viewdata,
+               waitlist, workspace)
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
+from .runroot import in_folder
 
 GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
 YES_FOR = 600                # seconds a yes can be given after it was asked for
@@ -201,7 +203,7 @@ class Does:
             before = None
         out: dict = {"stopped": [], "stopping": [], "failed": []}
         everything = self.reads._now(a.get("lang"))
-        good, lists, off = everything["facts"], [], {}
+        good, lists, waiting, off = everything["facts"], [], {}, {}
         with contextlib.suppress(OSError):                 # then `not_by_itself` says so
             later = {*waitlist.listed(self.p)}
             off = {jid: rids for jid, f in good.items() if (rids := sorted(later & {*f.job.ids}))}
@@ -219,10 +221,10 @@ class Does:
             meant = {jid: f.rec["run_id"] if f.running else None for jid, f in good.items() if (f.running or jid in waits)
                      and (scope is None or f.job.project == scope) and (caller.kind != "ai" or self.reads.own(caller, f))}
         if not before and not a.get("job") and caller.kind != "ai":     # a list between two of its pieces has no job at work
-            lists = [q for q, root in stop.queue_runners(self.p).items()
-                     if a.get("all") or viewdata.project_key(viewdata.shown_project(root)) == a["project"]]
+            lists = [q for q, root in stop.queue_runners(self.p).items() if self._meant(a, root)]
+            waiting = self._waiting(a)                     # nor has one that waits to go on by itself
         if not before:                                     # sent again, it is about the rounds and lists of then
-            before, first = {"jobs": meant, "waits": sorted(waits & {*meant}), "lists": lists,
+            before, first = {"jobs": meant, "waits": sorted(waits & {*meant}), "lists": lists, "waiting": waiting,
                              "off": {jid: sorted({good[jid].rec["run_id"], *off.get(jid, ())}) for jid in meant}}, True
             if a.get("all"):
                 before["paused"] = stop.dispatch_mark(self.p).exists()
@@ -239,6 +241,10 @@ class Does:
             still, new = self._not_by_itself(before["off"], first and bool(a.get("all")))
             if new:                                        # ccx goes on with those right now
                 said |= self._stop_runs([*new.values()])
+            if before.get("waiting", {}) is None:          # it could not be read then
+                before["waiting"] = self._waiting(a)
+                note(before)
+            self._lists_off(before.get("waiting", {}), first, said, a)
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
                 if not before.pop("paused"):
@@ -287,6 +293,35 @@ class Does:
             except (OSError, oslock.Busy) as exc:
                 why[jid] = clean(exc)
         return why, {jid: gone[rid]["new"] for jid, rids in off.items() for rid in rids if gone.get(rid, {}).get("new")}
+
+    @staticmethod
+    def _meant(a: dict, root) -> bool:
+        return bool(a.get("all")) or viewdata.project_key(viewdata.shown_project(Path(root))) == a["project"]
+
+    def _waiting(self, a: dict) -> dict[str, list] | None:
+        """The lists of work under one yes that go on by themselves (ccx/listwake.py): {folder: [its path, when a person started it]}.
+        None: that cannot be read now."""
+        try:
+            return {k: [e["root"], e.get("said")] for k, e in waitlist.lists(self.p).items() if self._meant(a, e["root"])}
+        except OSError:
+            return None
+
+    def _lists_off(self, waiting: dict[str, list] | None, first: bool, said: dict, a: dict) -> None:
+        """They do not any more, and one that began again meanwhile is stopped. `said`: what a stop of each run said, more is added."""
+        off, left = set(), [] if waiting is not None else [""]
+        for k, (root, since) in (waiting or {}).items():
+            try:
+                e = waitlist.lists(self.p).get(k)
+                if e.get("said") == since if e else first:     # sent again: not one a person started since
+                    waitlist.clear(self.p, k)
+                    if first or e.get("at") is None:       # else a runner there is one that a person started, without the yes
+                        off.add(k)
+            except (OSError, oslock.Busy):
+                left.append(root)
+        if off:
+            said |= self._stop_runs([q for q, root in stop.queue_runners(self.p).items() if q not in said and listwake.key(root) in off])
+        if left:
+            raise Refused("cannot", self._say("list_not_stopped", a), "; ".join(f"ccx q{in_folder(root)} nod --off" for root in left))
 
     def _stop_each(self, jobs: list[Facts], whole: bool, lists: list[str]) -> dict:
         """whole: the queues that started them too, or the next piece would begin."""

@@ -19,6 +19,7 @@ from .config import load_config
 from .fixrounds import NOTHING_RAN
 from .gitpaths import unquoted
 from .gitstate import git, git_z
+from .queueruns import runner
 from .receipt import _tokens
 from .runners import clock_base
 from .stop import dispatch_mark
@@ -45,7 +46,7 @@ def _may(p) -> bool:
     return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not trial_hub(p)
 
 
-def _look(p, got: dict) -> None:
+def look(p, got: dict) -> None:
     """Those of the list that ended without their ccx (its window was closed, say), which could not write down here what
     became of them: one that waits for its limit gets its time, one that went down with the computer stays."""
     for rid, e in list(got["runs"].items()):
@@ -62,6 +63,9 @@ def _look(p, got: dict) -> None:
         e["at"] = back_at(rec)[0]
         if e["at"] is None and not (rec and _cut(p, rid, e)):
             del got["runs"][rid]
+    for key, e in list(got["lists"].items()):
+        if list_gone(p, key, e):
+            del got["lists"][key]
 
 
 # ---------------------------------------------------------------- a run begins and ends
@@ -74,7 +78,7 @@ def own(rec: dict) -> bool:
                 or str(rec.get("caller") or "").startswith("ccx"))
 
 
-def _paid(rec: dict, cfg: dict) -> str | None:
+def paid(rec: dict, cfg: dict) -> str | None:
     """Who in it is, or may be, billed per token, as the reason why it does not go on with nobody there."""
     agents = [rec.get("agent"), rec.get("to"), *(a.get("agent") for a in ledger.attempts_of(rec))]
     if rec.get("mode") == "write" and rec.get("review_mode") != "off":
@@ -112,7 +116,7 @@ class Watch:
         while self.beat.record is None and not self.over.wait(0.2):     # its record is written once all is prepared
             pass
         rec = self.beat.record                          # there also when all of it was over within that time
-        if rec is None or not own(rec) or _paid(rec, self.cfg):
+        if rec is None or not own(rec) or paid(rec, self.cfg):
             return
         try:
             with waitlist.lock(self.p):
@@ -160,7 +164,7 @@ class Watch:
 
     def _settle(self, rec: dict, cfg: dict) -> None:
         at, why = back_at(rec)
-        if at and (why := _paid(rec, cfg)):
+        if at and (why := paid(rec, cfg)):
             at = None
         with waitlist.lock(self.p):
             got = waitlist.read(self.p)
@@ -176,7 +180,7 @@ class Watch:
                 at, why = None, f"it went on by itself {idle} times in a row and got nowhere"
             if at:
                 got["runs"][rec["run_id"]] = {"at": at, "idle": idle}
-            _look(self.p, got)
+            look(self.p, got)
             try:
                 waitlist.arm(self.p, got)
             except OSError as e:
@@ -217,8 +221,8 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
 
 # ---------------------------------------------------------------- the alarm rang
 def due(p, cfg: dict, failed, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
-    """([{"rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
-    anew: hours or days have passed. `failed(run id)`: a context that keeps what goes wrong with one from the others."""
+    """([{"key": its id, "rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything
+    is looked at anew: hours or days have passed. `failed(run id)`: a context that keeps what goes wrong with one from the others."""
     now, go, never = now or time.time(), [], {}
     verdicts = ledger.read_verdicts(p)
     for rid, e in waitlist.listed(p).items():
@@ -253,7 +257,7 @@ def _due(p, cfg: dict, rid: str, e: dict, verdicts: dict, now: float) -> dict | 
         return no
     if e.get("idle", 0) >= TRIES:
         return f"it went on by itself {e['idle']} times in a row and got nowhere"
-    return {"rec": rec, "why": "restart" if cut else "quota", "cut": cut}
+    return {"key": rid, "rec": rec, "why": "restart" if cut else "quota", "cut": cut}
 
 
 def _settled(p, rec: dict, verdicts: dict) -> bool:
@@ -269,7 +273,7 @@ def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | No
         return ""
     if now - since > KEEP_S:
         return "it waited for more than a week"
-    if who := _paid(rec, cfg):
+    if who := paid(rec, cfg):
         return who
     if any(jobcost.when(r) > jobcost.when(rec) and r.get("kind") not in NOTHING_RAN for r in jobcost.runs(p, rec)[0].values()):
         return ""                                       # another run went on with it
@@ -318,7 +322,22 @@ def _last_shutdown() -> float:
 def cut_at(run_dir: Path) -> float | None:
     """When the computer went down under this run; None when it did not, or the run had ended before (its window closed,
     say, which may have been meant): it showed no sign of life in the last minutes before, or was closed by then."""
-    alive, closed = _mtime(run_dir / "beat"), _ended(run_dir)
+    return _went_down(_mtime(run_dir / "beat"), _ended(run_dir))
+
+
+def list_cut(p, key: str, e: dict) -> float | None:
+    """As `_cut`, for a queue: nobody closes one that ended without its ccx."""
+    return e.get("cut") or (None if e.get("at") else _went_down(_mtime(waitlist.beat(p, key)), time.time()))
+
+
+def list_gone(p, key: str, e: dict) -> bool:
+    """Is its `ccx q run` over without a word, and the computer did not go down under it (its window was closed, say)? One that
+    go_on.py starts at this moment ("new") is not."""
+    return e.get("at") is None and not e.get("new") and not runner(Path(e["root"])) and not list_cut(p, key, e)
+
+
+def _went_down(alive: float, closed: float) -> float | None:
+    """When the computer went down under what showed its last sign of life at `alive` and was found to be over at `closed`."""
     down, up = _last_shutdown(), clock_base()
     if not alive:
         return None
@@ -406,23 +425,26 @@ def starts(p, cfg: dict, one: dict, new: str) -> bool:
 
 
 def not_started(p, rid: str) -> None:
-    """`starts` said yes, and then no process came of it."""
+    """`starts` said yes, and then no work came of it: no process, or one that found its tool's plan nearly used up."""
     with waitlist.lock(p):
         got = waitlist.read(p)
-        if got["runs"].get(rid, {}).pop("new", None):
+        if (e := got["runs"].get(rid, {})).pop("new", None):
+            e["idle"] = max(0, e.get("idle", 0) - 1)
             waitlist.write(p, got)
 
 
 def settle(p, drop=(), later=(), again: float | None = None) -> None:
-    """After the alarm rang: forget `drop`, and set the next alarm, or none. `later`: those of `due` that could not go on
-    yet; looked at `again`, without waking the computer for it."""
+    """After the alarm rang: forget `drop`, and set the next alarm, or none. `later`: those of `due`, here and in listwake.py,
+    that could not go on yet; looked at `again`, without waking the computer for it."""
     with waitlist.lock(p):
         got = waitlist.read(p)
-        for rid in drop:
-            got["runs"].pop(rid, None)
-        for one in later:
-            if e := got["runs"].get(one["rec"]["run_id"]):
-                e.update(at=again, quiet=True, cut=one["cut"])
+        for part in (got["runs"], got["lists"]):
+            for key in drop:
+                part.pop(key, None)
+            for one in later:
+                e = part.get(one["key"])
+                if e and one.get("seen", e) == e:       # as it was then: a person's own may be at work by now
+                    e.update(at=again, quiet=True, cut=one["cut"])
         _set_anew(p, got)
 
 
@@ -441,11 +463,20 @@ def stumbled(p, again: float, only: list[str] | None = None) -> None:
                 if rec.get("state") == "running":
                     continue
                 e["errors"] = e.get("errors", 0) + 1
-                at = e.get("at") or back_at(rec)[0] or (now if rec else None)       # none: `_look` finds out
+                at = e.get("at") or back_at(rec)[0] or (now if rec else None)       # none: `look` finds out
                 e.update({"at": again, "quiet": True} if at and at <= now else {"at": at})
                 if e["errors"] >= TRIES:
                     given_up.append(rid)
                     del got["runs"][rid]
+        for key, e in list(got["lists"].items()):
+            if (key in only if only is not None else (e.get("at") or 0) <= now) and not runner(Path(e["root"])):
+                if list_gone(p, key, e):
+                    del got["lists"][key]
+                    continue
+                e.pop("new", None)
+                e.update(cut=list_cut(p, key, e), at=again, quiet=True, errors=e.get("errors", 0) + 1)
+                if e["errors"] >= TRIES:
+                    del got["lists"][key]
         _set_anew(p, got)
     for rid in given_up:
         waitlist.tell(p, rid, f"ccx failed at it {TRIES} times: see {p.state / 'go-on-error.txt'}")
@@ -453,7 +484,7 @@ def stumbled(p, again: float, only: list[str] | None = None) -> None:
 
 def _set_anew(p, got: dict) -> None:
     got["set"] = {"left": True}                         # the one that rang is spent
-    _look(p, got)
+    look(p, got)
     try:
         waitlist.arm(p, got)
     finally:
