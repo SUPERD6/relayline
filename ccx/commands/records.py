@@ -9,7 +9,7 @@ from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledge
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..delegate import undo
+from ..landed import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
@@ -224,7 +224,7 @@ def _happened(p, rec: dict) -> list[str]:
         except (AttributeError, TypeError, KeyError, ValueError, RecursionError):   # an odd old record somewhere
             continue
     out = ["what happened:"]
-    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number((x[1] or {}).get("ts")))):
+    for rid, one in sorted(found.items()):            # by id: a damaged record has no time
         rows = [f"{when}  {what}" for when, what in happened.lines(p.runs / rid, one)]
         out += [f"  {rid}", *(["    its record is gone or cannot be read"] if one is None else []),
                 *(f"    {x}" for x in rows or ["nothing was written down (a run of an older ccx)"])]

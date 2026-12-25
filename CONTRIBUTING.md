@@ -87,6 +87,9 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
 
 ## Adding an adapter for another agent CLI
 
+A CLI that speaks ACP needs no code: describe it in one file ([docs/agent-modules.md](docs/agent-modules.md)). The steps
+below are for a tool that does not, or whose quota or earlier conversations ccx should read.
+
 Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/fake_template.py`; Gemini CLI
 (`ccx/agents/gemini.py`) is a real example.
 
@@ -106,6 +109,7 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    find out, run it through `ccx run --mode read` in a throwaway repository, in a folder it trusts and in one it does
    not, with a command that only writes a marker file in every place it might read; write down what started. A tool that
    can leave them out does so in read runs; for one that cannot, ccx asks a person first (`ccx/repofiles.py`).
+   `repo_files_always`: the files can also undo the permissions ccx starts it with; then it asks before a write run too.
    `tests/test_repo_files.py` fails for a tool that says nothing.
    Whether a protection is at work is confirmed by evidence from the run itself, never by the option ccx passed or the
    tool's version: without evidence `run.json` says `not confirmed` and why, not `on`. `settle_read_guard` in

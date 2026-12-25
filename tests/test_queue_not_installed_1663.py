@@ -8,6 +8,7 @@ from ccx import delegate
 from ccx.commands import workqueue
 from ccx.config import load_config
 from ccx.delegate import NotInstalled
+from test_available import claude_quota
 from test_grants_dispatch_1358 import DispatchEnv, wq
 from test_not_installed_1658 import TestNotInstalled as _Missing
 
@@ -83,6 +84,28 @@ class TestNotHere(DispatchEnv):
         self.assertEqual(self.row(gid)["state"], "approved")
         self.assertEqual([x["status"] for x in self.run_it(argv, gid)["results"]], ["done"])
         self.assertEqual(self.row(gid)["state"], "done")
+
+    def not_used_up(self, to, refused, says):
+        self.piece("no", to=to)
+        argv = self.batch()
+        gid = self.issue(argv)
+        out = self.run_it(argv, gid)
+        self.assertEqual((out["delegated"], out["refused"]), (False, refused), out)
+        self.assertIn(says, out["why"])
+        self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_nor_for_one_that_would_go_on_for_money(self):
+        with mock.patch.dict(os.environ, self.env):
+            claude_quota(0.9, paid=True)
+        self.not_used_up("claude", "no_quota", "could cost real money")
+
+    def test_a_piece_for_whoever_can_take_it_starts(self):
+        self.piece("any", to="auto")
+        argv = self.batch()
+        self.assertEqual([x["status"] for x in self.run_it(argv, self.issue(argv))["results"]], ["done"])
+
+    def test_nor_for_a_module_that_is_off(self):
+        self.not_used_up("demo", "module", "modules.on")
 
     def test_a_yes_for_the_batch_is_not_used_up_on_a_nearly_full_disk(self):
         self.piece("ok", to="codex")

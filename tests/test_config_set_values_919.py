@@ -81,6 +81,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "codex_subagent.write_reach": choice("codex_subagent.write_reach", "project, network or config", "project", "network",
                                          "config"),
     "security.credential_dirs": folders(),
+    "claude_subagent.stay_in_folder": on_off("claude_subagent.stay_in_folder"),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
@@ -89,6 +90,9 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"antigravity": ["antigravity"], " antigravity ;;": ["antigravity"], "": []},
         {"codex": "acp.agents needs a list of agent names: [acp] agents must be a list of agents ccx can drive over ACP "
                   "(antigravity) or empty, not ['codex']"}),
+    "modules.on": (
+        {"": [], " ;; ": []},
+        {"nosuch": "modules.on needs a list of module names: no module 'nosuch'; there is: none"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn, escalate or reach", "off", "warn", "escalate", "reach"),
@@ -111,6 +115,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {v: f"quota.auto_refresh_min needs a _quota_minutes: could not convert string to float: {v!r}"
          for v in ("", "off", "no", "true", "abc")}),
     "quota.avoid_above": number("quota.avoid_above"),
+    "quota.paid_overflow": (
+        {"claude=off": ["claude=off"], " claude = ok ; codex=2026-12-31": ["claude=ok", "codex=2026-12-31"]},
+        {v: f"quota.paid_overflow needs a list of agent=on|off|ok|YYYY-MM-DD: {v!r} is not AGENT=on, AGENT=off, AGENT=ok or "
+            "AGENT=YYYY-MM-DD, with AGENT one of codex, claude, antigravity" for v in ("claude", "claude=maybe", "claude=2026-13-01", "nobody=off", "dsh=ok")}),
     "quota.probe_timeout": (
         {"15": 15.0, "0.5": 0.5, " 3 ": 3.0},
         {**{v: "quota.probe_timeout must be a finite positive number" for v in ("0", "-1", "inf", "nan")},

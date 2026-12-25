@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import holds
@@ -107,11 +108,20 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
-def run_text(argv, timeout=20):
-    """(exit code, stdout + stderr) of a helper program; (-1, why) when it did not run or took too long."""
+def ask(argv, timeout=20, env=None) -> subprocess.CompletedProcess:
+    """Run a program that is only asked something about itself (its version, its login). In an empty folder: the answer
+    is about this computer, so the project ccx is called in has no part in it."""
+    env = {k: os.path.abspath(v) if k.endswith(("_HOME", "_DIR")) and v and not os.path.isabs(v) and os.path.isdir(v) else v
+           for k, v in (os.environ if env is None else env).items()}         # its own folder, named from this one (CODEX_HOME)
+    with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as empty:
+        return subprocess.run(argv, cwd=empty, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              env=env, encoding="utf-8", errors="replace")
+
+
+def ask_text(argv, timeout=20, env=None) -> tuple[int, str]:
+    """(exit code, stdout + stderr) of `ask`; (-1, why) when it did not run or took too long."""
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           encoding="utf-8", errors="replace")
+        r = ask(argv, timeout, env)
         return r.returncode, (r.stdout + r.stderr).strip()
     except Exception as e:  # noqa: BLE001
         return -1, str(e)

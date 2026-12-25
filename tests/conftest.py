@@ -21,6 +21,9 @@ os.environ["CCX_NO_SELF_CHECK"] = "1"
 os.environ["CCX_NO_NET_LOOK"] = "1"
 # nor registers anything with this computer, or keeps it awake (ccx/standby.py)
 os.environ["CCX_NO_ALARM"] = "1"
+# ccx.config reads the hub when it is imported (which modules are on), before any fixture runs: not this machine's
+os.environ["CCX_HUB"] = os.path.join(tempfile.gettempdir(), "ccx-tests-no-hub")
+os.environ["CCX_CONFIG"] = os.path.join(os.environ["CCX_HUB"], "no-user-config.toml")
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

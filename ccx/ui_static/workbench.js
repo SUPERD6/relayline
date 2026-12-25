@@ -590,7 +590,7 @@
     rejected:["已记录退回决定。没有自动派发返工。","Return recorded. No new run was started."],
     undo_partial:["仍有文件未还原。请先核对下方的撤销记录。","Some files remain. Inspect the undo record below."],
     undo_unknown:["无法读取完整的撤销记录。请核对工作目录和原始记录。","The undo record is unreadable. Inspect the files and the original record."],
-    undone:["这次运行的改动已撤销。","This run was undone."],
+    undone:["在它干活的文件夹里，这次运行的改动已撤销。","This run was undone in the folder it worked in."],
     queued:["尚未执行。请在原队列查看前置条件。","Not running yet. Review prerequisites in the queue."],
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]

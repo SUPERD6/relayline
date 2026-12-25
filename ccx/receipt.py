@@ -227,6 +227,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
     if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
         out["offline"] = f"{record['offline']}: go on once the network is back"
+    for k in ("paid_overflow", "passed_over"):
+        if record.get(k):
+            out[k] = record[k]
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -243,6 +246,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["changed_meanwhile"] = record["changed_meanwhile"]
     if record.get("read_guard_unchecked"):              # ... whose shell commands ccx's check was not seen to look at
         out["read_guard_unchecked"] = record["read_guard_unchecked"]
+    if record.get("stay_in_folder", "on") != "on":      # asked for, and not held in full
+        out["stay_in_folder"] = record["stay_in_folder"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
@@ -358,10 +363,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
+    if record.get("agent_not_proven"):
+        out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
-                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over",
+                                            "reviewer_not_proven") if rv.get(k)}
         if rv.get("independent") is False:     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, **({"note": rv["note"]} if rv.get("note") else {}))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
@@ -531,7 +539,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")
-    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+    for said in (f"not_started: {record['not_started']['why']}" if record.get("attempts") and record.get("not_started") else None,
+                 "repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
                  else None,
                  "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
                  "loads by itself and which can start programs; the next run of that tool here waits until a person has "
@@ -552,7 +561,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 cfg = load_config()
             except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
                 pass
-        said = childenv.hint(record, cfg)
+        said = childenv.hint({**record, "attempts": atts}, cfg)
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)

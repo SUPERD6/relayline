@@ -163,7 +163,7 @@ def _chain(p, session: str) -> list[dict]:
             before = None if r.get("continued") else r.get("resumed_from")      # continued: another task
             if isinstance(before, str) and before in every and before not in found:
                 new.append(every[before])
-    # two of the same second have ids that do not tell which was first; the start of the id is its local time
+    # two of the same second from an older ccx have ids that do not tell which was first; the start of the id is its local time
     return sorted(found.values(), key=lambda r: (str(r["run_id"])[:15], r["ts"] if isinstance(r.get("ts"), float) else 0.0,
                                                  str(r["run_id"])))
 

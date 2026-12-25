@@ -38,7 +38,7 @@ def test_old_cache_is_replaced_once_and_then_reused():
             assert result["sources"]["codex"] == {"state": "ok", "bad_lines": 1}
         assert read.call_count == 1
     entry, = json.loads(cache.read_text(encoding="utf-8")).values()
-    assert len(entry) == 4
+    assert len(entry) == 5
 
 
 def test_overlapping_samples_and_cut_lines(monkeypatch):

@@ -1,7 +1,8 @@
 """The reviews ccx owes (ccx/owed.py), made once somebody can make them: `[review] late`, off as shipped.
 
 `kick` is what other commands call: a look into one folder, and when something is owed, `ccx owed --run` in the
-background. Nothing stays running and nobody is asked about their quota; what is on record here decides.
+background. Nothing stays running; what is on record here decides whether to wait (a tool that only says its quota itself is
+asked when it may go on for money past its plan, available.paid_hold). An old reading is refreshed right before a review.
 
 `pay` makes the review of one run on a copy of its files as it left them, so it neither waits for nor disturbs whoever
 works in the folder now:
@@ -226,7 +227,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
         try:
             can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
         except ValueError as e:
-            only = {rec["reviewer"]: str(e)}
+            only = {getattr(e, "rung", rec["reviewer"]): str(e)}
             raise NotNow(str(e), not_today(p, cfg, only, writers, named=True), "" if may_come_back(p, cfg, only, writers) else
                          "the reviewer named for this work cannot be asked: look at the change yourself") from None
         if can:
@@ -248,8 +249,10 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
     out, short = [], []
     for part in parts:
         wrote = Writer(part["agent"], part["vendor"])
-        ok, busy = owed.able(p, cfg, at_full_effort(p, cfg, reviewers(cfg, wrote, find_bin, p, cheapest=True)))
-        busy = busy or not_today(p, cfg, {}, (wrote,))
+        barred: dict[str, str] = {}
+        ok, busy = owed.able(p, cfg, at_full_effort(p, cfg, reviewers(cfg, wrote, find_bin, p, cheapest=True,
+                                                                      unusable=barred)))
+        busy = busy or not_today(p, cfg, barred, (wrote,))
         if ok:
             out.append({**part, "rung": ":".join(ok[0])})
         short += [] if ok else busy or [{"who": "?", "why": f"nobody can review the part {part['agent']} wrote"}]
@@ -316,7 +319,8 @@ def _said_there(p: Paths, later: dict) -> dict | None:
             or time.time() - (p.runs / rid / "run.json").stat().st_mtime > AGAIN_S):         # its fix may be starting
         raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it",
                      by_hand=owed.left_to_you(later))
-    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id") if k in said},
+    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id",
+                                    "reviewer_not_proven") if k in said},
             "issues": said.get("issues") or [], "in_run": rid}
 
 
@@ -423,6 +427,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
            "notes": list(dict.fromkeys(x for r in said for x in r.get("notes") or [])),
            "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
+           "reviewer_not_proven": "; ".join(dict.fromkeys(filter(None, (r.get("reviewer_not_proven") for r in said)))) or None,
            "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):
         out["status"] = "partial"

@@ -336,11 +336,13 @@ def _view(p, q: dict, cfg: dict) -> dict:
     # as they are written: whether one makes sense is for the run that goes by it
     day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(x.get("daily_usd") for k in ("providers", "pay_per_token")
                                                            for _, x in sorted((cfg.get(k) or {}).items()) if isinstance(x, dict))]
-    return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": day}
+    may = [x.get(k) if isinstance(x := cfg.get(s), dict) else x                     # who may work, by the person's word
+           for s, k in (("quota", "paid_overflow"), ("modules", "on"))]
+    return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": [*day, *may]}
 
 
 def _stands(view: dict, nod: Nod) -> str:
-    """How far the list is: what a try, an answer, a verdict or another budget (the day's too) changes, and starting in vain does not."""
+    """How far the list is: what a try, an answer, a verdict, another budget (the day's too) or tool changes; starting in vain does not."""
     said = [view["budget_usd"], view["day_money"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
         [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected"))]
         for i, it in view["items"].items())]
