@@ -344,6 +344,9 @@ class Does:
         rid, merged = f.work["run_id"], set()
         if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
             return None
+        earlier = [r["run_id"] for r in f.job.runs[:f.job.runs.index(f.work)] if r.get("cwd") == f.work["cwd"]]
+        if why := stillthere.not_wanted_back(self.p, notin.project_of(f.work), [rid], f"ccx verify {rid} --ok 0", earlier=earlier, some=True):
+            raise Refused("cannot", clean(why))            # only what came after it would come in, and it would say all of it did
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
@@ -359,9 +362,6 @@ class Does:
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
                 return None
-        earlier = [r["run_id"] for r in f.job.runs[:f.job.runs.index(f.work)] if r.get("cwd") == f.work["cwd"]]
-        if why := stillthere.not_wanted_back(self.p, notin.project_of(f.work), [rid, *earlier], f"ccx verify {rid} --dismiss", before=False):
-            raise Refused("cannot", clean(why))            # only what came after it would come in, and it would say all of it did
         with self._moving(a, "not_taken"):
             return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
 
@@ -411,10 +411,10 @@ class Does:
 
     def _undo_shown(self, f: Facts, a: dict) -> dict:
         """What an undo would do now; Refused when it is not to be had here."""
+        if f.by_git and not f.can_undo:                     # that takes a commit, which this page does not make
+            raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
-        if f.apart and f.landed and not f.copy:             # git merged it: that takes a commit, which this page does not make
-            raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.work['run_id']}")
         if not f.can_undo:
             raise Refused("cannot", self._say("no_undo", a))
         if f.copy:

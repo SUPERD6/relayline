@@ -87,16 +87,17 @@ def own_runs(it: dict) -> list[str]:
     return [run for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run]
 
 
-def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True) -> str | None:
+def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True, *, earlier=(), some: bool = False) -> str | None:
     """Why this work is not put in: `ccx undo` took it, or a run that it goes on from, out of the project; and what to do.
-    `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from."""
-    chain = []
+    `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from.
+    `earlier`: such runs that the caller knows of. `some`: see `taken_out`."""
+    chain = [*earlier]
     for run in runs if before else ():
         for i in autonomy.run_chain(p, record(p, run) or {}, run):
             chain.append(i)
             if (record(p, i) or {}).get("continued"):                   # before it is other work in the same copy
                 break
-    if not (out := taken_out(p, root, (*runs, *chain))):
+    if not (out := taken_out(p, root, (*runs, *chain), some=some)):
         return None
     into = autonomy.shown(str(out["into"] or "the project"))
     what = "it was" if out["run"] in runs else (f"run {out['run']}, which it goes on from, was")
