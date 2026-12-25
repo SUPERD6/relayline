@@ -59,14 +59,36 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    (into that folder where there was no ledger before and the restore could not be finished).
 4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
    merged: it says which file has the later ones, and where it is.
-5. Eight settings let ccx do more by itself or go on for money: `autonomy.level`, `policy.picked`, `check.plan_commands`,
-   `routing.auto_paid`, `relay.enabled`, `review.late`, `run.go_on`, `quota.paid_overflow`. They come back only as far as the pack and this computer both allow. The other
-   ones only you change (limits on spending, `security.*` and the like) stay as they are where you set them on this computer,
-   and come back where you did not, or where the file with them is damaged. It names each one it did not take. So it does
+5. Fourteen settings let ccx do more by itself, go on for money, let an AI reach further or have its work looked at less:
+   `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`, `relay.enabled`,
+   `review.late`, `run.go_on`, `quota.paid_overflow`, `codex_subagent.mcp`, `claude_subagent.mcp`,
+   `claude_subagent.read_project_notes`, `review.skip_when_clean`, `review.must_needs_repro`, `review.context`.
+   They come back only as far as the pack and this computer both allow. The other ones only you change (limits on spending,
+   `security.*`, `check.*`, who reviews and whether, and the like) stay as they are where you set them
+   on this computer, and come back where you did not, or where the file with them is damaged; one that then has
+   another value than ccx ships with is in the list at the end, with both values. Preferences (`defaults.tradeoff`,
+   `lead.slim_context`, `hooks.*` and the like) come back as they were. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
    a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
    the whole pack is refused otherwise.
-6. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
+6. These can only be written by hand into `tiers.toml`. What an AI may do stays as it is in force on this computer or gets
+   stricter, whether you wrote it here or it is what ccx ships with; it is written into `ccx/settings.toml`, which goes
+   before `tiers.toml`, so change it there (without that line, `tiers.toml` or what ccx ships with counts again). The list at the end names each one that was not taken, with what the backup had:
+   - `[permissions]` (the arguments that say what an AI may do), and what in `[autonomy]`, `[claude_subagent]` and
+     `[codex_subagent]` has no `ccx config set`, stay as they are here: ccx cannot tell which of two command lines allows
+     less. If you had made it stricter on the old computer, write that again on the new one.
+   - `defaults.max_depth`, `defaults.namecheck` and the `mode`, `review` and `worktree` of `[roles.defaults]`: the stricter
+     of the two, where no `mode` counts as `read`. The `check` command of a role stays as it is here.
+   - `[providers]` and `[pay_per_token]`: how one that is here is started, where it sends the work and the prices you have
+     stay as they are here; its list of models comes back. A variable of `env` that only the backup has is empty for it: take
+     that line out if it is to have the one of your computer. One
+     that is not here comes as it was, without `args`, unless these only say which server and key to use.
+
+   The rest comes back, and the list names what you should look at: a provider this computer did not have, a price or a
+   daily limit that was not set here, what a new role allows, `[presets]`, `[subagents]`. Nothing is put
+   back where a permission, a provider or a role is a table and should be a value, or the other way round, in the pack or on
+   this computer: it says which one.
+7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 
 To go back to an older ccx, install that version; the data can stay as it is, since the format has not changed.

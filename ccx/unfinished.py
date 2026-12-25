@@ -187,7 +187,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
            own: Path | None = None) -> tuple[dict | None, str]:
     """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
     project is on, which a renamed branch's record speaks for when that branch has the merge."""
-    from .stillthere import _came_in, _taken_out
+    from .stillthere import came_in, not_all_there
     who = "a piece"
 
     def gone(why: str) -> tuple[None, str]:
@@ -214,12 +214,12 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
         tip = autonomy._git(root, "rev-parse", f"{ref}^{{commit}}")[1]
     head = rec.get("head")
     if not head and autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] == 0:
-        base, work = _came_in(root, sha, tip)
+        base, work = came_in(root, sha, tip)
         head = work if base == prev else None
     if not head or autonomy._git(root, "merge-base", "--is-ancestor", str(head), tip)[0] != 0:
         return gone("its merge is not in the branch (taken back, or never made)")
     head = str(head)
-    if _taken_out(p, root, it, sha, tip):
+    if not_all_there(p, root, it, sha, tip):
         return gone("its changes are not all in the branch now (reverted, maybe)")
     name = autonomy.shown(branch)
     since = rec.get("since")

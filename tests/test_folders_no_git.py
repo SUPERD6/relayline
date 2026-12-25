@@ -1,5 +1,6 @@
 """`[snapshots] no_git`: in a folder that is not in git a write run starts from a copy of the folder, which `ccx undo` goes by;
 without the copy it does not start. Real git, the real command line, a fake sub-agent, temp folders."""
+import contextlib
 import errno
 import json
 import os
@@ -12,7 +13,8 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import cli, delegate, diskroom, folders, grant_actions, holds, keptgit, plan, snapshots as sn, ui, workspace as ws  # noqa: E402
+from ccx import cli, delegate, diskroom, folders, grant_actions, grant_dispatch, grants, holds, keptgit, plan, snapshots as sn, ui, workspace as ws  # noqa: E402
+from ccx.commands import delegation  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import FAKES, Env  # noqa: E402
 
@@ -231,6 +233,84 @@ def test_the_place_for_the_copies_is_read_only(home):
         refused(home, "ermission")
     finally:
         d.chmod(0o700)
+
+
+RUN = ("run", "--to", "codex", "--mode", "write", "--no-escalate")
+
+
+def a_yes(home, kind, argv):
+    """A one-time yes to this command, as a person gives it on the page or to a proposal -> its id."""
+    p, a = Paths(home.hub), cli.parse(list(argv))
+    if kind == "cli_dispatch":
+        op, guard = delegation.dispatch_op(a, home.work, executor="codex", mode="write", brief="do it"), grants.cli_guard(p)
+    else:
+        op, guard = grant_dispatch.operation(p, a), grant_actions.guard(p)
+    gid = guard.draft(**op, strength="recorded" if kind == "cli_dispatch" else "verified")["id"]
+    if kind == "cli_dispatch":
+        guard.record(gid, "test:issued")
+    else:
+        guard.approve(gid, type("Person", (), {"name": "test:person", "__call__": lambda self, said: grants.VERIFIED})())
+    return gid
+
+
+@pytest.mark.parametrize("kind", ["cli_dispatch", "cli_dispatch in the background", "write_mode", "resume"])
+def test_a_yes_is_not_spent_when_there_is_no_copy(home, monkeypatch, kind):
+    """The folder could not be copied, nothing started: the same yes is good for the next try (#1971)."""
+    monkeypatch.setenv("CCX_CODEX_BIN", str(home.agent))
+    for k, v in home.env.items():
+        monkeypatch.setenv(k, v)
+    argv = (*RUN, "do it")
+    if kind == "resume":
+        argv = ("resume", home.run_it("open('a.py','w').write('agent')")[0]["run_id"], "go on")
+        home.put({"a.py": b"mine, later\n"})                       # so it needs a copy of its own
+        home.called.unlink()
+    kind, _, back = kind.partition(" in the ")
+    with contextlib.chdir(home.work):                              # and out again: Windows deletes no folder somebody is in
+        gid = a_yes(home, kind, argv)
+    folder, aside = Paths(home.hub).state / "folders", Paths(home.hub).state / "aside"
+
+    def state():
+        return grants.read_rows(grants.ledger_path(Paths(home.hub)))[gid]["state"]
+
+    def all_runs():
+        return {d.name for d in home.runs.glob("*")}
+    was, runs, with_yes = state(), all_runs(), (argv[0], "--grant", gid, *argv[1:])
+    if folder.exists():
+        folder.rename(aside)
+    folder.write_text("mine", encoding="utf-8")
+    if back:
+        rid = home.run_it(EDITS, *with_yes, "--bg")[0]["run_id"]
+        said = home.ccx("show", rid, "--wait", "30").stdout                     # ends at once, with why
+        runs = {*runs, rid}
+    else:
+        r = home.run_it(EDITS, *with_yes)[1]
+        said = r.stdout + r.stderr
+        assert r.returncode, said
+    assert not home.called.exists() and "--no-copy" in said and "was not used" in said, said
+    assert state() == was and all_runs() == runs
+    folder.unlink()
+    if aside.exists():
+        aside.rename(folder)
+    before = everything(home.work)
+    rec, r = home.run_it(EDITS, *with_yes)
+    assert rec and rec["ok"] and home.called.exists() and state() == "done", r.stdout + r.stderr
+    assert not list(folder.glob("*/runs/look-*"))
+    home.undo(rec["run_id"])
+    assert {k: v for k, v in everything(home.work).items() if v is not None} == {k: v for k, v in before.items() if v is not None}
+    called = home.called.read_text()
+    home.run_it(EDITS, *with_yes)
+    assert home.called.read_text() == called, "once"
+
+
+@pytest.mark.parametrize("name, limit", [("FILES_MAX", 3), ("BYTES_MAX", 2000)])
+def test_a_look_says_what_the_copy_would(home, name, limit):
+    """Too large is known without copying: nothing of the folder is in the store, and a look that is content leaves nothing."""
+    p, cfg = Paths(home.hub), {"snapshots": {"no_git": True}}
+    folders.before_a_yes(p, cfg, "write", False, home.work)
+    with mock.patch.object(sn, name, limit), pytest.raises(folders.NoCopy, match="over"):
+        folders.before_a_yes(p, cfg, "write", False, home.work)
+    folders.before_a_yes(p, cfg, "write", True, home.work), folders.before_a_yes(p, cfg, "read", False, home.work)
+    assert not home.objects() and not list(home.store()[0].glob("runs/*")) and not (home.store()[0] / "index").exists()
 
 
 def test_no_copy_is_said_first_and_undo_says_why(home):

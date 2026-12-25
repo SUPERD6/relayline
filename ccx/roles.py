@@ -7,16 +7,12 @@ import tomllib
 from pathlib import Path
 
 from . import printed
-from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
+from .config import DEFAULT_TIERS, ROLE_DEFAULTS, ROLE_STRICTNESS, ROLE_UNSET, Paths, _deep_merge, load_config
 from .inplace import read, rewrite
 from .rungs import EFFORT_NAMES, split_rung
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 EFFORTS = set(EFFORT_NAMES)
-# loosest first: a project's own role file may only go to the right of your setting, or of UNSET where you have none.
-# Without a mode the words of the task decide, so a project cannot make a task that only reads one that may write.
-STRICTNESS = {"mode": ("write", "read"), "review": ("off", "auto", "on"), "worktree": (False, True)}
-UNSET = {"mode": "read", "review": "auto", "worktree": False}
 
 
 def role_name(name: str) -> str:
@@ -98,8 +94,8 @@ def _checked(name: str, opts, where: str = "") -> dict:
 def _looser(asked: dict, own: dict) -> dict:
     """What a project's role file asks for that is less strict than your own setting (or than ccx when you set none).
     It comes with the repository, so it can make the rules stricter for a run, never looser."""
-    return {k: asked[k] for k, order in STRICTNESS.items()
-            if k in asked and order.index(asked[k]) < order.index(own.get(k, UNSET[k]))}
+    return {k: asked[k] for k, order in ROLE_STRICTNESS.items()
+            if k in asked and order.index(asked[k]) < order.index(own.get(k, ROLE_UNSET[k]))}
 
 
 def notice(role: dict, run: dict | None = None) -> str | None:
@@ -112,7 +108,7 @@ def notice(role: dict, run: dict | None = None) -> str | None:
         said.append(f"角色 {role['name']} 的模板指到项目外面（{role['template_away']}），没有用它。")
     # a run that only reads is not reviewed and gets no worktree, whatever is set
     asked = {k: v for k, v in role["looser"].items()
-             if run is None or run.get(k, UNSET[k]) != v and (k == "mode" or run.get("mode") != "read")}
+             if run is None or run.get(k, ROLE_UNSET[k]) != v and (k == "mode" or run.get("mode") != "read")}
     if asked:
         said.append(f"{local} 想把 {'、'.join(f'{k} 设成 {json.dumps(v)}' for k, v in asked.items())}，"
                     "比你的设置（没设就是 ccx 的默认）松，没有采用：项目文件只能改严。"

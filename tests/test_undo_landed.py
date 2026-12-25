@@ -1,5 +1,5 @@
-"""`ccx undo` of a run whose work is in the project already: it does not say that it was taken back, touches nothing, and says
-where the work is, with the command that takes it out. Real git, the real command line, a fake sub-agent."""
+"""`ccx undo` of a run whose work is in the project already: where it cannot take it out of there (test_undo_in_project.py has
+that), it does not say that it was taken back, touches nothing, and says where the work is, with the commands that take it out. Real git, the real command line, a fake sub-agent."""
 import json
 import shutil
 import subprocess
@@ -25,6 +25,13 @@ def undo(proj, run, *args):
     return r.returncode, json.loads(r.stdout)
 
 
+def held(proj, branch="work"):
+    """The branch is protected: `ccx undo` takes nothing out of it, and gives the commands."""
+    f = Paths(proj.hub).user_tiers
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f'[autonomy]\nprotected = ["{branch}"]\n', encoding="utf-8")
+
+
 def refused(proj, run, *args):
     """An --apply that must change nothing: not the project, the copy or the run's records -> what it says."""
     def now():
@@ -46,6 +53,7 @@ def test_put_in_and_then_undone(proj):  # noqa: F811
     run = proj.give(DO, "change a")["run_id"]
     proj.accept(run)
     merge = proj.git("rev-parse", "HEAD")
+    held(proj)
     out = refused(proj, run, "--wrong")
     assert (out["into"], out["merge"]) == ("work", merge) and f"ccx verify {run} --ok 0" in out["next"]
     assert "verdict" not in out and json.loads((proj.runs / run / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is True
@@ -74,8 +82,9 @@ def test_a_later_run_took_it_along(proj):  # noqa: F811
     proj.accept(two)
     assert "put into the project into work by" in proj.ccx("show", one, "--full").stdout
     three = proj.give("open('c.txt','w').write('c')", "and c", after=two)
+    held(proj)
     out = refused(proj, one)
-    assert f"with run {two}" in out["in_project"] and f"with the work of {two}." in out["in_project"].replace(" (ccx", ".") and out["take_out"]
+    assert f"with run {two}" in out["in_project"] and f"with the work of {two} (" in out["in_project"] and out["take_out"]
     code, out = undo(proj, three["run_id"], "--apply")                     # not in the project: taken back as ever
     assert code == 0 and out["applied"] and not (Path(three["cwd"]) / "c.txt").exists(), out
     assert (Path(three["cwd"]) / "b.txt").exists() and (proj.work / "b.txt").exists()
@@ -203,6 +212,7 @@ def test_what_the_merge_brought_besides_is_named(proj):  # noqa: F811
     proj.commit({"a.txt": "two and a half\n"}, cwd=rec["cwd"])                          # the lead's own, in the copy
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
     proj.accept(two)
+    held(proj)
     out = refused(proj, two)
     assert f"with the work of {one}" in out["in_project"] and "2 commit(s)" in out["in_project"], out
 
@@ -235,6 +245,7 @@ def test_a_piece_done_again_and_put_in(proj, undone):  # noqa: F811
     assert proj.ccx("verify", two, "--ok", "1").returncode == 0
     proj.accept("q1")
     assert not (proj.runs / two / "merge.json").exists() and (proj.work / "b.txt").exists()
+    held(proj)
     assert refused(proj, two)["merge"] == proj.git("rev-parse", "HEAD")
     if undone:
         assert "taken back" in now_of(proj, "a.txt", one) and "in_project" not in undo(proj, one)[1]
@@ -287,6 +298,7 @@ def test_an_earlier_run_that_it_takes_back_too_was_put_in(proj):  # noqa: F811
     one = proj.give(DO + commit, "change a and commit")["run_id"]
     proj.accept(one)
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    held(proj)
     said = refused(proj, two)["in_project"]
     assert f"the work of run {one}, which an undo of run {two} takes back too, was put into work" in said
 
@@ -317,6 +329,7 @@ def test_its_own_snapshot_is_lost(proj):  # noqa: F811
     proj.accept(two)
     (proj.runs / two / "undo.json").write_text("{", encoding="utf-8")
     assert "was put into work" in now_of(proj, "a.txt")
+    held(proj)
     refused(proj, one), refused(proj, two)
 
 

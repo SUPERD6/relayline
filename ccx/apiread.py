@@ -226,12 +226,12 @@ class Reads:
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
         listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
         came = self._try("jobs", self.seen.came, {})
-        good, bad = {}, {}
+        good, bad, tips = {}, {}, {}
         for job in jobs.values():
             try:
                 if job.unreadable:
                     raise ValueError
-                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
+                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
                 if not (f := good[job.id]).running:
                     f.listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and f.goes_on_by_itself(rid)), None)
             except DAMAGED:                                # a damaged one hides no other
