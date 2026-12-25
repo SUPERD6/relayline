@@ -203,7 +203,7 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
 
     def lines(q: dict) -> list[dict]:
         mine = [i for i, it in q["items"].items() if it.get("worktree") and set(runs) & set(own_runs(it))]
-        build.extend(i for i in q["order"] if i not in mine and set(mine) & accept.waited_on(q, i)
+        build.extend(i for i in q["order"] if i not in mine and set(mine) & wq.prerequisites(q, i)
                      and (q["items"][i]["status"] == "doing" or q["items"][i].get("run")))
         return [{"ev": "update", "id": i, "merged": None, "verified_run": q["items"][i].get("run"),
                  **(wq.verdict_fields(q["items"][i], False) if wrong else {})} for i in mine
@@ -213,7 +213,7 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
             if wq.load(folder)["items"] and not wq.put(folder, lines):
                 out["queue_not_updated"] = "it waits for `ccx q confirm`"
         except (OSError, ValueError, RuntimeError) as e:
-            out["queue_not_updated"] = f"{e}: `ccx undo` again writes it down"
+            out["queue_not_updated"] = f"{e}: `ccx undo` again writes it down; until then the queue starts what waits for it"
     waited = _waited(p, [run_id, *runs])
     return {**out, **({"built_on_it": build} if build else {}), **({"will_not_go_on": waited} if waited else {})}
 
