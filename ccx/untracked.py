@@ -189,7 +189,7 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
         return e.returncode, "", big
 
 
-def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:
+def marks_of(repo: Path, marks: dict) -> dict[str, str | list]:
     """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
     out = {}
     outside = behind_link(repo, [unquoted(n) for n in marks])
@@ -210,7 +210,7 @@ def _marks_for_next(snap: dict, ended: dict | None) -> None:
     start = snap.get("untracked_marks")
     if isinstance(start, dict) and isinstance(ended, dict):
         left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
-        now = _marks_now(Path(snap["repo"]), left_alone)
+        now = marks_of(Path(snap["repo"]), left_alone)
         snap["untracked_marks"] = {**start, **{n: now.get(n) for n in left_alone}}
 
 
@@ -265,5 +265,5 @@ def untracked_by_run(snap: dict) -> dict[str, bool]:
     if not isinstance(start, dict) or not isinstance(ended, dict):
         return {}
     ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
-    now = _marks_now(Path(snap["repo"]), ours) if ours else {}
+    now = marks_of(Path(snap["repo"]), ours) if ours else {}
     return {unquoted(n): now.get(n) == ended.get(n) for n in ours}

@@ -700,7 +700,7 @@ class TestAccept(Writes):
 
     def test_an_error_before_anything_moved_leaves_nothing_half_done(self):
         row = self.copied("b.py=y = 2")
-        with mock.patch.object(filemoves, "_swap", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch.object(filemoves, "swap", side_effect=PermissionError(13, "Permission denied")):
             self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
         self.assertEqual(self.ask("job", id=row["id"])["job"]["in_folder"], "no")
 
