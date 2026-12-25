@@ -299,6 +299,7 @@ shells = [
     "apijobs",
     "apiread",
     "apistart",
+    "bashname",
     "chatdesk",
     "chatdesk_files",
     "chatdesk_window",

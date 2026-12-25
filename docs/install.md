@@ -96,6 +96,12 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
 PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
+**Windows, with a `ccx.cmd` of your own on PATH:** PowerShell and cmd find it, Git Bash does not, and Claude Code runs
+its commands in Git Bash. `ccx sync --apply` (part of `ccx setup`) then writes a small `ccx` beside it that starts the
+same ccx; run it once if you installed earlier. A file or folder that already has that name is left alone,
+`ccx doctor` says when Git Bash lacks it, and `ccx uninstall --apply` removes it. The installs above, and the `bin/`
+folder of a clone, need none of this.
+
 **From the plugin marketplace** (the repository is its own marketplace, `relayline`):
 
 ```bash
@@ -439,7 +445,7 @@ ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; 
                                          # --force gets past the size check and other routing advice, not past the autonomy level (L1: --approved before edits; L0: proposes)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
 ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)
-ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
+ccx sync [--apply] [--only skills,memory,hooks,mcp,command] ; ccx doctor ; ccx uninstall [--apply]
 ```
 
 **Storage & start-up context guardrails (`#1500`):** at session start, `pending_handoff` lists the newest handoff plus at most **5** older unseen one-liners (`HANDOFF_OLDER_MAX = 5`), omitting earlier ones with a count line while advancing the seen cursor, so those omitted files will not re-flood the next session start. They were only counted, not shown, so `prune` leaves them where they are (receipts excepted: what one says is usually also in the entry of the handoff it answers, and its own text is in the pack). `ccx project prune` is read-only **dry-run by default** (`--cwd` works either before or after `prune`); with `--apply`, it puts old files into one pack that can be opened again ([tidying up](tidy.md)): only already-seen handoffs beyond `--keep-handoffs` (default `50`, always keeping the newest baton, every unseen handoff, and those whose reader has not really got them: only counted at a start, asked for an acknowledgement (`--target-session`, or a wake notice to a tool that can show one, by `--wake` or `handoff.auto_wake`) and not answered, answered `blocked`, or never marked `read`; `kept` gives the reason, the `handoff_id` and who it waits for, and `kept_note` how to let one go; what starts before this version only counted is known only while `.ccx/handoff.receipts.json` still lists it as `delivered`), and `.ccx/reports/` files older than `--keep-reports-days` (default `30`). It keeps hub `runs/` report-only (`--keep-runs-days`, default `30`, never deletes ledger records; `--run-output` packs what old runs printed), and removes only clean, merged, unlocked, inactive `ccx/*` (or detached) linked worktrees without `--force` (skipping symlinks/junctions, nested worktrees, active or starting runs, in-progress git operations, and non-`ccx/` user branches). One that is not pushed, or that unfinished work needs, stays as well ([which ones](tidy.md)). A worktree that holds files git ignores (a `.env`, say) stays too, named under `ignored`, since removing it would delete the only copy; only what a tool makes again (`node_modules`, `__pycache__`, a virtual environment with nothing else at its top level, a tagged cache folder and the like) goes with it. The same for one with tracked files git was told not to look at (`assume-unchanged`, `skip-worktree`), named under `hidden`. Handoffs and reports that are in git are archived all the same, and listed under `tracked_by_git`, as `git status` then shows them as deleted.
