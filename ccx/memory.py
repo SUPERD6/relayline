@@ -77,7 +77,7 @@ Busy = oslock.Busy
 
 
 @contextmanager
-def _lock(p: Paths, timeout: float = 10.0):
+def locked(p: Paths, timeout: float = 10.0):
     """Hold the memory lock of `p` (the hub's or a project's). Busy after `timeout` seconds (in a hook: far less)."""
     with oslock.hold(p.state / LOCK_NAME, timeout, "memory", legacy=p.state / LEGACY_NAME):
         yield
@@ -213,7 +213,7 @@ def verify(p: Paths, seq: int, by: str = "user") -> dict:
     if not any(e["seq"] == seq for e in entries(p) + archived_entries(p)):
         raise ValueError(f"no memory note #{seq} in the journal or archive")
     ev = {"ev": "verify", "seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by}
-    with _lock(p):
+    with locked(p):
         with open_append(_meta(p)) as f:
             f.write(json.dumps(ev) + "\n")
     return ev
@@ -352,7 +352,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
     if MARKER_RE.search(topic):             # the topic becomes a heading inside the same block (#1021)
         raise ValueError("a memory topic cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
     ensure(p)
-    with _lock(p):
+    with locked(p):
         es = entries(p)
         if any(e.get("text") == text for e in es):
             return {"seq": None, "duplicate": True, "text": text}
@@ -389,7 +389,7 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
     """Entries the other side wrote that `me` has not seen yet."""
     if not p.memory.exists():
         return []
-    with _lock(p):
+    with locked(p):
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
         es = [e for e in entries(p) if e["seq"] > start]
@@ -569,7 +569,7 @@ def mark_used(p: Paths, seqs: list[int], by: str | None = None, project: str | N
         return
     ts = time.strftime("%Y-%m-%dT%H:%M:%S")
     extra = {k: v for k, v in (("by", by), ("project", project), ("via", via)) if v}
-    with _lock(p):
+    with locked(p):
         with open_append(_meta(p)) as f:
             for s in sorted(set(seqs)):
                 f.write(json.dumps({"ev": "used", "seq": s, "ts": ts, **extra}) + "\n")
@@ -715,7 +715,7 @@ def compact(p: Paths) -> dict:
     ensure(p)
     if not p.memory_index.exists():
         raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
-    with _lock(p):
+    with locked(p):
         es, shown, left = _split_journal(p)
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
@@ -826,7 +826,7 @@ def compact_by_project(p: Paths) -> dict:
     sc = scenes(p)
     body = "\n\n".join(f"## {n}\n" + "\n".join(f"- {x}" for x in lines) for n, lines in sc.items())
     text = SCENES_TITLE + "\n\n" + body + "\n"
-    with _lock(p):
+    with locked(p):
         _scenes_file(p).write_text(text, encoding="utf-8")
     return {"by": "project", "projects": len(sc), "file": str(_scenes_file(p)),
             "bytes": len(text.encode("utf-8")),

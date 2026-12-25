@@ -98,10 +98,11 @@ Four things are yours: landing work in the project's branch, raising what may be
 files, and clearing files or records away (`ccx/onlyperson.py`). These count too: `ccx config set`, `ccx setup` and
 `ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`) or for a pipeline that goes
 on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
-`ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`.
+`ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
+desktop.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
-  down what it asked for, and shows it under "waiting for you" in `ccx now`, on both pages and in the line a session starts
+  down what it asked for, and shows it under "waiting for you" in `ccx now`, on the pages of `ccx ui` and in the line a session starts
   with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. When ccx cannot tell
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
@@ -324,7 +325,7 @@ on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
   The entries were measured with the earlier commands, git 2.54.0.windows.1 on Windows 11, 2026-12-01 to 2026-12-02 (`tests/test_read_run_git_766.py` as it was then: real git through `ccx run` with fake CLIs, a repo whose fsmonitor program and hook write marker files): with the switch off every case (Codex and Claude, plain, `--check`, `--context on`) wrote both markers, with it on none did.
   Not covered: a `git status` the sub-agent runs itself can still start a filter (#765, above).
   Not covered, on purpose: a write run (its sub-agent executes the repository's code anyway, so a guard on ccx's own calls would protect nothing;
-  its undo snapshot and tree-state calls are unchanged), and the commands that start no sub-agent (`ccx ui`, the project list;
+  its undo snapshot and tree-state calls are unchanged), and the commands that start no sub-agent (`ccx ui` without `--chat`, the project list;
   not traced one by one).
   Not measured: Linux and macOS (CI runs the new tests), a git older than 2.54.
 

@@ -1,0 +1,134 @@
+{
+ "call": "changes",
+ "asked": {
+  "since": "790",
+  "project": "p-3f9a12",
+  "wait": 50,
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "jobs": [
+    {
+     "id": "20261224-051500-c3d9",
+     "rev": "r812",
+     "project": "p-3f9a12",
+     "title": "Add discount codes",
+     "state": "blocked",
+     "lane": "needs_you",
+     "proof": "unfinished",
+     "proof_why": "it asks something and has stopped until you answer",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "not_yet",
+     "spent": {
+      "usd": 0.31
+     },
+     "cap": 2.0,
+     "changed_at": 1798091400,
+     "started_at": 1798089300,
+     "need": "n-41",
+     "files": 3,
+     "in_folder": "no",
+     "can": [
+      "answer",
+      "stop"
+     ]
+    },
+    {
+     "id": "20261224-044100-b2c7",
+     "rev": "r809",
+     "project": "p-3f9a12",
+     "title": "Move to the new exchange-rate API",
+     "state": "running",
+     "lane": "reviewing",
+     "proof": "not_yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "claude",
+     "mode": "write",
+     "check": "passed",
+     "review": "not_yet",
+     "spent": {
+      "usd": 0.44
+     },
+     "cap": 2.0,
+     "changed_at": 1798091700,
+     "started_at": 1798087260,
+     "step": "claude is reviewing the change",
+     "files": 5,
+     "in_folder": "no",
+     "can": [
+      "stop"
+     ]
+    },
+    {
+     "id": "20261224-053000-a1f0",
+     "rev": "r805",
+     "project": "p-3f9a12",
+     "title": "\"Remember me\" on the login page",
+     "state": "running",
+     "lane": "doing",
+     "proof": "not_yet",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "reviewer": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "not_yet",
+     "review": "not_yet",
+     "spent": {
+      "usd": 0.07,
+      "unpriced": 1
+     },
+     "cap": 2.0,
+     "changed_at": 1798091980,
+     "started_at": 1798090200,
+     "step": "claude is doing the task; last seen: ran pytest -q tests/test_login.py",
+     "in_folder": "no",
+     "can": [
+      "stop"
+     ]
+    }
+   ],
+   "again": [
+    "agents",
+    "needs",
+    "spend"
+   ],
+   "upto": "812",
+   "more": false
+  },
+  "made_up": true
+ }
+}

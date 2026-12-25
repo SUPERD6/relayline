@@ -11,7 +11,7 @@ from .jsonfile import LEFT_S, read_json
 NOT_OURS = {"agent-home", "skill-backups", "runs"}                # another program's folder, copies, and the runs
 OWN_ROW = {"projects.json", "autonomy.json", "version.json"}      # `ccx doctor` has a row for each of them
 MADE_AGAIN = {"codex-zst-usage", "ability.json", "agent-readiness.json", "codex-quota-cache.json"}      # by the next command
-OF_A_RUN = ("run.json", "undo.json", "end.json", "undone.json", "merge.json")
+OF_A_RUN = ("run.json", "undo.json", "end.json", "undone.json", "merge.json", "taken.json", "taken-with.json")
 LOOK_AT_RUNS = 200                 # the newest ones: an older one is read when somebody asks for it, and says so then
 
 

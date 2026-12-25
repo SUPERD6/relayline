@@ -1,0 +1,36 @@
+{
+ "call": "plan",
+ "asked": {
+  "wish": {
+   "task": "fix the typo on the first page"
+  },
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "wish": {
+    "task": "fix the typo on the first page"
+   },
+   "ask": {
+    "id": "ask-1",
+    "kind": "unclear",
+    "ask": "Which project do you mean?",
+    "options": [
+     {
+      "key": "p-77c0de",
+      "say": "docs-site"
+     },
+     {
+      "key": "p-3f9a12",
+      "say": "shop-api"
+     }
+    ]
+   }
+  },
+  "made_up": true
+ }
+}

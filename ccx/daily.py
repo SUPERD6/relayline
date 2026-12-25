@@ -107,8 +107,10 @@ def _quota_events(p: Paths, row: dict) -> tuple[bool, bool, bool]:
     if not isinstance(rec, dict):
         return False, False, False
     atts = [a for a in rec.get("attempts") or [] if isinstance(a, dict)] if isinstance(rec.get("attempts"), list) else []
-    hit = bool(rec.get("quota_stop") or rec.get("quota_fallback") or any(a.get("kind") == "quota" for a in atts))
-    return True, hit, bool(rec.get("quota_fallback"))
+    moved = rec.get("quota_fallback")
+    if isinstance(moved, dict) and (atts or rec.get("hands_before")) and not any(a.get("agent") == moved.get("from") for a in atts):
+        moved = None                                    # of the run it goes on from, which counts it (takeover_run.take_along)
+    return True, bool(rec.get("quota_stop") or moved or any(a.get("kind") == "quota" for a in atts)), bool(moved)
 
 
 def build(p: Paths, day: str | None = None, tz: timezone | None = None, include_evals: bool = False,

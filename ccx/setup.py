@@ -493,6 +493,71 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     w.say("Inspect it with ccx show <run_id>, then record your verdict: ccx verify <run_id> --ok 1 (correct) or --ok 0 (wrong)")
 
 
+def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
+    """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
+    from . import backup, onlyperson
+    from .config import load_config
+    from .settings import SETTINGS
+    if hub or advanced:
+        raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
+    p, path = paths(), Path(pack).expanduser().resolve()
+    w = Wizard(yes, sys.stdin.isatty())
+    gives = backup.brings(p, path)
+    made = gives["made"]
+    from .doctor import HUB_FORMAT
+    if type(gives["format"]) is int and gives["format"] > HUB_FORMAT:
+        raise ValueError(f"{path.name} is from a newer ccx, whose data this one does not know: install that version first")
+    names = [r["name"] for r in made["files"]]
+    there = sum((p.hub / n).exists() for n in names)
+    w.say(f"{path.name}: ccx's data of {made['made_at']}, {len(names)} files, from ccx {made['about'].get('ccx')}")
+    w.say(f"  into {p.hub}: {there} files there are replaced (kept aside, and in a backup of their own)")
+    w.say("  Only from a backup of your own. What in it can start programs on this computer:")
+    for what, some in (("skills", gives["skills"]), ("MCP servers", gives["servers"]), ("settings that change", gives["settings"]),
+                       ("the command that links skills", [gives["command"]] if gives["command"] else [])):
+        if some:
+            w.say(f"    {what}: " + _plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
+    if not w.ask("Put it back?"):
+        w.say("  Nothing was changed.")
+        return onlyperson.LOOKED
+    got = backup.restore(p, path, onlyperson.a_yes)
+    w.say(f"  done: {got['restored']} files" + (f"; {got['ledger_rows_kept']} later rows of the ledger kept" if got["ledger_rows_kept"] else ""))
+    if got["aside"]:
+        w.say(f"  what was there: {got['aside']}")
+    if got["later"]:
+        w.say(f"  copies of what had changed meanwhile, or of a rewriting once cut off: {got['later']}")
+    if got["notes_changed"]:
+        w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
+    todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
+    todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
+             ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
+    todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
+    todo += [f"{_plain(key)} would be {_plain(json.dumps(was, ensure_ascii=False))} by the backup, which was not taken over: what "
+             "ccx may do and spend here goes no further than you had set here (now in ccx/settings.toml, which goes before "
+             "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
+             for key, was in got["yes_not_taken"]]
+    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
+             "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
+    todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
+             "where it is asked for",
+             "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
+    w.say("  Left for you:")
+    for i, t in enumerate(todo, 1):
+        w.say(f"    {i}. {t}")
+    return 0
+
+
+_NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
+           "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
+           "twice": "another file has the same name in other capitals; copy it yourself",
+           "unread": "it could not be read; copy it yourself",
+           "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
+
+
+def _plain(text: str) -> str:
+    """Of a pack, for the terminal: no control characters."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
 def _replaces(where: Path) -> str | None:
     """What `where` replaces in ~/.ccx/config.toml: the other hub it names, "a config.toml that does not parse", or
     None (nothing, or the same hub). `ccx init --hub` stops on either without --force."""

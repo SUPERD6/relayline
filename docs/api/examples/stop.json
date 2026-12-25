@@ -1,0 +1,25 @@
+{
+ "call": "stop",
+ "asked": {
+  "project": "p-3f9a12",
+  "request_id": "w-1002",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "stopped": [
+    "20261224-051500-c3d9",
+    "20261224-053000-a1f0"
+   ],
+   "stopping": [
+    "20261224-044100-b2c7"
+   ],
+   "failed": []
+  },
+  "made_up": true
+ }
+}

@@ -31,7 +31,7 @@ def _read(path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         at, rows = data["at"], data["rows"]
-        if (type(data["version"]) is int and data["version"] == 1 and ledger._is_finite_num(at) and isinstance(rows, dict)
+        if (type(data["version"]) is int and data["version"] == 1 and ledger.is_finite_num(at) and isinstance(rows, dict)
                 and all(EVENT.fullmatch(k) and _valid(v) for k, v in rows.items())):
             return "ok", at, rows
     except FileNotFoundError:

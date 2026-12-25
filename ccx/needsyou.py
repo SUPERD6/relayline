@@ -10,6 +10,7 @@ from .assessment import late_problems, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
+from .receipt import clock
 from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
 from .viewreader import Reader
@@ -55,6 +56,9 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
     """What the person is asked to do about this run, or None. kind: decide (red) | review (amber). `runs`: where the runs
     are, for one judged right that is not in the project yet."""
     act = _asks(rec, verdict, now, beat) or (_waits(rec, verdict, runs) if runs else None)
+    came = rec.get("went_on")
+    if act and isinstance(came, dict):               # nobody was there when it went on: ccx/standby.py
+        act["went_on"] = ["w_went_on", {"when": clock(came.get("at")), "times": came.get("n") or 1}]
     more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
     if more:                                         # the job has used up its cap: going on needs a higher one
         for i, b in enumerate(act["buttons"]):
@@ -181,6 +185,10 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         ra = ((rec.get("attempts") or [{}])[-1]).get("retry_after")
         # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
         name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
+        on = rec["go_on"].get("at") if isinstance(rec.get("go_on"), dict) else None
+        if ledger.is_finite_num(on) and now < on + 3600:           # past that something kept it from going on
+            return {"kind": "decide", "what": "a_" + name, "why": ["w_goes_on", {"when": clock(on)}], "alone": True,
+                    "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return {"kind": "decide", "what": "a_" + name,
                 "why": ["w_" + name, {"at": ra}],
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
@@ -352,7 +360,8 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
-        if _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs):
+        act = _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs)
+        if act and not act.get("alone"):
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()

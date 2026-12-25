@@ -227,7 +227,8 @@ def sync_in_background(root: Path) -> bool:
     except board.Busy as e:         # #1526: from a hook: the pull is due again at the next turn
         hooktimeout.busy("board sync", e)
         return False
-    subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], stdin=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **BACKGROUND)
     return True
 

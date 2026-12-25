@@ -473,6 +473,7 @@
         add(row, "strong", t(p.act.what));
         add(row, "p", pr.name + " · " + pieceName(p));
         if (p.act.why) add(row, "p", t(...p.act.why));
+        if (p.act.went_on) add(row, "p", t(...p.act.went_on));
         for (const issue of p.review?.issues || []) add(row, "p", issue);
         actions(row, p.act.buttons, {project: pr.id, task: task.id, piece: p.id}, "a", pieceTag(p));
       });

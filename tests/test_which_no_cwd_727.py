@@ -186,7 +186,7 @@ def test_helper_programs_are_started_by_absolute_path(planted, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    gitstate._git(repo, "status")
+    gitstate.git(repo, "status")
     assert [nc(s) for s in seen] == [nc(real)]
 
 

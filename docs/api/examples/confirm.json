@@ -1,0 +1,27 @@
+{
+ "call": "confirm",
+ "asked": {
+  "token": "c-51d0",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "done": {
+    "did": false,
+    "say": "Waiting for the check on the computer.",
+    "confirm": {
+     "token": "c-51d0",
+     "kind": "person",
+     "state": "asked",
+     "say": "Start \"Refactor sign-in and payment\" with up to $3.00, more than your $2.00 for one job.",
+     "until": 1798092300
+    }
+   }
+  },
+  "made_up": true
+ }
+}

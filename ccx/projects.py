@@ -918,6 +918,14 @@ def brief_header(e: dict) -> str:
     return "\n".join(lines)
 
 
+_HEADER = re.compile(r"Project: [^\n]* \([^\n]+\)\n(?:(?:Read these rules first|Where things stand)[^\n]*\n)*\n")
+
+
+def without_header(text: str) -> str:
+    """A task as it was given, without what `brief_header` put before it."""
+    return _HEADER.sub("", text, count=1) if text.startswith("Project: ") else text
+
+
 # ---- keeping the catalog fresh (session start) ----
 
 REFRESH_GUARD_SEC = 600         # one background scan at a time: a start within 10 minutes of the last one waits
@@ -952,6 +960,7 @@ def refresh_later(p, cfg: dict) -> bool:
     guard = p.state / "projects.scanning"
     guard.parent.mkdir(parents=True, exist_ok=True)
     guard.write_text(str(int(time.time())), encoding="utf-8")
-    subprocess.Popen([*ccx_argv(), "projects", "scan"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "projects", "scan"], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **flags)
     return True

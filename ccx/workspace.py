@@ -20,12 +20,12 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, notkept, own_files, printed, staging
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, notkept, own_files, printed, staging, waitlist
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
-from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
+from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, unquoted, canonical, worktree_repo, z_names
 from .jsonfile import atomic_json
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
@@ -1312,7 +1312,7 @@ _C_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"
 
 def _cquote(raw: bytes) -> str:
     """A name the way git prints it with core.quotepath on: in double quotes, \\" \\\\ and the control characters as
-    letters, every other control or non-ASCII byte as a three-digit octal escape. `_unquote` reads it back."""
+    letters, every other control or non-ASCII byte as a three-digit octal escape. `unquoted` reads it back."""
     out = []
     for b in raw:
         if b in _C_ESCAPES:
@@ -1325,9 +1325,9 @@ def _cquote(raw: bytes) -> str:
 
 
 def record_name(raw: bytes) -> str:
-    """How a file name is written into an undo record (#980): the real name, so that `_unquote` gives back exactly
-    what is on disk. C-quoted (the form older records hold, which `_unquote` reads too) only for the two names whose
-    real form `_unquote` would misread: one that starts and ends with a double quote, and one that is not UTF-8. The
+    """How a file name is written into an undo record (#980): the real name, so that `unquoted` gives back exactly
+    what is on disk. C-quoted (the form older records hold, which `unquoted` reads too) only for the two names whose
+    real form `unquoted` would misread: one that starts and ends with a double quote, and one that is not UTF-8. The
     second stays unreadable on purpose (#982: it cannot be restored, so `ccx undo` refuses a record that holds it)."""
     try:
         name = raw.decode("utf-8")
@@ -1565,15 +1565,15 @@ def _chain_gap(inherited: dict, snap: dict, state: dict | None, prev_id: str | N
     if not state.get("head") or ended.get("head") != state.get("head") or not state.get("tree") \
             or ended.get("tree") != state.get("tree"):
         return None
-    was = {_unquote(n) for n in ended["untracked"] if not _unquote(n).startswith(".ccx/")}
-    now = {_unquote(n) for n in state["untracked"] if not _unquote(n).startswith(".ccx/")}
+    was = {unquoted(n) for n in ended["untracked"] if not unquoted(n).startswith(".ccx/")}
+    now = {unquoted(n) for n in state["untracked"] if not unquoted(n).startswith(".ccx/")}
     if was - now:
         return None
     added = sorted(now - was)
     if _meets_tracked(Path(str(snap["repo"])), git_base(inherited), added):
         return None
     new = set(added)
-    return {"after": prev_id, "added": [n for n in state["untracked"] if _unquote(n) in new]}
+    return {"after": prev_id, "added": [n for n in state["untracked"] if unquoted(n) in new]}
 
 
 def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
@@ -1592,17 +1592,17 @@ def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
     return False
 
 
-def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
+def run_snapshot(p: Paths, record: dict, depth: int = 5, stored: bool = False) -> dict | None:
     """The undo snapshot a run's changes count from: its own, or (a resume, a review fix round) the one of the
     run it continued, followed back a few links. None too for one of a folder without git, unless the caller reads its
-    copy (ccx/keptgit.py): to all others such a run is what it was, one git knows nothing of."""
+    copy (ccx/keptgit.py) or says that it knows of them (`stored`): to all others such a run is one git knows nothing of."""
     rec = record
     for _ in range(depth):
         f = p.runs / str(rec.get("run_id")) / "undo.json"
         try:
             if f.exists():
                 snap = json.loads(f.read_text(encoding="utf-8"))
-                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.active() else None
+                return snap if not (isinstance(snap, dict) and snap.get("store")) or stored or keptgit.active() else None
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
@@ -1651,7 +1651,7 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
     for row in out.splitlines():
         parts = row.strip().split(None, 1)              # "XY path" or "R  old -> new" (_git strips the 1st row)
         if len(parts) == 2:
-            name = _unquote(parts[1].split(" -> ")[-1])
+            name = unquoted(parts[1].split(" -> ")[-1])
             if not name.startswith(".ccx/"):
                 files.append(name)
     _, head = _git(cwd, "rev-parse", "HEAD")
@@ -2021,7 +2021,7 @@ def _gap_ok(snap: dict) -> bool:
 
 
 def _gap_added(snap: dict) -> list[str]:
-    """The names in a run's `chain_gap.added`: only the items `_unquote` can read, in order ([] when it is missing or
+    """The names in a run's `chain_gap.added`: only the items `unquoted` can read, in order ([] when it is missing or
     not a list at all). A damaged record must not make `ccx undo` fail. On the resume that broke the chain (no
     `chain_from`) the record as a whole is judged by `_gap_ok`: a list with any other item does not pass it, so that
     run is not taken along. A later link of that resume's chain (has `chain_from`; only a damaged record carries a
@@ -2072,11 +2072,11 @@ class UndoRecordError(ValueError):
 
 
 def _names_of(value: object) -> set[str] | None:
-    """The real names in a record's list of file names; None when it is not a list or `_unquote` cannot read one of
+    """The real names in a record's list of file names; None when it is not a list or `unquoted` cannot read one of
     its items."""
     if not isinstance(value, list) or not all(_readable(n) for n in value):
         return None
-    return {_unquote(n) for n in value}
+    return {unquoted(n) for n in value}
 
 
 def _bad_record(run_id: str, of: str, field: str, value: object, base: object) -> UndoRecordError:
@@ -2511,7 +2511,7 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     if ends is None:
         return [], [], "", []
     dirs = [r for r in restore if kind[r] == "dir"]
-    ended = {_unquote(n) for e in ends for n in e["untracked"]}
+    ended = {unquoted(n) for e in ends for n in e["untracked"]}
     new = [n for n in new_files if n not in ended and not _inside(n, dirs)]
     changed: set[str] | None = None
     for e in ends:
@@ -3074,8 +3074,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if not git_failed:
         ends = _run_ends(p, run_id, snap, broken, joined if piece is None else None, of=ended_by, group=group)
     # a record written by an older ccx holds non-ASCII names C-quoted, one written since #980 holds the real names;
-    # _unquote turns the first into real names and leaves the second alone
-    between = sorted({_unquote(n) for s in joined.values() for n in _gap_added(s)})
+    # unquoted turns the first into real names and leaves the second alone
+    between = sorted({unquoted(n) for s in joined.values() for n in _gap_added(s)})
     if joined and _meets_tracked(repo, base, between):    # a later gap's names may meet what *this* run's base tracks
         broken, joined, between, group = {}, {}, [], group - set(joined)
         ends = _run_ends(p, run_id, snap, broken, of=ended_by)
@@ -3592,6 +3592,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         atomic_json(p.runs / run_id / "undone.json", done)
+        waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
@@ -3604,6 +3605,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             atomic_json(p.runs / other / "undone.json",
                         {"ts": time.time(), "wrong": False, "undone_with": run_id, **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
+            waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         for x in (run_id, *joined):

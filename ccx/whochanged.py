@@ -294,8 +294,15 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
         if put:
             return f"was put into {one_line(put[0].get('into') or 'the project', 80)} (收下了)"
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
+        on_page = notin.taken_in(p.runs / r.id)
+        if on_page == "in":                                # also after `ccx undo`: that one works in the copy
+            return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
+        if on_page == "unclear":
+            return notin.CUT_OFF + " (放到一半断了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
+        if on_page == "out":
+            return "taken back on the chat page (撤回了)"
         if notin.project_of(r.rec):
             if lost := [i for i in later if not isinstance(ledger.look_record(p.runs / i / "run.json", 0)[0], dict)]:
                 return (f"ccx cannot tell whether it was put into the project: it does not find it written down, and the record "

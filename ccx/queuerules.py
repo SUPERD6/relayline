@@ -4,11 +4,14 @@ after."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from . import decisions, holds, ledger, notin, project, queue as wq, staging
 from .config import paths
+from .gitpaths import canonical
 from .modes import resolve_mode
+from .queueruns import asked_to_stop
 
 
 def root_of(a) -> Path:
@@ -19,7 +22,7 @@ def root_of(a) -> Path:
     return Path(getattr(a, "cwd", None) or os.getcwd())
 
 
-def _mode(it: dict) -> dict:
+def mode_of(it: dict) -> dict:
     """An item's read/write mode, decided the same way when `q run` counts its writers and when it runs: from its
     own words (task-split's title for a piece without a brief), never from SPLIT_HINT, whose "JSON list" read as
     analysis and made a plain "Disk backend" piece read-only."""
@@ -238,14 +241,14 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not cwd or not rid:
         return []
-    repo = worktree_repo(cwd)
+    repo, asked = worktree_repo(cwd), record.get("asked_in")            # a queue may live in a subfolder of the repository
     if not label.startswith("q:"):                     # a run of its own: `ccx q accept` gave it a row (ccx/adopt.py)
         try:
             items = wq.load(repo)["items"] if repo and wq.journal(repo).is_file() else {}
         except (OSError, wq.QueueUnreadable):          # it says nothing against judging a run: accept reads the run's own verdict
             return []
         return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
-    roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
+    roots = dict.fromkeys((Path(asked) if asked else None, repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
 
 
@@ -263,6 +266,29 @@ def piece_of(record: dict) -> dict:
         if it.get("run") == record.get("run_id"):
             return it
     return {}
+
+
+def why_no_more(record: dict) -> str | None:
+    """Why nothing further is begun for the piece this run was started for, though it is not finished: its list was
+    stopped, or what may be spent on the list or the piece is spent. A run that went on with the piece on its own
+    (`ccx resume`) is not in the list, but it was given out in the list's folder and names the piece."""
+    given_out_in = canonical(record.get("asked_in") or record["cwd"])
+    found = False
+    for root, item_id in _verdict_queues(record):
+        asked = asked_to_stop(paths(), root)                # before the list is read: a runner notes it there, then takes it away
+        q = wq.load(root)
+        it = q["items"].get(item_id)
+        if not it or it.get("run") != record["run_id"] and canonical(root) != given_out_in:
+            continue
+        found = True
+        if asked or q["meta"].get("stopped"):
+            return "its list was stopped (`ccx stop`)"
+        for whose, most, used in (("list", q["budget_usd"], wq.spent(q)), ("piece", it.get("budget_usd"), it.get("cost_usd"))):
+            if most is not None and float(used or 0) >= float(most):
+                return f"the budget of its {whose} is used up"
+    if found or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
+        return None
+    return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
 
 
 def late_review(record: dict) -> None:

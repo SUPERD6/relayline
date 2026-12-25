@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -23,7 +24,7 @@ MAY = {
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
-        q hold | q ls | q tree | ab done | notify | now | ui | demo | peek | turn | say | reply
+        q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
@@ -33,6 +34,7 @@ MAY = {
         "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
+    "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
     "gives back what was put away, and `ccx project close` puts it away again": "project reopen",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
@@ -90,7 +92,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
-       ("settings", "init --external-sync x"), ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
+       ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
+       ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
 
 
 @pytest.mark.parametrize("what,line", BIG)
@@ -115,7 +118,7 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
                                   "repair", "uninstall",
-                                  "init", "undo r1", "skills install", "q run", "q resume", "resume r1 more",
+                                  "init", "undo r1", "skills install", "ui --chat", "q run", "q resume", "resume r1 more",
                                   "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
@@ -164,11 +167,33 @@ def test_a_line_that_names_no_folder_settles_it_from_anywhere(repo, inside, monk
 def test_a_path_from_here_gives_no_line_where_the_line_names_no_folder(repo, inside, capsys):
     ask(capsys, "setup", "--yes", "--hub", "../b")
     ask(capsys, "setup", "--yes", "--hub=b")
+    ask(capsys, "setup", "--restore", "pack.zip", "--yes")
+    ask(capsys, "setup", "--restore", "/srv/pack.zip", "--ye")
     ask(capsys, "config", "set", "report.publish_dir", "./b")
     ask(capsys, "setup", "--yes", "--hub", "/srv/b")
     ask(capsys, "config", "set", "board.github", "me/tasks")
     assert sorted(str(x["cmd"]) for x in waiting.asks(paths())[0]) == [
-        "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --yes --hub /srv/b"]
+        "None", "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --restore /srv/pack.zip",
+        "ccx setup --yes --hub /srv/b"]
+    assert onlyperson.asked(cli.parse(["setup", "--restore", "/srv/pack.zip", "--yes"])) == ("settings", True)
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_a_look_into_a_pack_is_no_restore(terminal, repo, inside, monkeypatch, tmp_path, capsys):
+    from ccx import backup
+    paths().memory.mkdir(parents=True, exist_ok=True)
+    (paths().memory / "journal.jsonl").write_text("{}\n", encoding="utf-8")
+    pack = backup.make(paths(), "test")["pack"]
+    assert ask(capsys, "setup", "--restore", pack, "--yes")[0] == 2 and len(waiting.asks(paths())[0]) == 1
+    monkeypatch.delenv("CCX_DEPTH")
+    monkeypatch.delenv("CCX_PARENT_RUN")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: terminal, readline=lambda: "", fileno=lambda: 0))
+    monkeypatch.setattr("builtins.input", mock.Mock(side_effect=EOFError))      # NUL looks like a terminal on Windows
+    monkeypatch.setattr("ccx.lead.lead_identity", lambda *a: "claude")
+    assert cli.main(["setup", "--restore", pack]) == 0
+    assert len(waiting.asks(paths())[0]) == 1 and not onlyperson.to_tell(paths())
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert waiting.asks(paths()) == ([], 0) and onlyperson.to_tell(paths())
 
 
 def test_another_hub_is_another_set_of_limits(repo, inside, tmp_path, capsys):

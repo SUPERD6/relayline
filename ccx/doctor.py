@@ -471,6 +471,17 @@ def config_row(p: Paths) -> tuple[str, str]:
     return "ok", f"hub {p.hub}{env}; " + (", ".join(str(f) for f in files) or "no config file (defaults)")
 
 
+def go_on_row(p: Paths) -> tuple[str, str] | None:
+    """What waits for the alarm (ccx/standby.py), and whether Windows has it. None: switched off, and nothing left."""
+    from . import alarm, standby, waitlist
+    waits, left = f"{len(waitlist.listed(p))} run(s) and {len(waitlist.lists(p))} queue(s)", waitlist.left(p)
+    if not standby.on(p, load_config(p)):
+        return ("WARN", "off, but its alarm is still in Windows: run `ccx config set run.go_on false`") if left else None
+    if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
+        return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
+    return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
+
+
 def worktree_row(p: Paths) -> tuple[str, str]:
     """Placement for new worktrees; existing runs keep the cwd saved in their records."""
     from .workspace import SIBLING_WORKTREE_DIR
@@ -609,6 +620,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if vf.exists():
         hv = hub_format(p)
         add("hub format", "ok" if hv == HUB_FORMAT else "WARN", str(hv) if hv == HUB_FORMAT else hub_format_note(hv))
+    from . import backup
+    if lay is not None and (row := backup.status(p)):
+        add("backup of ccx's data", *row)
     if lay is None:
         pass                               # the snapshot's path is in the layout: its FAIL row says why
     elif p.memory_index.exists():
@@ -628,6 +642,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if lay is not None:
         add("hub layout", "ok", f"snapshot={lay['snapshot']} ({lay['snapshot_mode']})"
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
+    if row := go_on_row(p):
+        add("goes on by itself", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:
