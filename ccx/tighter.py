@@ -11,14 +11,12 @@ NOTHING = {"args": [], "agent": "claude", "account": "", "vendor": ""}
 LOOK = ("permissions", "providers", "pay_per_token", "presets", "subagents")     # what of these comes back is named
 WHERE = ("name", "base_url", "env_key", "wire_api")             # of a model provider of Codex
 
-# of the settings only the person changes that have a `ccx config set`: another value than the one ccx ships with that surely
-# lets nobody do or spend more. One that is not here is named when a backup brings another value
-NO_FURTHER = {"security.credential_guard", "security.credential_dirs", "security.allowed_models", "claude_subagent.stay_in_folder",
-              "check.no_cwd_exe", "run.preflight_files", "routing.mode", "defaults.capacity_fallback", "billing.mode",
-              "quota.probe_timeout"}
-NOT_LESS = {"run.max_usd", "run.paid_daily_usd", "run.max_tokens", "run.stall_minutes", "run.min_free_mb"}    # of the first four 0, no limit, is shipped
-NOT_MORE = {"review.skip_max_files", "review.skip_max_lines", "defaults.max_escalations", "board.max_machine_turns",
-            "quota.avoid_above"}
+# of the settings only the person changes that have a `ccx config set`: where another value than the one ccx ships with surely
+# lets nobody do or spend more, also together with other settings. Every other one is named when a backup brings another value
+NO_FURTHER = {"security.credential_dirs", "claude_subagent.stay_in_folder", "check.no_cwd_exe", "run.preflight_files",
+              "routing.mode", "billing.mode"}
+NOT_LESS = {"run.max_usd", "run.max_tokens", "run.stall_minutes", "run.min_free_mb"}      # of the first three 0, no limit, is shipped
+NOT_MORE = {"review.skip_max_files", "review.skip_max_lines", "defaults.max_escalations", "board.max_machine_turns"}
 
 VALUE = (str, int, float)
 _PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {}},

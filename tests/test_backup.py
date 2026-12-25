@@ -706,10 +706,13 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
 
 @pytest.mark.parametrize("key, value, shipped", [
     ("security.env_scrub", False, True), ("security.env_pass", ["MY_KEY"], []), ("codex_subagent.write_reach", "network", "project"),
-    ("run.min_free_mb", 0, 100), ("run.keep_awake", True, False), ("review.skip_max_lines", 500, 49), ("quota.avoid_above", 0.95, 0.8),
+    ("run.min_free_mb", 0, 100), ("run.keep_awake", True, False), ("review.skip_max_lines", 500, 49), ("quota.avoid_above", 0.1, 0.8),
+    # stricter by itself, and yet more may be done or spent with it: the reading of a plan is older, another reviewer, `forbidden` rules
+    ("quota.probe_timeout", 0.01, 15), ("security.credential_guard", True, False), ("security.allowed_models", ["claude:opus"], []),
+    ("run.paid_daily_usd", 5, 0), ("defaults.capacity_fallback", False, True), ("run.max_usd", "9", 0),
     ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
     # no further than what ccx ships with, or a preference
-    ("security.credential_guard", True, ...), ("run.max_usd", 9, ...), ("run.min_free_mb", 500, ...), ("review.skip_max_lines", 10, ...),
+    ("claude_subagent.stay_in_folder", True, ...), ("run.max_usd", 9, ...), ("run.min_free_mb", 500, ...), ("review.skip_max_lines", 10, ...),
     ("defaults.max_escalations", 0, ...), ("hooks.timeout_s", 9, ...)])
 def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, shipped, capsys):
     """It was not set here, so it comes; `shipped`: what the list says ccx ships with, ...: it is not in the list."""
@@ -722,9 +725,19 @@ def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, ship
     said = f"{key} is {json.dumps(value)} now, as in the backup (it was not set here; ccx ships with "
     out = capsys.readouterr().out
     assert (said in out) == (shipped is not ...) == ("as in the backup" in out)
-    assert shipped is ... or f"{said}{'not set' if shipped is None else json.dumps(shipped)}). `ccx config set {key} ...`" in out
+    assert shipped is ... or f"{said}{'none' if shipped is None else json.dumps(shipped)}). `ccx config set {key} ...`" in out
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     assert "as in the backup" not in capsys.readouterr().out, "it is here already"
+
+
+def test_a_value_that_comes_over_a_file_nobody_can_read_is_named(hub, capsys):
+    settings.set_setting(hub, "security.env_scrub", "false")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[security]\nenv_scrub = true\nnot toml", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "security.env_scrub is false now, as in the backup (no settings file here that could be read had it; ccx ships with true)" in out
+    assert "not set here" not in out
 
 
 def test_the_settings_that_go_no_further_are_ones_that_come_back():
