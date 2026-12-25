@@ -240,8 +240,8 @@ def wrote(repo: Path, run_dir: Path, first: Path) -> dict[str, list[int]] | None
         return None
     try:
         rows, gone, _ = _written(then := _Then(repo, None, None, run_dir))
-        back = {}
-        for rel in _tree(repo, read_json(first / FILE)[0]["tree"]).keys() - then.now.keys() if first != run_dir else ():
+        back, began = {}, read_json(first / FILE)[0] if first != run_dir else None
+        for rel in _tree(repo, began["tree"]).keys() - then.now.keys() if began else ():
             with suppress(OSError, ValueError):
                 st = os.lstat(undo_path(repo / rel))
                 back[rel] = [st.st_size, st.st_mtime_ns]
