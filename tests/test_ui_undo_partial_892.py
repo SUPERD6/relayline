@@ -124,6 +124,6 @@ def test_the_page_shows_partial_and_escapes_file_names(tmp_path):
     assert "r<1>" not in part and "ccx undo r&lt;1&gt;" in part and "8 more" in part
     assert "Not put back" in part and "(2)" in part and "added to git after it ended" in part and "(3)" in part
     assert part.count("&lt;img") == 4
-    assert "Undone NOON: the files this run changed were put back" in whole and "Partly" not in whole
+    assert "Undone NOON: the files this run changed were put back in the folder it worked in" in whole and "Partly" not in whole
     assert "undone.json" in bad and "r<1>" not in bad and "put back" not in bad
     assert none == ""

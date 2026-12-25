@@ -584,7 +584,7 @@
     return (u.restore && u.restore.length ? `<div class="k">${t("undo_restore")}</div>${li(u.restore)}` : "")
       + (u.move_aside && u.move_aside.length ? `<div class="k">${t("undo_aside")}</div>${li(u.move_aside)}` : "")
       + (u.chain_from ? `<p class="warn" style="margin:6px 0">${t("undo_chain", {r: u.chain_from})}</p>` : "")
-      + [u.cannot_undo, u.not_checked].filter(Boolean).map(x => `<p class="warn" style="margin:6px 0">${esc(x)}</p>`).join("");
+      + [u.cannot_undo, u.not_checked, u.only_its_copy, u.still_in_project_note].filter(Boolean).map(x => `<p class="warn" style="margin:6px 0">${esc(x)}</p>`).join("");
   }
   function paintAct() {
     const c = $("cmd");
