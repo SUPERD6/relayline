@@ -81,8 +81,9 @@ def _cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
-        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}))
-        strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
+        on = listwake.now(paths(), root)
+        goes = [f"goes on {on}" if on.startswith("by itself") else on] if on else []
+        strange = [*_strange(root), *(yes.line(q) if yes else []), *goes]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -223,7 +224,9 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
            for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
     a.cap_since = (came or {}).pop("said", None)
-    agreed = (came or {}).pop("agreed", False) if came else getattr(a, "person_agreed", False)
+    # in the Windows Hello window: to this cap, for the pieces that are there now
+    agreed = listwake.agreed(p, root, how) if came else {
+        i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
     again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
              "agreed": agreed}
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))

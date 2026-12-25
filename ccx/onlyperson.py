@@ -114,29 +114,22 @@ def _raises(a) -> bool:
 def _lifts(a) -> bool:
     """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
     from . import queue, queuerules
-    from .config import load_config, paths
     try:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        since = getattr(a, "since", None)
-        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, bool(one), since))
-                for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
-        return any(cap and not 0 < typed <= cap for cap, typed in have)
+        return lifts([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
+                     a.max_usd, alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
 
 
-def lifts(root: Path, args: list[str], since: float | None) -> bool:
-    """Would `ccx q run *args`, typed at `since` and started again now, lift the cap of a piece in the queue of `root`?"""
-    from types import SimpleNamespace
-    if "--max-usd" not in args:
-        return False
-    try:
-        usd = float(args[args.index("--max-usd") + 1])
-    except (IndexError, TypeError, ValueError):
-        return True
-    return _lifts(SimpleNamespace(cwd=str(root), max_usd=usd, since=since))
+def lifts(items: list[dict], usd: float, since: float | None = None, alone: bool = False) -> bool:
+    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
+    from . import queue
+    from .config import load_config, paths
+    usual = (load_config(paths()).get("run") or {}).get("max_usd")
+    have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)) for it in items]
+    return any(cap and not 0 < typed <= cap for cap, typed in have)
 
 
 def _who() -> str:

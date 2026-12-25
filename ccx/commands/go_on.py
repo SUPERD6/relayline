@@ -53,8 +53,9 @@ def _start_list(p, one: dict):
         return None
     e, came = got
     argv = ["q", "run", "--cwd", e["root"], *e.get("args", [])]
-    env = {BG: personcheck.again(p, argv, str(Path(e["root"]).resolve())), "CCX_HUB": str(p.hub),
-           unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
+    word = personcheck.again(p, argv, str(Path(e["root"]).resolve())) if "--max-usd" in argv else "1"
+    env = {BG: word, "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx",
+           "CCX_UNHEARD": "1"}
     log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
     here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
     return str(log), detach(argv, log, env, cwd=here)

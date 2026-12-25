@@ -27,6 +27,7 @@ SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected br
         "settings": ("改 ccx 的设置", "change ccx's settings"),
         "delete": ("清走文件或记录", "clear files or records away"),
         "publish": ("把东西发到 GitHub", "put something of yours on GitHub")}
+LATER = "单子以后自己接着做时也照这个上限 / also when the list goes on by itself later"
 _seen: dict = {}
 _asking = threading.Lock()
 _passed: list = []          # the command lines this process let through, where, and whether the person agreed to them
@@ -114,6 +115,11 @@ def _place(folder: str) -> str:
     return ("…" if cut else "") + _word(folder[cut:])
 
 
+def _goes_on(argv: list[str]) -> bool:
+    """May a yes to this line be used again, when the list it starts goes on by itself (ccx/listwake.py)?"""
+    return argv[:2] in (["q", "run"], ["q", "resume"]) and (load_config(paths()).get("run") or {}).get("go_on") is True
+
+
 def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
     """(answer, why) for the command line `ccx *argv` typed in `folder`, which would do `what` (a word of onlyperson.WORDS).
     The answer: "off" (not switched on), "ok" (the person agreed), "no" (they did not), "unavailable" (nobody could be asked,
@@ -123,13 +129,15 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
             return "off", ""
     except (OSError, ValueError) as e:
         return "unavailable", f"ccx cannot read whether it is switched on: {e}"
+    if os.environ.get("CCX_WENT_ON"):                       # ccx's alarm started it (unattended.py)
+        return "unavailable", "ccx started this by itself, so nobody is there to be asked"
     if why := _too_old():
         return "unavailable", why
     zh, en = SAYS.get(what, (what, what))
     cwd = [y for x, y in zip(argv, argv[1:]) if x == "--cwd"] + [x[6:] for x in argv if x.startswith("--cwd=")]
     named = len(cwd) == 1 and _same(cwd[0]) == _same(folder)            # the command says it already
     text = " · ".join([f"同意 ccx {zh}吗？ / Let ccx {en}?", " ".join(["ccx", *map(_word, argv)]),
-                       *([] if named else [_place(folder)])])
+                       *([] if named else [_place(folder)]), *([LATER] if _goes_on(argv) else [])])
     if len(text) > hello.MAX_SUMMARY:                       # never a part of it: the rest may be what matters
         return "unavailable", "the command is too long for the window: give it fewer words at a time"
     print("ccx: note: asking Windows whether it is you, which takes some seconds. If its window comes up it may be behind this "

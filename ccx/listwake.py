@@ -26,9 +26,9 @@ class Watch:
     """While one `ccx q run` works by the yes: the alarm for its list is there."""
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
-        """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" (to these args, in the Windows Hello
-        window)} to start it again; `came`: unattended.came() of this one, or None; `once`: a person wants no more than
-        this round."""
+        """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" ({id: what it says} of the
+        pieces for which a person agreed to these args in the Windows Hello window)} to start it again; `came`:
+        unattended.came() of this one, or None; `once`: a person wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
         self.came, self.off = bool(came), False         # off: called off right after the alarm started it
@@ -102,6 +102,22 @@ def key(root: Path) -> str:
 
 def words(e: dict) -> str | None:
     return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
+
+
+def now(p, root: Path) -> str | None:
+    """How the list of this folder stands, for `ccx q ls`; None: it does not go on by itself."""
+    e = waitlist.lists(p).get(key(root), {})
+    no = None
+    if e.get("at"):
+        with contextlib.suppress(OSError, ValueError):
+            no = _asks(root, e)
+    return f"not by itself: {no}" if no else words(e)
+
+
+def agreed(p, root: Path, args: list[str]) -> dict:
+    """For a `q run` that the alarm started: what its entry says of the person's yes to these very args."""
+    e = waitlist.lists(p).get(key(root), {})
+    return e["agreed"] if e.get("args") == args and isinstance(e.get("agreed"), dict) else {}
 
 
 def tidy(p, where) -> None:
@@ -188,10 +204,17 @@ def _when(root: Path, cfg: dict, due: dict, e: dict) -> tuple[dict | None, str |
 
 
 def _asks(root: Path, e: dict) -> str | None:
-    """Its cap would have to be agreed to in the Windows Hello window (ccx/personcheck.py), where nobody is then."""
-    if e.get("agreed") is True or not onlyperson.lifts(root, e.get("args") or [], e.get("said")) or not personcheck.asks():
+    """The person would have to agree to its cap in the Windows Hello window (ccx/personcheck.py), where nobody is then: for
+    pieces that were not there, or said something else, when they last did."""
+    args, q = e.get("args") or [], wq.load(root)
+    if "--max-usd" not in args or not (yes := nod.standing(q)) or not personcheck.asks():
         return None
-    return "nobody agreed to its --max-usd in the Windows Hello window yet: run the same command again and agree there"
+    agreed = e["agreed"] if isinstance(e.get("agreed"), dict) else {}       # the parts of one have a share of its cap
+    usd = float(args[args.index("--max-usd") + 1])
+    ids = [i for i in q["order"] if (it := q["items"][i])["status"] in nod.OPEN and yes.allows(it)
+           and agreed.get(i) != yes.covered[i][0] and onlyperson.lifts([it], usd, e.get("said"))]
+    return (f"nobody agreed to its --max-usd in the Windows Hello window for {', '.join(ids)}: run the same command again and "
+            "agree there") if ids else None
 
 
 def _paid(root: Path, cfg: dict) -> str | None:
@@ -271,8 +294,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         n = (e.get("n") or 0) + 1
         got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
         waitlist.write(p, got)
-    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said"),
-               "agreed": e.get("agreed") is True}
+    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said")}
 
 
 def refused(p, k: str) -> bool:

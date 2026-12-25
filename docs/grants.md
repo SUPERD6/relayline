@@ -39,7 +39,8 @@ A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, th
 `ccx q confirm` and a higher cap for a job that goes on do not ask either: whether more can be spent is known only
 afterwards, and the next start says so.
 
-A yes counts for one minute. After that ccx no longer waits, but the Windows window may stay open, and nothing outside can
+A yes counts for one minute, once. The one exception is the `--max-usd` of a list that [goes on by itself](go-on.md): it holds
+again each time, for the pieces that were in the list when you agreed, and the window says so. After that minute ccx no longer waits, but the Windows window may stay open, and nothing outside can
 close it. A PIN typed into it then does nothing: press Cancel in it. While such a window is open, of ccx or of another
 program, ccx does not ask, as the new one would come up behind it: nothing is done, and it tells you to cancel that one first.
 

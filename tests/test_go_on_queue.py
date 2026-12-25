@@ -205,6 +205,7 @@ class TheList(Alarmed):
     def test_a_raised_cap_the_person_agreed_to_holds_each_time_without_a_window(self):
         self.switch()
         (one, two), got = self.raised(one=[LIMIT, LIMIT, DONE], two=[DONE])
+        self.assertEqual(self.cap(two), None, "it has not begun: the cap is raised for it only later")
         self.assertIn("by itself at", got["go_on"])
         for asked, state in (2, "todo"), (3, "done"):
             asked_there = len(self.windows_asked)
@@ -218,16 +219,77 @@ class TheList(Alarmed):
         (one,), _ = self.raised(one=[LIMIT, DONE])
         self.switch()                                       # afterwards
         wq.update(self.work, one, max_usd=1, cap_at=0)      # as one that had not begun
-        self.assertEqual(self.lists()[self.key]["agreed"], False)
+        self.assertEqual(self.lists()[self.key]["agreed"], {})
+        self.assertIn(f"not by itself: nobody agreed to its --max-usd in the Windows Hello window for {one}",
+                      self.ccx("q", "ls")[1])
         self.limit_is_back()
         self.alarm()
         self.assertEqual((self.asked("one"), self.lists(), self.windows_asked, self.windows.none()), (1, {}, [], True))
 
     def test_that_is_said_when_the_list_stops(self):
-        with mock.patch.object(personcheck, "asks", lambda: True), mock.patch.object(onlyperson, "lifts", lambda *a: True):
+        lifts = mock.patch.object(onlyperson, "lifts", lambda *a, **k: True)
+        with mock.patch.object(personcheck, "asks", lambda: True), lifts:
             _, got = self.raised(one=[LIMIT, DONE])
         self.assertIn("not by itself: nobody agreed to its --max-usd", got["go_on"])
         self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_a_piece_the_person_said_yes_to_later_is_not_under_that_agreement(self):
+        """New or changed: the cap would be raised for it, and nobody was asked."""
+        self.switch()
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                (one, two), _ = self.raised(one=[LIMIT, DONE], two=[DONE])
+                if changed:
+                    wq.update(self.work, two, brief="look at <two>, and more")
+                else:
+                    two = self.add("two")
+                self.ccx("q", "nod")
+                self.assertIn(f"in the Windows Hello window for {two}:", self.ccx("q", "ls")[1])
+                asked = len(self.windows_asked)
+                self.change(at=time.time() - 60)
+                self.alarm()
+                self.assertEqual((self.asked("one"), self.asked("two"), self.lists()), (1, 0, {}))
+                self.assertEqual(len(self.windows_asked), asked)
+                self.ccx("q", "run", "--from", "codex", "--max-usd", "2")
+                self.assertEqual((self.status(two), len(self.windows_asked)), ("done", asked + 1))
+
+    def test_one_that_is_only_added_does_not_hold_up_the_list(self):
+        self.switch()
+        (one,), _ = self.raised(one=[LIMIT, DONE])
+        two = self.add("two")
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(one), self.status(two), self.cap(two)), ("done", "todo", None))
+
+    def test_the_parts_of_an_agreed_piece_are_under_it(self):
+        parts = json.dumps([{"title": f"part {x}", "brief": f"look at <{x}>"} for x in "ab"])
+        big = {"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}
+        self.switch()
+        (one,), _ = self.raised(one=[LIMIT, big])
+        asked = len(self.windows_asked)
+        self.answers(one=[big], a=[LIMIT, DONE], b=[DONE])
+        for _ in range(2):
+            self.limit_is_back()
+            self.alarm()
+        self.assertEqual(len(self.windows_asked), asked)
+        parts = [i for i, it in wq.load(self.work)["items"].items() if it.get("parent") == one]
+        self.assertEqual([self.status(i) for i in parts], ["done", "done"])
+
+    def test_a_start_whose_word_does_not_arrive_is_refused_without_a_window(self):
+        self.switch()
+        (one,), _ = self.raised(one=[LIMIT, DONE])
+        asked = len(self.windows_asked)
+        wq.update(self.work, one, max_usd=1, cap_at=0)      # as one that had not begun
+        self.limit_is_back()
+        with mock.patch.object(personcheck, "handed_on", lambda *a: None):
+            self.alarm()
+        self.assertEqual((self.asked("one"), self.status(one), len(self.windows_asked)), (1, "todo", asked))
+
+    def test_the_window_says_that_the_cap_holds_later_too(self):
+        self.switch()
+        self.raised(one=[LIMIT, DONE])
+        self.assertIn(personcheck.LATER, self.windows_asked[-1])
+        self.assertNotIn(personcheck.LATER, self.windows_asked[0])
 
     def test_a_lower_cap_named_later_for_a_piece_needs_no_window_either(self):
         """The list's own cap raises nothing then, although it is higher."""
