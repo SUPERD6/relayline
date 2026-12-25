@@ -248,6 +248,19 @@ def test_through_a_round_that_only_read(proj):  # noqa: F811
     assert everything_of(proj) == before and out["line_ends"] and "not_compared" not in out and note["as_before"] is True
 
 
+def test_a_key_file_changed_before_a_round_that_only_read(proj):  # noqa: F811
+    start(proj)
+    (proj.work / ".gitignore").write_bytes(b".env\n*.log\n")
+    proj.git("commit", "-qam", "ignore")
+    proj.put({".env": b"A=placeholder\n"})
+    first = write(proj, "open('.env', 'ab').write(b'B=1'); open('index.html', 'ab').write(b'x')")
+    look = proj.run_it("", "run", "--after", first, "--to", "codex", "--mode", "read", "--review", "off", "look")[0]
+    last = write(proj, "open('index.html', 'ab').write(b'y')", "run", "--after", look["run_id"], "--to", "codex", "--mode", "write",
+                 "--no-escalate", "--review", "off", "again")
+    out, note = undo(proj, last)
+    assert ".env" in out["cannot_undo"] and note["as_before"] is False
+
+
 def test_a_file_that_the_run_took_away_and_the_person_brought_back(proj):  # noqa: F811
     start(proj)
     run = write(proj, "import os; os.remove('index.html'); open('a.txt', 'a').write('x')")
