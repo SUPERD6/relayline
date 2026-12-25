@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, livecap, own_files
+from . import jobcost, leadview, ledger, livecap, notin, owed, own_files
+from .assessment import late_problems, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -31,9 +32,29 @@ def _who_rung(rung: str | None) -> str:
     return " · ".join(b for b in bits[:2] if b)
 
 
-def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
-    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
-    act = _asks(rec, verdict, now, beat)
+def late_issues(rec: dict, verdict: dict | None) -> dict | None:
+    """assessment.late_problems: the person is told, also when they had accepted the work before."""
+    if not late_problems(rec, verdict):
+        return None
+    review = rec["review"]
+    said = any(isinstance(v, dict) and v.get("ok") is not None for v in (rec.get("verdict"), verdict))
+    rid, found = rec["run_id"], "; ".join(review.get("issues") or [])[:300]
+    return {"kind": "decide", "what": "a_late_issues", "issues": review.get("issues") or [],
+            "why": ["w_late_issues_accepted" if said else "w_late_issues",
+                    {"by": _who_rung(review.get("by")), "s": rec["fix_round_not_started"]}],
+            "buttons": [_btn("b_see", f"ccx show {rid} --full"),
+                        _btn("b_one_more", ["ccx", "resume", rid, "A later review finds: " + found], "primary"),
+                        _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                 "review overruled: the person accepted it"], "good"),
+                        _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                          "handled by hand"])]}
+
+
+def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
+         runs: Path | None = None) -> dict | None:
+    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber). `runs`: where the runs
+    are, for one judged right that is not in the project yet."""
+    act = _asks(rec, verdict, now, beat) or (_waits(rec, verdict, runs) if runs else None)
     more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
     if more:                                         # the job has used up its cap: going on needs a higher one
         for i, b in enumerate(act["buttons"]):
@@ -46,6 +67,27 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
                 act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
     return act
+
+
+def accept_btn(name: str, project: Path) -> dict:
+    """The one button that puts the change of a piece, or of a run in a copy of its own, into the project (ccx/accept.py)."""
+    return {**_btn("b_q_merge", ["ccx", "q", "accept", name, "--cwd", str(project)], "primary"), "note": "act_merge_note"}
+
+
+def _waits(rec: dict, verdict: dict | None, runs: Path) -> dict | None:
+    project = notin.waits(runs / rec["run_id"], rec, verdict)
+    return not_in(rec, runs, accept_btn(rec["run_id"], project)) if project else None
+
+
+def not_in(rec: dict, runs: Path, accept: dict) -> dict:
+    """Judged right, but its change is still only in its own copy: `accept` is the button that puts it in."""
+    tried = notin.last_try(runs / rec["run_id"])
+    why = tried.get("why") or tried.get("result")
+    files = ", ".join(str(x) for x in (tried.get("conflicts") or [])[:5])
+    return {"kind": "review", "what": "a_not_in", "why": ["w_not_in_tried", {"s": f"{why}: {files}" if files else str(why)}]
+            if why else ["w_not_in", {}],
+            "buttons": [accept, _btn("b_leave_out", ["ccx", "verify", rec["run_id"], "--dismiss"]),
+                        _btn("b_see_change", _diff_cmd(rec))]}
 
 
 def _used_up(cap: dict) -> list:
@@ -66,6 +108,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
                     "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return None
+    if late := late_issues(rec, verdict):
+        return late
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
     from . import gitconfig
@@ -182,12 +226,22 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
+        review = rec.get("review") or {}
+        seen = review_shown(review)
+        waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
+        why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
+               ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
+        ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
+        # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
+        apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
+        # done in part, or not reviewed yet: it goes in only after the person's own yes, so that one comes first
+        land = [accept_btn(rid, apart)] if apart and res["status"] == "done" and seen != "owed" else []
+        return {"kind": "review", "what": "a_review", "why": why,
                 "reasons": True,
-                "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
+                "buttons": [*(land or [ok]),
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
                                            "{note}"], "bad"),
-                            _btn("b_see_change", _diff_cmd(rec))]}
+                            *([{**ok, "style": ""}] if land else []), _btn("b_see_change", _diff_cmd(rec))]}
     return None
 
 
@@ -198,10 +252,11 @@ def _decided(rec: dict, row: dict | None) -> bool:
     return len(said) == 1
 
 
-def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
+def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list, runs: Path) -> set:
     """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
     (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
-    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
+    workbench would show; a run that rule cannot place keeps waiting, and so does one judged right that a later one does
+    not speak for (notin.kept). No git, no writes."""
     from . import workbench_history
     from .workspace import worktree_repo
     # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
@@ -241,7 +296,9 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
         if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
             observed[rid] = roots[cwd], rec
     _, groups = workbench_history.same_work(observed)
-    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
+    return {rid for group, latest in groups for rid in group
+            if (not notin.kept(runs, recs, rid, group, latest) if notin.waits(runs / rid, recs[rid])
+                else rid != latest and latest in decided)}
 
 
 def git_stop(rec: dict) -> bool:
@@ -295,10 +352,10 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
-        if _act(rec, verdicts.get(rec["run_id"]), now, None):
+        if _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs):
             open_.append(f.parent.name)
     check()
-    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
+    gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)

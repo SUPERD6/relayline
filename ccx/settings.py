@@ -170,8 +170,9 @@ SETTINGS = {
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
-    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity",
-                                 choices=("off", "warn", "escalate")),
+    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity | reach: "
+                                      "experimental, after a check that passed: does it still pass with the change taken out "
+                                      "(ccx/check_reach.py)", choices=("off", "warn", "escalate", "reach")),
     "check.plan_commands": (path_list, "commands a check written into a plan or by an agent may run, separated by ';' "
                                        "(replaces the whole list; compared exactly; a command that holds ';' goes "
                                        "into tiers.toml by hand); empty (default) = none: such a check only looks at "
@@ -186,6 +187,8 @@ SETTINGS = {
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
+    "review.late": (_bool, "experimental: when nobody from another company can review now, say 'not reviewed yet' and "
+                           "review later, once their quota is back (`ccx owed`); default false"),
     "review.contract_diag": (_bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),
@@ -270,6 +273,11 @@ SETTINGS = {
     "defaults.max_parallel": (int, "parallel sub-agents in ccx batch"),
     "git.auto_stage_resolved": (_bool, "experimental: host stages resolved conflict paths after write runs; "
                                       "never commit (default false)"),
+    "snapshots.end": (_bool, "true | false: also keep a copy of the files as a write run left them, and which it changed "
+                             "(default false; the copy from before the run, which `ccx undo` goes by, is always kept)"),
+    "snapshots.no_git": (_bool, "true | false: in a folder that is not in git, copy it before a write run, so that `ccx undo` "
+                                "works there too; without the copy the run does not start (`--no-copy` starts it; default "
+                                "false: such a run cannot be undone)"),
     "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
                                       "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
                                  choices=WORKTREE_LOCATIONS),

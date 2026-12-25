@@ -333,7 +333,7 @@ def test_a_dangling_link_for_the_project_file_means_l0(tmp_path, broken):
 
 
 def test_git_tops_skips_lines_that_are_not_paths(tmp_path):
-    from ccx.commands.delegation import _tops_from
+    from ccx.autonomy import _tops_from
     top, common = str(tmp_path / "w"), str(tmp_path / "main" / ".git")
     for text in (f"{top}\n{common}\n", f"--path-format=absolute\n{top}\n{common}\n"):    # git before 2.31 echoes it
         assert _tops_from(text) == [Path(top), tmp_path / "main"]

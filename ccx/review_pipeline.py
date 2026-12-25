@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+from .jsonfile import atomic_text
+
 LIMIT = 64000
 SOURCES = ("user_words", "task", "interface")
 
@@ -112,12 +114,12 @@ def generate(sources: dict[str, str]) -> dict:
 
 
 def freeze(contract: dict, path: Path) -> dict:
-    """Hash sources and validated behaviors together; never overwrite a frozen file."""
+    """Hash sources and validated behaviors together; a file that is there already is not written again."""
     body = {k: v for k, v in contract.items() if k != "contract_hash"}
     frozen = {**body, "contract_hash": hashlib.sha256(canonical(body).encode("utf-8")).hexdigest()}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="") as stream:
-        stream.write(canonical(frozen) + "\n")
+    if path.exists():
+        raise FileExistsError(path)
+    atomic_text(path, canonical(frozen) + "\n")
     return frozen
 
 

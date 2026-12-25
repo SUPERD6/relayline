@@ -31,14 +31,19 @@ review_status(record) -> str         the independent review
     "issues"        it found issues (kind review_issues / review_failed)
     "skipped"       the review policy skipped it
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
+    "owed"          it was due, nobody could give one, and ccx makes it later ([review] late, ccx/owed.py): not done
+    "mutual"        two companies wrote the change and each passed the part the other wrote: finished, but no review of
+                    the whole by somebody who had no hand in it, so never the review an automatic merge needs
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
 
 review_shown(review) -> str           what to show for `record["review"]`, the one place that decides when a review may
     read as passed (#1796): its verdict as recorded ("none" without one), except a "pass" that review_status does not
-    count, which gives that status ("not-independent", "issues" or "unknown"). Every page, receipt and hand-over takes
-    its word from here or from review_word, never from `verdict` alone
+    count, which gives that status ("not-independent", "mutual", "issues" or "unknown"), and "owed". Every page,
+    receipt and hand-over takes its word from here or from review_word, never from `verdict` alone
 review_word(review) -> str            the same for a line of text: such a pass keeps its "pass" and says why it does not
-    count, "pass (not independent: counts as not reviewed)"
+    count, "pass (not independent: counts as not reviewed)"; "not reviewed yet" and "reviewed by each other" are whole
+
+given_up(record) -> bool               the work was rejected or put aside (a soft verdict does not count)
 
 assess(record, *, current_tree=None) -> dict, always these seven keys:
     {"version": 1,
@@ -214,32 +219,65 @@ def review_status(record: object) -> str:
     # Older records can pair a pass with outstanding findings (#1392). Notes are stored separately.
     if verdict == "pass" and (review.get("issues") or review.get("issues_full")):
         return "issues"
+    if verdict == "not-run" and review.get("owed") is True:
+        return "owed"
     if verdict in ("skipped", "not-run"):
         return verdict
     if (verdict != "pass" or review.get("error") or review.get("downgraded")
             or review.get("status", "done") != "done"):
         return "unknown"
+    if review.get("mutual") is True:
+        return "mutual"
     return "not-independent" if review.get("independent") is False else "passed"
 
 
 # what a line of text adds to a pass that review_status does not count
 NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
                "issues": " (it lists problems: not counted as passed)"}
+NOT_YET = "not reviewed yet"
+MUTUAL = "reviewed by each other"               # two companies, each the part the other wrote: the person decides
 NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
+
+
+def given_up(record: dict) -> bool:
+    """The work was rejected or put aside: nobody needs its review any more."""
+    v = record.get("verdict") or {}
+    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
+
+
+def late_problems(record: dict, verdict: dict | None = None) -> bool:
+    """A review that came later (ccx/latereview.py) found problems, no fix round took them, and nobody has said since
+    what is to become of the work. `verdict`: one that is not in the record."""
+    review = record.get("review") or {}
+    if (not review.get("late") or not record.get("fix_round_not_started") or review_shown(review) != "issues"
+            or record.get("dismissed")):
+        return False
+    said = [v for v in (record.get("verdict"), verdict) if isinstance(v, dict) and v.get("ok") is not None]
+    return not any((v.get("ts") or 0) > (review.get("at") or 0) or v.get("ok") is False for v in said)
 
 
 def review_shown(review: object) -> str:
     """See the module docstring."""
     verdict = review.get("verdict") if isinstance(review, dict) else None
-    status = review_status({"review": review}) if verdict == "pass" else "passed"
+    status = review_status({"review": review}) if verdict in ("pass", "not-run") else "passed"
+    if verdict == "not-run" and status != "owed":
+        status = "passed"                       # its verdict as recorded
     return str(verdict or "none") if status == "passed" else status
 
 
 def review_word(review: object) -> str:
     """See the module docstring."""
     shown = review_shown(review)
-    return shown if not isinstance(review, dict) or review.get("verdict") != "pass" or shown == "pass" else (
-        "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN))
+    return in_words(review.get("verdict") if isinstance(review, dict) else None, shown)
+
+
+def in_words(verdict: object, shown: str) -> str:
+    """review_word of a review of which only the verdict and its review_shown were kept."""
+    if shown == "owed":
+        return NOT_YET
+    if shown == "mutual":
+        return MUTUAL
+    return shown if verdict != "pass" or shown == "pass" else "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN)
 
 
 def _text(value: object) -> str:
@@ -268,7 +306,7 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
 
 
 _CHECK_GOES = ("passed", "self_checked", "weak", "missing")
-_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent")   # #1315: same-vendor review
+_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent", "mutual")   # #1315: same-vendor review
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:
@@ -291,6 +329,8 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
         return f"the previous step was not done (delivery: {a.get('delivery')})"
     if a.get("check") not in _CHECK_GOES:
         return f"the previous step's check did not pass (check: {a.get('check')})"
+    if a.get("review") == "owed":
+        return "the previous step is not reviewed yet (`ccx owed`)"
     if a.get("review") not in _REVIEW_GOES:
         return f"the previous step's review did not pass (review: {a.get('review')})"
     return None

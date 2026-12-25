@@ -116,8 +116,9 @@ class TestSpeed(Env):
                     True: ("4b4453e85f70d9b8719a3cc0e1430cd710d1e0855653a965d919fe63f1993acd",
                            "7a62cfc78a7ea564f63f2b54351a3268e5e14d62478b86e6091fb06db5b4f7f4"),
                 }
+                as_then = json.dumps(json.loads(expected_json), ensure_ascii=False, indent=1)     # how HEAD spaced it
                 assert tuple(hashlib.sha256(s.encode()).hexdigest() for s in
-                             (expected_json, expected_text)) == golden[include_lead]
+                             (as_then, expected_text)) == golden[include_lead]
                 with mock.patch.object(ledger, "_read_rows", wraps=ledger._read_rows) as read:
                     report.write(p, include_lead=include_lead)
                     assert read.call_count == 1

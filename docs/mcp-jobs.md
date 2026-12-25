@@ -59,7 +59,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
 | `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
-| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. When no AI of another company could review it, a fresh session of the one that did the work does. That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `passed_over` says which reviewers were left out or asked last, and why |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. After a check that passed, `check_reached` says whether it tested this change: `yes`, `no`, or `unknown` (also when nobody looked; [how](check-baseline.md#did-the-check-test-this-change-experimental-default-off)). When no AI of another company could review it, a fresh session of the one that did the work does (with `review.late` on, see `not reviewed yet`). That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `passed_over` says which reviewers were left out or asked last, and why |
 | `partial` | the AI says it did part of it |
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |
 | `failed` | it ended without a usable result; `problem` says why |
@@ -68,6 +68,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (then `cost_cap` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again. With `same_as` the request has another job now: ask `ccx_show` with that id |
+| `not reviewed yet` | only with `review.late` on ([late review](late-review.md)): the AI finished, but no AI of another company could review it. `waiting_for` names them, `since` and `until` are times in seconds, `being_reviewed` says that somebody is at it now. A `stop` then ends that review only, and the job stays as it is. It is no end: ccx reviews the work once somebody can, and the same id then says `done`, `running` again (the problems are being corrected) or `review found problems`, which `ccx_show` with `since` tells. `wait` does not wait for it. Do not call it done. `review` may then read `reviewed by each other`: two companies wrote it and each reviewed the other's part, so only the person puts it into the main branch |
 
 A job that needs you has an id from then on. It is in the list of `ccx_show`, `ccx_show` with `wait` returns as soon as
 nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
@@ -173,7 +174,7 @@ once with `--agree` to be the person who agrees. Both hold for the folder from t
 A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
 `needs the person` until you run `ccx autonomy set L2 --project NAME`. That also holds for a job that goes on from an
 earlier one. When the file with the projects' levels cannot be read, every job in such a project waits, one that only reads too:
-`ccx doctor` names the file to put right. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
+`ccx doctor` names the file to put right. When it is the catalog, every job waits until `ccx projects scan` has made it again. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
 you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the

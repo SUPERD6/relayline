@@ -347,7 +347,7 @@ nothing, and is not a verdict by itself; while the run, or a run that goes on fr
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
-page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Merge into the project** (`ccx q accept`, in
+page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
@@ -1125,6 +1125,17 @@ not known to ccx: keep the old one closed, since some tools go on by themselves 
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
 `--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
 
+**State files are written in one step.** Each JSON file ccx keeps is written next to its place and then put in place, so a
+killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk
+first, against a power cut, except for what it can work out again or does as well without (caches, notices). Where something is
+allowed by such a file and it cannot be read (damaged by something else, or refused), ccx takes the strictest: a project catalog
+that cannot be read makes every folder L0 until `ccx projects scan` has made it again, and a file of levels that cannot be read
+makes each project L0 until it is put right; the record of a `ccx q accept` that was cut off stays, and the next accept into that branch stops and says
+what to look at; a folder held for the person stays held. Other files that cannot be read (a board, a catalog guess, a cache)
+count as empty. `ccx doctor` has a `state files` row that names what cannot be read (shown when there is one, always with
+`--verbose`; of the runs it looks at the newest 200, and not at caches). Tried on Linux and on GitHub's Windows, not with a real
+power cut.
+
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
 step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a
@@ -1624,6 +1635,22 @@ say who wrote a file. The review is told which changed files the sub-agent did n
 their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
+
+### A project's own review rules (`REVIEW.md`, experimental)
+
+The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
+of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before
+the work began, so an agent cannot relax the rules its own work is reviewed by, also not when its edit is committed and the
+work goes on from there (`ccx resume`, `--after`, also after its reviewer, `--carry-on`, a queue piece begun again or split, a step of a task
+started anew; of a conversation ccx did not run,
+only what is not committed yet can be told). A new task goes by the edit once it is committed. A repository with no commit yet has no
+such text: the reviewer is given none. Where the file in the folder is not that one, whoever edited it, ccx says so
+in the review's `notes` (`ccx way --preset`: in `review_rules`, also when its docs stage did it) and to the reviewer, who is told not to go
+by it. The judge that picks one of two versions (`ccx way`) reviews nothing and gets neither.
+Where the file cannot be
+read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
@@ -2175,7 +2202,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
-  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
   same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
   changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
   A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
@@ -2196,7 +2223,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
   them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
-  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  yourself. The title of such a commit has the run's number and up to three of the files, not the name the lead gave the
+  work. The run and its check could use the file while it was there. A file git has already is committed as before,
   also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
   counts as new (the commit then has the old place deleted and not the new one).
   When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
@@ -2261,6 +2289,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
   is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
   `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  `ccx q accept <run id>` takes a run nobody queued (`ccx run --worktree`) into the project the same way, with the check the
+  run was given: it gets a row in the project's queue (one per worktree) when it is really merged, and a look or a refusal
+  leaves none. It is refused when it was given from another folder, when a run is still writing in its worktree, or when a
+  later one there has not been looked at or was judged wrong (one that changed nothing does not count). `ccx verify <run id> --ok 1` on such a run records that it is right and moves no
+  file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
+  until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
+  the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
+  verdict stays. A later run takes its place in the lists only when it went on with that work and still counts; another
+  version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
+  as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
   no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A
@@ -2357,6 +2395,106 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   provider run, add `NAME = "$NAME"` to that provider's `env` table (it then goes to the provider's server; never put
   your own Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance
   for every run (run.json then says `env_scrub: "off"`). Checked with fake CLIs only.
+
+### Copies of the files around a write run
+
+`ccx undo` goes by a copy ccx makes before a write run in a git project. Git used to clean those copies up after about
+two weeks, and an old run could then not be undone (#1872). They now stay: each is a small pack in the project's own git
+folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone. No branch or tag points at one, so
+`git log --all`, a push and a fetch do not see them.
+
+- A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
+  room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
+- At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
+  alone what *you* changed after the run.
+- `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
+  the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
+  there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's
+  top folder. Where git changes line ends, the bytes as they were are in the copy's second tree, `exact` in
+  `events.jsonl`: try that one first.
+- The receipt of a run that went on from another one, a fix round after a review say, has what the earlier ones said
+  under `earlier_runs`. Of one that was cut off, nobody looked at what it changed outside git; it says so.
+- With `ccx config set snapshots.end true` ccx also copies how the run left the whole folder, and writes down which files changed,
+  which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
+  changed *while* it ran, not proof of who did it. Experimental, off.
+- `ccx show RUN --full` ends with what happened in the whole job, from the first run to the last: who started it (you at the
+  command line, you on the page, an AI and which, or ccx itself for a review or a fix round), each attempt and by whom, each
+  check, the review, who had it stopped, who judged it, who put it into the project and who took it back. Used with an
+  approval of yours, the line names that approval. `not known who` means just that: ccx saw neither a person's terminal nor an AI around
+  the command. It is a note for later, not proof: an AI can type in a terminal too. When a run's record is damaged, `ccx show RUN` still tells this,
+  under `what_happened`. A piece of a merged batch that was done again on its own is a job of its own. Runs of an older ccx have no such lines; queues (`q-…`) and pipelines (`w-…`) as such have none either, only the runs in them.
+- All this and the two copies are lines in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added
+  to: no task text, no answer, no command, only names, numbers and codes, and why a change could not be put into the project
+  (which can quote git). A line cut off by a crash costs only itself, and
+  `ccx doctor` says so. A list on a line stops at 200 names and says how many more there are.
+- Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
+  20 MB, files that are not on this disk or cannot be read, and repositories inside this one (submodules are not looked
+  into). They are named before the run; the receipt says under `copies` which of them the run changed, for those cannot
+  be put back; `ccx undo` names them again. Of what `.gitignore` names, only files that look like they hold a key are named, and none inside a folder
+  that is ignored as a whole. A file that a filter of the project changes on its way into git (git-crypt, Git LFS) is
+  copied only as the filter leaves it.
+- A key you staged (`git add`) without committing it is part of what the undo goes by. ccx then does not keep that part
+  for good: the receipt says so, and the undo works for about two weeks, as it used to.
+- A folder with more than 50,000 files, or with over 2 GB that git does not have, is not copied whole; the receipt says
+  so, and the undo works as before. When no copy could be kept, the receipt says that too and the run goes on.
+- **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
+  `git clone` from a folder on the same disk too) takes
+  old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
+  recognised and is copied like any text.
+- ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
+  `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;
+  `git gc` drops the rest in time. Do not delete the `.pack` files: git may keep files of your own commits only there.
+- Limits: a run cannot be undone once the commit it started from was rewritten and cleaned up by git. Inside submodules,
+  and of Git LFS files, only what git itself records is kept. A folder that is not in git: see below.
+
+
+### Undo in a folder that is not in git
+
+As shipped, a write run in a folder without git starts all the same and cannot be undone. With
+`ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
+project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
+and leaves alone what you changed after the run. Experimental, checked with fake CLIs on Linux only.
+
+- Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
+  there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
+  once. In a made-up folder of 2,000 files (20 MB) the first copy took 0.6 s, a later one 0.3 s, and 100 runs took 5 MB.
+- **No copy, no run.** When the disk is full, git is missing, the folder has over 50,000 files or 2 GB to copy, or the hub
+  cannot be written, the sub-agent is not started and the message says why. `ccx run --no-copy` (and `ccx resume
+  --no-copy`) starts it all the same: its receipt then says that it cannot be undone, and so does `ccx undo`. What goes on from
+  such a run, a fix round or a resume, starts without a copy too. A queue, a batch and a pipeline have no such option.
+- Files that look like they hold a key, files over 20 MB, files that cannot be read, what is behind a link to another folder
+  (a Windows junction) and git repositories inside the folder are not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
+  those cannot be put back, and `ccx undo` and the page's Undo say it again.
+- Folders that tools make again are left out without a word: `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox` and
+  the caches of mypy, pytest and ruff. An empty folder is not noted. A new file that a `.gitignore` in the folder names stays
+  where it is after an undo.
+- `snapshots.end` does nothing here. Of a file that a run made larger than 20 MB the text from before is put back.
+- A run in a folder that holds ccx's hub leaves out ccx's own records; in the folder of those records none is started.
+- ccx never deletes these copies. The receipt says so once when those of a folder pass 500 MB.
+- Runs that only read, and folders in a git project, are as before.
+
+### Which jobs changed this file
+
+`ccx show src/app.py` (a file instead of a run id) lists the jobs that changed the file, newest first: what each was asked,
+who did it, when, in which runs, and what became of it (put into a branch, still in its own copy, taken back). ccx compares
+the file as each run found it with the file as it left it; it does not go by the agent's own list. Experimental, checked
+with fake CLIs on Linux only.
+
+- `changed` is `yes` for a run that had a copy of the project to itself and left the file different from how it found it. It
+  is `maybe (可能)`, with `why_maybe`, for a run that worked in the project folder itself (you or another program can have been
+  at the file meanwhile), when commits that touch the file came into its branch while it was at work or a merge was left open,
+  and when only the agent's word is left. With `snapshots.end` on ccx also knows which of those commits the run made itself;
+  with it off such a run is a maybe. A text that a run fetched from another branch without committing it or a plain merge
+  (`git checkout other -- file`, a squash, a cherry-pick that is not committed) counts as its own change: ccx does not see
+  where it came from.
+- Runs of which it cannot be told any more (cut off, from before ccx kept copies and cleaned up by git, or given in a folder around
+  the project) are named under `not_checked`, those still at work under `still_running`.
+- Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.
+- Whole files, not lines. A renamed file has two names: ask for the old one too. A change of its mode alone does not count.
+  Of files that git ignores and of ccx's own `.ccx/` it cannot tell, and says so. ccx does not go online for
+  this: in a partial clone the answer can be only "maybe" and can miss a run. A run that began in a repository without
+  any commit is not found any more once that folder was moved.
+- Works for a file that is gone, from a subfolder or a worktree, and in a folder without git where `snapshots.no_git` kept copies.
 
 ## Role table: assign once, delegate in one sentence
 

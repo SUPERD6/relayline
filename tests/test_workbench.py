@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, viewdata, workbench_actions, workspace
+from ccx import board, cli, demo, lead, ledger, projects, queue, ui, verdicts, viewdata, workbench_actions, workspace
 from ccx.config import Paths
 from ccx.workbench import Desk
 from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
@@ -538,8 +538,11 @@ def test_verdict_writes_what_the_command_line_writes(tmp_path, desk, clerk, ok, 
     argv = (["q", "done", "q1", "--ok", flag, "--note", "looked at the totals", "--cwd", str(theirs)] if queued else
             ["verify", "cli", "--ok", flag, "--note", "looked at the totals"])
     assert cli.main(argv) == 0
-    strip = lambda v: {k: x for k, x in v.items() if k != "ts"}
-    assert strip(ledger.load_run(desk.p, "mine")["verdict"]) == strip(ledger.load_run(desk.p, "cli")["verdict"])
+    strip = lambda v: {k: x for k, x in v.items() if k not in ("ts", "who", "by")}
+    page, line = (ledger.load_run(desk.p, x)["verdict"] for x in ("mine", "cli"))
+    assert strip(page) == strip(line)
+    assert (page["who"], "by" in page) == ("page", False)               # who said it is written down, and is not the same
+    assert {k: line.get(k) for k in ("who", "by")} == {"by": None, **lead.behind()}
     assert _verdict_events(desk.p, "mine") == _verdict_events(desk.p, "cli")
     for root in (ours, theirs):                        # checkpoint step, as `ccx verify` leaves it
         plan = json.loads((root / ".ccx" / "tasks" / "feature" / "plan.json").read_text("utf-8"))

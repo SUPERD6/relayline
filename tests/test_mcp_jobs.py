@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -154,12 +154,17 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], out["check"], out["review"], out["reviewed_by"]),
                          ("done", "passed", "pass", "claude:opus:high"), out)
         self.assertLessEqual(len(c.raw), 900)
+        self.assertEqual(out["check_reached"], "unknown")                    # nobody looked, and it says so
+        whole = c.call("show", id=got["id"], part="check")["check"]
+        for said in ("command: ", "exit: 0", "passed: True", 'tested the change: unknown, nobody looked'):
+            self.assertIn(said, whole)
         self.assertIn("claude:opus:high", c.call("show", id=got["id"], part="review")["review"])
         self.assertIn("+x = 1", c.call("show", id=got["id"], part="diff")["diff"])
         c.call("decide", id=got["id"], decision="accept", note="looks right")
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+        self.assertEqual({k: self.rec(got["id"])["started_by"].get(k) for k in ("who", "by")}, {"who": "ai", "by": "claude"})
 
     def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
         long = "Compare how the three parsers treat broken input and list each difference"
@@ -502,6 +507,29 @@ class TestJobs(JobsEnv):
         self.assertEqual(self._told(jobs), [(rid, "review found problems")])
         self._record_of(state="finished", ok=True, kind="ok", review_round=1, resumed_from=rid, review_of=rid, session_id="s1")
         self.assertEqual(self._told(jobs), [(rid, "done")])
+
+    def test_a_job_not_reviewed_yet_is_told_again_when_its_review_comes(self):
+        jobs = self._jobs()
+        done = {"state": "finished", "ok": True, "kind": "ok", "session_id": "s1", "result": {"status": "done"}}
+        owed = {"verdict": "not-run", "owed": True, "since": 5, "waiting_for": ["codex"], "until": 9, "error": "not reviewed yet: x"}
+        rid = self._record_of(**done, review=owed)
+        self.assertEqual(self._told(jobs), [(rid, "not reviewed yet")])
+        began = time.monotonic()
+        said = jobs.show({"id": rid, "wait": 30}, threading.Event())                # nothing to wait for now
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual({k: said[k] for k in ("state", "review", "since", "waiting_for", "until")},
+                         {"state": "not reviewed yet", "review": "not reviewed yet", "since": 5, "waiting_for": ["codex"],
+                          "until": 9})
+        for review, kind, state in (({"verdict": "issues", "issues": ["x"], "by": "codex", "late": True}, "review_issues",
+                                     "review found problems"),
+                                    ({"verdict": "pass", "mutual": True, "independent": False, "by": "codex"}, "ok", "done")):
+            rid, upto = self._record_of(**done, review=owed), jobs._news()["upto"]
+            self.assertEqual(self._told(jobs, upto), [(rid, "not reviewed yet")])
+            upto, rec = jobs._news()["upto"], ledger.load_run(jobs.p, rid)
+            ledger.write_record(jobs.p.runs / rid, {**rec, "kind": kind, "review": review})
+            os.utime(jobs.p.runs / rid / "run.json", (time.time() - 40,) * 2)
+            self.assertEqual(self._told(jobs, upto), [(rid, state)])
+        self.assertEqual(jobs.show({"id": rid}, threading.Event())["review"], "reviewed by each other")
 
     def test_a_job_of_a_project_inside_this_one_is_told_to_both(self):
         inner = self.repo / "sub"
@@ -1376,14 +1404,16 @@ class TestJobs(JobsEnv):
             ledger.write_record(d, {"run_id": rid, "state": "finished", "ok": False, "kind": "refused", "mode": "read"})
             return rid
         own, plain = held(request_id="auto-1"), held()
-        real = Path.write_text
+        real, asked = jsonfile.replace, []
 
-        def refused(path, *a, **k):
+        def refused(tmp, path):
             if path.name == mcp_jobs.REPLACED:
+                asked.append(path)
                 raise PermissionError("no")
-            return real(path, *a, **k)
-        with mock.patch.object(Path, "write_text", refused):
+            return real(tmp, path)
+        with mock.patch.object(jsonfile, "replace", refused):
             third = held()                                 # the call is not lost with the mark
+        self.assertTrue(asked)
         self.assertNotIn(third, (own, plain))
         shown = {rid: jobs._row("jobs", "run_id=?", rid) is not None for rid in (own, plain, third)}
         self.assertEqual(shown, {own: True, plain: False, third: True})
@@ -1707,6 +1737,19 @@ class TestJobs(JobsEnv):
                 out = jobs.decide({"id": "r", "decision": "stop"}, None)
                 self.assertEqual(out.get("stop") or out["state"], state, said)
                 self.assertIn(out["state"], mcp_jobs.STATES)
+        review, fix = "its late review", "the fix after its late review"
+        for said, state in (({"stopped": True}, f"{review} was stopped"), ({"requested": True}, f"{review} was told to stop"),
+                            ({"stopped": True, "followed_from": "r"}, f"{fix} was stopped; files may be half changed"),
+                            ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
+                            ({"stopped": True, "had_ended": True}, f"{review} had already ended"),
+                            ({"requested": True, "had_ended": True}, f"{review} was told to stop"),
+                            ({"stopped": False, "status": "stop_unknown"}, f"{review} is not known to have stopped")):
+            with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
+                    mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, False)), \
+                    mock.patch.object(jobs, "_short", return_value={"id": "r", "state": "not reviewed yet"}), \
+                    mock.patch.object(mcp_jobs.owed, "being_made", return_value=True), \
+                    mock.patch.object(jobs, "_started_here", return_value=True):
+                self.assertEqual(jobs.decide({"id": "r", "decision": "stop"}, None)["stop"], state)
 
     def _jobs(self):
         with mock.patch.dict(os.environ, self.env, clear=True):

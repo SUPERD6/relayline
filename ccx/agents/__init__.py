@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..config import DELEGATE_AGENTS
+from ..jsonfile import atomic_json
 from ..osproc import which
 from .base import Adapter
 
@@ -218,8 +219,7 @@ def _login_cache(p) -> dict:
 def _save_readiness(p, data: dict) -> None:
     # A read-only/sandboxed hub must not prevent routing or doctor from returning a result.
     try:
-        p.state.mkdir(parents=True, exist_ok=True)
-        (p.state / "agent-readiness.json").write_text(json.dumps(data), encoding="utf-8")
+        atomic_json(p.state / "agent-readiness.json", data, cache=True)
     except OSError:
         pass
 

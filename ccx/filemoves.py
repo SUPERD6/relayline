@@ -19,7 +19,7 @@ from .gitpaths import _unquote, worktree_repo
 from .jsonfile import atomic_json
 from .logfile import replace
 from .runners import git_exe, real_objects
-from .untracked import _behind_link, untracked_by_run
+from .untracked import behind_link, untracked_by_run
 from .workspace import _names_of, full_tree, git_base, run_snapshot
 
 TAKEN, UNDONE = "taken.json", "undone.json"
@@ -152,7 +152,7 @@ def _swap(top: Path, moves: list[tuple]) -> None:
                                                 for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
     gone = {n for n, _, _, to, _ in moves if to is None}
     now = {n: _print(top / n) or None for n, *_ in moves}
-    linked = _behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
+    linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
     if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
         raise Cannot("changed since, or in the way: " + _few(other))
     todo = [m for m in moves if now[m[0]] != m[3]]
@@ -215,19 +215,19 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
     maybe = [n for n, *_ in moves] if "to" in state else state.get("left") or []      # it was cut off before: any of them may be the
     left = [n for n, was, _, to, _ in moves if n in maybe and (_print(top / n) or None) not in (was, to)]      # person's by now, and stays
     moves = [m for m in moves if m[0] not in left]
-    atomic_json(d / TAKEN, {**state, "to": into}, ascii=True)
+    atomic_json(d / TAKEN, {**state, "to": into})
     try:
         _swap(top, moves)
     except (Cannot, OSError):                              # an OSError here is one from before any file was moved
         with contextlib.suppress(OSError):
             if before:
-                atomic_json(d / TAKEN, state, ascii=True)
+                atomic_json(d / TAKEN, state)
             else:
                 (d / TAKEN).unlink()
         raise
     with _afterwards():
         atomic_json(d / TAKEN, {**{k: v for k, v in state.items() if k not in ("to", "left")}, "in": into, **({"left": left} if left else {}),
-                                **({"moved": time.time()} if "moved" in state or not into else {})}, ascii=True)
+                                **({"moved": time.time()} if "moved" in state or not into else {})})
 
 
 @contextlib.contextmanager
@@ -384,7 +384,7 @@ def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
     atomic_json(p.runs / run_id / "back.json", {
         "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
-        "put_back": {n: [n in kept, _print(repo / n)] for n in out["restore"] if n not in left}}, ascii=True)
+        "put_back": {n: [n in kept, _print(repo / n)] for n in out["restore"] if n not in left}})
 
 
 def _undo_note(p, run_id: str) -> dict:

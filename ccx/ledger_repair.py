@@ -8,8 +8,8 @@ from contextlib import ExitStack
 
 from . import learn, ledger, oslock
 from .config import Paths, load_config
+from .jsonfile import atomic_json
 from .ledger import Patience, read_record, record_files, recorded_name, unreadable_lines
-from .logfile import replace
 from .metering import _bad_num, is_finite_num, _is_num, _no_price, billing_config
 
 REPAIR_LOCK_TIMEOUT = 10.0     # seconds `repair --apply` waits for the ledger lock before leaving the ledger alone
@@ -219,7 +219,5 @@ def repair(p: Paths, apply: bool = False) -> dict:
                        next="run `ccx repair --apply` again in a moment")
             return out
     for f, rec, _ in fixed:
-        tmp = f.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-        replace(tmp, f)
+        atomic_json(f, rec)
     return out

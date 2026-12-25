@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import decisions, holds, ledger, project, queue as wq, staging
+from . import decisions, holds, ledger, notin, project, queue as wq, staging
 from .config import paths
 from .modes import resolve_mode
 
@@ -182,11 +182,25 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
     out.update(wq.settle(root))
+    _in_by_hand(root, ids)
     if keys := _keys_left(root, ids):
         out["left_out"] = keys
     from .ability import after_verdict
     after_verdict(paths())
     return out
+
+
+def _in_by_hand(root: Path, ids: list[str]) -> None:
+    """The rows `ccx q accept` made for a run (ccx/adopt.py) that this yes settles: written down on the run too, or its
+    own lists go on asking for it. That is all that is lost when the queue cannot be read now: the yes is written already."""
+    from .accept import merged_by_hand
+    try:
+        items = wq.load(root)["items"]
+    except (OSError, wq.QueueUnreadable):
+        return
+    for it in (items[i] for i in ids if i in items):
+        if it.get("adopted") and it.get("verdict") is True and it.get("worktree") and not wq.awaiting_merge(it):
+            merged_by_hand(paths(), root, it, said=True)
 
 
 def _keys_left(root: Path, ids: list[str]) -> dict:
@@ -221,12 +235,64 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     """(folder, item id) of each queue that may hold the piece this run was started for."""
     from .gitpaths import worktree_repo
 
-    label, cwd = record.get("label") or "", record.get("cwd")
-    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not record.get("run_id"):
+    label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
+    if not isinstance(label, str) or not cwd or not rid:
         return []
     repo = worktree_repo(cwd)
+    if not label.startswith("q:"):                     # a run of its own: `ccx q accept` gave it a row (ccx/adopt.py)
+        try:
+            items = wq.load(repo)["items"] if repo and wq.journal(repo).is_file() else {}
+        except (OSError, wq.QueueUnreadable):          # it says nothing against judging a run: accept reads the run's own verdict
+            return []
+        return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
     roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
+
+
+def leave_out(record: dict) -> None:
+    """The change of this run is not put into the project after all: the row an accept made for it waits for nothing."""
+    for root, i in _verdict_queues(record):
+        wq.put(root, lambda q, i=i: [{"ev": "update", "id": i, "status": "done", "worktree": None, "verified_run": None}]
+               if q["items"].get(i, {}).get("adopted") and not q["items"][i].get("merged") else [])
+
+
+def piece_of(record: dict) -> dict:
+    """The queue item whose run this is, {} when there is none."""
+    for root, item_id in _verdict_queues(record):
+        it = wq.load(root)["items"].get(item_id, {})
+        if it.get("run") == record.get("run_id"):
+            return it
+    return {}
+
+
+def late_review(record: dict) -> None:
+    """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
+    companies reviewed for each other goes on waiting for the person."""
+    from .assessment import check_status, review_status
+    if (review_status(record) != "passed" or check_status(record) in ("failed", "broken")
+            or (record.get("result") or {}).get("status") != "done"):
+        return
+    for root, item_id in _verdict_queues(record):
+        wq.update_of_run(root, item_id, record["run_id"],
+                         lambda it: {"status": "done"} if it.get("status") == "unverified" else None)
+        wq.settle(root)
+
+
+def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
+    """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too. `unknown`: some of
+    it is not known, so the figure is a floor (#1061). A row made by accepting a run (ccx/adopt.py) has no costs of its own."""
+    for root, item_id in _verdict_queues(record) if usd or unknown else []:
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: None if it.get("adopted") else {
+            "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6), **({"cost_unknown": True} if unknown else {})})
+
+
+def late_fix(record: dict, fix: dict) -> None:
+    """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
+    its own review passed, else it goes on waiting for that or for the person."""
+    for root, item_id in _verdict_queues(record):
+        now = {"run": fix["run_id"], "agent": fix.get("to"), "summary": str((fix.get("result") or {}).get("summary") or "")[:300]}
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: now if it.get("status") == "unverified" else None)
+    late_review(fix)
 
 
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
@@ -292,6 +358,20 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
+    """_on_its_piece, and for a run in a copy of its own that nobody queued: a yes puts nothing into the project, so the
+    answer says so and which command does (`not_in_project`)."""
+    out = _on_its_piece(record, granted=granted, p=p) or {}
+    if p and (root := notin.waits(p.runs / record["run_id"], record)):
+        from .accept import merged_by_hand
+        rid = record["run_id"]
+        if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
+            return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
+        out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
+                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd \"{root}\""}
+    return out or None
+
+
+def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None:
     """Persist an explicit verify on the piece of that run: one nobody judged yet, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is

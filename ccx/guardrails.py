@@ -13,8 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, recover, runners, tidy,
-               workspace)
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, recover, runners,
+               tidy, workspace)
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -396,9 +396,11 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled}."""
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, review, by_hand, judged}
+    (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
+    no_review: list[Path] = []
     cutoff = now_ts - keep_days * 86400.0
     active_cwds: list[Path] = []
     protected_run_ids: set[str] = set()
@@ -417,6 +419,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             "keep_runs_days": keep_days,
             "output": output,
             "here": here,
+            "no_review": no_review,
         }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
@@ -448,14 +451,18 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             cwd_path = workspace.canonical(Path(raw_cwd))
         except (OSError, ValueError, RuntimeError):     # RuntimeError: links in a circle (Python 3.12 and older)
             continue
+        if (review := owed.unsettled(p, rec)) == "owed":
+            no_review.append(cwd_path)
         if cwd_path not in ours:
             ours[cwd_path] = belongs(cwd_path, root_can)
         if not ours[cwd_path]:
             continue
-        at_work = recover.may_be_at_work(rec, d)
+        at_work = _at_work(p, rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(rec),
-                     "settled": bool(rec.get("verdict") or rec.get("dismissed"))})
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed")),
+                     "review": review, "by_hand": owed.left_to_you(rec) if review else "",
+                     "judged": bool(review and (v := rec.get("verdict")) and isinstance(v, dict) and not v.get("soft"))})
         total_runs += 1
         total_bytes += _dir_size(d)
         if state == "running" or at_work:       # at work with a closed record: a sub-agent its ccx left behind
@@ -478,7 +485,13 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "keep_runs_days": keep_days,
         "output": output,
         "here": here,
+        "no_review": no_review,
     }, active_cwds, protected_run_ids, seen_run_dirs
+
+
+def _at_work(p: Paths, rec: dict, d: Path) -> bool:
+    """The run, or a late review of it with what comes of that."""
+    return recover.may_be_at_work(rec, d) or owed.being_made(p, d.name)
 
 
 def belongs(cwd: Path, root: Path) -> bool:
@@ -792,6 +805,10 @@ def _prune_worktrees(
                     or (run_id_hint and run_id_hint in protected_run_ids)):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
                 continue
+            if any(_same_or_inside(x, wt_path) for x in runs["no_review"]):
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "review_owed",
+                             **({"state": _work_in(root, wt_path, base)} if wt_path.exists() else {})})
+                continue
             if not wt_path.exists():
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "missing_path"})
                 continue
@@ -910,6 +927,7 @@ def prune_project(
         runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
         worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
     runs.pop("here")
+    runs.pop("no_review")
     output = _run_output(p, runs.pop("output"), apply=apply and run_output, keep_days=keep_output_days,
                          max_mb=max_output_mb, now_ts=now_ts)
     return {
@@ -999,7 +1017,7 @@ class RunAt(NamedTuple):
     run_id: str
     cwd: Path
     piece: str          # of a queue; "": it was for none
-    open: bool          # at work, or cut off and nobody went on with it or set it aside
+    open: bool          # at work, cut off and nobody went on with it or set it aside, or with its review unsettled
     waits: bool         # it could change files, and nobody said yes to it, set it aside or took it over
     wrong: bool         # judged wrong
 
@@ -1026,6 +1044,7 @@ def runs_places(p: Paths) -> list[RunAt]:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
+        review = owed.unsettled(p, rec)
         label = str(rec.get("label") or "")
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
@@ -1035,7 +1054,7 @@ def runs_places(p: Paths) -> list[RunAt]:
             taken_over.add(up)
         elif up:
             looks[d.name] = up
-        seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d),
+        seen.append((RunAt(d.name, cwd, piece, bool(review) or _at_work(p, rec, d),
                            work and not (rec.get("dismissed") or said == "accepted"), said == "rejected"), cut_off))
     for run in [*taken_over]:                   # what went on from a look went on from what that looked at
         while run := looks.pop(run, None):

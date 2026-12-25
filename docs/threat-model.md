@@ -106,7 +106,7 @@ desktop.
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
-  `--proposal` and `--rules-ok` on `ccx run`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
+  `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
@@ -388,7 +388,8 @@ desktop.
   lists the files for you to commit and flags a sub-agent that committed anyway. `ccx q` and batch lanes commit each
   piece in the worktree themselves (#334), without new files that are named like keys ([features](features.md)).
 - **`ccx undo <run_id> --apply`**: puts back an in-place write run's files; new files are moved aside, not deleted.
-  (Worktree runs have no snapshot: drop the branch instead.)
+  (Worktree runs have no snapshot: drop the branch instead.) What it goes by stays in the project's git folder, with old
+  versions of files you never committed ([copies](features.md#copies-of-the-files-around-a-write-run)).
 - **Intake**: point `intake.github` only at a private repository of your own; ccx refuses a public one.
 - **Codex as lead**: `danger-full-access` gives every lead command your rights; use it only for a lead you would
   trust at your own keyboard ([features](features.md)).

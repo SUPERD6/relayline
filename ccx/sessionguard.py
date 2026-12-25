@@ -12,6 +12,7 @@ from threading import local
 
 from . import oslock
 from .oslock import wait_lock as _lock  # not from ability: that would import it (and more) for one lock, #1527
+from .jsonfile import atomic_json
 
 _held = local()
 
@@ -131,8 +132,8 @@ def hold_session(p, key: str, what: str):
                 return nothing
             _sessions[key] = [f, 1]
             try:
-                (p.state / (_session_name(key) + ".who")).write_text(
-                    json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
+                atomic_json(p.state / (_session_name(key) + ".who"),
+                            {"pid": os.getpid(), "since": time.time(), "what": what}, cache=True)
             except OSError:
                 pass                     # only who to name to the one turned away; the lock itself is the truth
     done = []

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import handoff_files, hookbudget, hooktimeout
+from .jsonfile import atomic_json
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
 GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
@@ -497,13 +498,7 @@ def commit(p) -> None:
             for rec in recs:
                 d[rec.pop("key")] = {**rec, "at": now}
             d = dict(sorted(d.items(), key=lambda kv: kv[1]["at"])[-SEEN_MAX:])
-            f = _seen_file(p)
-            tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-            try:
-                tmp.write_text(json.dumps(d), encoding="utf-8")
-                os.replace(tmp, f)
-            finally:
-                tmp.unlink(missing_ok=True)                 # gone after os.replace; left behind only on a failure
+            atomic_json(_seen_file(p), d, time.monotonic(), cache=True)
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "takeover seen")
 

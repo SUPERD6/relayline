@@ -1,15 +1,16 @@
 """Looking at what happened: show, stats, report, config, repair, archive, undo."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
-from .. import daymoney, hooktimeout, leadview, ledger, ledger_repair, recover, report
+from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..delegate import undo
-from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, _fix_round, fix_round_due, fix_round_finishing,
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, lead_out, lead_session_id
@@ -118,7 +119,7 @@ class RunWaiter:
                     rec = None
             if not (rec and rec.get("state") != "running"):
                 return None
-            nxt = _fix_round(self.p, rec)
+            nxt = fix_round(self.p, rec)
             if nxt:
                 self.rid, self.ended_at = nxt["run_id"], None
                 continue
@@ -150,7 +151,7 @@ def _wait_any(p, waiters: list, seconds: float) -> tuple[list[tuple[str, dict, s
     swept = 0.0
     while True:
         if time.time() - swept >= 20:                # a run whose ccx process died: interrupted, not running forever
-            recover.sweep(p)
+            snapshots.sweep(p)
             swept = time.time()
         done, running = [], []
         for w in waiters:
@@ -203,6 +204,24 @@ def _doing(p, rec, rid) -> dict:
     return {"doing": seen} if seen else {}
 
 
+def _happened(p, rec: dict) -> list[str]:
+    """What happened in the whole job of this run, from its first run on (ccx/happened.py)."""
+    found = {rec["run_id"]: rec}
+    for look in lambda: jobcost.runs(p, rec), lambda: (found, {rec["run_id"]: happened.after(p.runs / rec["run_id"])}):
+        try:
+            of_it, before = look()
+            found = jobcost.past_damaged(p, of_it, [Path(x).name for x in before.values() if x])
+            break
+        except (AttributeError, TypeError, KeyError, ValueError, RecursionError):   # an odd old record somewhere
+            continue
+    out = ["what happened:"]
+    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number((x[1] or {}).get("ts")))):
+        rows = [f"{when}  {what}" for when, what in happened.lines(p.runs / rid, one)]
+        out += [f"  {rid}", *(["    its record is gone or cannot be read"] if one is None else []),
+                *(f"    {x}" for x in rows or ["nothing was written down (a run of an older ccx)"])]
+    return out
+
+
 def cmd_show(a) -> int:
     p = paths()
     ids = a.run_id
@@ -225,6 +244,11 @@ def cmd_show(a) -> int:
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
     run_id = ids[0]
+    if a.wait is None and whochanged.is_file(p, run_id):
+        snapshots.sweep(p)
+        out = whochanged.history(p, run_id)
+        _out(out)
+        return 0 if out["jobs"] or os.path.lexists(os.path.expanduser(run_id)) else 1        # a name that is nothing here, and what may explain it
     if a.wait is not None:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
@@ -238,8 +262,16 @@ def cmd_show(a) -> int:
         else:
             lead_out(_result(rec, run_id, rid, False))     # one line when nothing needs a look (ccx/leadview.py)
         return 0
-    recover.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
-    rec, rid = follow_chain(p, ledger.load_run(p, run_id))
+    snapshots.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
+    try:
+        rec = ledger.load_run(p, run_id)
+        if not isinstance(rec, dict):
+            raise ValueError(ledger.cannot_read(run_id))
+    except (OSError, ValueError, RecursionError) as e:
+        if not isinstance(e, FileNotFoundError):
+            e.what_happened = [f"{when}  {what}" for when, what in happened.lines(p.runs / run_id, None)]
+        raise
+    rec, rid = follow_chain(p, rec)
     if a.full:
         _out(leadview.with_headline(rec))
         if rid != run_id:
@@ -248,6 +280,7 @@ def cmd_show(a) -> int:
         if seen := _doing(p, rec, rid):
             print(f"\n{seen['doing']}")
         print(f"\nlogs: {p.runs / rid}")
+        print("\n" + "\n".join(_happened(p, rec)))
         return 0
     res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
     if fix_round_due(p, rec):
@@ -274,7 +307,7 @@ def cmd_show(a) -> int:
 
 
 def cmd_stats(a) -> int:
-    recover.sweep(paths())              # count runs whose ccx process died, with what they spent
+    snapshots.sweep(paths())              # count runs whose ccx process died, with what they spent
     if a.summary:
         p = paths()
         s = report.stats_summary(p, a.days)
@@ -556,8 +589,10 @@ def register(sub) -> None:
                     "declared (its `paths` in the plan); no verdict is recorded for a piece")
     ud.set_defaults(fn=cmd_undo)
     sh = sub.add_parser("show", help="show a run (compact by default); --wait blocks until it is finished; "
-                                     "several ids with --any: every one that has finished")
-    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any")
+                                     "several ids with --any: every one that has finished; a file instead of an id: "
+                                     "which jobs changed it")
+    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any. Or a file (`ccx show "
+                    "src/app.py`): the jobs that changed it, newest first, 'maybe' where somebody else can have done it")
     sh.add_argument("--full", action="store_true")
     sh.add_argument("--wait", nargs="?", type=float, const=540.0, default=None, metavar="SECONDS",
                     help="block until the run (and a review fix round it started) is finished, then print the "

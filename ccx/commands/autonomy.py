@@ -7,7 +7,6 @@ from .. import automerge, autonomy, projects
 from ..config import load_config, paths
 from ..ledger import load_run
 from .common import _out
-from .delegation import _git_tops
 
 
 def _onoff(v: str | None) -> bool | None:
@@ -27,10 +26,10 @@ def cmd_autonomy(a) -> int:
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
         at = Path(load_run(p, a.run_id).get("cwd") or ".")
-        repo = autonomy._repo_of(at) if at.is_dir() else None               # gone: the merge says so
+        repo = autonomy.repo_of(at) if at.is_dir() else None               # gone: the merge says so
         if not e:                               # the project whose worktree this run used
             cat = projects.load(p)
-            for top in [repo, *_git_tops(repo)] if cat and repo else []:    # a linked worktree: its main checkout too
+            for top in [repo, *autonomy.git_tops(repo)] if cat and repo else []:    # a linked worktree: its main checkout too
                 if e := projects.find(cat, str(top)):
                     break
         # the working tree it is merged into can set a lower level itself, also when the entry is its main checkout's
