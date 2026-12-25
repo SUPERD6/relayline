@@ -33,7 +33,9 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 你自己的 `config.toml` 放开得更多也一样，Codex 也不会去问谁能不能放一条命令出去。它仍读得到别处的文件；Codex 自己的网页搜索、
 它的 MCP 服务器、你的（或你信任的仓库的）规则放行的命令，不在这个沙箱里。Claude `acceptEdits` /
 `dontAsk` 加工具白名单（`config/tiers.toml` `[permissions.claude]`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
-`Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；不能再派（`max_depth = 1`，
+`Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；
+它的 Read、Write 工具也不限路径（`[claude_subagent] stay_in_folder` 默认关，打开后把这几个工具留在仓库里，管不到它启动的程序：
+[advanced](advanced.zh.md)）；不能再派（`max_depth = 1`，
 `config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git
 worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
 （`ccx/workspace.py::undo_snapshot`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、
@@ -48,7 +50,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
 | 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py::KEEP_TESTS`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py::COVERAGE_RUBRIC`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
-| 验收时，子智能体写的代码以你的权限运行 | `--check` 跑的是项目里的代码和测试，子智能体刚改过它们；运行时是你的身份，不在那家自己的沙箱里 | 验收不带 ccx 名单上的 AI 登录（`ccx/childenv.py::for_check`）。ccx 在前后比一下自己的设置、暂停记录和批准记录：变了，这次结果就不算，回执点名是哪个文件；期间多出来的批准会提一句（`ccx/own_files.py`）。git 设置同样（`ccx/gitconfig.py`）。回执写明它跑到的、可能跑到的文件里哪些是子智能体写的或改过的（`check.covers`）。你设了 `ccx walk` 的话，它启动的网页同样对待；浏览器里的网页只许连这台电脑（[walk](walk.zh.md)） | 验收跑的是项目里的代码，用的是你的权限；ccx 能发现一部分改动，不保证拦得住 | 不放心的代码，先看 diff 再让验收跑，或在容器、单独的账户里跑 ccx |
+| 验收时，子智能体写的代码以你的权限运行 | `--check` 跑的是项目里的代码和测试，子智能体刚改过它们；运行时是你的身份，不在那家自己的沙箱里 | 验收不带 ccx 名单上的 AI 登录（`ccx/childenv.py::for_check`）。ccx 在前后比一下自己的设置、暂停记录、批准记录和排队记录：变了，这次结果就不算，回执点名是哪个文件；期间多出来的批准会提一句（`ccx/own_files.py`）。git 设置同样（`ccx/gitconfig.py`）。回执写明它跑到的、可能跑到的文件里哪些是子智能体写的或改过的（`check.covers`）。你设了 `ccx walk` 的话，它启动的网页同样对待；浏览器里的网页只许连这台电脑（[walk](walk.zh.md)） | 验收跑的是项目里的代码，用的是你的权限；ccx 能发现一部分改动，不保证拦得住 | 不放心的代码，先看 diff 再让验收跑，或在容器、单独的账户里跑 ccx |
 | 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`（Windows 上任务目录里新出现的、和 PATH 上程序同名的文件会被跳过，见下文，[#774](https://github.com/SUPERD6/relayline/issues/774)）；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
 | 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/envfail.py::env_cause`/`env_failure`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/envfail.py::env_refusal`，`ccx/commands/delegation.py::_env_refused`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
 | 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py::level_for`），不过单次的 `--autonomy` 参数会盖过它（`level_for`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py::protected`、`ccx/automerge.py::merge`，`config/tiers.toml` `[autonomy]`）；只在本地合并，不推送（`merge`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on`（下次开工会告诉你，[见下](#只有你能定的事)）或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的两行 `git` 命令里的一行撤回（命令先切到那个分支：分支名只由 ASCII 字母、数字和 `. _ / -` 组成、且不以 `-` 开头时直接写名字，否则写一个占位、由你填；`revert -m 1` 不丢提交，但之后 git 仍认为那个分支已合入） |
@@ -101,6 +103,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
+  级别读不出，或者分不清是给哪个文件夹设的，就按可能的最严一档算；拒绝时和 `ccx doctor` 都会说怎么恢复。
 - **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。
   Claude 的 read 是一份允许清单（Read/Grep/Glob、`git status|diff|log`、`ls`），外加两道检查，防 `git diff --output=<文件>` 这类写文件或执行程序的命令（#650）。
   第一道是 PreToolUse hook（`ccx/readguard.py`，#706）：按 bash 规则把每条 Bash 命令拆成参数（引号、反斜杠、`;`/`&&`/`|`、子 shell；
@@ -372,6 +375,7 @@ AI 工具会加载所在文件夹里的设置文件。有些会写明工具要�
 | Antigravity 1.6.2 | `.agents/`、`.agent/`、`_agents/` 下的 hooks、MCP 服务器和插件都会启动，信没信任过都一样 | 你看过之前不启动 |
 | Gemini CLI 0.65.0 | 没跑过；按官方文档会加载 `.gemini/settings.json` 和扩展 | 你看过之前不启动 |
 | DeepSeek Harness 0.3.0-rc.4 | 没跑；从源码看，它从仓库里拿说明、技能（文字）和 `.env`，不拿 hooks 和工具服务器；`.env` 里写了别的 DeepSeek 地址或代理，它就不启动，其余变量大多会传给它运行的命令 | 和以前一样 |
+| [模块](agent-modules.zh.md) | 以前 ccx 里没有；哪些文件算，写在每个模块的文件里（`repo_files`） | 你看过之前不启动，写任务也一样：这些文件还能放开权限；它一说要改这种文件就结束；你自己在那个程序里「总是允许」过「读」以外的东西，也不启动 |
 
 **怎么放行。** 拒绝时会说清是哪些文件、会启动什么；这次运行在任何东西启动之前就结束，`kind` 是 `refused`。
 其中有几行是给你看的（结果里的 `for_the_person`，在终端里显示在最后；语言按 `ui.lang`，没设时任务是中文写的就用中文）：
@@ -381,9 +385,9 @@ AI 工具会加载所在文件夹里的设置文件。有些会写明工具要�
 它防的是误操作，防不了存心绕过的工具。
 同意只管这一个仓库（包括它的 worktree）、这一家工具、当时列出来的文件内容，也包括这些命令写到的仓库自己的文件。
 文件改了或多了，会重新问。放行以后 ccx 不会自己接着做，要让任务重新开始一次。问你的时候，列出的是那一刻的文件和它们会启动什么。ccx 看不清的（指向别的文件夹的链接、
-一处超过 500 个文件、超过 8 MB 或没有权限读的文件），只读任务不能放行：ccx 看不出它什么时候变了。
+一处超过 500 个文件、超过 8 MB 或没有权限读的文件），只读任务不能放行，模块的写任务也不能：ccx 看不出它什么时候变了。
 
-**写任务**不拦，因为你自己的仓库要靠这些 hooks 干活。ccx 打印一行，说明设置里写了要启动什么（run.json 的 `repo_settings_note`）。
+**写任务**（模块除外）不拦，因为你自己的仓库要靠这些 hooks 干活。ccx 打印一行，说明设置里写了要启动什么（run.json 的 `repo_settings_note`）。
 只有一个例外：ccx 的写任务在仓库任何位置新加或改过的设置，会对加载它的那一家停下来等本人看过，同一次运行的下一次尝试也一样（`repo_settings_changed`）。
 你自己再改这个文件还不够，要输入那条 `--ok`；改回那次运行之前的样子，或者删掉它，就不用。如果没能启动的不是第一次尝试，或者是审查之后的返修，这次运行保留前面的结果，给你看的几行接在后面。`ccx relay continue --launch` 也会问、也会比较；那里只有 `--ok`，或者这类设置一个都不剩，才算过。
 

@@ -115,6 +115,9 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     from ..usage import thread_activity
     if not find_bin("codex"):
         raise FileNotFoundError("codex CLI not found")
+    from ..available import why_not_paid
+    if why := why_not_paid(paths(), load_config(paths()), "codex"):      # the message starts a turn there
+        return {"ok": False, "held": True, "why": why, "next": "it is on the board; Codex sees it on its next turn"}
     try:
         dispatch_guard(paths())
         tid = _codex_thread(root, thread)

@@ -1566,7 +1566,7 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
-**Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
+**Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
 (default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
@@ -1574,7 +1574,7 @@ address it goes to, never by the key; `account = "a name"` in the agent's table 
 `--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1879,6 +1879,34 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
+#### Paid use past the plan
+
+Some subscriptions do not stop when the plan is used up: Claude's extra usage, Codex's credits and Antigravity's AI
+credits go on for real money, without an error. So a tool whose switch is on, or not known, gets no new work once a window of
+the quota its model uses is over `quota.avoid_above` (0.8: less than a fifth left). `--to auto`, a take-over and a review go to
+another tool; a run, `discuss` turn, `relay` or `send` that names the tool starts nothing and says why (a piece of a batch or the
+queue is left out, the others run). `--force` and `quota.routing = "off"` do not open this. With the switch off, the tool is used as
+before, to the end. A tool without any quota reading is not stopped: nothing says that little is left.
+
+| tool | where ccx reads it (never a key or a login file) |
+|---|---|
+| Claude Code | `overageStatus` and `overageDisabledReason` in the `rate_limit_event` of its own runs. One value was seen on a real run, the others are from the Agent SDK's types (0.3.353) |
+| Codex | `credits` in the quota snapshot of its session files and of `codex app-server` (types of codex-cli 0.180.0). Codex uses credits by itself, so having some counts as on |
+| Antigravity | `useG1Credits` in `~/.gemini/antigravity-cli/settings.json`; no such key = off, the CLI's default; no such file = not known. The desktop app has a switch of its own. Its quota is asked for (`agy usage`, no model) before it gets work |
+
+What ccx cannot read counts as on until you looked. `ccx setup` names those tools and where to look, and `ccx agents --now`
+shows the state of each. Then say it, all tools in one command:
+
+```bash
+ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
+```
+
+`off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
+A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
+started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
+
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
 on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one" or that the model must not change (then `--no-escalate` too), and for now when they named Codex themselves and did not say that another may go on. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
@@ -1925,8 +1953,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
-  the agents in `[providers.*]` never take over (they are paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh`,
+  the agents in `[providers.*]` and modules billed `per_token` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
@@ -2004,7 +2032,8 @@ when, and at the end who can take work, with a reason. A share is always what is
   limit and your own conversation the other, the one that ends later counts, as far as both
   resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
   count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
-  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
+  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last. `paid_overflow`:
+  does it go on for real money past the plan ([above](#paid-use-past-the-plan))? If so, or not known, over that line is `no`.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
   login means logged out, after
@@ -2336,6 +2365,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `unfinished.queue` and `next` name the folder to settle it in (#1290).
   `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
   cannot tell which one that was, it merges nothing and says so (#1289).
+  It goes by the strictest of every project from the folder the run was given in (`asked_in` in its record where that is not its `cwd`) up to the top
+  of that working tree (in its main checkout too, when it is a linked worktree): level, leave to merge, rules on approval.
+  `--project NAME` asks NAME as well, never instead. A submodule that is not listed itself goes by the nearest project
+  around it, once a project is named; with no listed project there, nothing is merged. The merge at the end of
+  `ccx run --project` asks the same.
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
@@ -2378,7 +2412,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
   variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
   them. Checked on made-up keys only.
-- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+- The check runs with your rights. When ccx's own settings, holds, approvals or queue records are not as they were before it
   (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
   the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
   out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).

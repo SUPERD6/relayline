@@ -434,15 +434,21 @@ class Jobs:
             if not (copy and Path(copy).resolve() in self.project.parents and self._started_here(last["run_id"])):
                 places.append(Path(copy or last["cwd"]).resolve())
 
-        real = self._catalog()
+        cat, wrong = projects.look(self.p)                 # once: a scan may be making it again right now
+        if wrong:
+            return self._refused(autonomy.gate(autonomy.no_catalog(wrong), mode, False, {}))
+        real = projects.by_folder(cat)
 
         def listed(place):                                 # the project may be a folder inside a listed one
             return next((e for f in (place, *place.parents)
-                         if (e := autonomy._entry(self.p, str(f)) or real.get(os.path.normcase(f)))), None)
+                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), None)
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
             entry, bound = listed(place), listed(self.project)
+            home = Path(entry["path"]).resolve() if entry else None
+            if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
+                return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
             rules = projects.approval_rules(entry) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
@@ -450,7 +456,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (*infos, autonomy.plain_l0(self.p, cfg, place)):
+            for info in (*autonomy.set_around(self.p, place, home), *infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
@@ -873,7 +879,7 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import NO_CATALOG, UNREADABLE
+        from .autonomy import HOW, LOST, NO_CATALOG, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
@@ -881,6 +887,7 @@ class Jobs:
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
                         "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
+                        else HOW if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
@@ -1301,6 +1308,7 @@ class Jobs:
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
                {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
             "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
+            "not_proven": res.get("agent_not_proven"), "reviewer_not_proven": review.get("reviewer_not_proven"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
@@ -1311,6 +1319,7 @@ class Jobs:
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
             "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
+            "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),

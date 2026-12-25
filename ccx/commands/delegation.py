@@ -19,8 +19,9 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_listed, require_installed,
-                        require_space, run)
+from ..available import why_not_paid
+from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+                        require_installed, require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -32,7 +33,7 @@ from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
-from ..plan import DayUsedUp, routing_mode
+from ..plan import NoRungLeft, routing_mode
 from ..subagents import parse_spec as subagents_spec
 
 
@@ -454,6 +455,90 @@ def dry_run_flag(a) -> bool:
     return bool(getattr(a, "dry_run", False))
 
 
+def _asked(repo: Path, part: Path, listed: dict) -> tuple[list[Path], dict]:
+    """The folders that have a say over a merge into `repo` of a run given in its folder `part` (relative; it may be gone by
+    now), and those of them that `listed` (`projects.by_folder`) has: from there up to the top of the working tree and, for
+    a linked worktree, the same in its main checkout. Where neither the working tree nor the main checkout has a listed
+    one, on to the next repository or project around, which is asked likewise."""
+    from .. import autonomy
+    folders, known, todo, seen = [], {}, [(repo, part)], set()
+    while todo:
+        at, part = todo.pop()
+        if at in seen:
+            continue
+        seen.add(at)
+        tops = [x.resolve() for x in autonomy.git_tops(at)] or [at]
+        if tops[0] in at.parents:              # a folder around, inside a repository of its own
+            part = at.relative_to(tops[0])
+        chains = [[top / x for x in (part, *part.parents)] for top in tops]
+        found = [{f: e for f in chain if (e := listed.get(os.path.normcase(f)))} for chain in chains]
+        for chain, has in zip(chains, found):
+            folders += chain
+            known.update(has)
+            for f in chain[-1].parents if not has and not found[-1] else ():
+                folders.append(f)
+                if os.path.normcase(f) in listed or (f / ".git").exists():
+                    todo.append((f, Path()))
+                    break
+    return list(dict.fromkeys(folders)), known
+
+
+def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str | None = None,
+                 apply: bool | None = None) -> tuple[dict, dict]:
+    """The L2 merge of a run -> (the autonomy info it went by, what `automerge.merge` says). `named` (a catalog entry; none:
+    the project of the repository it goes into) and every folder of `_asked` have to allow it: level, leave to merge, rules
+    on approval. Asked are that repository, always, and the folder in it that the run was given in. A listed project has to
+    be among them. `apply` None: when they allow it."""
+    from .. import automerge, autonomy, projects
+    rec = ledger.load_run(p, run_id)
+    cat, lost = projects.look(p)
+    if lost:                                     # whose word counts is not known, also with --autonomy
+        return (autonomy.no_catalog(lost, named and named["name"]),
+                {"run_id": run_id, "can_merge": False, "merged": False, "why_not": [lost]})
+    at = Path(rec.get("cwd") or ".")
+    repo = autonomy.repo_of(at) if at.is_dir() else None
+    if not repo:                                 # gone: the merge says so
+        info = {**autonomy.level_for(named, p, cfg, flag=flag), "auto_merge": False}
+        return info, automerge.merge(p, run_id, info, cfg)
+    repo = Path(repo).resolve()
+    given = Path(rec.get("asked_in") or at)      # not resolved: what is there now may be a link to somewhere else
+    part = given.relative_to(repo) if repo in given.parents else Path()
+    folders, known = _asked(repo, part, projects.by_folder(cat))
+    around = next(iter(known.values()), None)
+    named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
+
+    def rules(e: dict, f) -> list[dict]:           # the files as they are now too, not only those the last scan saw
+        return projects.approval_rules({"rules": dict.fromkeys([*(e.get("rules") or []),
+                                                                *(str(Path(f) / x) for x in projects.RULE_FILES)])})
+    asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
+             (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
+    for f in folders:
+        if e := known.get(f):
+            info = autonomy.level_for(autonomy.in_folder(e, f), p, cfg, flag=flag)
+        else:                                  # not listed: what was set for it, or it says itself, can only take away
+            e = {"name": None, "path": str(f)}
+            info = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}, flag=flag)
+            info["auto_merge"] = autonomy.leave_kept(p, e)
+        asked.append((e["name"] or str(f), info, rules(e, f)))
+    info = min((x for _, x, _ in asked), key=lambda x: (autonomy.LEVELS.index(x["level"]), x["auto_merge"]))
+    info = {**info, "auto_merge": bool(known) and all(x["auto_merge"] for _, x, _ in asked)}
+    out = automerge.merge(p, run_id, info, cfg, rules=[r for *_, said in asked for r in said],
+                          apply=info["auto_merge"] if apply is None else apply)
+    if out.get("why_not"):
+        said = [f"{who}: {x['level']}, {'may' if x['auto_merge'] else 'no leave to'} merge"
+                + "".join(f"; {r['file']}:{r['line']}" for r in quoted[:2])
+                for who, x, quoted in asked if who and (x["level"] != "L2" or not x["auto_merge"] or quoted)]
+        if not known:
+            said.append(autonomy.gone(p, cat=cat) or
+                        f"the list of projects has neither the repository of this run ({repo}) nor one around it: add the "
+                        "folder it is in to projects.roots, then `ccx projects scan`")
+        elif not named:
+            said.append("the repository of this run is not in the list of projects itself: add "
+                        f"--project \"{around['name']}\", the listed one it goes by")
+        out["why_not"] += dict.fromkeys(said)
+    return info, out
+
+
 GRANT_HELP = ("one-use verified dispatch grant or recorded cli_dispatch grant. "
               "Never falls back to --approved")
 
@@ -709,7 +794,10 @@ def _run_task(a, admission, held) -> int:
     auto = None
     from .. import autonomy
     if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
-        auto = autonomy.level_for(proj["name"] if proj else None, p, cfg, flag=a.autonomy)
+        auto = autonomy.level_for(proj, p, cfg, flag=a.autonomy)
+        if proj and not a.autonomy:              # a linked worktree listed by itself: its repository's level too
+            at = Path(proj["path"]).resolve()
+            auto = min([auto, *autonomy.set_around(p, at, at)], key=lambda x: autonomy.LEVELS.index(x["level"]))
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check
@@ -857,6 +945,8 @@ def _run_task(a, admission, held) -> int:
         route["carried_on"] = {k: carried[k] for k in ("from", "session", "before", "tests", "began", "began_unsure") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
+    # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
+    person_proposal = a.proposal if not preauth and not tier_self else None
     if kw is not None:
         _check_reviewer(p, a, cfg, caller, mode["mode"], kw.get("provider") or kw["to"], a.reviewer, a.review)
         if a.fork:
@@ -865,11 +955,18 @@ def _run_task(a, admission, held) -> int:
                                  "only be copied within the same tool); other directions get the context via the brief")
             fork = os.environ["CLAUDE_CODE_SESSION_ID"]
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+        # all that decides where the run starts, for the look below and for the run itself
+        asked = dict(mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=Path(a.cwd or os.getcwd()), caller=caller,
+                     escalate=False if a.no_escalate else None, label=f"seat:{a.seat}" if a.seat else (a.label or ""),
+                     fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
+                     risk=a.risk, given=given, **kw)
         if not dry_run:
-            require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
+            to = kw.get("provider") or kw["to"]
+            require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-    # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
-    person_proposal = a.proposal if not preauth and not tier_self else None
+            first = Request(brief=text, **asked)
+            can_start(first, to, cfg)
+            check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
     if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
         project = proj["name"] if proj else None
@@ -940,28 +1037,27 @@ def _run_task(a, admission, held) -> int:
             prev = None
     if proj:
         text = f"{proj['header']}\n\n{text}"
-    req = Request(brief=text, user_task=_user_task(a) if before else user_task, mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=cwd, caller=caller,
-                  worktree=a.worktree, worktree_base=getattr(a, "base", None), escalate=False if a.no_escalate else None,
-                  label=f"seat:{a.seat}" if a.seat else (a.label or ""),
-                  fallback=not a.no_fallback, task=a.task, step=a.step, mcp=True if a.mcp else None,
-                  lead_session=lead, resume_run=prev, continued=bool(prev and not before), handover=bool(before), fork_lead=fork,
+    req = Request(brief=text, user_task=_user_task(a) if before else user_task,
+                  worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
+                  lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
-                  allow_subagents=not a.no_subagents, check=a.check, review=a.review, reviewer=a.reviewer, risk=a.risk,
-                  namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
+                  allow_subagents=not a.no_subagents, namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
                   subagents=subagents, budget_usd=a.budget,
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   before_start=admission.start if admission else None,
-                  progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
+                  progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
             check_listed(req, p, cfg)
-        except ModelNotAllowed as e:
-            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+            check_left(req, p, cfg, spends_yes=True)
+        except (ValueError, OSError) as e:
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
+                         next_step=NOT_LISTED_NEXT if isinstance(e, ModelNotAllowed) else str(e))
             raise
         # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
         # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
@@ -1004,10 +1100,11 @@ def _run_task(a, admission, held) -> int:
     if auto:
         res["autonomy"] = {k: auto[k] for k in ("level", "source")}
         if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
-            from .. import automerge
-            res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg,
-                                                       rules=(proj or {}).get("approval_rules"),
-                                                      apply=auto["auto_merge"])
+            if proj:                             # as `ccx autonomy merge` asks: the repository around it too
+                _, res["autonomy"]["merge"] = merge_asking(p, rec["run_id"], cfg, proj, a.autonomy)
+            else:
+                from .. import automerge
+                res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
@@ -1087,6 +1184,9 @@ def cmd_send(a) -> int:
         return 0
     text = " ".join(a.message) if a.message else sys.stdin.read()
     dispatch_guard(paths())
+    if why := why_not_paid(paths(), load_config(paths()), "codex"):      # the message starts a turn there
+        _out({"ok": False, "thread": a.thread, "why": why})
+        return 2
     if not a.force:
         # don't cut in while the person is working in that conversation (OpenRig's typing guard)
         import time as _t
@@ -1130,7 +1230,12 @@ def cmd_ask(a) -> int:
     # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
     # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
     to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
-    to = to or _target(a.to, caller, _fit_to_answer(p, cfg) if a.to == "auto" else None)
+    fit = _fit_to_answer(p, cfg) if a.to == "auto" else None
+    to = to or _target(a.to, caller, fit)
+    first = to
+    passed_over = why_not_paid(p, cfg, to) if a.to == "auto" and not pinned else ""
+    if passed_over:                      # another one, if there is one
+        to = _target("auto", caller, [x for x in fit or auto_pool(cfg)[0] if not why_not_paid(p, cfg, x)] or fit)
     if pinned:
         model = pinned
         effort = a.effort or default_effort(cfg, to, "low")
@@ -1158,14 +1263,18 @@ def cmd_ask(a) -> int:
     note = (f"same vendor as you: no other tool --to auto can use is installed, so this opinion is {to}'s own, "
             "not another vendor's" if a.to == "auto" and not pinned and caller in NAMES and same_vendor(to, caller, cfg)
             else None)
+    if passed_over:
+        own = same_vendor(to, caller, cfg) if caller in NAMES and to != first else False
+        note = passed_over + (f". This opinion is {to}'s own, not another vendor's" if own else "")
     if note:
         print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
     c = compact(rec)
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "takeover", "needs_login", "changed_meanwhile",
+                                   "stay_in_folder",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                   "disk_full", "offline", "not_saved")
+                                  "disk_full", "offline", "not_saved", "paid_overflow", "agent_not_proven")
              if k in c or k in always},
           **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
@@ -1763,6 +1872,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except ModuleHeld as e:                  # ... that is off, or not started in this folder
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "module"})
+            continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
@@ -1839,8 +1951,8 @@ def cmd_batch(a) -> int:
             if rec.get("offline"):
                 no_net.append(rec["run_id"])
             return rec
-        except (holds.Held, diskroom.NotStarted, DayUsedUp) as e:      # #1656: an earlier piece's doing, no space (#1876),
-            # no copy, no money left today: the others' receipts are still given
+        except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
+            # no copy, no budget or quota left for it: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
@@ -1857,13 +1969,14 @@ def cmd_batch(a) -> int:
 
 
 def _absent(skipped: list[dict]) -> bool:
-    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
+    """A task of the plan was left out because its agent's program is not on this machine (#1658), or is a module not to start."""
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused, "module") for s in skipped)
 
 
 def _why(e: Exception) -> str:
-    """For a receipt; what a person has to do, about held git settings (#1656) or a run that did not start, is not cut off."""
-    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, DayUsedUp)) else f"{type(e).__name__}: {e}"[:300]
+    """For a receipt; what a person has to do, about held git settings (#1656), a used-up quota or a run that did not start,
+    is not cut off."""
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

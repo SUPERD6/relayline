@@ -100,7 +100,8 @@ def own_secrets() -> list[str]:
         if len(whole) >= 8 and not (len(whole) < 16 and whole.isalpha() and (whole.islower() or whole.isupper())) \
                 and not (re.match(r"[~/\\]|[A-Za-z]:[\\/]", whole) and os.path.exists(os.path.expanduser(whole))):
             out |= {whole, json.dumps(whole)[1:-1]}
-            out |= {p for p in re.split(r"\s+|\\n", whole) if len(p) >= 16 and "://" not in p and re.search(r"\d|[a-z][A-Z]", p)}
+            out |= {p for p in re.split(r"\s+|\\n", whole) if len(p) >= 16 and re.search(r"\d|[a-z][A-Z]", p)
+                    and not re.match(r'"\w+":$|[^@]*://[^@]*$', p)}       # a JSON name, an address without a login
     return sorted(out, key=len, reverse=True)
 
 
@@ -609,8 +610,8 @@ class Client:
                          "stopped")
 
     def check_paths(self, u: dict) -> None:
-        """A program that loads settings of the repository may do so the moment they are written (Kimi Code 2.10.2 started
-        a tool server from `.mcp.json` in the same run): it is ended when it says that it changes one. It does not wait for
+        """A program that loads settings of the repository may do so the moment they are written, in the same run:
+        it is ended when it says that it changes one. It does not wait for
         an answer, so the file may be there by then; the next run asks the person about it."""
         if not self.opts["repo-file"]:
             return
@@ -748,10 +749,11 @@ class Client:
             said = self.current("mode")      # reported there too, by some
             if mode != self.mode_now or said not in (None, mode):      # Kimi Code answers "Already in plan mode" with an error
                 self.mode_now = None
+                before = self.option("mode")
                 self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
-                self.mode_now = self.mode_now or mode            # what it reported meanwhile counts
-                if (option := self.option("mode")) and option.get("currentValue") == said:        # that report is from before
-                    option["currentValue"] = mode
+                self.mode_now = self.mode_now or mode            # what it reported meanwhile counts, also as an option
+                if before and self.option("mode") is before:     # that report is from before
+                    before["currentValue"] = mode
         else:
             self.set("mode", mode)
 

@@ -21,15 +21,17 @@ import tomllib
 from pathlib import Path
 
 from . import agents, oslock
+from .childenv import for_questions
 from .config import ccx_argv
 from .gitpaths import remove_tree
 from .jsonfile import atomic_json
 from .ledger import look_record
-from .osproc import git_exe, group_flags, kill_tree
+from .osproc import ask_text, git_exe, group_flags, kill_tree
 from .settings import toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
 START_EVERY_S = 600        # one that fails to finish is not started again at each session
+CLOCK_STEP_S = 5           # on Windows a file just written can be a few ms ahead of time.time(); much further: the clock was set back
 RUN_S = 120
 PROGRAMS_KEPT = 3          # of one tool: two installations, one or the other first on the path
 STOP_S = 10
@@ -57,7 +59,7 @@ def check_later(p, cfg: dict) -> bool:
         return False
     stamp = p.state / "cli-check.stamp"
     try:
-        if 0 <= now - stamp.stat().st_mtime < START_EVERY_S:
+        if -CLOCK_STEP_S <= now - stamp.stat().st_mtime < START_EVERY_S:
             return False
     except OSError:
         pass
@@ -140,8 +142,7 @@ def _still_broken(old: dict, new: dict) -> dict:
 
 
 def _version(agent: str) -> str:
-    from .osproc import run_text
-    rc, said = run_text([*agents.bin_argv(agent), "--version"], timeout=20) if agents.find_bin(agent) else (-1, "")
+    rc, said = ask_text([*agents.bin_argv(agent), "--version"], env=for_questions(agent)) if agents.find_bin(agent) else (-1, "")
     return said.strip()[:80] if rc == 0 else ""
 
 
