@@ -229,6 +229,17 @@ def _say_left_outside(a) -> None:
         pass
 
 
+def _backup_first() -> None:
+    from . import backup
+    from .config import paths
+    try:
+        p = paths()
+    except (OSError, ValueError):       # a config nobody can read: `ccx init --hub X --force` repairs it, any other command says it
+        return
+    if said := backup.before_upgrade(p):
+        print(f"ccx: {said}", file=sys.stderr, flush=True)
+
+
 def _with_late_reviews(a, run) -> int:
     """`run` the command `a`. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
     ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
@@ -237,7 +248,7 @@ def _with_late_reviews(a, run) -> int:
 
     def look() -> None:
         with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
-            if a.cmd != "owed" and ids(p := paths()):
+            if a.cmd != "owed" and not (a.cmd == "setup" and a.restore) and ids(p := paths()):       # it waits for no work to run
                 from .latereview import kick
                 kick(p)
     look()
@@ -267,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
+        if "--hook" not in argv:
+            _backup_first()
         _say_left_outside(a)
         return _with_late_reviews(a, lambda: onlyperson.through(a, argv, a.fn))
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:

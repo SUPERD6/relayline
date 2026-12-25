@@ -151,6 +151,12 @@ def _request(run_dir, host: str) -> None:
     ledger.keep_told(run_dir)               # now: the next one to ask writes over it
 
 
+def call_off(run_dir) -> None:
+    """A stop of a run that is over and would go on by itself (ccx/standby.py)."""
+    if not (run_dir / "stop.request").exists():
+        _request(run_dir, socket.gethostname())
+
+
 def _no_record_yet(p: Paths, run_id: str) -> bool:
     """#1049: `run_id` names a run folder that has no run.json (yet). Only a folder of its own directly under p.runs:
     "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too).

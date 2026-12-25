@@ -92,8 +92,8 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         result = {k: rec.get(k) for k in ("run_id", "to", "mode", "cwd")}
         result["hash"] = grants.content_hash({}, rec)
         if not rec.get("session_id"):
-            from .delegate import task_text
-            task = task_text(p, rec)
+            from .delegate import task_so_far
+            task = task_so_far(p, rec)
             if not task:
                 if live:
                     return {"missing_task": True}

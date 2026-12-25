@@ -919,7 +919,7 @@ and macOS these are only ever named, never ended: `ccx resume` exits 3 listing t
 stop` ends nothing and its answer's `left_running.others` lists them, and `--not-agent <sub-agent's number>` goes on
 once they were looked at. A process whose own parent has ended too is not linked to the sub-agent any more, and is
 not found. A run that ended without a session (cut off, or failed before it began one) is continued in a new session
-that is sent the task as first given (its `brief.md`) with the new words, and the receipt says so (`fresh_session`);
+that is sent the task as first given (its `brief.md`), what was asked since and the new words, and the receipt says so (`fresh_session`);
 without that text `ccx resume` refuses and says how to send the task again, and once a run has been started anew that
 way, resuming the old one again points to the new one (#1215). When the project has another branch checked
 out than the run being continued, the receipt says which (`branch_note`); ccx switches nothing (#1217).
@@ -1889,7 +1889,8 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
@@ -1901,7 +1902,8 @@ other agent with its own reason. The rules:
   tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
   weaker (one model in several tiers: to the highest of them); filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
-  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  quota ran out, also when it had climbed or stood in for one the account lacks; in a fix round, and in a job that goes on by
+  itself, the one its first agent had, or the stronger one it climbed to since. When the account turns out not to have
   the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
@@ -2418,7 +2420,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
   changed *while* it ran, not proof of who did it. Experimental, off.
 - `ccx show RUN --full` ends with what happened in the whole job, from the first run to the last: who started it (you at the
-  command line, you on the page, an AI and which, or ccx itself for a review or a fix round), each attempt and by whom, each
+  command line, you on the page, an AI and which, or ccx itself for a review, a fix round or work it went on with by itself), each attempt and by whom, each
   check, the review, who had it stopped, who judged it, who put it into the project and who took it back. Used with an
   approval of yours, the line names that approval. `not known who` means just that: ccx saw neither a person's terminal nor an AI around
   the command. It is a note for later, not proof: an AI can type in a terminal too. When a run's record is damaged, `ccx show RUN` still tells this,

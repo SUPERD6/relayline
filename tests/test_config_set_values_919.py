@@ -175,6 +175,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.stall_minutes": number("run.stall_minutes"),
     "run.offline_stop": on_off("run.offline_stop"),
     "run.min_free_mb": number("run.min_free_mb"),
+    "run.go_on": on_off("run.go_on"),
+    "run.keep_awake": on_off("run.keep_awake"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
@@ -215,6 +217,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
     "hooks.antigravity_start": on_off("hooks.antigravity_start"),
+    "backup.before_upgrade": on_off("backup.before_upgrade"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }
