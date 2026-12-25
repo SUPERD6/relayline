@@ -3,7 +3,6 @@ compared. Real git, the real command line, a fake sub-agent."""
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -217,10 +216,29 @@ def test_only_a_file_that_the_run_hid_from_git(proj):  # noqa: F811
         ui.undo_preview(Paths(proj.hub), run)
 
 
+def test_a_file_that_was_hidden_before_and_the_run_changed(proj):  # noqa: F811
+    start(proj)
+    proj.git("update-index", "--skip-worktree", "one line.txt")
+    run = proj.run_it("open('one line.txt', 'wb').write(b'other')", *RUN)[0]["run_id"]
+    out = json.loads(proj.ccx("undo", run, "--apply").stdout)
+    assert out["hidden_from_git"] == ["one line.txt"] and not out["applied"] and not (proj.runs / run / "undone.json").exists()
+    with pytest.raises(LookupError, match="one line.txt"):
+        ui.undo_preview(Paths(proj.hub), run)
+
+
+def test_a_file_that_one_round_took_away_and_the_next_brought_back(proj):  # noqa: F811
+    before = start(proj)
+    first = write(proj, "import os; os.remove('index.html')")
+    run = write(proj, "import subprocess; subprocess.run(['git', 'checkout', '--', 'index.html'], check=True); open('a.txt', 'a').write('x')",
+                "resume", first, "go on", "--mode", "write", "--review", "off")
+    assert everything_of(proj)["index.html"] != before["index.html"]
+    out, note = undo(proj, run)
+    assert everything_of(proj) == before and "line_ends_left" not in out and note["as_before"] is True
+
+
 def test_a_file_hidden_from_git_that_the_person_changed_later(proj):  # noqa: F811
     start(proj)
     proj.git("update-index", "--assume-unchanged", "one line.txt")
-    time.sleep(2.2)                                 # a file written less than 2 seconds before a run may be the run's work
     run = write(proj, "open('index.html', 'ab').write(b'x')")
     (proj.work / "one line.txt").unlink()
     assert "hidden_from_git" not in ui.undo_preview(Paths(proj.hub), run)
@@ -301,7 +319,7 @@ def test_what_is_hidden_from_git_is_not_kept(proj):  # noqa: F811
     texts = [subprocess.run(["git", "cat-file", "blob", x.split()[0]], cwd=proj.work, capture_output=True).stdout for x in ids if x.endswith("blob")]
     assert not [x for x in texts if b"not-a-real-secret-1" in x or b"A=1\r\n" in x]
     out, note = undo(proj, run)
-    assert note["as_before"] is False and out["not_compared"] == [".env"]
+    assert note["as_before"] is False and out["not_compared"] == [".env"] and out["hidden_from_git"] == note["not_restored"] == ["conf.ini"]
     assert everything_of(proj)["conf.ini"] == mine["conf.ini"] + b"more\n"            # git does not show that one
 
 

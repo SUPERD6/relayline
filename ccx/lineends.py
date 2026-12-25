@@ -49,7 +49,7 @@ def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes
     into FILE, the files that are neither as git has them nor that with CRLF throughout: their text has to be kept too).
     A file is read only when its size is not the one git has. `git(*args, data=)`: a call that sees `tree`."""
     began, same, crlf, sizes, other, unread, absent, differ, blobs = time.time(), [], [], {}, [], [], [], [], {}
-    hidden = _hidden(top)                           # what is on disk may be another text, a key that was put in for one
+    stamps, hidden = {}, _hidden(top)               # what is on disk may be another text, a key that was put in for one
     for row in rows:
         said, _, name = row.partition(b"\t")
         mode, _, blob, size = said.split()
@@ -60,6 +60,8 @@ def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes
             st = os.lstat(f := undo_path(top / rel))
             if rel in hidden or not stat.S_ISREG(st.st_mode) or not size.isdigit():       # its text is not here (a partial clone)
                 unread.append(rel)
+                if rel in hidden:
+                    stamps[rel] = [st.st_size, st.st_mtime_ns]
             elif st.st_size == int(size):
                 same.append(rel)
             elif st.st_size > LOOK_BYTES or getattr(st, "st_file_attributes", 0) & CLOUD:
@@ -92,7 +94,7 @@ def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes
                 unread.append(rel)
     most, less = ("crlf", same) if len(crlf) > len(same) else ("same", crlf)
     return {"ts": began, "tree": tree, "most": most, "less": less, "sizes": sizes, "other": [os.fsdecode(n) for n in other],
-            "unread": unread, "absent": absent}, other
+            "unread": unread, "stamps": stamps, "absent": absent}, other
 
 
 def _own(repo: Path, names: list[str]) -> set[str]:
@@ -139,11 +141,11 @@ class _Then:
             self.less, self.crlf, self.sizes, self.ts = set(ends["less"]), ends["most"] == "crlf", dict(ends["sizes"]), float(ends["ts"])
             self.other = set(ends["other"]).intersection(self.now)
             self.kept = _tree(repo, ends["exact"], sorted(self.other)) if ends.get("exact") and self.other else {}
-            self.unread, self.absent = set(ends["unread"]), set(ends["absent"])
+            self.unread, self.absent, self.stamps = set(ends["unread"]), set(ends["absent"]), dict(ends["stamps"])
             self.known = {n for n, x in self.now.items() if then.get(n) == x} - self.unread - self.absent
         except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
             self.less, self.crlf, self.sizes, self.ts, self.other, self.kept, self.known = set(), False, {}, None, set(), {}, set()
-            self.unread, self.absent = set(), set()
+            self.unread, self.absent, self.stamps = set(), set(), {}
 
     def was(self, rel: str, text: bytes, texts: dict) -> bytes | None:
         """The bytes of a file in `known`; None: not known after all."""
@@ -187,7 +189,8 @@ def _links(repo: Path, base: str, names: list[str]) -> list[str]:
 
 
 def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[str], bool]:
-    """([(name, its stamp, "same" | "ends" | "text": what is other than then; None: cannot be told)] of the files that may not
+    """([(name, its stamp, "same" | "ends" | "text": what is other than then (of a file hidden from git, "text": it was written);
+    None: cannot be told)] of the files that may not
     be as they were, those that are gone or no file any more, whether every other one could be looked at). Only a file written
     since is read."""
     look_at, out, gone, sure, until = {}, [], set(), True, time.monotonic() + READ_S
@@ -202,6 +205,9 @@ def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[
         if st is None or not stat.S_ISREG(st.st_mode):
             if rel not in then.absent:
                 gone.add(rel)
+            continue
+        if then.stamps.get(rel, now := [st.st_size, st.st_mtime_ns]) != now:
+            out.append((rel, now, "text"))
             continue
         if rel in then.sizes:
             other_size = st.st_size != then.sizes[rel]
@@ -232,8 +238,8 @@ def wrote(repo: Path, run_dir: Path) -> dict[str, list[int]] | None:
     if keptgit.active() or not (run_dir / FILE).is_file():
         return None
     try:
-        rows, gone, _ = _written(_Then(repo, None, None, run_dir))
-        return {**dict.fromkeys(gone, []), **{rel: mark for rel, mark, state in rows if state != "same"}}
+        rows, gone, _ = _written(then := _Then(repo, None, None, run_dir))
+        return {**dict.fromkeys(gone, []), **{rel: mark for rel, mark, state in rows if state != "same" and (state or rel not in then.stamps)}}
     except FAILS:
         return None
 
