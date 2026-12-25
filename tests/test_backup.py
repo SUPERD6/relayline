@@ -659,24 +659,30 @@ def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
 @pytest.mark.parametrize("key, then, now, want", [
     # the next start tells of these when an AI changes them, and they are no yes: the backup's comes back
     ("defaults.tradeoff", "fast", "save", "fast"), ("quota.auto_refresh_min", 5, 60, 5), ("lead.slim_context", True, False, True),
-    ("review.max_diff_chars", 9000, 12000, 9000), ("hooks.timeout_s", 3.0, 2.0, 3.0),
+    ("review.contract_diag", True, False, True), ("hooks.timeout_s", 3.0, 2.0, 3.0),
     # what an AI may do, and whether its work is looked at: no further than here
-    ("review.mode", "off", "read", "read"), ("review.min_lines", 500, 50, 50), ("codex_subagent.write_reach", "config", "project", "project"),
+    ("quota.routing", "off", "on", "on"), ("review.mode", "off", "read", "read"), ("review.min_lines", 500, 50, 50),
+    ("review.max_diff_chars", 900, 12000, 12000),
+    ("review.by", {"codex": "claude:haiku:low"}, {"codex": "claude:sonnet:medium"}, {"codex": "claude:sonnet:medium"}),
+    ("review.tests_model", "codex:x", "claude:sonnet", "claude:sonnet"), ("codex_subagent.write_reach", "config", "project", "project"),
     ("claude_subagent.stay_in_folder", False, True, True), ("claude_subagent.read_guard", False, True, True),
     # switches that let it do more: only where both say so, on a new computer too
     *((k, True, now, False) for now in (None, False) for k in ("codex_subagent.mcp", "claude_subagent.mcp",
       "claude_subagent.read_project_notes", "review.skip_when_clean")),
-    ("review.must_needs_repro", "downgrade", None, False), ("claude_subagent.mcp", True, True, True)])
-def test_told_of_is_not_the_same_as_held(hub, key, then, now, want, capsys):
+    ("review.must_needs_repro", "downgrade", None, False), ("review.must_needs_repro", "downgrade", "confirm", False),
+    ("claude_subagent.mcp", True, True, True)])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_told_of_is_not_the_same_as_held(hub, key, then, now, want, by_hand, capsys):
     top, name = key.split(".")
-    settings.write_value(hub.settings, key, then)
+    file = hub.user_tiers if by_hand else hub.settings
+    settings.write_value(file, key, then)
     pack = backup.make(hub, "test")["pack"]
-    hub.settings.unlink()
+    file.unlink()
     if now is not None:
-        settings.write_value(hub.settings, key, now)
+        settings.write_value(file, key, now)
     assert onlyperson._setting(SimpleNamespace(key=key)) != "settings"
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
-    assert load_config(hub)[top][name] == want and (f"{key} would be " in capsys.readouterr().out) == (want != then)
+    assert load_config(hub)[top][name] == want and (key in capsys.readouterr().out.partition("Left for you")[2]) == (want != then)
 
 
 def test_what_the_person_set_here_since_stays(hub, capsys):
