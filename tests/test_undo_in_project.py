@@ -63,6 +63,28 @@ def test_put_in_and_taken_out(proj):  # noqa: F811
     assert proj.git("log", "--format=%an <%ae>", "-1") == "t <t@t>"
 
 
+def test_the_branch_is_deleted_after_it_was_merged_on(proj):  # noqa: F811
+    """What is checked out has the commit that took it out, so it is said as before."""
+    run = put(proj)
+    out = taken(proj, run)
+    proj.git("switch", "-qc", "later"), proj.git("branch", "-qD", "work")
+    assert "taken out again with commit " + out["commit"][:12] in now_of(proj, "a.txt")
+    assert "taken out again with commit " + out["commit"][:12] in refused(proj, run)["in_project"]
+
+
+def test_the_folder_of_the_project_was_renamed(proj):  # noqa: F811
+    """Both still say what the records have."""
+    run = put(proj)
+    old, moved = proj.work, proj.work.with_name("moved")
+    old.rename(moved)
+    proj.work = moved
+    assert "was put into work" in now_of(proj, "a.txt")
+    code, said = undo(proj, run, "--apply")
+    assert not said["applied"] and "was put into work" in said["in_project"], said
+    moved.rename(old)
+    proj.work = old
+
+
 def test_the_middle_one_of_three(proj):  # noqa: F811
     proj.commit({"ten.txt": TEN})
     line = "t=open('ten.txt').read().splitlines(); t[{0}]='run {0}'; open('ten.txt','w').write('\\n'.join(t)+'\\n'); open('f{0}.txt','w').write('x')"

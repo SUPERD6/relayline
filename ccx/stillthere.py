@@ -2,6 +2,7 @@
 clean-up of an accept that was cut off asks the same (ccx/unfinished.py). Reads git and the run's record only."""
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from . import autonomy, events, ledger
@@ -61,11 +62,12 @@ def _back(root: Path, out: str, at: str) -> str | None:
 
 def tip_of(root: Path, into: str) -> str:
     """The commit that branch is at, or the one checked out when the branch is gone: deleted, after it was merged on, say."""
-    for at in (f"refs/heads/{into}", "HEAD"):
-        rc, sha = autonomy._git(root, "rev-parse", "--verify", "-q", at)
-        if rc == 0:
-            break
-    return sha or "HEAD"
+    with contextlib.suppress(OSError):                      # the project's folder is gone
+        for at in (f"refs/heads/{into}", "HEAD"):
+            rc, sha = autonomy._git(root, "rev-parse", "--verify", "-q", at)
+            if rc == 0:
+                return sha
+    return "HEAD"
 
 
 def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> dict | None:

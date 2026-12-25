@@ -230,8 +230,8 @@ class Facts:
                 said.append((rid, rid, notin.noted_merge(self.p.runs / rid, self.rd.json_file)))
         rid, since = self.work["run_id"], self.copy.get("moved") or self.work.get("ts")
         if rid not in [x[0] for x in said] and ledger.is_finite_num(since) and not (self.p.runs / rid / filemoves.UNDONE).exists():
-            said[:0] = [(rid, of, row) for _, of, row in said                   # a merge takes along all that is in the copy by then
-                        if ledger.is_finite_num(row.get("ts")) and row["ts"] > since][:1]
+            said[:0] = [(rid, of, row) for _, of, row in said                   # ccx merges all that is in the copy by then; when a person did,
+                        if row.get("result") != "by_hand" and ledger.is_finite_num(row.get("ts")) and row["ts"] > since][:1]     # it notes that later
         for of, noted in {of: x for _, of, row in said if (x := _dict(row.get("taken_out"))).get("commit")}.items():       # by either name of one merge
             if root and root.is_dir():
                 from . import stillthere

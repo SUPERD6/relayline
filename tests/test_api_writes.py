@@ -435,6 +435,24 @@ class TestAccept(Writes):
         subprocess.run(["git", "branch", "-qD", "work"], cwd=self.work, check=True)
         self.assertEqual(self.ask("job", id=one)["job"], row)
 
+    def test_a_round_after_the_person_merged_is_not_there_yet(self):
+        """That merge is noted when they say so, which may be after the next round began."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        rid = self.copied("b.py=y = 2")["id"]
+        copy = Path(ledger.load_run(self.p, rid)["cwd"])
+        subprocess.run(["git", "add", "b.py"], cwd=copy, check=True)
+        subprocess.run(["git", "commit", "-qm", "b"], cwd=copy, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "by hand", f"ccx/{copy.name}"], cwd=self.work, check=True)
+        said = self.ccx("verify", rid, "--ok", "1")
+        note = self.p.runs / rid / "merge.json"
+        self.assertEqual(json.loads(note.read_text(encoding="utf-8"))["result"], "by_hand", said.stdout + said.stderr)
+        row = self.on(rid, "c.py=z = 3", 1)
+        note.write_text(json.dumps({**json.loads(note.read_text(encoding="utf-8")), "ts": time.time()}), encoding="utf-8")
+        row = self.ask("job", id=rid)["job"]
+        self.assertEqual((row["in_folder"], "accept" in row["can"]), ("no", True), row)
+        self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="a")
+        self.assertTrue((self.work / "c.py").exists())
+
     def test_a_merge_whose_note_cannot_be_read_is_still_one(self):
         rid = self.merged()
         (self.p.runs / rid / "merge.json").write_text("{", encoding="utf-8")
