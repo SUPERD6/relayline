@@ -193,7 +193,7 @@ def test_any_other_form_is_said_not_guessed(spot, tmp_path, text):
     assert bashname.row(HUB)[0] == "info"
 
 
-@pytest.mark.parametrize("case", ["exe later", "exe first", "another cmd first", "cannot be read"])
+@pytest.mark.parametrize("case", ["exe later", "exe beside", "another cmd later", "cannot be read"])
 def test_a_file_of_ours_that_no_longer_fits_goes(spot, tmp_path, monkeypatch, case):
     clone, tools = spot
     apply()
@@ -203,21 +203,38 @@ def test_a_file_of_ours_that_no_longer_fits_goes(spot, tmp_path, monkeypatch, ca
     if case == "exe later":
         (tools / "ccx.cmd").unlink()
         (new / "ccx.exe").write_bytes(b"MZ")
-    elif case == "exe first":
-        (new / "ccx.exe").write_bytes(b"MZ")
-        path.reverse()
-    elif case == "another cmd first":
-        shutil.copytree(clone, tmp_path / "B")
-        launcher(new, f'"{tmp_path / "B" / "ccx.py"}"')
-        path.reverse()
+    elif case == "exe beside":
+        (tools / "ccx.exe").write_bytes(b"MZ")
+    elif case == "another cmd later":
+        (tools / "ccx.cmd").unlink()
+        launcher(new, f'"{clone / "ccx.py"}"')
     else:
         raw(tools, "@python -m ccx %*")
     monkeypatch.setenv("PATH", os.pathsep.join(map(str, path)))
     assert bashname.row(HUB)[0] == ("info" if case == "cannot be read" else "missing")
     apply()
     assert not (tools / "ccx").exists()
-    assert (new / "ccx").exists() is (case == "another cmd first")
+    assert (new / "ccx").exists() is (case == "another cmd later")
     assert [x[0] for x in bashname.look(HUB)] == (["leave"] if case == "cannot be read" else [])
+
+
+@pytest.mark.parametrize("name", ["ccx.exe", "ccx.cmd"])
+def test_another_ccx_first_on_path_for_a_while_costs_nothing(spot, tmp_path, monkeypatch, name):
+    clone, tools = spot
+    apply()
+    kept, venv = (tools / "ccx").read_bytes(), tmp_path / "venv"
+    venv.mkdir()
+    if name == "ccx.exe":
+        (venv / name).write_bytes(b"MZ")
+    else:
+        shutil.copytree(clone, tmp_path / "B")
+        launcher(venv, f'"{tmp_path / "B" / "ccx.py"}"')
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv, tools))))
+    assert [x[0] for x in bashname.look(HUB)] == ([] if name == "ccx.exe" else ["write"])
+    apply()
+    assert (tools / "ccx").read_bytes() == kept and bashname.look(HUB) == []
+    monkeypatch.setenv("PATH", str(tools))
+    assert bashname.look(HUB) == []
 
 
 def test_a_folder_nobody_may_read_or_write_stops_nothing(spot, tmp_path, monkeypatch):
