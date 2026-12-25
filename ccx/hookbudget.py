@@ -86,9 +86,11 @@ def plan(*names) -> None:
 
 
 def part(name: str) -> None:
-    b = getattr(_local, "budget", None)
-    if b and name in b.parts:
-        b.begun_saved, b.begun = False, b.parts.index(name)
+    """See `plan`. Once the runner has taken `ready`, nothing moves any more: the log says what was printed."""
+    if (b := getattr(_local, "budget", None)) and name in b.parts:
+        with b.lock:
+            if not b.closed:
+                b.begun_saved, b.begun = False, b.parts.index(name)
 
 
 def checkpoint(text, on_saved=None):

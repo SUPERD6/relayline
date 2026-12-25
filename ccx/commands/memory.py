@@ -507,7 +507,9 @@ def cmd_mem(a) -> int:
             if out:
                 print(out)
             return 0
-        plan(*START_PARTS)
+        from ..lead_slim import minimal_context_on
+        slim_start = not getattr(a, "full", False) and minimal_context_on(p)
+        plan(*SLIM_PARTS if slim_start else START_PARTS)
         from .. import now_hook
         from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
         summary = ss.load(p)
@@ -527,13 +529,11 @@ def cmd_mem(a) -> int:
             here = not started or here
             # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
             counting = started and late is None and not ss.recent(summary)
-        from ..lead_slim import minimal_context_on
-        if not getattr(a, "full", False) and minimal_context_on(p):
+        if slim_start:
             from ..relay_hint import pending_line
             from ..start_notice import carry_on
             from ..sync import minimal_memory_block
             from .. import project, takeover
-            plan(*SLIM_PARTS)
             slim = [minimal_memory_block() if p.snapshot_external else ""]
             hints(slim, a.as_)
             _done_for_the_person(p, a, slim, hints)

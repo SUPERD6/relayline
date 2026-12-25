@@ -83,7 +83,9 @@ def _where(error: BaseException) -> str:
     while tb is not None:
         mod = tb.tb_frame.f_globals.get("__name__", "")
         if isinstance(mod, str) and mod.startswith("ccx.") and mod not in (__name__, hookbudget.__name__):
-            found = f"{mod}:{tb.tb_frame.f_code.co_name}"
+            name = tb.tb_frame.f_code.co_name
+            if name != "<lambda>" or found == "?":          # a lambda says nothing about the step it is in
+                found = f"{mod}:{name}"
         tb = tb.tb_next
     return found
 
@@ -272,7 +274,8 @@ def doctor_row(p, days: int = LOG_DAYS) -> tuple[str, str]:
     last = recs[-1]
     left, out = "", last.get("left_out")           # a line of an older ccx does not say
     if isinstance(out, list):
-        left = "; left out: " + (", ".join(map(_label, out[:3])) or "nothing")
+        left = "; left out (if they had anything to say): " + ", ".join(map(_label, out[:3])) if out else \
+            "; nothing left out"
         left += f", +{len(out) - 3} more" if len(out) > 3 else ""
     return "WARN", (f"{len(recs)} in {days} days (" + ", ".join(f"{k} {v}" for k, v in sorted(by.items()))
                     + f"); last {_who(last)} at {_label(last.get('step'))} after {last.get('elapsed_s')}s{left}. "

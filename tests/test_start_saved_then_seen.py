@@ -33,7 +33,7 @@ class Start(Env):
         support.mkdir(exist_ok=True)
         (support / "sitecustomize.py").write_text(
             f"import sys, time\nsys.path.insert(0, {str(ROOT)!r})\n{patch}", encoding="utf-8")
-        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "mem", "delta", "--as", "claude"], cwd=self.work,
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"], cwd=self.work,
                            env={**self.env, "PYTHONPATH": str(support), "CCX_HOOK_TIMEOUT_S": limit}, input="{}",
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -118,7 +118,7 @@ class TestTheLog(Start):
         state, said = hooktimeout.doctor_row(Paths(self.hub))
         self.assertEqual(state, "WARN")
         self.assertIn("1 in 7 days (mem delta --as codex 1)", said)
-        self.assertIn("left out: three, four.", said)
+        self.assertIn("left out (if they had anything to say): three, four.", said)
 
     def test_a_part_that_was_not_saved_is_left_out(self):
         def hook(clock):
@@ -130,6 +130,27 @@ class TestTheLog(Start):
             hookbudget.check()
         self.run_hook(hook)
         self.assertEqual(self.logged()[0]["left_out"], ["two"])
+        self.assertTrue(self.logged()[0]["step"].endswith("?"))           # no step of ccx in this made-up hook
+
+    def test_the_line_says_what_was_printed_not_what_began_after_it(self):
+        budget = hookbudget.Budget(0)
+        with hookbudget.using(budget):
+            hookbudget.plan("one", "two", "three")
+            hookbudget.part("one")
+            hookbudget.hints(["[one]"], "claude")
+            budget.take()                                      # the runner prints; the hook is still working
+            hookbudget.part("three")
+        self.assertEqual(budget.left_out(), ["two", "three"])
+
+    def test_the_step_is_never_only_a_lambda(self):
+        def save(clock):
+            def keep(now, on_saved=None):
+                clock.return_value = 5.0
+                hookbudget.hints(now, "claude", on_saved)
+            start_notice.carry_on(Paths(self.hub), "claude", self.work, [], lambda now, then=None: keep(now, then),
+                                  root=lambda: None, handoff=None, hook=dict)
+        self.run_hook(save)
+        self.assertEqual(self.logged()[0]["step"], "ccx.start_notice:keep")
 
     def test_a_hook_in_time_or_without_named_parts(self):
         self.run_hook(lambda clock: hookbudget.hints(["[x]"], "claude"))
