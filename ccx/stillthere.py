@@ -50,9 +50,10 @@ def _back(root: Path, out: str, at: str) -> str | None:
         return "all"
     if (gone := as_it_is(at, out, f"{out}^1")) is not None:             # would taking it out once more change nothing?
         return None if gone else "some"
-    # the same places were changed since: was it all put back at some commit in between, or was one file of it?
+    # the same places were changed since: was it all put back at some commit in between, or was one file of it? Only what was
+    # built on `out` says so: a side branch that began before it has the work all along, and nobody put that back
     files = names(root, "diff-tree", "-r", "--name-only", f"{out}^1", out)
-    commits = names(root, "rev-list", f"{out}..{at}", "--", *(f":(top,literal){x}" for x in sorted(files)[:200]))
+    commits = names(root, "rev-list", "--ancestry-path", "--full-history", f"{out}..{at}", "--", *(f":(top,literal){x}" for x in sorted(files)[:200]))
     if any(as_it_is(c, f"{out}^1", out) for c in commits):
         return "all"
     return "some" if any(files - names(root, "diff-tree", "-r", "--name-only", f"{out}^1", c) for c in (at, *commits)) else None

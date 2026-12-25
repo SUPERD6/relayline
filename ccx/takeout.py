@@ -192,7 +192,8 @@ def write_down(p, root: Path, run_id: str, runs: list[str], x: dict, new: str, w
         build.extend(i for i in q["order"] if i not in mine and set(mine) & accept.waited_on(q, i)
                      and q["items"][i]["status"] in ("doing", "done", "unverified"))
         return [{"ev": "update", "id": i, "merged": None, "verified_run": q["items"][i].get("run"),
-                 **(wq.verdict_fields(q["items"][i], False) if wrong else {})} for i in mine if q["items"][i].get("merged")]
+                 **(wq.verdict_fields(q["items"][i], False) if wrong else {})} for i in mine
+                if q["items"][i].get("merged") or wq.accepted(q["items"][i])]      # also a yes to a part that was had back
     for folder in _queues(p, root, x):
         try:
             if wq.load(folder)["items"] and not wq.put(folder, lines):

@@ -307,7 +307,9 @@ def test_a_part_of_it_is_all_that_is_wanted(proj):  # noqa: F811
     proj.git("checkout", f"{out}^1", "--", "new.txt"), proj.commit({})
     for _ in range(2):
         proj.ccx("q", "done", "q1", "--ok", "1")
-    assert not wq.awaiting_merge(proj.items()["q1"]), proj.items()["q1"]
+    assert wq.accepted(proj.items()["q1"]), proj.items()["q1"]
+    assert taken(proj, one)["files"] == ["new.txt"]                                              # and that part goes out too
+    assert wq.awaiting_merge(proj.items()["q1"]), proj.items()["q1"]
 
 
 @pytest.mark.parametrize("changed", [None, "a.txt", "new.txt"])
@@ -330,6 +332,24 @@ def test_changed_since_and_not_had_back(proj):  # noqa: F811
     taken(proj, run)
     proj.commit({"a.txt": "mine\n"})
     assert "taken out again" in now_of(proj, "a.txt") and "taken out again" in refused(proj, run)["in_project"]
+
+
+@pytest.mark.parametrize("side", ["the same line", "another line"])
+def test_a_branch_from_before_it_was_taken_out_comes_in(proj, side):  # noqa: F811
+    """The side branch has the work, since it began when the project had it: nobody put it back."""
+    proj.commit({"b.txt": "1\n2\n3\n4\n5\n6\n7\n8\n9\n"})
+    run = put(proj, "s = open('b.txt').read(); open('b.txt','w').write(s.replace('9', 'nine')); open('new.txt','w').write('n')")
+    proj.git("checkout", "-qb", "side")
+    proj.commit({"b.txt": (proj.work / "b.txt").read_text().replace(*(("nine", "side") if side == "the same line" else ("1", "one")))})
+    proj.git("checkout", "-q", "work")
+    taken(proj, run)
+    if side == "the same line":
+        proj.git("merge", "-q", "-s", "ours", "--no-commit", "side")
+    else:
+        proj.git("merge", "-q", "--no-edit", "side")
+        assert (proj.work / "b.txt").read_text().endswith("8\n9\n")
+    proj.commit({"b.txt": (proj.work / "b.txt").read_text().replace("9", "mine")})
+    assert "taken out again" in now_of(proj, "b.txt") and "taken out again" in refused(proj, run)["in_project"]
 
 
 def test_another_job_in_the_same_merge(proj):  # noqa: F811
