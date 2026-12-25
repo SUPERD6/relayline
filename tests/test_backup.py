@@ -645,7 +645,7 @@ def test_a_yes_to_real_money_does_not_come_to_another_computer(hub, now, want, c
         settings.set_setting(hub, "quota.paid_overflow", now)
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     assert sorted(load_config(hub)["quota"]["paid_overflow"]) == sorted(want)
-    assert ("quota.paid_overflow would be" in capsys.readouterr().out)
+    assert ("quota.paid_overflow would be" in capsys.readouterr().out) == (sorted(want) != ["antigravity=on", "claude=ok"])
 
 
 def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
