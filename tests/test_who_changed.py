@@ -367,13 +367,14 @@ def test_a_folder_without_git_and_a_run_that_goes_on(home):
 
 
 def test_names(proj):
+    odd = "[a].txt" if os.name == "nt" else "[a]*.txt"                       # Windows takes no * in a name
     (proj.work / "深 层").mkdir()
-    proj.commit({"深 层/[a]*.txt": "1\n"})
+    proj.commit({f"深 层/{odd}": "1\n"})
     run = proj.give("import shutil; shutil.rmtree('深 层')", "clear up")["run_id"]
-    assert runs(show(proj, "深 层/[a]*.txt")) == [([run], True)]
-    assert runs(show(proj, "[a]*.txt", cwd=proj.work / "深 层")) == [([run], True)]
+    assert runs(show(proj, f"深 层/{odd}")) == [([run], True)]
+    assert runs(show(proj, odd, cwd=proj.work / "深 层")) == [([run], True)]
     shutil.rmtree(proj.work / "深 层")
-    assert runs(show(proj, "深 层/[a]*.txt")) == [([run], True)], "the file and its folder are gone"
+    assert runs(show(proj, f"深 层/{odd}")) == [([run], True)], "the file and its folder are gone"
     proj.commit({"Makefile": "x\n"})
     make = proj.give("import os; os.remove('Makefile')", "no make")["run_id"]
     (proj.work / "Makefile").unlink()
@@ -431,7 +432,7 @@ def test_a_project_that_began_empty_and_is_gone_is_another_one(proj):
     main, proj.work = proj.work, new
     assert proj.run_it(put("a.txt", "from nothing\n"), *HERE, "write it")[0]["ok"]
     proj.work = main
-    shutil.rmtree(new)
+    shutil.rmtree(new, onerror=lambda f, path, e: (os.chmod(path, 0o700), f(path)))        # read-only on Windows
     out = show(proj, "a.txt")
     assert not out["jobs"] and "not_checked" not in out, "every repository has the empty tree"
 

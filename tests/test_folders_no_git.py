@@ -157,7 +157,7 @@ def refused(home, said, *args, before=None, env=None):
     rec, r = home.run_it(EDITS, *args, env=env)
     text = r.stdout + r.stderr
     assert r.returncode != 0 and not home.called.exists(), text
-    assert said in text and "--no-copy" in text and str(home.work) in text, text
+    assert said in text and "--no-copy" in text and os.path.realpath(home.work) in text, text
     assert "Traceback" not in text, text
     assert everything(home.work) == before
     assert not list(home.runs.glob("*/undo.json"))
