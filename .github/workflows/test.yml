@@ -4,7 +4,7 @@ name: tests
 # matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands, by its
 # own run or by the next one (see `concurrency`; CONTRIBUTING says who looks at main's run and what a red one means).
 # Windows runs the suite in three parts at once (scripts/test_part.py): one job took 95-113 minutes of its 120 (issue
-# #1192), and by December 2026 each of two parts took 63-118 and one was cut off (issue #2012). Every test job runs one
+# #1192), and by December 2026 a part of two took up to 118 and one was cut off (issue #2012). Every test job runs one
 # pytest worker per core; the few tests marked `serial` run on their own after that, in the same job.
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
