@@ -1686,12 +1686,12 @@ def cmd_stop(a) -> int:
             if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
                 call_off(p.runs / run_id)
         try:
-            gone = waitlist.clear(p, run_id)
-            listwake.called_off(p)
-            return gone
+            return waitlist.clear(p, run_id)
         except (oslock.Busy, OSError) as e:
             out["go_on"] = f"it may still go on by itself, run this command again: {e}"
             return {}
+        finally:
+            listwake.called_off(p)
 
     if a.all:
         out = stop_all(p, a.wait)

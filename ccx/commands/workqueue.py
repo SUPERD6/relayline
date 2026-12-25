@@ -215,13 +215,16 @@ def left_alone(root: Path):
 def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
+    jobcost.usd(a.max_usd)                      # a bad amount fails here, before it is written down for the alarm
     a.nod, a.gate, a.ended, a.came = yes, bool(getattr(a, "gate", False)) or yes.gate, False, came
     a.before = nod.begins(p, root, load_config(p), yes, a.gate)
     lead = _caller(a.caller)
     how = [x for k, v in (("--from", lead), ("--max", a.max), ("--lanes", a.lanes), ("--max-usd", a.max_usd)) if v is not None
            for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
-    a.watch = listwake.Watch(p, root, {"args": how, "cwd": os.getcwd(), "session": a.lead_session}, came, bool(a.once))
+    a.cap_since = (came or {}).pop("said", None)
+    again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session}
+    a.watch = listwake.Watch(p, root, again, came, bool(a.once))
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
@@ -818,11 +821,13 @@ def _none_here(a, p, root: Path) -> str | None:
 
 
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
-         worktree: bool = False, user_force: bool = False, max_usd: float | None = None) -> dict:
+         worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
+         cap_since: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
-    max_usd: `ccx q run --max-usd`; the piece keeps what `wq.named_cap` makes of it."""
+    max_usd, cap_since: `ccx q run --max-usd`, and when it was said if the alarm says it again; the piece keeps what
+    `wq.named_cap` makes of it."""
     rec, live = None, None
     published = finished = False
     batch = (got or {}).get("batch")
@@ -841,7 +846,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it)
+        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
@@ -887,7 +892,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}))
+            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}),
+                        **({"cap_at": time.time()} if "_retry_reason" in it else {}))
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -1312,7 +1318,8 @@ def _queue_stop(a) -> dict | None:
 
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
-    said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None)}
+    said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
+            "cap_since": getattr(a, "cap_since", None)}
     return {k: v for k, v in said.items() if v is not None}
 
 

@@ -26,7 +26,7 @@ class Watch:
     """While one `ccx q run` works by the yes: the alarm for its list is there."""
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
-        """`how`: {"args", "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
+        """`how`: {"args", "said" (when a person did), "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
         wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
@@ -112,11 +112,13 @@ def tidy(p, where) -> None:
 
 
 def called_off(p) -> None:
-    """After a `ccx stop`: a list whose yes it ended needs no alarm, also when its `q run` was gone and could not see to it.
-    OSError, oslock.Busy: it could not be written down."""
-    for k, e in waitlist.lists(p).items():
-        if (root := Path(e["root"])).is_dir() and not _agreed(root):
-            _put(p, k, None, e)
+    """After a `ccx stop`: a list whose yes it ended needs no alarm, also when its `q run` was gone and could not see to it. What
+    cannot be read or written now is looked at when the alarm rings."""
+    with contextlib.suppress(OSError):
+        for k, e in waitlist.lists(p).items():
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, oslock.Busy):
+                if (root := Path(e["root"])).is_dir() and not runner(root) and not _agreed(root):
+                    _put(p, k, None, e)
 
 
 def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
@@ -256,7 +258,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         n = (e.get("n") or 0) + 1
         got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
         waitlist.write(p, got)
-    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session")}
+    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said")}
 
 
 def refused(p, k: str) -> bool:

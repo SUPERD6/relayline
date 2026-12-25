@@ -119,6 +119,26 @@ class TheList(Alarmed):
                 self.assertEqual([wq.load(self.work)["items"][i]["max_usd"] for i in (one, two)], [float(usd)] * 2)
                 self.assertEqual((self.status(two), self.windows.none()), ("done", True))
 
+    def test_a_cap_named_for_one_piece_while_the_list_waits_is_the_last_word(self):
+        """More than for the list, less, and none at all."""
+        for whole, own in ("0.5", "2"), ("2", "0.5"), ("0", "0.5"), ("0.5", "0"):
+            with self.subTest(whole=whole, own=own):
+                (one, two), _ = self.waiting("--max", "1", "--max-usd", whole, one=[LIMIT, LIMIT, DONE], two=[DONE])
+                wq.update(self.work, one, status="blocked", why=wq.STOPPED)      # a person stopped this piece
+                self.ccx("q", "run", "--from", "codex", "--retry", one, "--max-usd", own)
+                self.assertEqual((self.status(one), self.asked("one")), ("todo", 2))
+                self.limit_is_back()
+                self.alarm()
+                self.assertEqual([wq.load(self.work)["items"][i]["max_usd"] for i in (one, two)], [float(own), float(whole)])
+                self.assertEqual((self.status(one), self.status(two)), ("done", "done"))
+                self.assertNotIn("said", self.ccx("q", "ls", "--long")[1]["last_run"]["went_on"])
+
+    def test_a_cap_that_is_none_is_refused_and_not_kept_for_the_alarm(self):
+        self.waiting("--max", "1", "--max-usd", "0.5", one=[LIMIT, DONE])
+        was = self.lists()
+        self.ccx("q", "run", "--from", "codex", "--max-usd", "-1")
+        self.assertEqual((self.lists(), self.asked("one")), (was, 1))
+
     def test_the_next_limit_is_waited_for_too_and_counted(self):
         (one,), _ = self.waiting(one=[LIMIT, LIMIT, DONE])
         self.limit_is_back()
@@ -212,6 +232,14 @@ class TheList(Alarmed):
         batch = self.gone_runner()
         self.ccx("stop", batch, "--wait", "0")
         self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_a_queue_that_cannot_be_read_does_not_hide_what_a_stop_came_to(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.change(at=time.time() + HOUR)
+        for error in wq.QueueUnreadable("in use"), KeyError("ts"), OSError("in use"):
+            with self.subTest(error=error), mock.patch.object(listwake, "_agreed", side_effect=error):
+                self.assertEqual(self.ccx("stop", self.gone_runner(), "--wait", "0")[1]["run_id"], "q-" + "a" * 32)
+                self.assertEqual(len(self.lists()), 1, "looked at when the alarm rings")
 
     def gone_runner(self):
         """What a `q run` that was killed leaves in the hub -> its id."""
