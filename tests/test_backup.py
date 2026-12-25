@@ -706,15 +706,13 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
 
 @pytest.mark.parametrize("key, value, shipped", [
     ("security.env_scrub", False, True), ("security.env_pass", ["MY_KEY"], []), ("codex_subagent.write_reach", "network", "project"),
-    ("run.min_free_mb", 0, 100), ("run.keep_awake", True, False), ("review.skip_max_lines", 500, 49), ("quota.avoid_above", 0.1, 0.8),
-    # stricter by itself, and yet more may be done or spent with it: the reading of a plan is older, another reviewer, `forbidden` rules
-    ("quota.probe_timeout", 0.01, 15), ("security.credential_guard", True, False), ("security.allowed_models", ["claude:opus"], []),
-    ("run.paid_daily_usd", 5, 0), ("defaults.capacity_fallback", False, True), ("run.max_usd", "9", 0),
-    ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
-    # no further than what ccx ships with, or a preference
-    ("claude_subagent.stay_in_folder", True, ...), ("run.max_usd", 9, ...), ("run.min_free_mb", 500, ...), ("review.skip_max_lines", 10, ...),
-    ("defaults.max_escalations", 0, ...), ("hooks.timeout_s", 9, ...)])
-def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, shipped, capsys):
+    ("run.keep_awake", True, False), ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
+    # one that looks stricter too: what it leads to hangs on other settings
+    ("run.max_usd", 9, 0), ("run.max_usd", "9", 0), ("run.min_free_mb", 500, 100), ("run.min_free_mb", {}, 100), ("run.stall_minutes", 1, 0),
+    ("security.credential_guard", True, False), ("quota.avoid_above", 0.1, 0.8), ("defaults.max_escalations", 0, 1),
+    # what ccx ships with, and preferences
+    ("run.max_usd", 0, ...), ("hooks.timeout_s", 9, ...), ("lead.slim_context", True, ...)])
+def test_what_comes_and_is_not_what_ccx_ships_with_is_named(hub, key, value, shipped, capsys):
     """It was not set here, so it comes; `shipped`: what the list says ccx ships with, ...: it is not in the list."""
     group, name = key.split(".")
     hub.user_tiers.write_text(f"[{group}]\n{name} = {json.dumps(value)}\n", encoding="utf-8")
@@ -732,17 +730,14 @@ def test_what_comes_and_goes_further_than_shipped_is_named(hub, key, value, ship
 
 def test_a_value_that_comes_over_a_file_nobody_can_read_is_named(hub, capsys):
     settings.set_setting(hub, "security.env_scrub", "false")
+    hub.user_tiers.write_text("[pay_per_token.dsh]\ndaily_usd = 10\n", encoding="utf-8")
     pack = backup.make(hub, "test")["pack"]
     hub.settings.write_text("[security]\nenv_scrub = true\nnot toml", encoding="utf-8")
+    hub.user_tiers.write_text("[pay_per_token.dsh]\ndaily_usd = 3\nnot toml", encoding="utf-8")
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     out = capsys.readouterr().out
     assert "security.env_scrub is false now, as in the backup (no settings file here that could be read had it; ccx ships with true)" in out
-    assert "not set here" not in out
-
-
-def test_the_settings_that_go_no_further_are_ones_that_come_back():
-    for key in tighter.NO_FURTHER | tighter.NOT_LESS | tighter.NOT_MORE:
-        assert key in settings.SETTINGS and onlyperson.a_yes(key) and key not in backup.YES
+    assert re.search(r"daily_usd is 10 now, as in the backup \(it was \S+ here, as far as that could be read\)", out) and "not set here" not in out
 
 
 def test_a_lower_limit_written_by_hand_stays(hub, capsys):
@@ -857,7 +852,8 @@ def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
     hub.user_tiers.unlink()
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     got = dict(re.findall(r"\d\. (\S+) is (.*?) now, as in the backup", capsys.readouterr().out))
-    assert got.keys() == {"providers.mine", "providers.kimi.daily_usd", "presets.code.stages", "subagents.max_usd", "permissions.gone.read"}
+    assert got.keys() == {"providers.mine", "providers.kimi.daily_usd", "presets.code.stages", "subagents.max_usd", "permissions.gone.read",
+                          "run.max_usd"}
     assert json.loads(got["providers.mine"])["env"]["SOME_DIR"] == "/x"
     assert load_config(hub)["providers"]["mine"]["daily_usd"] == 100
 

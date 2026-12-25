@@ -11,13 +11,6 @@ NOTHING = {"args": [], "agent": "claude", "account": "", "vendor": ""}
 LOOK = ("permissions", "providers", "pay_per_token", "presets", "subagents")     # what of these comes back is named
 WHERE = ("name", "base_url", "env_key", "wire_api")             # of a model provider of Codex
 
-# of the settings only the person changes that have a `ccx config set`: where another value than the one ccx ships with surely
-# lets nobody do or spend more, also together with other settings. Every other one is named when a backup brings another value
-NO_FURTHER = {"security.credential_dirs", "claude_subagent.stay_in_folder", "check.no_cwd_exe", "run.preflight_files",
-              "routing.mode", "billing.mode"}
-NOT_LESS = {"run.max_usd", "run.max_tokens", "run.stall_minutes", "run.min_free_mb"}      # of the first three 0, no limit, is shipped
-NOT_MORE = {"review.skip_max_files", "review.skip_max_lines", "defaults.max_escalations", "board.max_machine_turns"}
-
 VALUE = (str, int, float)
 _PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {}},
                "daily_usd": VALUE, "unknown_run_usd": (int, float)}}
@@ -33,14 +26,15 @@ def held(now: dict, then: dict) -> dict[tuple[str, ...], tuple[object, object]]:
 
 def came(now: dict, then: dict, a_yes, settable) -> dict[tuple[str, ...], tuple[object, object]]:
     """What the person should look at afterwards: `then` is in force now, and one of `settable` came only where it was not set
-    here. -> {a setting: (its value, what it was)}"""
+    here. Each of those that the person changes and is another than shipped is named: which one is stricter hangs on the others
+    too. -> {a setting: (its value, what it was)}"""
     out = {("providers", name): (v, None) for name, v in _of(then, "providers").items() if name not in _of(now, "providers")}
     was = parts(now)
-    for k, v in parts(then).items():
+    for k, v in {**{k: {} for k in was if ".".join(k) in settable}, **parts(then)}.items():      # {}: an empty table instead of it
         if k[:2] in out or k[2:3] == ("models",) or k in was and was[k] == v:
             continue
         if (key := ".".join(k)) in settable:
-            look = a_yes(key) and _further(key, v, was.get(k))
+            look = a_yes(key)
         elif k[:2] == ("roles", "defaults"):
             look = not _knows(now, k[2]) and _allows(k[3], v)
         else:
@@ -64,15 +58,6 @@ def no_fit(x, shape: dict = None, at: tuple = ()) -> str | None:
         elif want and not isinstance(v, want):
             return ".".join((*at, k))
     return None
-
-
-def _further(key: str, v, shipped) -> bool:
-    """May this value let an AI do or spend more than the one ccx ships with?"""
-    if key in NO_FURTHER:
-        return False
-    if key in NOT_LESS | NOT_MORE and type(v) in (int, float) and type(shipped) in (int, float):
-        return not (v >= shipped if key in NOT_LESS else v <= shipped)
-    return True
 
 
 def _allows(key: str, v) -> bool:
