@@ -76,6 +76,7 @@ class Late(AdapterEnv):
 
     def quota(self, agent, used, paid=False):
         """What is on record here about its quota from now on. `paid`: it goes on for money once its plan is used up."""
+        time.sleep(0.02)                                     # two in one tick of Windows's clock: neither is the later one
         now = time.time()
         if agent == "codex":
             f = self.home_codex / "sessions" / time.strftime("%Y/%m/%d") / f"rollout-{now}.jsonl"
