@@ -53,11 +53,6 @@ class Refused(Exception):
         self.code, self.then = code, then
 
 
-def _held(q: dict, it: dict) -> str | None:
-    """The run its list takes up again by itself: of a piece that is to be done (once more), or that was cut off under a yes."""
-    return it.get("run") if it["status"] == "todo" else it.get("live") if it["status"] == "doing" and nod.standing(q) else None
-
-
 class Seen:
     """The digest each part of the answers had when it was last read, and a number that goes up with every change. One file
     for all callers, so none of them has to remember anything but its `upto`."""
@@ -229,7 +224,7 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: self.list_goes_on(root) for root, q in self.queues.items() for it in q["items"].values() if (rid := _held(q, it))}
+        listed = {rid: cmd for root in self.queues if (held := self._held(root)) for cmd in [self.list_goes_on(root)] for rid in held}
         came = self._try("jobs", self.seen.came, {})
         good, bad = {}, {}
         for job in jobs.values():
@@ -237,10 +232,17 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
-                good[job.id].listed = listed.get(job.last["run_id"])
+                good[job.id].listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and good[job.id].goes_on_by_itself(rid)), None)
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
+
+    def _held(self, root: Path) -> list[str]:
+        """The runs that list takes up again by itself: of the pieces to be done (once more), and of those cut off under a yes."""
+        q = self.queues[root]
+        yes = any(it["status"] == "doing" for it in q["items"].values()) and nod.standing(q)
+        return [rid for it in q["items"].values() if (rid := it.get("run") if it["status"] == "todo" else
+                                                      it.get("live") if it["status"] == "doing" and yes else None)]
 
     def list_goes_on(self, root: Path) -> str:
         """The command with which that list (`ccx q`) goes on: once it was stopped, the person says yes to it again."""

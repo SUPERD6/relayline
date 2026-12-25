@@ -2,7 +2,8 @@
   "zh": {
     "api_why_asks": "它有事要问，停下来等回答",
     "api_why_unfinished": "没做完就结束了：{what}",
-    "api_why_listed": "还没做完。它在一张单子里，由单子接着做：`{cmd}`",
+    "api_why_open": "还没做完",
+    "api_why_listed": "{why}。它在一张单子里，由单子接着做：`{cmd}`",
     "api_why_check_failed": "ccx 跑的检查没通过",
     "api_why_review_issues": "{who} 审出了问题，还没改好",
     "api_why_review_not_run": "该审，但没审成",
@@ -672,7 +673,8 @@
   "en": {
     "api_why_asks": "it asks something and has stopped until it is answered",
     "api_why_unfinished": "it ended without being finished: {what}",
-    "api_why_listed": "it is not finished; it is part of a list, which goes on with it: `{cmd}`",
+    "api_why_open": "it is not finished",
+    "api_why_listed": "{why}; it is part of a list, which goes on with it: `{cmd}`",
     "api_why_check_failed": "the check ccx ran did not pass",
     "api_why_review_issues": "{who} reviewed it and found problems that are not corrected",
     "api_why_review_not_run": "a review was due and did not take place",

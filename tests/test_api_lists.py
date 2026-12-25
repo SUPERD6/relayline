@@ -1,5 +1,6 @@
 """The page and `ccx api` beside a list of work under one yes (`ccx q nod`): one question is asked once and answered in one
 place, and a stop reaches a list between two pieces. Fake AI tools only."""
+import json
 import os
 import subprocess
 import sys
@@ -63,6 +64,29 @@ class TestBesideAList(NodEnv, Writes):
         self.run_list()
         self.assertEqual((self.item(piece)["status"], len(self.asked("slow"))), ("done", 2))
 
+    def test_a_failed_piece_is_tried_again_by_its_list_only(self):
+        self.answers(bad=[{"status": "failed", "summary": "no"}, DONE])
+        piece = self.add("bad")
+        self.ccx("q", "run", "--from", "claude")
+        self.assertEqual(self.item(piece)["status"], "todo")
+        [row] = self.ask("look")["jobs"]
+        self.assertEqual(("go_on" in row["can"], " run`" in row["proof_why"]), (False, True))
+
+    def test_a_piece_cut_off_in_its_fix_round_is_its_list_s_too(self):
+        self.answers(one=[DONE])
+        piece = self.add("one")
+        self.q("nod")
+        self.run_list()
+        first = self.item(piece)["run"]
+        fix = {**ledger.load_run(self.p, first), "run_id": f"{first}-fix", "review_round": 1, "resumed_from": first, "state": "interrupted"}
+        (self.p.runs / fix["run_id"]).mkdir()
+        ledger.write_record(self.p.runs / fix["run_id"], fix)
+        with (self.p.state / "ledger.jsonl").open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(fix) + "\n")
+        wq.update(self.work, piece, status="doing", live=first)
+        [row] = self.ask("look")["jobs"]
+        self.assertEqual(("go_on" in row["can"], " run`" in row["proof_why"]), (False, True))
+
     def test_without_a_yes_the_question_is_the_run_s_own(self):
         self.answers(asks=[ASKS, DONE])
         self.add("asks")
@@ -106,7 +130,9 @@ class TestBesideAList(NodEnv, Writes):
         self.assertTrue(wq.load(self.work)["meta"]["stopped"])
         with mock.patch.object(stop, "queue_runners", lambda p: {qid: self.work}), mock.patch.object(stop, "queue_runs", lambda p, q: True), \
                 mock.patch.object(stop, "stop_for_cli", side_effect=OSError("no")):
-            self.no("cannot", "stop", project=self.pid, request_id="t")       # it still works, and the answer has no place for it
+            for which in {"project": self.pid}, {"all": True}:
+                for _ in range(2):                          # it still works, and the answer has no place for it, sent again neither
+                    self.no("cannot", "stop", **which, request_id=f"t{len(which)}{[*which][0]}")
 
 
 if __name__ == "__main__":

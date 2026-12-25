@@ -218,9 +218,9 @@ class Does:
             self.reads._known(everything, scope, a.get("lang"))
             meant = {jid: f.rec["run_id"] if f.running else None for jid, f in good.items() if (f.running or jid in waits)
                      and (scope is None or f.job.project == scope) and (caller.kind != "ai" or self.reads.own(caller, f))}
-        if not before and a.get("project") and caller.kind != "ai":     # a list between two of its pieces has no job at work
+        if not before and not a.get("job") and caller.kind != "ai":     # a list between two of its pieces has no job at work
             lists = [q for q, root in stop.queue_runners(self.p).items()
-                     if viewdata.project_key(viewdata.shown_project(root)) == a["project"]]
+                     if a.get("all") or viewdata.project_key(viewdata.shown_project(root)) == a["project"]]
         if not before:                                     # sent again, it is about the rounds and lists of then
             before, first = {"jobs": meant, "waits": sorted(waits & {*meant}), "lists": lists,
                              "off": {jid: sorted({good[jid].rec["run_id"], *off.get(jid, ())}) for jid in meant}}, True
@@ -244,7 +244,7 @@ class Does:
                 if not before.pop("paused"):
                     stop.dispatch_mark(self.p).unlink(missing_ok=True)
                 note(before)
-        for q in said:
+        for q in {*before["lists"], *said}:
             if q.startswith("q-") and stop.queue_runs(self.p, q) and not stop.queue_request(self.p, q).exists():
                 raise Refused("cannot", self._say("list_not_stopped", a), f"ccx stop {q}")
         after = self.reads._now(a.get("lang"))["facts"]
