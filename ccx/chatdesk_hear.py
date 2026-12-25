@@ -1,9 +1,9 @@
 """What a sentence asks for besides the task itself: who does it, who reviews, whom to leave out, split or not, fast or
 cheap, "tell me first". Fixed rules, no model call; text in, a `wish` out (the shared interface's word for it).
 
-An order is a clause that says nothing else: "Codex 写", "Claude reviews", "别用 Codex". Only such clauses that name an AI are
-left out of the task; everything else stays in it letter by letter ("no review" and "in a hurry" are noted, and stay). A few
-longer forms count too, at the beginning: "让 Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Every
+An order is a clause that says nothing else: "Codex 写", "Claude reviews", "别用 Codex". Only such clauses that name an AI, and
+"no review" once it counts, are left out of the task; everything else stays in it letter by letter ("in a hurry" is noted, and
+stays). A few longer forms count too, at the beginning: "让 Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Every
 other name or model is asked about, unless it plainly is a part of the task ("the Codex log", "what Codex wrote", a name in
 quotes). Whatever word of an AI is neither heard nor asked about is told of (`in_task`), but for what stands in quotes and for
 "cursor", "cc", "o3" and "astra", which mostly mean something else. When in doubt: ask.
@@ -101,7 +101,7 @@ _LONGEST = 80                # an order is short; a longer clause is not looked 
 
 class _Heard:
     def __init__(self, text: str):
-        self.text, self.cuts, self.orders = text, [], {}
+        self.text, self.cuts, self.unreviewed, self.orders = text, [], [], {}
         self.does, self.reviews, self.barred, self.not_do, self.asks, self.reads, self.in_task, self.passed = [], [], [], [], [], None, False, False
         # the same length, without what stands in quotes; a name alone in quotes is still a name
         self.plain = _QUOTED.sub(lambda m: m[0] if _NAME.fullmatch(m[0][1:-1].strip()) else "□" * len(m[0]), text)
@@ -151,7 +151,9 @@ class _Heard:
         listed = bool(_WHO.fullmatch(flat)) and self.plain[b:end].strip()[:1] in (":", "：")
         if not names:
             self.changed = self.changed or bool(_CHANGED.search(flat))
-            if len(flat) <= _LONGEST and self.nameless(flat, now):
+            if len(flat) <= _LONGEST and (key := self.nameless(flat, now)):
+                if key == "no_review":
+                    self.unreviewed.append((a, end))
                 return True
         if listed or names and now and len(flat) <= _LONGEST and self.order(flat, names):
             if self.passed:
@@ -168,17 +170,18 @@ class _Heard:
         self.others(flat, names, 1 if lead else 0)
         return False
 
-    def nameless(self, flat: str, now: bool) -> bool:
+    def nameless(self, flat: str, now: bool) -> str | None:
+        """The order the clause is, by its key; None when it is none, or not one for now."""
         for key, value, rule in _ORDERS:
             if not rule.fullmatch(flat):
                 continue
             if key == "no_review" and (not now or self.tasks > 1):       # "buttons Approve, Reject, Skip review"
                 self.asks.append({"about": "no_review", "agents": []})
-                return False
+                return None
             if now:
                 self.orders.setdefault(key, value)
-            return now
-        return False
+            return key if now else None
+        return None
 
     def order(self, flat: str, names: list) -> bool:
         """The whole clause is one order, or several in a row ("Codex 写 Claude 审")."""
@@ -253,7 +256,7 @@ class _Heard:
             self.asks.append({"about": "unknown", "agents": list(dict.fromkeys(lost)), "part": "do"})
 
     def task(self) -> str:
-        """The person's own text without the clauses that are nothing but an order and name an AI."""
+        """The person's own text without the clauses in `cuts`."""
         if not self.rest:
             return ""
         out, at = [], 0
@@ -301,6 +304,8 @@ def hear(text: str) -> dict:
     asks = []
     if reviews and wish.pop("no_review", None):
         asks.append({"about": "no_review", "agents": []})
+    elif wish.get("no_review"):                            # settled, so whoever does the work is not told of it
+        h.cuts = sorted([*h.cuts, *h.unreviewed])
     if out := [a for a in dict.fromkeys(h.barred + h.not_do) if a not in reviewers and a not in [n[0] for n in clash]]:
         wish["not_these"] = out
     task = h.task()
