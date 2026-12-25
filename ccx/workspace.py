@@ -1399,6 +1399,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
                 first = snap.get("began_in") or (snap.get("chain_gap") or {}).get("after") or run_dir.name
+                first = (_json_or_none(run_dir.parent / first / "undo.json") or {}).get("began_in") or first
                 if (wrote := lineends.wrote(Path(str(snap["repo"])), run_dir, run_dir.parent / first)) is not None:
                     snap["wrote"] = wrote
                 snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
@@ -3106,7 +3107,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # files that only got other line ends: git does not show them. What was done to one after the run stays, as elsewhere
     began_in = snap.get("began_in") or snap.get("chain_from") or run_id
     flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / began_in)
-    of_group = [_json_or_none(p.runs / x / "undo.json") or {} for x in sorted({*group, began_in})]
+    of_group = [_json_or_none(f) or {} for x in sorted({*group, began_in}) if (f := p.runs / x / "undo.json").exists()]    # not one that only read
     flips = {n: mark for n, mark in flips.items() if n not in changed}
     others.difference_update(changed)
     # git was told not to look at these, and the run changed them (without a record of what it wrote: it may have)
@@ -3313,7 +3314,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
                     working_at_plan[rel] = _working_version(reading, repo, rel)
-    no_copy = notkept.not_back([p.runs / x for x in sorted(group)], between, {*all_new, *left} - {*ignored_then},
+    no_copy = notkept.not_back([p.runs / x for x in sorted({*group, began_in})], between, {*all_new, *left} - {*ignored_then},
                                lambda: _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)[1])
     if piece is not None:
         no_copy = {k: f"{x} (said of the whole run, not of this piece alone)" for k, x in no_copy.items()}
@@ -3355,6 +3356,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         said = [*no_copy.values(), *([_ignored_left(ignored_then)] if ignored_then else [])]
         out["nothing_to_undo"] = (". ".join(["nothing to put back or move", *said]) if said else
                                   "this run left no changed or new files: there is nothing to undo")
+        if not all_seen:
+            out["nothing_to_undo"] += ". Not every file could be compared: one with other line ends alone would not show here"
     why = []
     if blind:
         why.append(f"{_BLIND}. Look at `git status` and `git diff --cached`, and put files back by hand. To only record a "
