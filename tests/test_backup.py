@@ -1231,10 +1231,10 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
     ('cmd /c "python gone.py"', ["gone.py"]), (r"""powershell -Command "& 'D:\my files\a.ps1'" """, [r"D:\my files\a.ps1"]),
     ("""bash -ec 'python "my tools/a.py"'""", ["my tools/a.py"]), ("""python "tools/O'Brien/a.py" """, ["tools/O'Brien/a.py"]),
     ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
-    ('bash -c "/usr/bin/env tools/there.py"', []), ('bash -lc "/usr/bin/env /none/a.py"', ["/none/a.py"]), ('bash -c "/no/b && /no/d.sh"', ["/no/b", "/no/d.sh"]),
+    ('bash -c "/no/env tools/there.py"', ["/no/env"]), ('bash -lc "/no/env /none/a.py"', ["/no/env", "/none/a.py"]), ('bash -c "/no/b && /no/d.sh"', ["/no/b", "/no/d.sh"]),
     ("cd $CCX_TEST_TOOLS && python there.py", []), ("cd $CCX_TEST_TOOLS && python gone.py", ["gone.py"]), ("cd %NOT_SET% && python gone.py", []),
     (r"pushd \\server\share && python gone.py && python /none/a.py", ["/none/a.py"]), ("cd / && python opt/none.py", []),
-    ("""cmd /c python -c "open('a/b.py')" """, []), ("python tools/there.py https://h.example/s?dir=/none/a", []),
+    ("""cmd /c python -c "open('a/b.py')" """, []), ("python tools/there.py https://h.example/s?dir=/none/a --url=https://h.example/s?dir=/none/a", []),
     ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
 def test_the_files_a_command_names(tmp_path, monkeypatch, command, gone):
     monkeypatch.setenv("CCX_TEST_KEY", "s3/cret")
@@ -1291,9 +1291,9 @@ def test_a_program_written_without_its_exe_is_there(hub, tmp_path):
 
 def test_notes_kept_outside_are_said_once(hub, capsys):
     lay(hub, snapshot="../notes/RULES.md", snapshot_mode="external")
+    (hub.memory / "MEMORY.md").unlink()
     pack = backup.make(hub, "test")["pack"]
     (hub.state / "layout.toml").unlink()                # another computer
-    hub.memory_index.unlink(missing_ok=True)
     capsys.readouterr()
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     assert ["layout.snapshot was" in x for x in capsys.readouterr().out.splitlines() if "RULES.md" in x or "snapshot`" in x] == [True]

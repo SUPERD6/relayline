@@ -47,7 +47,7 @@ def _path_in(bare: str, full: bool = False) -> tuple[str, str] | None:
     behind the sign. Of the variables only the one a path begins with is filled in, and never shown so."""
     word = HOME_OF.sub(lambda m: m[1] + os.path.expandvars(m[2]), bare, count=1) if HOME_OF.match(bare) else bare
     word = word if FULL.match(word) else word.rpartition("=")[2]
-    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.match(r"\w{2,}:", bare) or re.match(r"\w{2,}:", word)
+    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.search(r"(?:^|=)\w{2,}:", bare)
             or word.replace("\\", "/").startswith("//")                 # on another computer: nobody is asked over the network
             or re.fullmatch(r"/\w+(?::\w+)?", word) and not there(word)):       # `/c` of cmd
         return None
@@ -64,7 +64,7 @@ def missing(command: str, at: Path | None) -> list[str]:
     for raw in WORD.findall(re.sub(rf"\d?>>?\s*(?:{QUOTED}|[^\s&|;]+)", " ", command)):
         bare = re.sub(QUOTED, lambda m: m[0][1:-1], raw)
         path = _path_in(bare)
-        if ITS_COMMAND.fullmatch(before) and not (before in ("/c", "/k") and path and _one_path(path[0], at)):
+        if ITS_COMMAND.fullmatch(before) and not (before in ("/c", "/k") and path and _one_path(path[0])):
             out += missing(bare, at) if shell else []           # the text after `python -c` is no command
         elif before in ("cd", "pushd"):
             if bare.lower() == "/d":
@@ -81,7 +81,7 @@ def missing(command: str, at: Path | None) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _one_path(text: str, at: Path | None) -> bool:
+def _one_path(text: str) -> bool:
     """Is the text after `cmd /c` one path with spaces in it, not a program and what it is given?"""
     return bool(FULL.match(text) and SCRIPT.search(text)) and (_found(text) or not _found(text.split()[0]))
 
