@@ -8,12 +8,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: windows-latest, python: "3.11", share: "1/4"}
-          - {os: windows-latest, python: "3.11", share: "2/4"}
           - {os: windows-latest, python: "3.11", share: "3/4"}
-          - {os: windows-latest, python: "3.11", share: "4/4"}
-          - {os: ubuntu-latest, python: "3.13", share: "1/2"}
-          - {os: ubuntu-latest, python: "3.13", share: "2/2"}
+          - {os: windows-latest, python: "3.11", share: "1/4"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 200
     defaults:
@@ -25,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {path: m}
       - uses: actions/checkout@v4
-        with: {path: old, ref: c383df6dfd8db91f17174f3f4ed93888087dadd6}
+        with: {path: proto, ref: 9b265aebdcd4da31ff9122f971609cbd89072847}
       - uses: actions/checkout@v4
         with: {path: new, ref: 9b265aebdcd4da31ff9122f971609cbd89072847}
       - uses: actions/setup-python@v5
@@ -35,6 +31,8 @@ jobs:
           git config --global user.name "ci"
           python -m pip install pytest pytest-xdist
       - run: |
-          for d in old new old new; do echo "== $d"; python m/.measure/probe.py $d "$PWD/m/.measure/site" 5; done
-      - run: python m/.measure/pick.py old old ${{ matrix.share }}
+          cp -r m/.measure/proto/. proto/
+          git -C proto diff --stat
+          for d in new proto new proto; do echo "== $d"; python m/.measure/probe.py $d "$PWD/m/.measure/site" 7; done
       - run: python m/.measure/pick.py new new ${{ matrix.share }}
+      - run: python m/.measure/pick.py proto proto ${{ matrix.share }}
