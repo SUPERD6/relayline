@@ -440,7 +440,7 @@ Windows 上，子智能体和它启动的程序都放在一个 Job Object 里（
 `suggestions` 输出增加 `expired` 计数；调整天数不会恢复已经标记过期的建议。
 
 **hook 不拖住每一轮。** 开局 hook（`ccx mem delta`）和每轮 hook（`ccx turn`）最多跑 `[hooks] timeout_s` 秒（默认 2 秒；
-`ccx config set hooks.timeout_s N`，0 = 不限）：每步保存完整提示，预算用完就跳过后续步骤，退出码仍为 0。
+`ccx config set hooks.timeout_s N`，最少 1，0 = 不限）：每步保存完整提示，预算用完就跳过后续步骤，退出码仍为 0。
 读取卡住时，硬超时会输出最后保存的完整提示（没有才不输出），在 `ccx/hook-timeouts.jsonl` 记一行（命令、用时、
 卡在哪一步）。`ccx doctor` 显示最近 7 天的硬超时次数。开局归档改由脱离钩子的无窗口后台进程执行；
 重叠进程用 OS 锁，遇忙跳过，失败不影响提示。开局收尾里要读全部历史的两步（给没人判的旧运行记“大概率对”，

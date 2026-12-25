@@ -377,7 +377,7 @@ SETTINGS = {
     "memory.suggest_expire_days": Setting(int, "days before an unhandled suggestion is marked expired when read "
                                                "(default 14; 0 = never expire; records are kept)", after=_expire_days),
     "hooks.timeout_s": (float, "seconds a session hook (ccx mem delta / turn) may run before it keeps completed hints and "
-                               "exits 0; logged, shown by `ccx doctor` (0 = no limit)"),
+                               "exits 0; logged, shown by `ccx doctor` (at least 1; 0 = no limit)"),
     "hooks.takeover": (_bool, "true | false: at session start, tell the lead once when the other tool's newest "
                               "session in this folder, or its own earlier conversation, stopped mid-task, with the "
                               "read-only command to take it over (default true)"),

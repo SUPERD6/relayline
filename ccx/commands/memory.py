@@ -525,6 +525,7 @@ def cmd_mem(a) -> int:
             from .. import project, takeover
             slim = [minimal_memory_block() if p.snapshot_external else ""]
             hints(slim, a.as_)
+            _done_for_the_person(p, a, slim, hints)
             hook = now_hook.start_input(p)
             hin = takeover._hook_input() if hook is None else hook
             git: list = []                         # one process, for the project's folder and the relay's
@@ -561,6 +562,7 @@ def cmd_mem(a) -> int:
         parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
                                            kinds=memory.START_KINDS if by_kind else None)]
         hints(parts, a.as_)
+        _done_for_the_person(p, a, parts, hints)      # early: a start that runs out of time has said it
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
             parts.append(memory.scene_block(p, (root or Path.cwd()).name))
             hints(parts, a.as_)
@@ -692,7 +694,6 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "self-check of the AI tools")
         hints(parts, a.as_)
-        _done_for_the_person(p, a, parts, hints)
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say
             why = None

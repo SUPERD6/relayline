@@ -56,7 +56,9 @@ def limit(p) -> float:
             pass
     try:
         from .config import load_config
-        return float(((load_config(p).get("hooks") or {}).get("timeout_s", DEFAULT_S)))
+        own = float(((load_config(p).get("hooks") or {}).get("timeout_s", DEFAULT_S)))
+        # with less than a second a start is over before it said anything, and no wait takes `inf`
+        return own if own <= 0 else min(max(1.0, own), 3600.0)
     except Exception:  # noqa: BLE001 — a broken config must not break the hook either
         return DEFAULT_S
 
