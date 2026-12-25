@@ -59,6 +59,15 @@ def _back(root: Path, out: str, at: str) -> str | None:
     return "some" if any(files - names(root, "diff-tree", "-r", "--name-only", f"{out}^1", c) for c in (at, *commits)) else None
 
 
+def tip_of(root: Path, into: str) -> str:
+    """The commit that branch is at, or the one checked out when the branch is gone: deleted, after it was merged on, say."""
+    for at in (f"refs/heads/{into}", "HEAD"):
+        rc, sha = autonomy._git(root, "rev-parse", "--verify", "-q", at)
+        if rc == 0:
+            break
+    return sha or "HEAD"
+
+
 def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> dict | None:
     """The commit with which `ccx undo` took the work of one of these runs out of the project ({commit, merge, into, run}), while
     that still holds in `at`: the commit is there and nothing of what it took out was put back (`some`: not all of it). By merge.json, written before the

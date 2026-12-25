@@ -334,13 +334,15 @@ def take(p, runs: list[dict], landed=()) -> int:
                     _move(p, r, top, cut, cut["to"])
             base, made, tree, again = _made(p, copy, here, landed)
             items = _stage(d, top, copy, base, made)
+            along = []
             for r in reversed(here[:-1]):                  # what is in already is not a part of this
                 if _in_already(p, r, landed):
                     break
                 if not (p.runs / r["run_id"] / UNDONE).exists():       # else `ccx undo` had put it back in the copy before
                     atomic_json(p.runs / r["run_id"] / ALONG, {"run": rec["run_id"]})
+                    along.append(r["run_id"])
             state = {"ts": time.time(), "files": len(items), "names": [n for n, _, _ in items[:NAMES]], "tree": tree, "in": False,
-                     "again": again, "items": items}
+                     "again": again, "with": along, "items": items}
         if not state["in"] or "to" in state:
             _move(p, rec, top, state, True)
         return state["files"] - len(taken(p, rec).get("left") or [])

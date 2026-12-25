@@ -186,7 +186,7 @@ def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
 class Facts:
     """What the records say about one job, before anybody asks for it."""
 
-    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None):
+    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
@@ -195,12 +195,13 @@ class Facts:
         self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
-        self.merges = self._merges() if self.apart else []
-        if self.copy and not self.copy.get("in") and "to" not in self.copy and self.work["run_id"] in dict(self.merges):
+        self.merges = self._merges(landed, {} if tips is None else tips) if self.apart else []
+        merged = {rid: out for rid, _, out in self.merges}
+        if self.copy and not self.copy.get("in") and "to" not in self.copy and self.work["run_id"] in merged:
             self.copy = {}                                 # taken out here, and then git merged it: that is what counts
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
-        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in dict(self.merges)
-        self.taken_from = dict(self.merges).get(self.work["run_id"]) if not self.copy else None
+        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
+        self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
         self.landed = self.landed and not self.taken_from
         self.running = self._running()
         self.state = "blocked" if self._asks() and not self.running else state_word(Jobs._state(rec, self.running))
@@ -218,23 +219,36 @@ class Facts:
         if self.state == "done" and self.proof != "checked":
             self.state = "said_done"
 
-    def _merges(self) -> list[tuple[str, dict | None]]:
-        """[(run, None | {commit, ts, merge})] of the rounds that git merged into the project, the newest first; with the commit with which
-        `ccx undo` on the command line took that merge out again, while that holds."""
-        said = [(r["run_id"], row) for r in reversed(self.job.runs) if (row := notin.noted_merge(self.p.runs / r["run_id"], self.rd.json_file))]
-        noted, out, root = [(rid, x) for rid, row in said if (x := _dict(row.get("taken_out"))).get("commit")], {}, worktree_repo(self.work["cwd"])
-        if noted and root and root.is_dir():
-            from . import autonomy, stillthere
-            for rid, x in noted:                           # said by the round that was named: more than one can be of one merge
-                rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"refs/heads/{x.get('into')}")
-                if rc == 0 and self.rd.every(f"out {rid} {x['commit']} {tip}", 3600, lambda rid=rid, tip=tip: stillthere.taken_out(self.p, root, [rid], tip)):
-                    out[x.get("merge")] = {k: x.get(k) for k in ("commit", "ts", "merge")}
-        return [(rid, out.get(row.get("head") or 0)) for rid, row in said]
+    def _merges(self, landed: set, tips: dict) -> list[tuple[str, str, dict | None]]:
+        """[(run, the run whose merge that was, None | {commit, ts})] of the rounds that git merged into the project, the newest first; with
+        the commit with which `ccx undo` on the command line took that merge out again, while that holds. `landed`: runs a queue
+        says so of. `tips`: what one reading of all jobs asked git for, {(project, branch): commit}."""
+        said, out, root = [], {}, worktree_repo(self.work["cwd"])
+        for r in reversed(self.job.runs):
+            rid = r["run_id"]
+            if rid in landed or notin.merged(self.p.runs / rid):         # a note that cannot be read still says that it was merged
+                said.append((rid, rid, notin.noted_merge(self.p.runs / rid, self.rd.json_file)))
+        rid, since = self.work["run_id"], self.copy.get("moved") or self.work.get("ts")
+        if rid not in [x[0] for x in said] and ledger.is_finite_num(since) and not (self.p.runs / rid / filemoves.UNDONE).exists():
+            said[:0] = [(rid, of, row) for _, of, row in said                   # a merge takes along all that is in the copy by then
+                        if ledger.is_finite_num(row.get("ts")) and row["ts"] > since][:1]
+        for of, noted in {of: x for _, of, row in said if (x := _dict(row.get("taken_out"))).get("commit")}.items():       # by either name of one merge
+            if root and root.is_dir():
+                from . import stillthere
+                at = (root, noted.get("into"))
+                tip = tips[at] = tips.get(at) or stillthere.tip_of(*at)
+                known = self.rd.every(f"out {of} {noted['commit']}", 1e9, dict)
+                if tip not in known:
+                    known.clear()
+                    known[tip] = stillthere.taken_out(self.p, root, [of], tip)
+                if known[tip]:
+                    out[noted.get("merge")] = {k: noted.get(k) for k in ("commit", "ts")}
+        return [(rid, of, out.get(row.get("head") or 0)) for rid, of, row in said]
 
     @property
     def by_git(self) -> str | None:
-        """The newest of its rounds that git merged into the project and that is there."""
-        return next((rid for rid, out in self.merges if not out), None)
+        """The newest merge by git of what this job made that is in the project: the run it was made for."""
+        return next((of for _, of, out in self.merges if not out), None)
 
     @property
     def revert(self) -> str | None:
@@ -338,8 +352,8 @@ class Facts:
     @property
     def stays(self) -> bool:
         """Do changes of earlier rounds, of another AI for one, stay in the folder when the last round is undone?"""
-        return bool(self.taken_from and self.by_git) or not self.apart and any(r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists()
-                                      for r in self.parts[:-1])
+        return bool(self.by_git) if self.apart else any(
+            r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists() for r in self.parts[:-1])
 
     @property
     def undone(self) -> bool:
@@ -371,7 +385,8 @@ class Facts:
 
     def rev(self) -> str:
         rec = self.rec
-        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to")]
+        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to"),
+                self.undone, self.in_folder(), self.by_git]
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
@@ -586,7 +601,7 @@ class Facts:
                                                                          line(self.verdict.get("note"), 300), by_git if ok else None))), at=when(self.verdict.get("ts")))
         if by_git and not (self.verdict and self.verdict["ok"]):
             add("taken", "ccx", by_git)
-        for gone in {x["commit"]: x for _, x in self.merges if x and x is not self.taken_from}.values():      # of an earlier round
+        for gone in {x["commit"]: x for _, _, x in self.merges if x and x is not self.taken_from}.values():      # of an earlier round
             add("undone", "line", self.say("ev_undone_by_line", commit=gone["commit"][:12]), at=when(gone["ts"]), ok=False)
         if "undone" in self.undo:
             left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]

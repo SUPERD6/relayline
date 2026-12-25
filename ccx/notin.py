@@ -62,7 +62,9 @@ def taken_in(run_dir: Path) -> str | None:
         state, why = read_json(at / "taken.json")
         if state is not None or why:
             known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool)
-            return "unclear" if not known else "in" if state["in"] else None if merged(at) else "out"           # git merged it after that
+            if known and not state["in"] and any(merged(run_dir.parent / x) for x in (at.name, *(state.get("with") or []))):
+                return None                                # git merged the copy after that
+            return "unclear" if not known else "in" if state["in"] else "out"
     return None
 
 

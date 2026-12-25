@@ -12,7 +12,7 @@ from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, 
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
-from .stillthere import merge_tree, own_way, taken_out
+from .stillthere import merge_tree, own_way, taken_out, tip_of
 
 PUT = ("merged", "by_hand")
 FILES_MAX = 20                  # named in an answer
@@ -227,7 +227,7 @@ def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
             f"(收的时候合进去了，没退干净): `ccx q accept` says what to do about it. {log}")} if into else None), None
     done = {}
     for n, x in enumerate(puts):
-        gone = taken_out(p, project, [x["run"]], f"refs/heads/{x['into']}") if x.get("into") else None
+        gone = taken_out(p, project, [x["run"]], tip_of(project, x["into"])) if x.get("into") else None
         if gone and gone["merge"] and x.get("head") in (None, gone["merge"]):
             puts[n], done[gone["merge"]] = {**x, "head": gone["merge"]}, gone["commit"]
     states = [(x, "out" if x.get("head") in done else _merge_of(project, x)) for x in puts]

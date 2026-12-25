@@ -338,6 +338,8 @@ class TestAccept(Writes):
         row = self.on(rid, "c.py=z = 3", 1, **to)
         self.assertEqual((row["in_folder"], "undone" in row), ("no", False))
         self.assertIn(f"git revert {commit}", self.no("cannot", "accept", job=rid, seen=row["rev"], ok=True, request_id="a"))
+        said = self.ccx("q", "accept", self.rounds()[-1], "--cwd", str(self.work))
+        self.assertIn(commit, said.stdout, said.stderr)    # the command line says the same
         self.assertFalse((self.work / "c.py").exists())
         subprocess.run(["git", "revert", "--no-edit", commit], cwd=self.work, check=True, capture_output=True)
         row = self.ask("job", id=rid)["job"]
@@ -384,17 +386,75 @@ class TestAccept(Writes):
         row = self.ask("job", id=rid)["job"]
         self.assertEqual((row["in_folder"], "undone" in row), ("yes", False), row)
 
-    def test_undone_here_and_then_merged_by_git(self):
+    def undone_and_merged(self, rounds):
+        """Undone on the page, then `ccx q accept` by the name of the first round: git takes the whole copy."""
         subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
-        row = self.copied()
-        row = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
-        self.ask("confirm", token=self.ask("undo", job=row["id"], seen=row["rev"], request_id="2")["done"]["confirm"]["token"])
-        self.assertTrue(self.ask("job", id=row["id"])["job"]["undone"])
-        said = self.ccx("q", "accept", row["id"], "--cwd", str(self.work))
+        row = self.copied("b.py=y = 2")
+        rid = row["id"]
+        for n in range(1, rounds):
+            row = self.on(rid, "b.py=y = 3", n)
+        row = self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="1")["done"]["job"]
+        self.ask("confirm", token=self.ask("undo", job=rid, seen=row["rev"], request_id="2")["done"]["confirm"]["token"])
+        self.assertTrue(self.ask("job", id=rid)["job"]["undone"])
+        self.assertEqual(notin.taken_in(self.p.runs / rid), "out")
+        said = self.ccx("q", "accept", rid, "--cwd", str(self.work))
         self.assertTrue((self.work / "b.py").exists(), said.stdout + said.stderr)
-        now = self.ask("job", id=row["id"])["job"]
+        now = self.ask("job", id=rid)["job"]
         self.assertEqual((now["in_folder"], "undone" in now, "bring_back" in now["can"]), ("yes", False, False), now)
-        self.assertEqual((notin.taken_in(self.p.runs / row["id"]), owed.undone(self.p, row["id"])), (None, False))
+        self.assertEqual(self.error("undo", now), ("cannot", f"ccx undo {rid}"))
+        mine = [r for r in self.rounds() if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / rid)]
+        self.assertEqual([(notin.taken_in(self.p.runs / r), owed.undone(self.p, r)) for r in mine], [(None, False)] * rounds)
+        self.out(rid)
+        self.assertEqual(self.ask("job", id=rid)["job"].get("undone"), True)
+
+    def test_undone_here_and_then_merged_by_git(self):
+        self.undone_and_merged(1)
+
+    def test_two_rounds_undone_here_and_then_merged_by_git(self):
+        self.undone_and_merged(2)
+
+    def test_two_merges_of_one_job_go_out_one_by_one(self):
+        """While one of them stays, the job is not undone, and the row changes with each. The branch may be gone by then."""
+        one = self.merged()
+        self.on(one, "c.py=z = 3", 1)
+        two = next(r for r in reversed(self.rounds()) if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / one))
+        said = self.ccx("q", "accept", two, "--cwd", str(self.work))
+        self.assertTrue((self.work / "c.py").exists(), said.stdout + said.stderr)
+        revs = [self.ask("job", id=one)["job"]["rev"]]
+        first = self.out(two)
+        row = self.ask("job", id=one)["job"]
+        self.assertEqual((row["in_folder"], "undone" in row, (self.work / "b.py").exists()), ("yes", False, True), row)
+        self.assertEqual(self.error("undo", row), ("cannot", f"ccx undo {one}"))
+        self.assertIn(f"git revert {first}", self.told(one))
+        revs.append(row["rev"])
+        self.out(one)
+        row = self.ask("job", id=one)["job"]
+        self.assertEqual((row["in_folder"], row.get("undone")), ("no", True), row)
+        self.assertEqual(len({*revs, row["rev"]}), 3)
+        subprocess.run(["git", "switch", "-qc", "later"], cwd=self.work, check=True)
+        subprocess.run(["git", "branch", "-qD", "work"], cwd=self.work, check=True)
+        self.assertEqual(self.ask("job", id=one)["job"], row)
+
+    def test_a_merge_whose_note_cannot_be_read_is_still_one(self):
+        rid = self.merged()
+        (self.p.runs / rid / "merge.json").write_text("{", encoding="utf-8")
+        row = self.ask("job", id=rid)["job"]
+        self.assertEqual((row["in_folder"], "accept" in row["can"], self.error("undo", row)), ("yes", False, ("cannot", f"ccx undo {rid}")))
+
+    def test_what_was_put_back_in_part_is_said(self):
+        """A later round does not come in as if all of it were there."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        rid = self.copied("b.py=y = 2")["id"]
+        self.on(rid, "d.py=d = 1", 0)
+        run = next(r for r in reversed(self.rounds()) if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / rid))
+        said = self.ccx("q", "accept", run, "--cwd", str(self.work))
+        self.assertTrue((self.work / "d.py").exists(), said.stdout + said.stderr)
+        commit = self.out(run)
+        subprocess.run(["git", "checkout", "-q", commit + "^", "--", "b.py"], cwd=self.work, check=True)
+        subprocess.run(["git", "commit", "-qm", "one of them"], cwd=self.work, check=True)
+        row = self.on(rid, "c.py=z = 3", 1)
+        self.assertIn(commit, self.no("cannot", "accept", job=rid, seen=row["rev"], ok=True, request_id="a"))
+        self.assertFalse((self.work / "c.py").exists())
 
     def test_a_piece_of_a_queue_that_went_on_comes_in(self):
         """Its row names the first run. After a merge, a further round comes in as changes that are not committed; a round that
@@ -444,6 +504,7 @@ class TestAccept(Writes):
         said = self.ccx("verify", it["run"], "--ok", "1")
         self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"), said.stdout + said.stderr)
         row = self.ask("job", id=it["run"])["job"]
+        self.assertEqual((row["in_folder"], self.error("undo", row)), ("yes", ("cannot", f"ccx undo {it['run']}")))
         with writes("c.py=z = 3"):
             self.ask("go_on", job=it["run"], seen=row["rev"], say="and c", request_id="g")
             row = self.ended(it["run"])
