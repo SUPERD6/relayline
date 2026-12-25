@@ -47,7 +47,6 @@ PACKS_MAX = 50
 INDEX = "copy.index"                 # git's index of the copy a run started from, in the run's folder until the run ends
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
-_CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 
 
 class Failed(Exception):
@@ -155,7 +154,7 @@ def sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[byt
             continue
         if is_key(name):
             skip.append((raw, {**row, "why": "secret_name", **_stamp(top / name, st)}))       # not even a hash of it
-        elif getattr(st, "st_file_attributes", 0) & _CLOUD:
+        elif getattr(st, "st_file_attributes", 0) & lineends.CLOUD:
             skip.append((raw, {**row, "why": "not_local", **_stamp(top / name, st)}))
         elif st.st_size > BIG_BYTES and stat.S_ISREG(st.st_mode):
             skip.append((raw, {**row, "why": "too_big", **_stamp(top / name, st, budget)}))
@@ -250,8 +249,8 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]],
     tree = g.line("write-tree")
     how, odd = None, []
     if ends:
-        with suppress(OSError, ValueError, subprocess.SubprocessError):         # then `ccx undo` names what it cannot vouch for
-            how, odd = lineends.look(top, g.names("ls-tree", "-r", "-l", "-z", tree), tree)
+        with suppress(Failed, *lineends.FAILS):     # then `ccx undo` names what it cannot vouch for
+            how, odd = lineends.look(top, g.names("ls-tree", "-r", "-l", "-z", tree), tree, g.get)
     exact = _exact(g, tree, list(dict.fromkeys(take + odd)), tmp)
     return {"tree": tree, **({"exact": exact} if exact else {}), **({"ends": {**how, "exact": exact}} if how else {})}
 
@@ -429,7 +428,8 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
             return None
         rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start", run_dir / INDEX)
         if ends := rec.pop("ends", None):
-            atomic_json(run_dir / lineends.FILE, ends)
+            with suppress(OSError):
+                atomic_json(run_dir / lineends.FILE, ends)
         # not in a worktree of its own: the person may have been at the same files meanwhile
         rec["in_copy"] = worktree_repo(cwd) is not None
         rec["head_log"] = len(_log(Git(store, COPY_S)))

@@ -379,6 +379,12 @@ class Facts:
         return self.taken_out and not self.stays
 
     @property
+    def as_before(self) -> bool:
+        """Was every file compared, in each part of the job that was undone on its own?"""
+        return self.undo.get("as_before") is True and (self.apart or all(
+            _dict(filemoves._json(self.p.runs / r["run_id"] / filemoves.UNDONE)).get("as_before") is True for r in self.parts[:-1]))
+
+    @property
     def waits(self) -> bool:
         """Is there work in its copy that is not in the project folder?"""
         return self.apart and self.work.get("mode") == "write" and not self.landed and not self.taken_out
@@ -534,7 +540,7 @@ class Facts:
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
             "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
-            "undone": True if self.undone else None, "as_before": True if self.undone and self.undo.get("as_before") else None, "can": [*(["answer"] if answers else []), *self.can()]})
+            "undone": True if self.undone else None, "as_before": True if self.undone and self.as_before else None, "can": [*(["answer"] if answers else []), *self.can()]})
 
     def title(self) -> str:
         first = self.job.runs[0]

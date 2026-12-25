@@ -1,6 +1,7 @@
 """The bytes of the files that git tracks. With `core.autocrlf` or `eol=` in a .gitattributes git writes a file with other line
-ends than the project may have it with, and calls the two the same: a `git status` stays clean. So a write run's start says
-how the files were (`ends.json` in its folder), and `ccx undo` puts them back by that, whatever git's settings are by then."""
+ends than the project may have it with, and calls the two the same: `git status` and `git diff` do not show it. So a write
+run's start says how the files were (`ends.json` in its folder), its end says which it left with other line ends (`flipped` in
+undo.json), and `ccx undo` puts them back by that, whatever git's settings are by then."""
 from __future__ import annotations
 
 import os
@@ -11,7 +12,9 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from . import keptgit
 from .jsonfile import read_json
+from .keyfiles import is_key
 from .logfile import replace
 from .osproc import git_exe
 from .runners import real_objects
@@ -19,8 +22,10 @@ from .untracked import blocked_parents, undo_path
 
 FILE = "ends.json"
 LOOK_S = 4.0                    # seconds to read files for this before a run; of those after that only the size is kept,
-LOOK_BYTES = 20_000_000         # and of a file above this
+LOOK_BYTES = 20_000_000         # and of a file above this; and as many bytes are read from git at once
+CLOUD = 0x1000 | 0x40000 | 0x400000             # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS: reading fetches it
 NO_FILTER = (b"unspecified", b"unset")
+FAILS = (OSError, ValueError, KeyError, TypeError, MemoryError, subprocess.SubprocessError)
 
 
 def _crlf(data: bytes) -> bytes:
@@ -31,32 +36,43 @@ def _lf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
-def look(top: Path, rows: list[bytes], tree: str) -> tuple[dict, list[bytes]]:
+def _git(repo: Path, *args: str, data: bytes = b"") -> bytes:
+    r = subprocess.run([git_exe(repo), "-c", "core.quotepath=off", "--literal-pathspecs", *args], cwd=repo, input=data,
+                       capture_output=True, env=real_objects(), check=True)
+    return r.stdout
+
+
+def look(top: Path, rows: list[bytes], tree: str, git) -> tuple[dict, list[bytes]]:
     """How the tracked files are on disk, from the `rows` of `git ls-tree -r -l -z` of what git keeps of them now -> (what goes
     into FILE, the files that are neither as git has them nor that with CRLF throughout: their text has to be kept too).
-    A file is read only when its size is not the one git has."""
-    same, crlf, sizes, other, unread, differ = [], [], {}, [], [], []
+    A file is read only when its size is not the one git has. `git(*args, data=)`: a call that sees `tree`."""
+    began, same, crlf, sizes, other, unread, differ, blobs = time.time(), [], [], {}, [], [], [], {}
+    # git takes these for unchanged without a look: what is on disk may be another text, a key that was put in for one
+    hidden = {row[2:] for row in _git(top, "ls-files", "-v", "-z").split(b"\0") if row and (row[:1] == b"S" or row[:1].islower())}
     for row in rows:
         said, _, name = row.partition(b"\t")
-        mode, _, _, size = said.split()
+        mode, _, blob, size = said.split()
         if mode not in (b"100644", b"100755"):
             continue
         rel = os.fsdecode(name)
         try:
             st = os.lstat(f := undo_path(top / rel))
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            if st.st_size == int(size):
+            if name in hidden or not stat.S_ISREG(st.st_mode):
+                unread.append(rel)
+            elif st.st_size == int(size):
                 same.append(rel)
+            elif st.st_size > LOOK_BYTES or getattr(st, "st_file_attributes", 0) & CLOUD:
+                sizes[rel] = st.st_size
             else:
                 differ.append((name, rel, f, st.st_size, int(size)))
+                blobs[rel] = blob
         except (OSError, ValueError):
             unread.append(rel)
-    own, until = _own(top, [rel for _, rel, *_ in differ]), time.monotonic() + LOOK_S
+    own, until = _own(top, list(blobs)), time.monotonic() + LOOK_S
     for name, rel, f, there, size in differ:
         if rel in own:                              # git-lfs, git-crypt: what is in git is not its text
             unread.append(rel)
-        elif there > LOOK_BYTES or time.monotonic() > until:
+        elif time.monotonic() > until:
             sizes[rel] = there
         else:
             try:
@@ -66,16 +82,14 @@ def look(top: Path, rows: list[bytes], tree: str) -> tuple[dict, list[bytes]]:
                 continue
             if ends == data.count(b"\n") and len(data) - ends == size:
                 crlf.append(rel)
-            else:
+            # kept only when git has the same text already, and never of a file that looks like it holds a key
+            elif size <= LOOK_BYTES and not is_key(rel) and _lf(git("cat-file", "blob", blobs[rel].decode("ascii"))) == _lf(data):
                 other.append(name)
+            else:
+                unread.append(rel)
     most, less = ("crlf", same) if len(crlf) > len(same) else ("same", crlf)
-    return {"tree": tree, "most": most, "less": less, "sizes": sizes, "other": [os.fsdecode(n) for n in other], "unread": unread}, other
-
-
-def _git(repo: Path, *args: str, data: bytes = b"") -> bytes:
-    r = subprocess.run([git_exe(repo), "-c", "core.quotepath=off", "--literal-pathspecs", *args], cwd=repo, input=data,
-                       capture_output=True, env=real_objects(), check=True)
-    return r.stdout
+    return {"ts": began, "tree": tree, "most": most, "less": less, "sizes": sizes, "other": [os.fsdecode(n) for n in other],
+            "unread": unread}, other
 
 
 def _own(repo: Path, names: list[str]) -> set[str]:
@@ -86,14 +100,14 @@ def _own(repo: Path, names: list[str]) -> set[str]:
     return {os.fsdecode(n) for n, x in zip(said[::3], said[2::3]) if x not in NO_FILTER}
 
 
-def _ids(repo: Path, tree: str, names: list[str]) -> dict[str, bytes]:
-    """{name: git's id of its text in that tree}, of the plain files."""
+def _tree(repo: Path, tree: str, names: list[str] | None = None) -> dict[str, tuple[bytes, int]]:
+    """{name: (git's id of its text in that tree, its size there)} of the plain files; `names`: of these alone."""
     out = {}
-    for i in range(0, len(names), 100):             # a command line on Windows has room for 32,767 characters
-        for row in _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, "--", *names[i:i + 100]).split(b"\0"):
+    for i in range(0, 1 if names is None else len(names), 100):       # a command line on Windows has room for 32,767 characters
+        for row in _git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", tree, *(["--", *names[i:i + 100]] if names else [])).split(b"\0"):
             said, _, name = row.partition(b"\t")
             if said.startswith((b"100644 ", b"100755 ")):
-                out[os.fsdecode(name)] = said.split()[2]
+                out[os.fsdecode(name)] = (said.split()[2], int(said.split()[3]))
     return out
 
 
@@ -110,55 +124,128 @@ def _texts(repo: Path, ids: list[bytes]) -> dict[bytes, bytes]:
     return out
 
 
+class _Then:
+    """How the files `names` of `base` were on disk when the run of `run_dir` began."""
+
+    def __init__(self, repo: Path, base: str, names: list[str] | None, run_dir: Path):
+        self.repo, self.now = repo, _tree(repo, base, names)
+        ends = read_json(run_dir / FILE)[0] or {}
+        try:
+            then = _tree(repo, ends["tree"], names)            # what ccx looked at then has to be what `base` has
+            self.less, self.crlf, self.sizes, self.ts = set(ends["less"]), ends["most"] == "crlf", dict(ends["sizes"]), float(ends["ts"])
+            self.other = set(ends["other"]).intersection(self.now)
+            self.kept = _tree(repo, ends["exact"], sorted(self.other)) if ends.get("exact") and self.other else {}
+            self.known = {n for n, x in self.now.items() if then.get(n) == x}.difference(ends["unread"])
+        except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
+            self.less, self.crlf, self.sizes, self.ts, self.other, self.kept, self.known = set(), False, {}, None, set(), {}, set()
+
+    def was(self, rel: str, text: bytes, texts: dict) -> bytes | None:
+        """The bytes of a file in `known`; None: not known after all."""
+        if rel in self.sizes:
+            out = next((x for x in (text, _crlf(text)) if len(x) == self.sizes[rel]), None)
+        elif rel in self.other:
+            out = texts.get(self.kept.get(rel, (None,))[0])
+        else:
+            out = _crlf(text) if self.crlf != (rel in self.less) else text
+        return out if out is not None and _lf(out) == _lf(text) else None
+
+    def each(self, names: list[str]):
+        """(name, its text in git, `texts`) of each; None for a text that is too big to be read. Not all are in memory at once."""
+        some, size = [], 0
+        for n in [*names, None]:
+            if some and (n is None or len(some) == 100 or size + self.now[n][1] > LOOK_BYTES):
+                texts = _texts(self.repo, [x for m in some for x in (self.now[m][0], self.kept.get(m, (None,))[0]) if x])
+                for m in some:
+                    yield m, texts.get(self.now[m][0]), texts
+                some, size = [], 0
+            if n is not None and self.now[n][1] > LOOK_BYTES:
+                yield n, None, {}
+            elif n is not None:
+                some.append(n)
+                size += self.now[n][1]
+
+
+def stamp(f: Path) -> list[int]:
+    st = os.lstat(undo_path(f))
+    return [st.st_size, st.st_mtime_ns]
+
+
+def flipped(repo: Path, base: str, run_dir: Path) -> tuple[dict[str, list[int]], bool]:
+    """({name: its stamp} of the files that have the text they had when the run of `run_dir` began, but other line ends;
+    is that all of them). Only a file written since is read: git does not show these."""
+    if keptgit.active():                            # that git keeps every byte, and shows every change
+        return {}, True
+    out, sure = {}, True
+    try:
+        then = _Then(repo, base, None, run_dir)
+        if then.ts is None:
+            return {}, False
+        look_at = []
+        for rel, (_, size) in then.now.items():
+            try:
+                st = os.lstat(undo_path(repo / rel))
+            except FileNotFoundError:               # git shows that
+                continue
+            as_is = rel in then.known and rel not in then.sizes and rel not in then.other and then.crlf == (rel in then.less)
+            if max(st.st_mtime, st.st_ctime) >= then.ts - 2 or as_is and st.st_size != size:        # 2: a disk may keep even seconds
+                look_at.append(rel)
+        own = _own(repo, look_at)
+        for rel, text, texts in then.each(look_at):
+            try:
+                if not stat.S_ISREG(os.lstat(f := undo_path(repo / rel)).st_mode):                  # git shows that
+                    continue
+                mark, was = stamp(f), None if text is None or rel in own or rel not in then.known else then.was(rel, text, texts)
+                if was is None or getattr(os.lstat(f), "st_file_attributes", 0) & CLOUD:
+                    sure = False
+                elif (now := f.read_bytes()) != was and _lf(now) == _lf(was):
+                    out[rel] = mark
+            except OSError:
+                sure = False
+    except FAILS:
+        return out, False
+    return out, sure
+
+
 def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str]:
     """After git wrote these files as they are in `base`: make them what they were on disk when the run of `run_dir` began, byte
-    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them."""
-    if not names:
-        return []
-    ends, kept, unknown, wrote = read_json(run_dir / FILE)[0] or {}, {}, [], []
-    ids = _ids(repo, base, names)
-    try:                                            # what ccx looked at then has to be what git puts back now
-        then = _ids(repo, ends["tree"], names)
-        less, other, sizes = set(ends["less"]), set(ends["other"]), dict(ends["sizes"])
-        known = {n for n in names if then.get(n) == ids.get(n) and n not in ends["unread"]}
-        kept = _ids(repo, ends["exact"], [n for n in names if n in other]) if ends.get("exact") else {}
-    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
-        less, other, sizes, known = set(), set(), {}, set()
-    own = _own(repo, list(ids))
+    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them. Never raises."""
+    left, wrote, ids = dict.fromkeys(names), [], {}
+    try:
+        then = _Then(repo, base, names, run_dir) if names else None
+        ids = {n: x for n, (x, _) in then.now.items()} if then else {}
+        for n in names:
+            if n not in ids:                        # a link or a repository has no text that git would change
+                del left[n]
+        own = _own(repo, list(ids))
+        for rel, text, texts in then.each(list(ids)) if then else ():
+            with suppress(*FAILS):
+                if text is not None and rel not in own and _one(then, rel, text, texts, wrote):
+                    del left[rel]
+    except FAILS:                                   # those not looked at yet are among the names that are said
+        pass
+    with suppress(*FAILS):                          # the index is in use: only `git status` is off
+        _look_again(repo, wrote, ids)
+    return list(left)
 
-    def one(rel: str, text: bytes) -> bool:
-        f = undo_path(repo / rel)
-        if rel in own or blocked_parents(repo, [rel]) or not stat.S_ISREG(os.lstat(f).st_mode):
-            return False
-        now = f.read_bytes()
-        if rel not in known:                        # nobody looked: is there only one way that git would call the same?
-            return now == text and all(_git(repo, "hash-object", "--stdin", f"--path={rel}", data=x).strip() != ids[rel]
-                                       for x in {_lf(text), _crlf(_lf(text))} - {text})
-        if rel in sizes:
-            was = next((x for x in (text, _crlf(text)) if len(x) == sizes[rel]), None)
-        elif rel in other:
-            was = texts.get(kept.get(rel))
-        else:
-            was = _crlf(text) if (rel in less) == (ends["most"] == "same") else text
-        if was is None or _lf(was) != _lf(text) or _lf(now) != _lf(text):       # the last: somebody wrote it meanwhile
-            return False
-        if now != was:
-            _write(f, was)
-            wrote.append(rel)
-        return f.read_bytes() == was
 
-    plain = [n for n in names if n in ids]          # a link or a repository has no text that git would change
-    for i in range(0, len(plain), 100):
-        some = plain[i:i + 100]
-        texts = _texts(repo, [x for n in some for x in (ids[n], kept.get(n)) if x])
-        for rel in some:
-            try:
-                if not one(rel, texts[ids[rel]]):
-                    unknown.append(rel)
-            except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
-                unknown.append(rel)
-    _look_again(repo, wrote, ids)
-    return unknown
+def _one(then: _Then, rel: str, text: bytes, texts: dict, wrote: list[str]) -> bool:
+    repo, f = then.repo, undo_path(then.repo / rel)
+    st = os.lstat(f)
+    if blocked_parents(repo, [rel]) or not stat.S_ISREG(st.st_mode):
+        return False
+    now = f.read_bytes()
+    if keptgit.active():
+        return now == text
+    if rel not in then.known:                       # nobody looked: is there only one way that git would call the same?
+        return now == text and all(_git(repo, "hash-object", "--stdin", f"--path={rel}", data=x).strip() != then.now[rel][0]
+                                   for x in {_lf(text), _crlf(_lf(text))} - {text})
+    was = then.was(rel, text, texts)
+    if was is None or _lf(now) != _lf(text):        # the last: somebody wrote it meanwhile
+        return False
+    if now != was:
+        _write(f, was, st)
+        wrote.append(rel)
+    return f.read_bytes() == was
 
 
 def _look_again(repo: Path, names: list[str], ids: dict[str, bytes]) -> None:
@@ -172,16 +259,17 @@ def _look_again(repo: Path, names: list[str], ids: dict[str, bytes]) -> None:
             if (tag, stage) == (b"H", b"0") and x == ids[os.fsdecode(name)]:       # not one marked "take it for unchanged"
                 rows.append(mode + b" " + x + b"\t" + name + b"\0")
     if rows:
-        with suppress(subprocess.CalledProcessError):                             # the index is in use: only `git status` is off
-            _git(repo, "update-index", "-z", "--index-info", data=b"".join(rows))
+        _git(repo, "update-index", "-z", "--index-info", data=b"".join(rows))
 
 
-def _write(f: Path, data: bytes) -> None:
+def _write(f: Path, data: bytes, was: os.stat_result) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".ccx-", dir=f.parent)
     try:
         with os.fdopen(fd, "wb") as h:
             h.write(data)
-        os.chmod(tmp, stat.S_IMODE(os.lstat(f).st_mode))
+        os.chmod(tmp, stat.S_IMODE(was.st_mode))
+        if (now := os.lstat(f)).st_mtime_ns != was.st_mtime_ns or now.st_size != was.st_size:
+            raise OSError("somebody wrote it meanwhile")
         replace(Path(tmp), f)
     except BaseException:
         with suppress(OSError):

@@ -9,7 +9,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, lineends  # noqa: E402
+from ccx import filemoves, lineends, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything, home  # noqa: E402,F401
@@ -26,7 +26,7 @@ GIT = [("true", ""), ("input", ""), ("false", ""), ("true", "* text=auto eol=lf\
 def start(proj, autocrlf="true", attributes=""):
     proj.git("config", "core.autocrlf", autocrlf)
     proj.git("config", "core.safecrlf", "false")
-    proj.put({**FILES, ".gitignore": b"*.log\n", **({".gitattributes": attributes.encode()} if attributes else {})})
+    proj.put({**FILES, "a.txt": b"one\n", ".gitignore": b"*.log\n", **({".gitattributes": attributes.encode()} if attributes else {})})
     proj.git("add", "-A")
     proj.git("commit", "-qm", "files")
     proj.put(FILES)
@@ -39,7 +39,7 @@ def everything_of(proj):
 
 def write(proj, do=ALL, *args):
     rec, r = proj.run_it(do, *(args or RUN))
-    assert rec and rec["ok"], r.stdout + r.stderr
+    assert rec and (rec["ok"] or do == FLIP and rec["kind"] == "no_changes"), r.stdout + r.stderr          # which git does not see
     return rec["run_id"]
 
 
@@ -119,6 +119,78 @@ def test_not_known_is_said(proj, bad):  # noqa: F811
     assert set(out["not_compared"]).isdisjoint({"one line.txt", "none.txt", "pic.bin"})
     if bad == "short of time":
         assert out["not_compared"] == ["mixed.txt"]
+
+
+FLIP = "import re\nfor n in ('index.html', 'win.txt', 'mixed.txt'):\n  x = open(n, 'rb').read()\n" \
+       "  open(n, 'wb').write(x.replace(b'\\r\\n', b'\\n') if n == 'win.txt' else re.sub(b'\\r?\\n', b'\\r\\n', x))"
+
+
+@pytest.mark.parametrize("more", ["", "; open('new.txt', 'w').write('n')"])
+@pytest.mark.parametrize("autocrlf, attributes", GIT)
+def test_only_the_line_ends_were_changed(proj, autocrlf, attributes, more):  # noqa: F811
+    """git shows nothing of that, in `git status` or in a diff."""
+    before = start(proj, autocrlf, attributes)
+    proj.put({"index.html": b"mine\nnot committed\n"})
+    before = everything_of(proj)
+    run = write(proj, FLIP + more)
+    after = everything_of(proj)
+    assert {n for n in FILES if after[n] != before[n]} == {"index.html", "win.txt", "mixed.txt"}
+    out, note = undo(proj, run)
+    assert everything_of(proj) == before and note["as_before"] is True
+    assert (Path(out["moved_to"]) / "win.txt").read_bytes() == after["win.txt"]
+    p = Paths(proj.hub)
+    filemoves.note_undo(p, run, out, proj.work)
+    filemoves.bring_back(p, run)
+    assert everything_of(proj) == after
+
+
+def test_line_ends_that_the_person_changed_after_the_run_stay(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, "open('mixed.txt', 'ab').write(b'more\\n')")
+    proj.put({"index.html": FILES["index.html"].replace(b"\n", b"\r\n")})
+    out, note = undo(proj, run)
+    assert "index.html" not in out["restore"] and out["left_alone"] == ["index.html"] and note["as_before"] is False
+    assert everything_of(proj)["index.html"].count(b"\r\n") == 3 and everything_of(proj)["mixed.txt"] == FILES["mixed.txt"]
+
+
+def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: F811
+    """Killed after git wrote the files: the next one finds nothing changed that git would show."""
+    before = start(proj)
+    run = write(proj)
+    proj.git("checkout", "HEAD", "--", ".")
+    out = json.loads(proj.ccx("undo", run, "--apply").stdout)
+    assert not out["applied"] and "index.html" in out["nothing_to_undo"] and "index.html" in out["left_alone"]
+    assert not (proj.runs / run / "undone.json").exists() and everything_of(proj) != before
+
+
+def test_what_is_hidden_from_git_is_not_kept(proj):  # noqa: F811
+    """A committed file that git was told to take for unchanged, with something else in it since; and a committed one that looks like
+    it holds a key, with both kinds of line ends."""
+    start(proj)
+    proj.put({".env": b"A=1\r\nB=placeholder-in-git\n", "conf.ini": b"a\nb\n"})
+    proj.git("add", "-f", ".env", "conf.ini"), proj.git("commit", "-qm", "conf")
+    proj.put({"conf.ini": b"a\r\nnot-a-real-secret-1\n", ".env": b"A=1\r\nB=placeholder-in-git\n"})
+    proj.git("update-index", "--assume-unchanged", "conf.ini")
+    mine = everything_of(proj)
+    run = write(proj)
+    ids = proj.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)").splitlines()
+    texts = [subprocess.run(["git", "cat-file", "blob", x.split()[0]], cwd=proj.work, capture_output=True).stdout for x in ids if x.endswith("blob")]
+    assert not [x for x in texts if b"not-a-real-secret-1" in x or b"A=1\r\n" in x]
+    out, note = undo(proj, run)
+    assert note["as_before"] is False and out["not_compared"] == [".env"]
+    assert everything_of(proj)["conf.ini"] == mine["conf.ini"] + b"more\n"            # git does not show that one
+
+
+def test_an_error_after_git_wrote_the_files_does_not_stop_the_undo(proj, monkeypatch):  # noqa: F811
+    start(proj)
+    run = write(proj, ALL + "\nopen('new.txt', 'w').write('n')")
+
+    def full(*_):
+        raise MemoryError
+    monkeypatch.setattr(lineends, "_texts", full)
+    out = workspace.undo(Paths(proj.hub), run, True)
+    assert out["applied"] and set(out["not_compared"]) >= set(FILES) and not (proj.work / "new.txt").exists()
+    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is False
 
 
 @pytest.mark.parametrize("ours", [True, False])
