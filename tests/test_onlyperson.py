@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, hooktimeout, jobcost, nested, now, onlyperson, personcheck, queue, waitcount, waiting
+from ccx import cli, hooktimeout, jobcost, nested, now, onlyperson, personcheck, queue, setup, waitcount, waiting
 from ccx.agents import all_adapters
 from ccx.config import load_config, paths
 from ccx.request import Request
@@ -40,8 +40,8 @@ MAY = {
     "asks for a person at a terminal itself": "walk",
     "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
     "gives back what was put away, and `ccx project close` puts it away again": "project reopen",
-    "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
-        "sync | roles set | roles unset | ability set | models use | models back",
+    "wires ccx into the tools or says who is good at what: none lands, opens nor deletes anything":
+        "sync | ability set",
 }
 
 
@@ -98,7 +98,9 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
        ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
-       ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
+       ("settings", "skills install --apply"), ("cap", "config set policy.picked best"),
+       ("settings", "roles set review claude:auto"), ("settings", "roles unset review"),
+       ("settings", "models use gpt-6.9-nova --for gpt-6-astra"), ("settings", "models back")]
 
 
 @pytest.mark.parametrize("what,line", BIG)
@@ -422,6 +424,41 @@ def test_a_leading_ai_is_let_through_and_the_next_start_tells_the_person_once(re
     said = start(capsys)
     assert "run.max_usd 50" in said and "ui.lang" not in said
     assert "run.max_usd" not in start(capsys)
+
+
+def test_who_does_the_work_and_who_reviews_it_is_told(repo, monkeypatch, capsys):
+    lines = ("roles set review claude:auto", "roles unset review", "models use gpt-6.9-nova --for gpt-6-astra", "models back")
+    monkeypatch.setattr("ccx.lead.lead_identity", lambda *a: "user")
+    for line in lines:
+        assert ask(capsys, *line.split())[0] == 0
+    assert onlyperson.to_tell(paths()) == []
+    monkeypatch.setattr("ccx.lead.lead_identity", lambda *a: "claude")
+    for line in (*lines, "roles", "models"):
+        assert ask(capsys, *line.split())[0] == 0
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == [f"ccx {x}" for x in lines]
+    assert all(f"`ccx {x}` (claude)" in said for said in [start(capsys)] for x in lines[1:])
+
+
+def test_a_sub_agent_does_not_change_who_reviews(repo, inside, capsys):
+    before = paths().user_tiers.read_bytes() if paths().user_tiers.exists() else None
+    for line in ("roles set review claude:auto", "models use gpt-6.9-nova --for gpt-6-astra"):
+        assert ask(capsys, *line.split())[0] == 2
+    assert (paths().user_tiers.read_bytes() if paths().user_tiers.exists() else None) == before
+    assert not load_config(paths()).get("roles")
+
+
+def test_what_setup_asks_at_the_end_goes_the_way_of_the_command(repo, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "_paid_unseen", lambda agents: (load_config(paths()), agents))
+    answers = iter(["off", "on", "", ""])
+    monkeypatch.setattr("builtins.input", lambda q: next(answers))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    setup.ask_paid(setup.Wizard(False, True), ["claude", "codex"])
+    assert load_config(paths())["quota"]["paid_overflow"] == ["claude=off", "codex=on"]
+    (row,) = onlyperson.to_tell(paths())
+    assert row["line"].startswith("ccx config set quota.paid_overflow") and row["ok"] is True
+    onlyperson.told(paths(), [row])
+    setup.ask_paid(setup.Wizard(False, True), ["claude", "codex"])      # nothing said, nothing changed
+    assert onlyperson.to_tell(paths()) == []
 
 
 def test_a_short_start_tells_the_person_too(repo, monkeypatch, capsys):

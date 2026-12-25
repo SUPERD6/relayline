@@ -453,17 +453,28 @@ def _paid_unseen(agents: list[str]) -> tuple[dict, list]:
 
 def ask_paid(w: Wizard, agents: list[str]) -> None:
     """What ccx cannot read the person looks at once; until then it counts as on (ccx/overflow.py)."""
-    from . import overflow
+    from types import SimpleNamespace
+
+    from . import onlyperson, overflow
     from .agents import get
     from .lang import say
     from .settings import set_setting
     cfg, unseen = _paid_unseen(agents)
+    said = {}
     for a in unseen:
         word = w.text(say("setup_paid_ask", paths(), agent=get(a).display(), where=get(a).paid_where), "").strip().lower()
         if word in ("on", "off"):
-            said = {**overflow.said(cfg), a: word}
-            set_setting(paths(), overflow.KEY, ";".join(f"{k}={v}" for k, v in said.items()))
-            cfg.setdefault("quota", {})["paid_overflow"] = [f"{k}={v}" for k, v in said.items()]
+            said[a] = word
+    if not said:
+        return
+    value = ";".join(f"{k}={v}" for k, v in {**overflow.said(cfg), **said}.items())
+
+    def write(row) -> int:
+        set_setting(paths(), row.key, row.value)
+        return 0
+    # as `ccx config set` typed in a terminal: the same rules for who may, who is told and who is asked
+    row = SimpleNamespace(cmd="config", config_cmd="set", key=overflow.KEY, value=value)
+    onlyperson.through(row, ["config", "set", row.key, row.value], write)
 
 
 def paid_todo(agents: list[str]) -> list[str]:

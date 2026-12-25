@@ -64,6 +64,8 @@ def _yes(*flags):
 _said_yes = _yes("approved", "autonomy", "proposal", "rules_ok", "no_copy")     # no_copy: it cannot be undone then
 
 
+TOLD = "told"               # the person is told of it, and the Windows Hello window does not ask: people do this every day
+
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
 # nothing of the kind; is it one that the person is told of when a leading AI does it, and that is refused also when it is
 # unclear who types). tests/test_onlyperson.py names every other command.
@@ -81,7 +83,9 @@ TABLE = {
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
+    # who does the work and who reviews it
+    **{x: (lambda a: "settings", TOLD) for x in (("roles", "set"), ("roles", "unset"), ("models", "use"), ("models", "back"))},
+    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),      # what it asks at the end: setup.ask_paid
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
@@ -158,12 +162,13 @@ def raised_cap(p, line: str) -> None:
         _note(p, {"what": "cap", "short": line}, who, True)
 
 
-def asked(a) -> tuple[str, bool] | None:
-    """(which of WORDS, or "yes", this command line would do, is it one to tell the person of), or None: anyone may do it."""
+def asked(a) -> tuple[str, bool | str] | None:
+    """(which of WORDS, or "yes", this command line would do, is it one to tell the person of: also TOLD), or None: anyone
+    may do it."""
     sub = getattr(a, f"{a.cmd}_cmd", None)
     does, tell = TABLE.get((a.cmd, sub)) or (lambda a: None, False)
     what = does(a)
-    return (what, bool(tell(a) if callable(tell) else tell)) if what else None
+    return (what, tell if tell == TOLD else bool(tell(a) if callable(tell) else tell)) if what else None
 
 
 def through(a, argv: list[str], run) -> int:
@@ -205,7 +210,7 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result that this waits for the person; `ccx now` shows it to them" if kept else
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
-    if tell:                                                # off unless the person has switched it on
+    if tell and tell != TOLD:                               # off unless the person has switched it on
         later = _later(a) if not again else again.get("later") is True
         answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
         if answer not in ("off", "ok"):

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, grants, hello, onlyperson, personcheck, queue, ui_grants
+from ccx import cli, grants, hello, onlyperson, personcheck, queue, setup, ui_grants
 from ccx.config import load_config, paths, user_config_file
 
 FAKE = Path(__file__).resolve().parent / "fakes" / "fake_powershell.py"
@@ -197,6 +197,24 @@ def test_everyday_commands_do_not_ask(project, ps, capsys):
         assert cli.main(line.split()) == 0, line
     assert ps() == []
     assert typed(capsys, "q", "budget", "50")[0] == 0 and len(ps()) == 1
+
+
+def test_who_reviews_is_told_and_not_asked(project, ps, monkeypatch, capsys):
+    switch()
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert typed(capsys, "roles", "set", "review", "claude:auto")[0] == 0
+    assert ps() == [] and [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx roles set review claude:auto"]
+
+
+@pytest.mark.parametrize("word,left", [("Verified", ["claude=off"]), ("Canceled", [])])
+def test_what_setup_asks_at_the_end_asks_windows_too(project, ps, monkeypatch, capsys, word, left):
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", word)
+    monkeypatch.setattr(setup, "_paid_unseen", lambda agents: (load_config(paths()), agents))
+    monkeypatch.setattr("builtins.input", lambda q: "off")
+    setup.ask_paid(setup.Wizard(False, True), ["claude"])
+    assert len(ps()) == 1 and "ccx config set quota.paid_overflow claude=off" in ps()[0]["message"]
+    assert (load_config(paths()).get("quota") or {}).get("paid_overflow") == left
 
 
 def test_a_sub_agent_is_refused_before_anything_is_shown(project, ps, monkeypatch, capsys):

@@ -856,7 +856,7 @@ tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `al
   200 件以内被说成变差的，旧的有 40 件时最多约一成，有几百件时约 15%；
   错的比例从 10% 变成 30% 的，60 件以内大约抓得到六成（旧的 20 件）到八成（旧的 40 件）。
 - 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
-  没设名单时，agent 也能自己执行 `ccx models use`。
+  ccx 派出去的 AI 不能执行 `ccx models use` 和 `ccx models back`；你用来主导的 AI 执行了，下次开工会告诉你。
 - 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
   （`ccx plan size --rung` 不认识新模型）；还有你自己点名写了模型的 `[review] tests_model` 和 preset 里的各步。
 - `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
@@ -1520,6 +1520,7 @@ check = "python -m pytest -q tests/test_parser.py"
 `--check`。`--to` 显式指定另一家时，也解除原角色的模型限定；仍可用 `--model` 明确指定。
 argparse 接受的缩写（如 `--che`）具有相同优先级，`route.explicit_flags` 保存完整旗标名。
 `roles set/unset` 保持角色节之外的字节不变，包括 `[[tools]]`、`[[jobs]]` 等数组表。
+ccx 派出去的 AI 不能执行 `ccx roles set` 和 `ccx roles unset`；你用来主导的 AI 执行了，下次开工会告诉你。
 
 **项目文件只能让一次运行更严。** 它跟着仓库来，所以 `mode`、`review`、`worktree` 三项只采用不比你自己的默认值松的
 （你没设就和 ccx 不设时比）：`mode = "read"`，把审查从 `auto`、`off` 改成 `on`，`worktree = true`。更松的不采用：
