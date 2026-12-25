@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import autonomy, git_pending, namecheck, project, readwatch
+from ccx import autonomy, git_pending, namecheck, project, readwatch, snapshots
 from ccx.gitpaths import places
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -111,7 +111,21 @@ def test_what_changes_between_two_looks_is_seen(repo, tmp_path):
     assert readwatch.look(repo, tmp_path / "scratch")["files"][b".git/config"][0].samefile(tmp_path / "moved" / "config")
 
 
+@pytest.mark.parametrize("folder, asked", [(".", 1), ("sub", 3)])
+@pytest.mark.parametrize("index", [None, "elsewhere"])
+def test_the_copies_go_where_git_keeps_its_objects(repo, started, monkeypatch, folder, asked, index):
+    if index:                                              # git reads a relative one from the top, not from `sub`
+        monkeypatch.setenv("GIT_INDEX_FILE", index)
+    store = snapshots.open_store(repo / folder)
+    g = snapshots.Git(store, 60)
+    objects, own = snapshots._own(g, "objects"), snapshots._own(g, "index")
+    assert len(started) == asked
+    top = repo.resolve()
+    assert (objects.resolve(), own.resolve()) == (top / ".git" / "objects", top / (index or ".git/index"))
+
+
 def test_outside_a_repository(tmp_path):
+    assert snapshots.open_store(tmp_path) is None
     assert git_pending.inspect(tmp_path)["status"] == "Unknown"
     assert readwatch.look(tmp_path, tmp_path / "scratch") is None
 
