@@ -59,8 +59,11 @@ def _start_list(p, one: dict):
 
 
 def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
-    """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
+    """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts.
+    `tool`: whose service is looked for; for one that is not named, or a module that is off now, another's."""
     from ccx import awake, backup, diskroom, folderhold, netlook
+    from ccx.agents import NAMES
+    tool = tool if tool in NAMES else NAMES[0]
     from ccx.delegate import require_space
     end = time.monotonic() + NET_S
     while awake.on_mains() and netlook.offline(tool, os.environ):
@@ -83,7 +86,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 def go(p) -> None:
     from ccx import folderhold, listwake, snapshots, standby, waitlist
-    from ccx.agents import NAMES
+    from ccx.available import why_not_paid
     from ccx.commands.workqueue import left_alone
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
@@ -130,7 +133,8 @@ def go(p) -> None:
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                           or any(folderhold.shared(here, tree) for tree, *_ in works.values())
-                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"] or NAMES[0], cwd)):
+                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd)
+                          or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
                     elif started := _start(p, one) if rec else _start_list(p, one):
                         works[rid] = here, *started
@@ -160,7 +164,7 @@ def _keep(p) -> None:
 def main(hub: str) -> int:
     import threading
 
-    from ccx import awake, oslock
+    from ccx import awake, oslock, overflow
     from ccx.config import Paths
     p = Paths(Path(hub))
     if not p.state.is_dir():                                # ccx's folder was moved or deleted: the entry goes too
@@ -173,6 +177,7 @@ def main(hub: str) -> int:
             over = threading.Event()        # a computer that was woken goes back to sleep within minutes otherwise
             threading.Thread(target=awake.keep, args=(over,), daemon=True).start()
             try:
+                os.environ[overflow.ALONE] = "1"            # also for what it starts
                 go(p)
             except Exception:  # noqa: BLE001 — looked at again later
                 from ccx import standby
@@ -180,6 +185,7 @@ def main(hub: str) -> int:
                 standby.stumbled(p, time.time() + AGAIN_S)
             finally:
                 over.set()
+                del os.environ[overflow.ALONE]
     except oslock.Busy:
         pass                                                # the one at work sets the next alarm
     return 0
@@ -190,5 +196,6 @@ if __name__ == "__main__":
     if (_exe := Path(sys.executable).with_name("python.exe")).is_file():
         sys.executable = str(_exe)                          # what this starts has its output in a file, and no window
     os.chdir(Path(__file__).anchor)                         # not in the way of a folder somebody wants to move
+    os.environ["CCX_HUB"] = sys.argv[1]                     # before the first import: the modules of that hub count, too
     import ccx  # noqa: F401 — no window for what it starts
     sys.exit(main(sys.argv[1]))

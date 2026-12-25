@@ -131,7 +131,9 @@ def _provider_envs(cfg: dict, plan: list[dict]) -> dict:
 
 
 class NoRungLeft(ValueError):
-    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
+    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round).
+    `resets_at`: when the first of the plans that are nearly used up is full again, where a tool said so."""
+    resets_at: float | None = None
 
 
 class DayUsedUp(NoRungLeft):
@@ -168,7 +170,10 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         else:
             keep.append(spec)
     if not keep:
-        raise (DayUsedUp if today else NoRungLeft)(why)
+        no = (DayUsedUp if today else NoRungLeft)(why)
+        no.resets_at = min((h[2]["resets_at"] for key, said in past.items() if said and (h := available.paid_hold(p, cfg, *key))
+                            and h[2]["resets_at"]), default=None)
+        raise no
     return keep
 
 

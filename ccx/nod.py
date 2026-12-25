@@ -367,11 +367,16 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     if not (last := standing(q := wq.load(root), yes.left_alone)):
         return now
     stands = _stands(_view(p, q, cfg), last)
-    if now["next"] != "now" or stands != before and (once or not stop.get("kind")):      # further, and then a limit: that holds
+    # pieces not started so near the end of their tool's plan (available.why_not_paid) wait for its reset, as at a limit
+    back = {r["id"]: r["resets_at"] for r in stop.get("results") or [] if r.get("skipped") and r.get("resets_at")}
+    limit, kind = stop.get("kind") == "quota", stop.get("kind") or back and "quota"
+    tool_ends = [*([stop.get("resets_at")] if limit else []), *back.values()]
+    if now["next"] != "now" or stands != before and (once or not kind):      # further, and then a limit: that holds
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
     say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
-    no_money = not stop.get("kind") and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
+    dated = yes.dated if limit else set(now["ids"]) <= set(back)
+    no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
 
     def make(q):
         if not (rec := _record(q)):
@@ -381,15 +386,15 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
         n = last.get("n", 0) + 1 if again else 1
         # the end a tool named is kept, also when a later start does not meet that tool; past the tries only that one counts
         named = [x for x in (last.get("named") if again else None,
-                             stop.get("resets_at") if stop.get("kind") == "quota" and n <= IN_VAIN else None) if x and x > now]
+                             *(tool_ends if n <= IN_VAIN else ())) if x and x > now]
         named = min(named, default=None)
         if n > IN_VAIN:
             until = named
         elif no_money and n > 1:
             until = midnight(1) + 60
         else:
-            until = max(now + WAIT_S * 2 ** (n - 1), named if named and yes.dated and stop.get("kind") == "quota" else 0)
-        why = "limit" if stop.get("kind") == "quota" else "held up"
+            until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and kind == "quota" else 0)
+        why = "limit" if kind == "quota" else "held up"
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
