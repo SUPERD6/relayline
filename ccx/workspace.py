@@ -3100,9 +3100,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(closed))
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     # files that only got other line ends: git does not show them. What was done to one after the run stays, as elsewhere
-    flips, all_seen = ({}, False) if git_failed else lineends.flipped(repo, base, p.runs / (snap.get("chain_from") or run_id))
+    flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / (snap.get("chain_from") or run_id))
     of_group = [_json_or_none(p.runs / x / "undo.json") or {} for x in sorted(group)]
     flips = {n: mark for n, mark in flips.items() if n not in changed}
+    hidden = sorted(others.difference(changed))   # git was told to take them for unchanged (skip-worktree, assume-unchanged)
     ours = [n for n, mark in flips.items() if ends is None or any((s.get("wrote") or {}).get(n) == mark for s in of_group)]
     restore = [x for x in changed if x] + ours
     if declared is not None:
@@ -3202,6 +3203,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["line_ends"] = ours
     if left_ends:
         out["line_ends_left"] = left_ends
+    if hidden:
+        out["hidden_from_git"] = hidden
     if unstage:
         out["unstage"] = unstage
     if ignored_then:                              # #1222
@@ -3509,7 +3512,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                        + (msg or f"exit {rc}, git said nothing"))
             not_compared = lineends.put_back(repo, base, todo, p.runs / (snap.get("chain_from") or run_id))
             # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
-            not_restored.extend(x for x in not_compared if x in ours)
+            stuck = [x for x in not_compared if x in ours]
+            not_restored.extend(stuck)
             not_compared = [x for x in not_compared if x not in ours]
             # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
             # that was not put back: that file stays as it is, in the index too
@@ -3586,6 +3590,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                f"of its own): {_names(not_compared)}")
         if left_ends:
             out["warning"] += f". Other line ends since the run ended, left as they are: {_names(left_ends)}"
+        if hidden:
+            out["warning"] += (". Not as before the run and NOT put back, because git was told to take them for unchanged "
+                               f"(`git ls-files -v`): {_names(hidden)}")
         if backed_up:
             out["backed_up"] = backed_up
         if not_restored:
@@ -3597,7 +3604,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if stage_only:
                 out["warning"] += f". NOT put back, staged edits have no working copy: {_names(sorted(stage_only))}"
             retained = changed_copies | changed_index | stage_only
-            if stuck := [x for x in not_restored if x in ours and x in backed_up]:
+            if stuck:
                 retained |= {*stuck}
                 out["warning"] += f". NOT put back, the file could not be written; only its line ends are not as before: {_names(stuck)}"
             if failed := [x for x in not_restored if x not in conflicts and x not in retained]:
@@ -3629,7 +3636,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
         done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
-                                              or left_ends) and all(
+                                              or left_ends or hidden) and all(
             all((s.get("untracked_marks") or {}).get(n) is not None for n in s.get("untracked") or [] if not n.startswith(".ccx/"))
             and not set(untracked_changed(s)).difference(new_files) for s in of_group)
         atomic_json(p.runs / run_id / "undone.json", done)

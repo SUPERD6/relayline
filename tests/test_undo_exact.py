@@ -39,7 +39,7 @@ def everything_of(proj):
 
 def write(proj, do=ALL, *args):
     rec, r = proj.run_it(do, *(args or RUN))
-    assert rec and (rec["ok"] or do == FLIP and rec["kind"] == "no_changes"), r.stdout + r.stderr          # which git does not see
+    assert rec and (rec["ok"] or FLIP in do and rec["kind"] == "no_changes"), r.stdout + r.stderr          # which git does not see
     return rec["run_id"]
 
 
@@ -188,7 +188,30 @@ def test_a_hidden_file_that_is_gone(proj):  # noqa: F811
     start(proj)
     proj.git("update-index", "--assume-unchanged", "one line.txt")
     out, note = undo(proj, write(proj, "import os; os.remove('one line.txt'); open('index.html', 'ab').write(b'x')"))
-    assert not (proj.work / "one line.txt").exists() and note["as_before"] is False
+    assert not (proj.work / "one line.txt").exists() and note["as_before"] is False and out["hidden_from_git"] == ["one line.txt"]
+
+
+@pytest.mark.parametrize("then", ["open('one line.txt', 'wb').write(b'other')", "os.remove('one line.txt')"])
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_file_that_the_run_hid_from_git(proj, flag, then):  # noqa: F811
+    start(proj)
+    out, note = undo(proj, write(proj, f"import os, subprocess; subprocess.run(['git', 'update-index', '{flag}', 'one line.txt'], check=True); "
+                                       f"{then}; open('index.html', 'ab').write(b'x')"))
+    assert out["hidden_from_git"] == ["one line.txt"] and "one line.txt" in out["warning"] and note["as_before"] is False
+
+
+def test_line_ends_changed_with_the_old_time_put_back(proj):  # noqa: F811
+    before = start(proj)
+    out, note = undo(proj, write(proj, "import os\n" + FLIP + "\nfor n in ('index.html', 'win.txt', 'mixed.txt'): os.utime(n, (1e9, 1e9))"))
+    assert everything_of(proj) == before and note["as_before"] is True
+
+
+def test_reading_has_a_time_limit(proj, monkeypatch):  # noqa: F811
+    start(proj)
+    run = write(proj, FLIP + "; open('new.txt', 'w').write('n')")
+    monkeypatch.setattr(lineends, "READ_S", -1.0)
+    out = workspace.undo(Paths(proj.hub), run, True)
+    assert "line_ends" not in out and json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is False
 
 
 def test_a_repository_inside_is_not_vouched_for(proj, tmp_path):  # noqa: F811
