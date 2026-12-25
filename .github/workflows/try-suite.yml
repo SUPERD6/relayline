@@ -1,0 +1,31 @@
+# Not for main: the whole suite on Linux and Windows for a branch that has no pull request yet.
+name: try-suite
+on:
+  push:
+    branches: ["try/restore-strict-suite"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13", part: "1/2"}
+          - {os: ubuntu-latest, python: "3.13", part: "2/2"}
+          - {os: windows-latest, python: "3.11", part: "1/2"}
+          - {os: windows-latest, python: "3.11", part: "2/2"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs -o faulthandler_timeout=600
+        env:
+          PYTHONUTF8: "1"
