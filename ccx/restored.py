@@ -14,9 +14,13 @@ from .lang import current, say
 from .osproc import which
 
 SCRIPT = re.compile(r"\.(?:pyw?|sh|bash|zsh|ps1|bat|cmd|exe|[cm]?[jt]s|rb|pl|lua|jar|toml|json|ya?ml)$", re.I)
-FULL = re.compile(r"~|/|[a-z]:[\\/]", re.I)             # of either system: the pack may be from the other one
-WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'&|;<>()])+""")
-WHY = ("key", "big", "twice", "unread", "outside")      # of backup.WHY, without the links: these are one line
+FULL = re.compile(r"~|[\\/]|[a-z]:[\\/]", re.I)       # of either system: the pack may be from the other one
+QUOTED = r"\"[^\"]*\"|'[^']*'"
+WORD = re.compile(rf"(?:{QUOTED}|[^\s\"'&|;<>()])+")
+SHELL = re.compile(r"(?:.*[\\/])?(?:(?:ba|z|da|k)?sh|cmd|powershell|pwsh)(?:\.exe)?", re.I)
+ITS_COMMAND = re.compile(r"-\w{0,3}c|-command|/[ck]", re.I)              # after a shell: the next word is a command
+HOME_OF = re.compile(r"((?:--?[\w-]+=)?)(\$\w+|\$\{\w+\}|%\w+%)(?=[\\/])")
+WHY = ("key", "big", "link", "twice", "unread", "outside")                # of backup.WHY
 
 
 def plain(text: str) -> str:
@@ -31,38 +35,45 @@ def there(name: str, at: Path = Path()) -> bool:
         return False
 
 
-def _can_look(word: str) -> bool:
-    """Not with a variable or a pattern in it, and not on another computer (nobody is asked over the network)."""
-    return not (word.startswith(("//", "\\\\")) or "://" in word or re.search(r"[$%*?`]", word))
+def _found(name: str, at: Path = Path()) -> bool:
+    """`there`, also for a program written without its `.exe`, as Windows starts it."""
+    exts = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if os.name == "nt" else ()
+    return any(there(name + x, at) for x in ("", *exts))
 
 
-def _path_in(word: str, full: bool = False) -> str | None:
-    """The path that a word of a command names (of `--config=x.toml` the part behind the sign), or None."""
+def _path_in(bare: str, full: bool = False) -> tuple[str, str] | None:
+    """(the path that a word of a command names, how the list says it), or None. Of `--config=x.toml` it is the part
+    behind the sign. Of the variables only the one a path begins with is filled in, and never shown so."""
+    word = HOME_OF.sub(lambda m: m[1] + os.path.expandvars(m[2]), bare, count=1) if HOME_OF.match(bare) else bare
     word = word if FULL.match(word) else word.rpartition("=")[2]
-    if (not word.strip("/") or word.startswith(("-", "@")) or not _can_look(word)
-            or re.fullmatch(r"/\w+", word) and not there(word)):        # `/c` of cmd
+    if (not word.strip("\\/") or word.startswith(("-", "@")) or re.search(r"[$%*?`]", word) or re.match(r"\w{2,}:", word)
+            or word.replace("\\", "/").startswith("//")                 # on another computer: nobody is asked over the network
+            or re.fullmatch(r"/\w+(?::\w+)?", word) and not there(word)):       # `/c` of cmd
         return None
-    return word if FULL.match(word) or not full and (re.search(r"[\\/]", word) or SCRIPT.search(word)) else None
+    if not (FULL.match(word) or not full and (re.search(r"[\\/]", word) or SCRIPT.search(word))):
+        return None
+    return word, bare if "$" in bare or "%" in bare else word
 
 
 def missing(command: str, at: Path) -> list[str]:
     """The files that the shell command, started in `at`, names and that are not there. What it writes to is not one."""
-    out, before = [], ""
-    for raw in WORD.findall(re.sub(r"""\d?>>?\s*(?:"[^"]*"|[^\s&|;]+)""", " ", command)):
-        word = os.path.expandvars(re.sub(r"[\"']", "", raw))
-        if before in ("-c", "/c", "-lc", "-command"):   # a command of its own: `bash -c "..."`, `cmd /c ...`
-            out += missing(word, at)
+    out, before, shell = [], "", False
+    command = re.sub(r"""(\s/[ck]\s+)"(".*)"\s*$""", r"\1\2", command, flags=re.I)         # cmd /c ""a b.bat" c"
+    for raw in WORD.findall(re.sub(rf"\d?>>?\s*(?:{QUOTED}|[^\s&|;]+)", " ", command)):
+        bare = re.sub(QUOTED, lambda m: m[0][1:-1], raw)
+        path = _path_in(bare)
+        if ITS_COMMAND.fullmatch(before) and not (path and FULL.match(path[0]) and SCRIPT.search(path[0]) and not re.search(r"\.\w+\s", bare)):
+            out += missing(bare, at) if shell else []           # the text after `python -c` is no command
         elif before in ("cd", "pushd"):
-            if word.lower() == "/d":
+            if bare.lower() == "/d":
                 continue
-            if _can_look(word) and there(word, at):
-                at /= Path(word).expanduser()
-            elif _can_look(word):
-                out.append(word)
-        elif before != "-m" and (path := _path_in(word)):
-            if not there(path, at) and not which(str(at / path) if re.search(r"[\\/]", path) else path):
-                out.append(path)
-        before = word.lower()
+            if (folder := path or re.fullmatch(r"[\w. ][^\\/:]*", bare) and _path_in("./" + bare)) and there(folder[0], at):
+                at /= Path(folder[0]).expanduser()
+            elif folder:
+                out.append(path[1] if path else bare)
+        elif before != "-m" and path and not _found(path[0], at) and (re.search(r"[\\/]", path[0]) or not which(path[0])):
+            out.append(path[1])
+        shell, before = shell or bool(SHELL.fullmatch(bare)), bare.lower()
     return list(dict.fromkeys(out))
 
 
@@ -75,8 +86,10 @@ def _servers(p: Paths) -> list[str]:
         return []
     out = []
     for name, s in servers:
-        words = [s.get("command"), *(s.get("args") if isinstance(s.get("args"), list) else ())] if isinstance(s, dict) else ()
-        paths = [x for w in words if isinstance(w, str) and (x := _path_in(os.path.expandvars(w), full=True)) and not there(x)]
+        words = [s.get("command"), *(s.get("args") if isinstance(s.get("args"), list) else ())] if isinstance(s, dict) else [""]
+        if re.search(r"(?:^|[\\/])(?:docker|podman)(?:\.exe)?$", str(words[0])):
+            words = words[:1]                                   # paths inside the container are among the others
+        paths = [x[1] for w in words if isinstance(w, str) and (x := _path_in(w, full=True)) and not _found(x[0])]
         if paths:
             out.append(f"{name} ({', '.join(dict.fromkeys(paths))})")
     return out
@@ -93,11 +106,11 @@ def left_for_you(p: Paths, got: dict, logged_out: dict[str, str]) -> list[str]:
     def said(value, nothing: str = "unset") -> str:
         return line(nothing) if value is None else plain(json.dumps(value, ensure_ascii=False, default=str))
 
-    links = [plain(x["name"]) for x in got["fill_in"] if x["why"] == "link"]
+    links = [x["name"] for x in got["fill_in"] if x["why"] == "link" and x["name"].startswith(Path(p.layout["skills"]).as_posix() + "/")]
     todo = [line("not_in", why=line("why_" + x["why"]) if x["why"] in WHY else plain(str(x["why"])), name=plain(x["name"]))
-            for x in got["fill_in"] if x["why"] != "link"]
+            for x in got["fill_in"] if x["name"] not in links]
     if links:
-        todo.append(line("links", names=", ".join(links)))
+        todo.append(line("links", names=plain(", ".join(links))))
     roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
     todo += [line("root", folder=plain(r)) for r in (roots if isinstance(roots, list) else ()) if isinstance(r, str) and not there(r)]
     todo += [line("login", agent=a, how=how) for a, how in logged_out.items()]
@@ -113,10 +126,10 @@ def left_for_you(p: Paths, got: dict, logged_out: dict[str, str]) -> list[str]:
     todo += [line("unread", file=f, aside=got["aside"]) for f in got["unread"]]
     todo += [line("elsewhere", setting=key, was=said(was)) for key, was in got["elsewhere"]]
     todo.append(line("grants"))
-    if p.snapshot_external and not p.memory_index.exists():
+    if p.snapshot_external and not there(str(p.memory_index)) and "layout.snapshot" not in dict(got["elsewhere"]):
         todo.append(line("rules", file=plain(str(p.memory_index))))
     if servers := _servers(p):
         todo.append(line("servers", file=plain(p.layout["mcp"]), names=plain("; ".join(servers))))
-    if (command := p.layout["external_sync"]) and (files := missing(command, p.hub)):
+    if isinstance(command := p.layout["external_sync"], str) and (files := missing(command, p.hub)):
         todo.append(line("command", files=plain(", ".join(files)), hub=str(p.hub), command=plain(command)))
     return [*todo, line("sync")]

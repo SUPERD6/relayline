@@ -1201,11 +1201,12 @@ def test_what_the_settings_name_and_is_not_there_is_on_the_list(hub, capsys, tmp
     lay(hub, snapshot="RULES.md", snapshot_mode="external", external_sync=f'"{sys.executable}" scripts/connect.py --all')
     hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
     hub.mcp_registry.write_text(json.dumps({"servers": {"far": {"command": "npx", "args": ["-y", "@a/b", str(tmp_path / "gone.py")]},
-                                                        "near": {"command": sys.executable, "args": [str(tmp_path)]}}}), encoding="utf-8")
+                                                        "near": {"command": sys.executable, "args": [str(tmp_path)]},
+                                                        "boxed": {"command": "docker", "args": ["run", "-v", "/gone/a.py"]}}}), encoding="utf-8")
     said = restored_elsewhere(hub, capsys)
     rules, servers, command, sync = said[-4:]
-    assert str(hub.hub / "RULES.md") in rules and "never in a backup" in rules
-    assert f"far ({tmp_path / 'gone.py'})" in servers and "near" not in servers
+    assert str(hub.hub / "RULES.md") in rules and "not in the backup" in rules
+    assert f"far ({tmp_path / 'gone.py'})" in servers and "near" not in servers and "boxed" not in servers
     assert command.startswith("before `ccx sync --apply`") and "not on this computer: scripts/connect.py. " in command
     assert sync.startswith("ccx sync ")
     with pytest.raises(RuntimeError, match="external sync failed"):         # what the list keeps the person from
@@ -1225,8 +1226,14 @@ def test_what_the_settings_name_and_is_there_is_not_on_the_list(hub, capsys):
     (r"cmd /c D:\none\sync.bat /all", [r"D:\none\sync.bat"]), ("powershell -File gone.ps1 -Config=away/x.json", ["gone.ps1", "away/x.json"]),
     ("python tools/there.py 2>> logs/err.txt >out.txt", []), ("python -m mine.sync", []), ("npx -y @me/sync https://x.example/a.json", []),
     ("python $NOBODY_SET_THIS/a.py %NOR_THIS%/b.py", []), (r"python \\server\share\a.py //server/b.py", []),
+    ("python $CCX_TEST_KEY/a.py --key=$CCX_TEST_KEY", ["$CCX_TEST_KEY/a.py"]), (r"python /\server\share\a.py \/server/b.py --at=/\server\c.py", []),
+    (r'cmd /c "D:\my files\a.exe" x', [r"D:\my files\a.exe"]), (r'cmd /c ""D:\my files\a.bat" x"', [r"D:\my files\a.bat"]),
+    ('cmd /c "python gone.py"', ["gone.py"]), (r"""powershell -Command "& 'D:\my files\a.ps1'" """, [r"D:\my files\a.ps1"]),
+    ("""bash -ec 'python "my tools/a.py"'""", ["my tools/a.py"]), ("""python "tools/O'Brien/a.py" """, ["tools/O'Brien/a.py"]),
+    ("python -c \"open('a/b.py')\" gone.py", ["gone.py"]), ("cmd /v:on /c npx github:me/repo", []), (r"cd \\server\share && cd - && x", []), ("cd tools/.. && cd tools && python there.py", []),
     ("python ~nobody-of-this-name/a.py", ["~nobody-of-this-name/a.py"]), ("sync-all", []), ("", [])])
-def test_the_files_a_command_names(tmp_path, command, gone):
+def test_the_files_a_command_names(tmp_path, monkeypatch, command, gone):
+    monkeypatch.setenv("CCX_TEST_KEY", "s3/cret")
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "there.py").write_text("", encoding="utf-8")
     assert restored.missing(command, tmp_path) == gone
@@ -1242,19 +1249,20 @@ def test_a_registry_that_does_not_read_ends_no_list(hub, registry):
 def test_the_list_is_in_the_language_of_the_page_and_links_are_one_line(hub, capsys, tmp_path):
     settings.set_setting(hub, "ui.lang", "zh")
     settings.set_setting(hub, "run.max_usd", "9")
-    try:
-        for name in ("one", "two"):
+    linked = True
+    for name in ("one", "two"):
+        try:
             os.symlink(tmp_path, hub.skills / name, target_is_directory=True)
-    except OSError:
-        pytest.skip("no links here")
+        except OSError:
+            linked = False
     lay(hub, external_sync="python scripts/connect.py")
     pack = backup.make(hub, "test")["pack"]
     settings.set_setting(hub, "run.max_usd", "2")
     capsys.readouterr()
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     said = capsys.readouterr().out.partition("还剩这些要你来做：")[2].strip().splitlines()
-    assert len(said) >= 5 and all(re.search("[\u4e00-\u9fff]", x) and "{" not in x for x in said)
-    assert [x for x in said if "skills/one" in x] == [x for x in said if "skills/two" in x] != []
+    assert len(said) >= 4 and all(re.search("[\u4e00-\u9fff]", x) and "{" not in x for x in said)
+    assert [x for x in said if "skills/one" in x] == [x for x in said if "skills/two" in x] and any("skills/one" in x for x in said) == linked
 
 
 def test_every_line_of_the_list_is_there_in_both_languages():
@@ -1263,5 +1271,23 @@ def test_every_line_of_the_list_is_there_in_both_languages():
     assert en.keys() == zh.keys()
     holes = lambda words: {k: set(re.findall(r"{(\w+)}", v)) for k, v in words.items()}  # noqa: E731
     assert holes(en) == holes(zh)
-    source = (Path(restored.__file__)).read_text(encoding="utf-8")
+    source = re.sub(r"\.get\([^)]*\)", "", Path(restored.__file__).read_text(encoding="utf-8"))
     assert not [k for k in en if f'"{k.removeprefix("back_").removeprefix("why_")}"' not in source and k != "back_head"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows adds the .exe itself")
+def test_a_program_written_without_its_exe_is_there(hub, tmp_path):
+    program = str(Path(sys.executable).with_suffix(""))
+    hub.mcp_registry.parent.mkdir(parents=True, exist_ok=True)
+    hub.mcp_registry.write_text(json.dumps({"servers": {"a": {"command": program}}}), encoding="utf-8")
+    assert restored._servers(hub) == [] == restored.missing(f'"{program}" -V', tmp_path)
+
+
+def test_notes_kept_outside_are_said_once(hub, capsys):
+    lay(hub, snapshot="../notes/RULES.md", snapshot_mode="external")
+    pack = backup.make(hub, "test")["pack"]
+    (hub.state / "layout.toml").unlink()                # another computer
+    hub.memory_index.unlink(missing_ok=True)
+    capsys.readouterr()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert [x for x in capsys.readouterr().out.splitlines() if "RULES.md" in x or "`snapshot`" in x][0].count("layout.snapshot was")

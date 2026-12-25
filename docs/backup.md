@@ -30,7 +30,7 @@ itself in the background (work it goes on with, late reviews), and sub-agents ne
   they are over 20 MB together;
 - **your own files that a setting only names:** the script that `external_sync` in `ccx/layout.toml` starts, the memory file
   you keep yourself (`snapshot` with `snapshot_mode = "external"`), the programs and scripts of your MCP servers. Without that
-  script `ccx sync --apply` stops with an error and connects neither skills nor MCP servers.
+  script `ccx sync --apply` stops with an error before it connects anything.
 
 What "seems to hold a key" means: the usual shapes of keys (`sk-...`, `ghp_...`, private key blocks) in any file; in
 settings and the MCP registry also a value whose name says so (`api_key`, `password`, `Authorization`), one in an argument or
@@ -95,7 +95,8 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    this computer: it says which one.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer, and which of your own files that the settings name are
-   missing (from a command it reads the paths it can see; what the script itself needs it cannot know). The list is in the
+   missing (it reads the paths it can see in a command: it may name one that the command only makes, and misses what is
+   behind a variable, on a network share, or used by the script itself). The list is in the
    language of `ui.lang`.
 
 To go back to an older ccx, install that version; the data can stay as it is, since the format has not changed.
@@ -103,7 +104,7 @@ To go back to an older ccx, install that version; the data can stay as it is, si
 ## Another computer
 
 1. Install ccx there and run `ccx setup`.
-2. Copy the newest pack over, and your own files that the settings name (see above); the list of step 3 names those it misses.
+2. Copy the newest pack over, and your own files that the settings name (see above); the list of step 3 names the missing ones it can see.
 3. `ccx setup --restore <pack>`, then go through the list it prints.
 
 Where your tools are already connected to ccx, they see the restored memory and skills at once; new MCP servers and new
@@ -112,5 +113,5 @@ a backup of your own. On Linux and macOS a skill's script is no longer marked as
 
 Evidence: **engineering checks** only (made-up data on GitHub's Windows, Linux and macOS, 2026-12-24: a pack from each put
 back on each; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
-One real pack was put into an empty folder on the same Windows computer (2026-12-25, 2.1 s, every row of the ledger there).
+One real pack, which an update of ccx had made by itself, was put into an empty folder on the same Windows computer (2026-12-25, 2.1 s, every row of the ledger there).
 **Unknown:** a real move between two computers.
