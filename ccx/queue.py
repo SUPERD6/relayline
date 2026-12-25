@@ -682,11 +682,22 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
     if request_id is not None:
         _own_id(request_id)
     with _lock(root):
-        it = _new_item(load(root), title, brief, deps, parent, request_id, **extra)
+        it = new_item(load(root), title, brief, deps, parent, request_id, **extra)
         if it.get("already_queued"):
             return it
         counts = _append_many(root, [{"ev": "add", **it}])
         return {**it, "status": "todo", **({} if counts else {"to_confirm": WAITS})}
+
+
+def put(root: Path, make) -> bool:
+    """`make(q)` looks at the queue as it is now and gives the lines to add; both under one hold of the lock, in one write.
+    False when they wait for `ccx q confirm`."""
+    with _lock(root) as held:
+        def check():
+            if not held():
+                raise RuntimeError("queue lock lost, run the command again")
+        lines = make(load(root))
+        return not lines or _append_many(root, lines, check)
 
 
 def _waiting_twin(q: dict, want: dict) -> dict | None:
@@ -698,7 +709,7 @@ def _waiting_twin(q: dict, want: dict) -> dict | None:
     return twin and {**body(twin), "id": twin["id"], "status": "todo", "to_confirm": WAITS}
 
 
-def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
               piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
     caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639). For a
@@ -956,7 +967,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
-    from .assessment import assess, why_stop
+    from .assessment import MUTUAL, assess, why_stop
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1074,6 +1085,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                               f"(`ccx resume {new} --brief-file FILE`) or verify it ok first")
         elif new != first:
             why = why_stop(said_now, ok=_run_ok(rec(new)))
+            if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
+                why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
@@ -1464,7 +1477,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
         rows = []
         for p in pieces:
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
-            it = _new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
+            it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
             it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {})}
@@ -1575,7 +1588,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = _new_item(q, str(t.get("title") or own[:60]), brief,
+        it = new_item(q, str(t.get("title") or own[:60]), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,

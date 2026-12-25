@@ -22,7 +22,7 @@ def _names(root: Path, *args) -> set[str]:
     return set(out.splitlines()) if rc == 0 else set()
 
 
-def _merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
+def merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
     """The tree a clean merge of the two gives; None on a conflict or a git before 2.38 (2.40 for --merge-base)."""
     rc, out = autonomy._git(root, "merge-tree", "--write-tree", *how, ours, theirs)
     return out.splitlines()[0] if rc == 0 and out else None
@@ -51,11 +51,11 @@ def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
     if not base:                                                # fast-forward: from where the run started
         rec = _rec(p, it.get("run")) or {}
         base = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy._run_head(
-            p, autonomy._run_chain(p, rec, it.get("run"))[-1], "undo.json")
+            p, autonomy.run_chain(p, rec, it.get("run"))[-1], "undo.json")
     known = base and autonomy._git(root, "merge-base", "--is-ancestor", base, work)[0] == 0
     files = (_names(root, "diff-tree", "-r", "--name-only", base, work)
              & _names(root, "diff-tree", "-r", "--name-only", work, tip)) if known else set()
-    tree = _merge_tree(root, tip, work, f"--merge-base={base}") if files else None
+    tree = merge_tree(root, tip, work, f"--merge-base={base}") if files else None
     if known and (not files or tree == autonomy._git(root, "rev-parse", f"{tip}^{{tree}}")[1]):
         return None
     return ("its changes are not all there now, reverted maybe (改动不全在了，可能被撤掉过；要它就先撤销那次 revert)"

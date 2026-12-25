@@ -18,7 +18,7 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import hookbudget, oslock
+from . import happened, hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_text
@@ -96,16 +96,24 @@ def _are_tokens(use, unknown: bool = False) -> bool:
     return isinstance(use, dict) and all(isinstance(v, (int, float)) or unknown and v is None for v in use.values())
 
 
-def new_run_id(p: Paths) -> str:
-    """A fresh run id (YYYYMMDD-HHMMSS-xxxx) whose folder this call created, so no other run can have it: two runs
-    started in the same second drew the same 4 hex digits once in a while (1 in 65536 per pair), shared one run
-    folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
+def _run_id(in_order: bool = True) -> str:
+    """YYYYMMDD-HHMMSS-xxxx: the last four are the part of the second in 1/256 and two drawn ones, so that of two runs of a
+    job that begin in the same second the later one has the larger id (#1975), 4 ms apart (16 on Windows before Python 3.13)."""
     import uuid
+    now, drawn = time.time(), uuid.uuid4().hex[:4]
+    return time.strftime("%Y%m%d-%H%M%S-", time.localtime(now)) + (f"{int(now % 1 * 256):02x}{drawn[:2]}" if in_order else drawn)
+
+
+def new_run_id(p: Paths) -> str:
+    """A fresh run id whose folder this call created, so no other run can have it: two runs that drew the same one shared one
+    run folder, and the second found the first one's final.lock (CI: 'final.lock was already taken by run')."""
     if getattr(p, "runs", None) is None:         # no hub paths (a caller's stand-in): an id, nothing reserved
-        return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        return _run_id()
     p.runs.mkdir(parents=True, exist_ok=True)
+    tries = 0
     while True:
-        rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        tries += 1
+        rid = _run_id(in_order=tries < 200)      # a clock that stands still has only 256 of them
         try:
             (p.runs / rid).mkdir()
         except FileExistsError:
@@ -1132,6 +1140,18 @@ def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
     # a part too deep to write is a note: the run keeps its final record (#1037)
     atomic_text(run_dir / "run.json", _dumps(record, indent=2))
+    happened.keep(run_dir, lambda: record)
+
+
+def keep_told(run_dir: Path) -> None:
+    """After a change to what lies beside the record (undone.json, stop.request): what happened is told from all of it."""
+    happened.keep(run_dir, lambda: look_record(run_dir / "run.json", SHOW_WAIT)[0])
+
+
+def job_of(run_dir: Path) -> str | None:
+    """The job a run is a part of: its `task_id`, which a resume and a hand-over to another AI keep."""
+    rec = look_record(run_dir / "run.json")[0]
+    return happened.job(rec, run_dir) if rec else None
 
 
 @contextmanager

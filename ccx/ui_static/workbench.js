@@ -590,19 +590,19 @@
     rejected:["已记录退回决定。没有自动派发返工。","Return recorded. No new run was started."],
     undo_partial:["仍有文件未还原。请先核对下方的撤销记录。","Some files remain. Inspect the undo record below."],
     undo_unknown:["无法读取完整的撤销记录。请核对工作目录和原始记录。","The undo record is unreadable. Inspect the files and the original record."],
-    undone:["这次运行的改动已撤销。","This run was undone."],
+    undone:["在它干活的文件夹里，这次运行的改动已撤销。","This run was undone in the folder it worked in."],
     queued:["尚未执行。请在原队列查看前置条件。","Not running yet. Review prerequisites in the queue."],
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
-  // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
+  // Finished work not merged yet, as far as ccx knows (the server says which): what is missing, and how.
   function guide(r) {
     if (!r.to_land) return t(...guidance[r.status]);
     return r.facts.decision==="accepted" ?
-      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
-        "You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
-      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
-        "This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
+      t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
+        "You accepted this piece, but there is no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
+      t("这一块做完了，但没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
+        "This piece is finished, but there is no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
   }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {

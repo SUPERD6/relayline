@@ -32,8 +32,9 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, subagents, walk
+from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn
+from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+               recover, repofiles, snapshots, subagents, walk)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -59,6 +60,7 @@ from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
+from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
@@ -67,7 +69,7 @@ from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, rece
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
-                        handoff_content_matches, handoff_visible, handover_border, keep_snapshot, make_worktree, mark_run_end,
+                        handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -290,10 +292,9 @@ def _stop_reviews(p: Paths, run_id: str, scan: int = 50) -> None:
             rec = ledger.read_record(d / "run.json") or {}
         except (OSError, ValueError):
             continue
-        if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running":
+        if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running" and not (d / "stop.request").exists():
             try:
-                (d / "stop.request").write_text("ccx: the check failed, this review is not needed",
-                                                encoding="utf-8")
+                atomic_json(d / "stop.request", {"ts": time.time(), "who": "ccx", "why": "the check failed, this review is not needed"})
             except OSError:
                 pass
 
@@ -1042,7 +1043,7 @@ class _Beat(threading.Event):
         super().__init__()
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
-        self.room = self.record = self.outcome = self.review = None
+        self.room = self.record = self.outcome = self.review = self.copied = None
         self.before: tuple = ()         # (to, session, a takeover decided on, the one before it) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
@@ -1148,6 +1149,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
             mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
+            record["copies"] = folders.finish(p, run_dir, Path(record["cwd"]), False, beat.copied)
+            _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
     try:
@@ -1332,6 +1335,12 @@ def _branch(cwd: Path) -> str | None:
     return None
 
 
+def _asked(req: Request) -> dict:
+    """Who had this run started, for its record: ccx itself for a review, a fix round and what follows a merge."""
+    from .lead import behind
+    return {"who": "ccx"} if req.review_round or req.merge_of or req.caller in ("ccx-review", "ccx-test-review") else behind()
+
+
 def _write_record(run_dir: Path, record: dict) -> None:
     """An abandoned agent can still report a session or exit. Keep its owner's
     intermediate writes from replacing the final record made by --abandon."""
@@ -1420,6 +1429,28 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     dispatch_guard(p, parent)
     depth_guard(cfg)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
+
+
+def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict | None:
+    """Put into the record what a write run changed; the snapshot it began from."""
+    snap = None
+    try:                               # what changed, so the lead needs no `git diff --stat` of its own
+        snap = run_snapshot(p, record)
+        ds = diffstat(snap)
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        ds = None
+    if ds:
+        record["diffstat"] = ds
+        from .timeouts import FILES, not_said
+        if ds != "no changes" and (more := not_said(record, snap, prev)):
+            record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
+    try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
+        cs = commit_state(cwd, snap)
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        cs = None
+    if cs and (cs["uncommitted"] or cs["committed"]):
+        record["commit_state"] = cs
+    return snap
 
 
 @quota.reading_scope()
@@ -1566,6 +1597,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
+    beat.copied = folders.begin(p, cfg, req, run_dir, cwd, req.resume_run if prev and not cont and not req.side_message else None)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
@@ -1782,7 +1814,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
         "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
-                       "clock": max(CLOCK_BASE_AT_START, clock_base())},
+                       "clock": max(CLOCK_BASE_AT_START, clock_base()), **_asked(req)},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -1812,7 +1844,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     try:
         dispatch_guard(p, parent)
     except DispatchStopped:
-        (run_dir / "stop.request").touch()
+        if not (run_dir / "stop.request").exists():
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
 
     # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
     # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the
@@ -1857,7 +1890,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_snapshot(run_dir, snap := rules_from(p, snap, record))
+            keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
             if prev and not cont:
                 try:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
@@ -1867,6 +1900,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
+        beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and snap and snap.get("chain_from") and owed.on(cfg):
             record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
@@ -2353,6 +2387,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
+                snapshots.late(p, run_id)
                 board_run(ledger.load_run(p, run_id), "finished")
             except Exception:  # noqa: BLE001 — never hide the original exception
                 pass
@@ -3066,25 +3101,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
         oc = _git_stop(oc, record)
     if req.mode == "write":
-        snap = None
-        try:                               # what changed, so the lead needs no `git diff --stat` of its own
-            snap = run_snapshot(p, record)
-            ds = diffstat(snap)
-        except Exception:  # noqa: BLE001 — a missing git never fails the run
-            ds = None
-        if ds:
-            record["diffstat"] = ds
-            from .timeouts import FILES, not_said
-            if ds != "no changes" and (more := not_said(record, snap, prev)):
-                record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
-        try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
-            cs = commit_state(cwd, snap)
-        except Exception:  # noqa: BLE001 — a missing git never fails the run
-            cs = None
-        if cs and (cs["uncommitted"] or cs["committed"]):
-            record["commit_state"] = cs
+        snap = _what_changed(p, record, prev, cwd)
         look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
+        record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
             record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None
@@ -3165,7 +3185,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
-        except (NoRungLeft, NotInstalled, diskroom.DiskFull) as e:
+        except (NoRungLeft, NotInstalled, diskroom.NotStarted) as e:
             # #1687, today's budget, or no space (#1876): nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
