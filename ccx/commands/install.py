@@ -325,6 +325,9 @@ def cmd_doctor(a) -> int:
     if a.codex_rule:
         print(codex_lead_rule(), end="")
         return 0
+    if a.person_check:
+        from .. import personcheck
+        return personcheck.by_hand(a.person_check)
     if getattr(a, "backfill_kinds", False):
         from .. import learn
         r = learn.backfill_kinds(paths())
@@ -416,6 +419,9 @@ def register(sub) -> None:
     dr.add_argument("--codex-rule", action="store_true",
                     help="print a Codex rule (for ~/.codex/rules/ccx.rules) that lets a sandboxed Codex lead run this "
                          "ccx's run/ask/resume/discuss outside the sandbox; not yet checked on a real run")
+    dr.add_argument("--person-check", choices=("check", "try"),
+                    help="Windows Hello (experimental). check: is it switched on and can this machine ask; try: ask you "
+                         "once, which allows nothing")
     dr.add_argument("--codex-lead", action="store_true",
                     help="show the 'Codex as lead (sandbox)' row in full: whether a Codex lead's sandbox lets it hand "
                          "work out, and how to set it up (shown in full anyway when Codex runs this)")

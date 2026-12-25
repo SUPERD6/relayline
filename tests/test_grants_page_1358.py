@@ -769,6 +769,20 @@ def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_pa
         browser.close()
 
 
+@pytest.mark.parametrize("odd", ["\u3164", "\u2800", "\u05d0", "\u22c5", "\uff02", "\u200b"])
+def test_an_odd_letter_of_a_title_is_written_out_in_the_window(odd):
+    op = {"project": "app", "executor": "q accept", "payload": {"ids": ["q1"]}}
+    text = grant_actions._describe(op, {"pieces": {"q1": {"title": f"整理，好 {odd} x", "check": "y"}}})
+    assert odd not in text and f"整理，好 \\u{ord(odd):04x} x" in text
+
+
+def test_a_long_branch_name_does_not_push_out_that_the_branch_is_protected():
+    op = {"project": "p" * 90, "executor": "q accept", "payload": {"ids": ["q1"], "into_protected": True}}
+    for branch in ("\u0436" * 200, "b" * 240):
+        text = grants._dialog(grant_actions._describe(op, {"branch": branch, "tip": "abcdef0123", "pieces": {}}), "01234567")
+        assert "protected branch allowed" in text and "abcdef01" in text and text.endswith("#01234567")
+
+
 def test_dialog_options_separators_and_omissions(page):
     srv, root, _ = page
     r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",
@@ -1036,6 +1050,34 @@ def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path,
         assert len(check.calls) == 1 and table["af_not_verified"] in cancelled
         assert error != cancelled and "10" not in error
         assert table["af_verification_error"] in error
+    finally:
+        browser.close()
+
+
+def test_the_answer_says_that_the_person_pressed_cancel(page):
+    srv, _, check = page
+    for answer, more in ("hello:Canceled", {"canceled": True}), ("hello:RetriesExhausted", {}):
+        check.answer = answer
+        srv.prompts.retry_at = 0
+        assert confirm(srv, preview(srv)) == (403, {"error": "not_verified", **more})
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_says_only_that_the_person_pressed_cancel(page, tmp_path, lang):
+    srv, _, check = page
+    settings.set_setting(srv.p, "ui.lang", lang)
+    check.answer, table = "hello:Canceled", agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "canceled")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("document.querySelector('#decisions button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+        said = browser.evaluate("receipt.textContent")
+        assert table["af_canceled"] in said and table["af_not_verified"] not in said
     finally:
         browser.close()
 

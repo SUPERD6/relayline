@@ -338,6 +338,12 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 
 # 权限：read = 只读分析；write = 可以改文件。
 [security]
+# Experimental, Windows 11: Windows Hello asks whether it is you before ccx raises what may be spent, changes what AIs may do
+# or lands work in a protected branch (docs/grants.md). When it is on and cannot ask, those are refused. Put it in your
+# hub's tiers.toml after `ccx doctor --person-check try` has worked on this machine.
+# 实验功能，Windows 11：调高花费、改 AI 能做什么、放进受保护的分支之前，用 Windows Hello 核对是不是你本人（docs/grants.zh.md）。
+# 打开以后，问不了就不办。先在这台电脑上用 `ccx doctor --person-check try` 试通，再写进 hub 的 tiers.toml。
+hello_verifier = false
 # A sub-agent starts without the other vendors' login variables on a fixed list (ccx/childenv.py): a provider run
 # (deepseek, kimi, ...) without anyone's, then its own env table on top; a native Claude / Codex / dsh / Gemini one
 # keeps its own vendor's. Names only are recorded (run.json env_withheld). A security fix, on by default (#907, #909);

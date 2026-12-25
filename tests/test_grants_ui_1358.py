@@ -53,10 +53,10 @@ def events(p: Paths) -> list[dict]:
 
 
 class TestPersonCheckStatus(Env):
-    def test_unavailable_in_this_version_with_a_reason(self):
+    def test_unavailable_until_it_is_switched_on_with_a_reason(self):
         out = personcheck.status()
         self.assertIs(out["available"], False)
-        self.assertIn(out["why"], ("not_windows", "old_windows", "not_built"))
+        self.assertIn(out["why"], ("not_windows", "old_windows", "off"))
 
     def test_reasons(self):
         self.assertEqual(personcheck.status(system="Darwin", build=None),
@@ -64,9 +64,9 @@ class TestPersonCheckStatus(Env):
         self.assertEqual(personcheck.status(system="Windows", build=19045),
                          {"available": False, "why": "old_windows"})
         self.assertEqual(personcheck.status(system="Windows", build=26300),
-                         {"available": False, "why": "not_built"})
+                         {"available": False, "why": "off"})
 
-    def test_no_verifier_exists_yet(self):
+    def test_no_verifier_until_it_is_switched_on(self):
         self.assertIsNone(personcheck.verifier())
 
     def test_platform_is_read_when_not_given(self):
@@ -225,7 +225,7 @@ class TestAgentModeWrites(Server):
         status, body = request(self.srv, "/api/person-check")
         self.assertEqual(status, 200)
         self.assertIs(body["available"], False)
-        self.assertIn(body["why"], ("not_windows", "old_windows", "not_built"))
+        self.assertIn(body["why"], ("not_windows", "old_windows", "off"))
         self.assertEqual(request(self.srv, "/api/person-check", token=False)[0], 403)
 
 
