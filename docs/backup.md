@@ -84,8 +84,9 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
      that is not here comes as it was, without `args`, unless these only say which server and key to use.
 
    The rest comes back, and the list names what you should look at: a provider this computer did not have, a price or a
-   daily limit that was not set here, what a new role allows, `[presets]`, `[subagents]`. A pack, or a computer, where one
-   of these settings is a table and should be a value, or the other way round, is refused, with its name.
+   daily limit that was not set here, what a new role allows, `[presets]`, `[subagents]`. Nothing is put
+   back where a permission, a provider or a role is a table and should be a value, or the other way round, in the pack or on
+   this computer: it says which one.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 

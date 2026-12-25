@@ -823,7 +823,8 @@ def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
 
 def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
     now = {"pay_per_token": {"demo": {"daily_usd": 1.0}}}
-    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {}), ("5", "5", {})):
+    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {}), ("5", 5, {}),
+                           ("5", 0.2, {("pay_per_token", "demo", "unknown_run_usd"): (5.0, 0.2)})):
         assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": day, "unknown_run_usd": said}}}) == want
     shared = {"pay_per_token": {"demo": {"daily_usd": 1.0, "account": "x"}}}
     assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}

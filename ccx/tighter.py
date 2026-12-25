@@ -13,7 +13,7 @@ WHERE = ("name", "base_url", "env_key", "wire_api")             # of a model pro
 
 VALUE = (str, int, float)
 _PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {}},
-               "daily_usd": VALUE, "unknown_run_usd": VALUE}}
+               "daily_usd": VALUE, "unknown_run_usd": (int, float)}}
 SHAPE = {"permissions": {"*": {"*": list}}, "providers": _PAID, "pay_per_token": _PAID, "presets": {"*": {}}, "subagents": {},
          "roles": {"defaults": {"*": {"*": VALUE}}}, "defaults": {}, **{k: {} for k in BY_HAND}}
 
@@ -94,7 +94,7 @@ def _paid(now: dict, then: dict) -> dict:
                 nothing = "" if k[0] == "env" and len(k) == 2 else NOTHING.get(k[0])
                 own = a.get(k, nothing)
                 if k == ("unknown_run_usd",) and k not in a:        # then a run counts as the whole day
-                    own = max(a.get(("daily_usd",), 0), b.get(("daily_usd",), 0), key=float)
+                    own = max(float(x.get(("daily_usd",), 0)) for x in (a, b))
                 elif k[-1].endswith("_usd") or k[0] == "models":
                     continue
                 if own is not None and b.get(k, nothing) != own:
