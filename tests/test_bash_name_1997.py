@@ -1,18 +1,24 @@
 """#1997: with only a hand-made ccx.cmd on PATH, `ccx sync --apply` puts a `ccx` for Git Bash beside it."""
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
-from ccx import bashname, check_shell
+from ccx import bashname, check_shell, setup
 from ccx.config import Paths
 from ccx.sync import Plan
+from test_ccx import Env
 
 ROOT = Path(__file__).resolve().parent.parent
+SEARCH = str(Path(sys.executable).parent)
 HUB = Paths(Path.home() / "a-hub-1997")                              # only named: outside the temporary folder
 BASH = check_shell.find_bash(dict(os.environ)) if os.name == "nt" else None
 ARGS = ["run", "two words", 'say "hi"', "a & b | c", "100%PATH%", "$HOME `id` it's", "line one\nline two", "中文", ""]
@@ -60,7 +66,7 @@ def test_the_missing_name_is_written_beside_the_cmd_and_runs_the_same_ccx(spot):
     assert bashname.row(HUB)[0] == "missing"
     apply()
     assert b"\r" not in (tools / "ccx").read_bytes()
-    assert bashname.look(HUB) is None and bashname.row(HUB) is None and apply().actions == []
+    assert bashname.look(HUB) == [] and bashname.row(HUB) is None and apply().actions == []
     if os.name != "nt":
         assert said(["/bin/sh", str(tools / "ccx"), *ARGS]) == ARGS
 
@@ -99,14 +105,6 @@ def test_uninstall_started_through_the_file_takes_it_away(tmp_path, monkeypatch)
     assert not (tools / "ccx").exists() and (tools / "ccx.cmd").exists()
 
 
-def test_a_python_that_is_gone_is_replaced_by_the_clone_s_own_search(spot, monkeypatch):
-    _clone, tools = spot
-    monkeypatch.setattr(bashname.sys, "executable", str(tools / "gone" / "python.exe"))
-    apply()
-    if os.name != "nt":
-        assert said(["/bin/sh", str(tools / "ccx"), *ARGS], env={**os.environ, "PATH": "/usr/bin:/bin:" + str(Path(sys.executable).parent)}) == ARGS
-
-
 @pytest.mark.parametrize("theirs", [b"#!/bin/sh\necho mine\n", b"notes\n", b"", None])
 def test_a_name_that_is_taken_is_left_alone(spot, theirs):
     _clone, tools = spot
@@ -134,7 +132,7 @@ def test_nothing_is_written_where_bash_finds_one_already(spot, tmp_path, monkeyp
     other.mkdir(exist_ok=True)
     (other / name).write_bytes(b"#!/bin/sh\n" if name == "ccx" else b"MZ")
     monkeypatch.setenv("PATH", os.pathsep.join(map(str, (other, tools) if where == "before" else (tools, other))))
-    assert bashname.look(HUB) is None
+    assert bashname.look(HUB) == []
 
 
 def test_the_file_follows_a_clone_that_moved(spot, tmp_path):
@@ -145,35 +143,102 @@ def test_the_file_follows_a_clone_that_moved(spot, tmp_path):
     launcher(tools, f'"{new / "ccx.py"}"')
     assert bashname.row(HUB)[0] == "missing"
     apply()
-    assert new.as_posix() in (tools / "ccx").read_text(encoding="utf-8") and bashname.look(HUB) is None
+    assert new.as_posix() in (tools / "ccx").read_text(encoding="utf-8") and bashname.look(HUB) == []
 
 
-def test_what_a_ccx_cmd_starts(spot, monkeypatch):
+def raw(tools, text, name="ccx.cmd"):
+    (tools / name).write_bytes(text.encode("utf-8"))
+
+
+def test_the_plain_forms_are_read(spot, monkeypatch):
     clone, tools = spot
-    here = tools / "ccx.cmd"
-    launcher(tools, f'"{clone / "bin" / "ccx.cmd"}"')
-    assert bashname._starts(here) == clone / "ccx.py"
-    monkeypatch.setenv("CCX_CLONE_1997", str(clone))
-    launcher(tools, '"%CCX_CLONE_1997%' + os.sep + 'ccx.py"' if os.name == "nt" else f'"$CCX_CLONE_1997{os.sep}ccx.py"')
-    assert bashname._starts(here) == clone / "ccx.py"
+    here, py, own = tools / "ccx.cmd", Path(sys.executable).as_posix(), (clone / "bin" / "ccx").as_posix().replace("'", "'\\''")
+    target = (clone / "ccx.py").as_posix().replace("'", "'\\''")
+    raw(tools, f'@echo off\n"{sys.executable}" -X utf8 "{clone / "ccx.py"}" %*\n')            # as on the computer it was met on
+    assert bashname.script(here) == bashname.HEAD + f"exec '{py}' -X utf8 '{target}' \"$@\"\n"
+    raw(tools, f'@"{sys.executable}" "{clone / "ccx.py"}" %*')
+    assert bashname.script(here) == bashname.HEAD + f"exec '{py}' '{target}' \"$@\"\n"
+    (clone / "bin" / "ccx.cmd").write_text("", encoding="utf-8")
+    for line in (f'@python "{clone / "ccx.py"}" %*', f'py -3 "{clone / "ccx.py"}" %*',
+                 f'call "{clone / "bin" / "ccx.cmd"}" %*'):
+        raw(tools, f"@echo off\nrem mine\nsetlocal\n{line}\nexit /b %errorlevel%\n")
+        assert bashname.script(here) == bashname.HEAD + f"exec /bin/sh '{own}' \"$@\"\n", line
+        apply()
+        assert bashname.ours(tools / "ccx") and bashname.look(HUB) == []
+        if os.name != "nt":
+            assert said(["/bin/sh", str(tools / "ccx"), *ARGS], env={**os.environ, "PATH": os.pathsep.join([SEARCH, "/usr/bin", "/bin"])}) == ARGS
     exe = tools.parent / "venv" / "ccx.exe"
     exe.parent.mkdir()
     exe.write_bytes(b"MZ")
-    launcher(tools, f'"{exe}"')
-    assert bashname._starts(here) == exe and bashname.script(exe).endswith(f"exec '{exe.as_posix()}' \"$@\"\n")
-    apply()
-    assert bashname.ours(tools / "ccx")
+    raw(tools, f'@"{exe}" %*')
+    assert bashname.script(here) == bashname.HEAD + f"exec '{exe.as_posix()}' \"$@\"\n"
+    monkeypatch.setenv("CLONE_1997", str(exe.parent))
+    raw(tools, '@"' + ("%CLONE_1997%" if os.name == "nt" else "$CLONE_1997") + os.sep + 'ccx.exe" %*')
+    assert exe.as_posix() in bashname.script(here)
 
 
-@pytest.mark.parametrize("what", ['-m ccx', '"{gone}"', '"{one}" "{two}"', '\nrem "{one}"\necho'])
-def test_a_ccx_cmd_ccx_cannot_read_is_said_not_guessed(spot, tmp_path, what):
+@pytest.mark.parametrize("text", [
+    '"{py}" -m ccx %*', '"{py}" "{gone}" %*', '"{py}" "{one}"', '"{py}" "{one}" run %*', '"{py}" "{one}" %* > log.txt',
+    '"{py}" "{one}" %*\n"{py}" "{two}" %*', 'rem "{py}" "{one}" %*', 'set CCX_HUB=x\n"{py}" "{one}" %*',
+    'echo "{one}" %*', '"{gone}" "{one}" %*', 'call "{near}" %*', '"{py}" "{near}" %*', 'if exist x "{py}" "{one}" %*', ''])
+def test_any_other_form_is_said_not_guessed(spot, tmp_path, text):
     clone, tools = spot
     two = tmp_path / "two"
     shutil.copytree(clone, two)
-    launcher(tools, what.format(gone=tmp_path / "gone" / "ccx.py", one=clone / "ccx.py", two=two / "ccx.py"))
+    (clone / "ccx.cmd").write_text("", encoding="utf-8")                 # beside ccx.py, not in bin/: somebody's own
+    raw(tools, "@echo off\n" + text.format(py=sys.executable, gone=tmp_path / "gone" / "ccx.py", one=clone / "ccx.py",
+                                           two=two / "ccx.py", near=clone / "ccx.cmd"))
     plan = apply()
     assert plan.actions == [] and "type `ccx.cmd`" in plan.warnings[0] and not (tools / "ccx").exists()
     assert bashname.row(HUB)[0] == "info"
+
+
+@pytest.mark.parametrize("case", ["exe later", "exe first", "another cmd first", "cannot be read"])
+def test_a_file_of_ours_that_no_longer_fits_goes(spot, tmp_path, monkeypatch, case):
+    clone, tools = spot
+    apply()
+    new = tmp_path / "new"
+    new.mkdir()
+    path = [tools, new]
+    if case == "exe later":
+        (tools / "ccx.cmd").unlink()
+        (new / "ccx.exe").write_bytes(b"MZ")
+    elif case == "exe first":
+        (new / "ccx.exe").write_bytes(b"MZ")
+        path.reverse()
+    elif case == "another cmd first":
+        shutil.copytree(clone, tmp_path / "B")
+        launcher(new, f'"{tmp_path / "B" / "ccx.py"}"')
+        path.reverse()
+    else:
+        raw(tools, "@python -m ccx %*")
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, path)))
+    assert bashname.row(HUB)[0] == ("info" if case == "cannot be read" else "missing")
+    apply()
+    assert not (tools / "ccx").exists()
+    assert (new / "ccx").exists() is (case == "another cmd first")
+    assert [x[0] for x in bashname.look(HUB)] == (["leave"] if case == "cannot be read" else [])
+
+
+def test_a_folder_nobody_may_read_or_write_stops_nothing(spot, tmp_path, monkeypatch):
+    _clone, tools = spot
+    real = os.stat
+
+    def stat(path, *a, **kw):
+        if "closed" in str(path):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "closed"), str(tools)]))
+    assert [x[0] for x in bashname.look(HUB)] == ["write"] and apply(bashname.remove).actions == []
+
+    def refuse(*a, **kw):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr("builtins.open", refuse)
+    plan = Plan(apply=True)
+    bashname._put(plan, tools / "ccx", "x")
+    monkeypatch.undo()
+    assert "could not be written" in plan.warnings[0] and not (tools / "ccx").exists()
 
 
 def test_uninstall_leaves_a_file_that_was_changed(spot, monkeypatch, capsys):
@@ -189,7 +254,7 @@ def test_the_current_folder_does_not_count_as_path(spot, monkeypatch):
     _clone, tools = spot
     monkeypatch.chdir(tools)
     monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "tools"]))
-    assert bashname.look(HUB) is None and apply(bashname.remove).actions == []
+    assert bashname.look(HUB) == [] and apply(bashname.remove).actions == []
 
 
 def test_a_hub_in_the_temporary_folder_changes_nothing(spot, tmp_path, monkeypatch):
@@ -202,13 +267,13 @@ def test_a_hub_in_the_temporary_folder_changes_nothing(spot, tmp_path, monkeypat
     bashname.remove(trial, plan)
     assert plan.actions == [] and (spot[1] / "ccx").exists()
     (spot[1] / "ccx").unlink()
-    assert bashname.look(trial) is None and bashname.look(HUB)[0] == "write"
+    assert bashname.look(trial) == [] and bashname.look(HUB)[0][0] == "write"
 
 
 def test_only_on_windows(spot, monkeypatch):
     monkeypatch.setattr(bashname, "_windows", lambda: False)
     apply()
-    assert bashname.look(HUB) is None and not (spot[1] / "ccx").exists()
+    assert bashname.look(HUB) == [] and not (spot[1] / "ccx").exists()
 
 
 def test_the_commands_do_it(spot, tmp_path, monkeypatch, capsys):
@@ -217,8 +282,33 @@ def test_the_commands_do_it(spot, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path / "home"))
+    cli.main(["init"])
+    cli.main(["doctor"])
+    assert f"Git Bash needs {tools / 'ccx'}" in capsys.readouterr().out
     assert cli.main(["sync", "--only", "command"]) == 0 and not (tools / "ccx").exists()
     assert cli.main(["sync", "--only", "command", "--apply"]) == 0 and (tools / "ccx").exists()
     assert cli.main(["uninstall"]) == 0 and (tools / "ccx").exists()
     assert str(tools / "ccx") in capsys.readouterr().out
     assert cli.main(["uninstall", "--apply"]) == 0 and not (tools / "ccx").exists()
+
+
+class Setup(Env):
+    """`ccx setup` does it too, and says when it could not."""
+
+    def test_it_writes_the_file_and_shows_a_failure(self):
+        os.environ["FAKE_LOG"] = str(self.log)
+        with tempfile.TemporaryDirectory() as d:
+            clone, tools = Path(d, "clone"), Path(d, "tools")
+            for x in (clone / "ccx", tools):
+                x.mkdir(parents=True)
+            for x in (clone / "ccx" / "cli.py", clone / "ccx.py"):
+                x.write_text("", encoding="utf-8")
+            launcher(tools, f'"{clone / "ccx.py"}"')
+            for refused in (True, False):
+                out = io.StringIO()
+                with mock.patch.object(bashname, "_windows", lambda: True), mock.patch.object(bashname, "trial_hub", lambda p: False), \
+                        mock.patch.dict(os.environ, PATH=str(tools)), contextlib.redirect_stdout(out), \
+                        mock.patch.object(bashname, "open", mock.Mock(side_effect=PermissionError(13, "no")) if refused else open, create=True):
+                    self.assertEqual(setup.run(yes=True), 0, out.getvalue())
+                self.assertEqual("could not be written" in out.getvalue(), refused)
+                self.assertEqual((tools / "ccx").exists(), not refused)

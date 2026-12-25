@@ -98,9 +98,11 @@ PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
 **Windows, with a `ccx.cmd` of your own on PATH:** PowerShell and cmd find it, Git Bash does not, and Claude Code runs
 its commands in Git Bash. `ccx sync --apply` (part of `ccx setup`) then writes a small `ccx` beside it that starts the
-same ccx; run it once if you installed earlier. A file or folder that already has that name is left alone,
-`ccx doctor` says when Git Bash lacks it, and `ccx uninstall --apply` removes it. The installs above, and the `bin/`
-folder of a clone, need none of this.
+same ccx; run it once if you installed earlier, and again when you change the `ccx.cmd`. It reads the plain form only,
+one line such as `"C:\path\python.exe" -X utf8 "C:\path\ccx.py" %*`, and says so when yours is another; `ccx.cmd` typed
+in full always works in Git Bash. A file or folder that already has that name is left alone, `ccx doctor` says when Git
+Bash lacks it, and `ccx uninstall --apply` removes it. The installs above, and the `bin/` folder of a clone, need none
+of this.
 
 **From the plugin marketplace** (the repository is its own marketplace, `relayline`):
 
