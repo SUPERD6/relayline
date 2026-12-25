@@ -137,9 +137,9 @@ def cmd_q(a) -> int:
         jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
             return 0
-        from .delegation import dispatch_grant, dispatch_op, plain_l0
+        from .delegation import dispatch_grant, dispatch_op
         from .. import autonomy
-        info = plain_l0(p, load_config(p), root)
+        info = autonomy.plain_l0(p, load_config(p), root)
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
             from ..grant_dispatch import prepare
