@@ -1,0 +1,14 @@
+name: try-mac-env
+on:
+  push:
+    branches: [try/mac-env]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ${{ matrix.os }}
+    strategy: {fail-fast: false, matrix: {os: [macos-latest, macos-15-intel]}}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 probe.py
