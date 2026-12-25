@@ -685,15 +685,18 @@ class TheList(Alarmed):
 
     def test_a_stop_sent_again_reaches_the_list_that_began_meanwhile(self):
         self.waiting(one=[LIMIT, DONE])
-        ask = {"project": self.project(), "request_id": "s"}
-        with mock.patch.object(waitlist, "clear", side_effect=OSError("no")):
-            self.assertIn("error", self.page(**ask))
-        self.change(at=None, new=True)
-        asked = []
-        with mock.patch.object(stop, "queue_runners", lambda p: {"q-1": self.work, "q-2": self.work.parent}), \
-                mock.patch.object(stop, "stop_for_cli", lambda p, rid, wait: asked.append(rid) or {"stopped": True}):
-            self.page(**ask)
-        self.assertEqual((asked, self.lists()), (["q-1"], {}))
+        project, was = self.project(), self.lists()[self.key]
+        for n, (now, stopped) in enumerate((({"at": None, "new": True}, ["q-1"]), ({}, []))):     # {}: a person's `q run --retry`
+            with self.subTest(now):
+                listwake._put(self.p, self.key, was)
+                ask, asked = {"project": project, "request_id": f"s{n}"}, []
+                with mock.patch.object(waitlist, "clear", side_effect=OSError("no")):
+                    self.assertIn("error", self.page(**ask))
+                self.change(**now)
+                with mock.patch.object(stop, "queue_runners", lambda p: {"q-1": self.work, "q-2": self.work.parent}), \
+                        mock.patch.object(stop, "stop_for_cli", lambda p, rid, wait: asked.append(rid) or {"stopped": True}):
+                    self.page(**ask)
+                self.assertEqual((asked, self.lists()), (stopped, {}))
 
     def test_a_stop_sent_again_leaves_a_list_started_since(self):
         self.waiting(one=[LIMIT, DONE])

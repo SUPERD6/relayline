@@ -313,7 +313,8 @@ class Does:
                 e = waitlist.lists(self.p).get(k)
                 if e.get("said") == since if e else first:     # sent again: not one a person started since
                     waitlist.clear(self.p, k)
-                    off.add(k)
+                    if first or e.get("at") is None:       # else a runner there is one that a person started, without the yes
+                        off.add(k)
             except (OSError, oslock.Busy):
                 left.append(root)
         if off:
