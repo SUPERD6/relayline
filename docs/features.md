@@ -2449,7 +2449,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   takes it out of the project instead: one new commit on the branch it was put into takes back all that this merge brought,
   other runs of the same job in it too (`with`), and nothing else. Work that came in before and after stays, the history stays as it
   is, nothing is pushed, and the copy stays. Without `--apply` the answer lists the `files`. No check is run on the project after it; `built_on_it`
-  names the pieces of the queue that went on from it. In the queue the piece is not accepted any more, what waits on it
+  names the pieces of the queue that went on from it, `will_not_go_on` the later runs in its copy that waited for a usage limit (docs/go-on.md) and do not go on by themselves any more. In the queue the piece is not accepted any more, what waits on it
   waits again, and `ccx q accept` says how to have it back (`git revert` of the new commit, `commit` in the answer). `--wrong`
   records the verdict once it is out. `left_on_disk` names files that git could not delete or change, because another program has them open, say:
   the branch does not have them any more, the folder does.
