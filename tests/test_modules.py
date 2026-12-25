@@ -109,11 +109,12 @@ class TestTheFile(unittest.TestCase):
                     permissions={"read": ["--mode", "plan", "--deny", "Bash(*)"], "write": []})
         self.assertEqual(modules.command_line(a, "read"), 'demo --quiet --deny "Bash(*)" agent stdio  (in its mode plan)')
         self.assertEqual(modules.command_line(a, "write"), "demo --quiet agent stdio")
-        with mock.patch.dict("os.environ", {"CCX_DEMO_BIN": "demo"}), on(a):
+        program = os.path.abspath("demo")             # Windows looks for a bare name on PATH
+        with mock.patch.dict("os.environ", {"CCX_DEMO_BIN": program}), on(a):
             inv = declared.adapter(a).build(model="default", effort="default", perm=a["permissions"]["read"],
                                             cwd=Path("."), prompt="x", run_dir=Path("."))
         i = inv.argv.index("--")
-        self.assertEqual(inv.argv[i + 1:], ["demo", "--quiet", "--deny", "Bash(*)", "agent", "stdio"])
+        self.assertEqual(inv.argv[i + 1:], [program, "--quiet", "--deny", "Bash(*)", "agent", "stdio"])
         self.assertIn("plan", inv.argv[:i])
 
 
@@ -591,7 +592,7 @@ class TestOnAndOff(Env):
         a = modules.check(plugin(permissions={"read": ["--x"], "write": ["--allow=write({project}/**)"]}), "demo", set(), "0.8.2")
         folder = Path(self.tmp.name, "a[1]")                     # these brackets would be a pattern
         folder.mkdir()
-        with mock.patch.dict("os.environ", {"CCX_DEMO_BIN": "demo"}), on(a):
+        with mock.patch.dict("os.environ", {"CCX_DEMO_BIN": os.path.abspath("demo")}), on(a):
             argv = declared.adapter(a).build(model="default", effort="default", perm=a["permissions"]["write"], cwd=folder,
                                              prompt="x", run_dir=folder).argv
         self.assertEqual(argv[-1], f"--allow=write({folder.resolve().parent.as_posix()}/a[[]1]/**)")

@@ -1,0 +1,1 @@
+- The check after an update no longer starts twice at once now and then on Windows, where a file just written can be a few milliseconds ahead of the clock (#1978).
