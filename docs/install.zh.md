@@ -199,7 +199,7 @@ cd relayline
 ```powershell
 ccx sync            # 预演：列出将要做的改动，不改任何文件
 ccx sync --apply    # 真改；被改的文件自动备份为 *.ccx-backup-YYYYMMDD
-ccx selftest        # 每个已安装的智能体用最便宜的模型跑一个小任务：登录、解析、启动开销一次看清
+ccx selftest        # 每个已安装的智能体（按量付费的要用 --agents 点名）用最便宜的模型跑一个小任务：登录、解析、启动开销一次看清
 ```
 
 之后在 Codex 里打开 `/hooks`，信任 "ccx: shared memory delta" 这个 hook（只需一次）。

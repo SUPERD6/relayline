@@ -59,7 +59,8 @@ class Table(Env):
         f.write_text(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                  "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {
                                      "used_percent": 100, "window_minutes": 300,
-                                     "resets_at": int(time.time()) + 3600}}}}) + "\n", encoding="utf-8")
+                                     "resets_at": int(time.time()) + 3600}, "credits": {"has_credits": False}}}}) + "\n",
+                     encoding="utf-8")                      # no credits: it stops there, so it may still be asked
         return self.codex_run(*how)
 
     def codex_run(self, *how: str) -> list[str]:

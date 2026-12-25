@@ -1290,6 +1290,7 @@ class Jobs:
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
                {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
             "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
+            "not_proven": res.get("agent_not_proven"), "reviewer_not_proven": review.get("reviewer_not_proven"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
@@ -1300,6 +1301,7 @@ class Jobs:
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
             "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
+            "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),

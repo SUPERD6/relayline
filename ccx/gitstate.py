@@ -37,6 +37,40 @@ def in_git(root: Path) -> bool:
     return git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
 
 
+def base_note(cwd: Path) -> str | None:
+    """A worktree starts from a commit: what to say when the project has work it will not see. Never stops the run."""
+    try:
+        return BASE_NOTE if in_git(cwd) and not clean(cwd) else None
+    except Exception:  # noqa: BLE001 — a note only
+        return None
+
+
+def links_out(root: Path, home: Path | None = None) -> list[str]:
+    """The links the repository itself brings that lead out of it ("name -> target"), at and below `root`, submodules
+    included. A program that only looks at the name of a path writes through them. The person's own untracked ones (a
+    linked node_modules, a virtual environment) are left alone. ValueError when this is a repository and git cannot
+    list it: that is not "no links"."""
+    r = _git_z(root, "ls-files", "-s", "-z")         # not --recurse-submodules: before git 2.36 it refuses -s
+    if r.returncode != 0:
+        if home is None and not any((d / ".git").exists() for d in (root.resolve(), *root.resolve().parents)):
+            return []
+        raise ValueError(f"git could not list the files of {root}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    out = []
+    home = home or Path(_git(root, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    for entry in r.stdout.split(b"\0"):
+        name = entry.partition(b"\t")[2].decode("utf-8", "surrogateescape")
+        if entry.startswith(b"160000 ") and (root / name / ".git").exists():
+            out += [f"{name}/{x}" for x in links_out(root / name, home)]
+        elif entry.startswith(b"120000 "):
+            try:
+                target = (root / name).resolve()
+            except (OSError, RuntimeError):              # a circle leads nowhere
+                continue
+            if not target.is_relative_to(home):
+                out.append(f"{name} -> {target}".encode("utf-8", "replace").decode("utf-8"))
+    return out
+
+
 def clean(root: Path, ignore: tuple[Path, ...] = ()) -> bool:
     """No uncommitted change in the repository (ccx's own .ccx folders aside, and the files in `ignore`, such as
     the plan file `ccx batch` was given)."""

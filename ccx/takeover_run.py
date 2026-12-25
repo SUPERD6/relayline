@@ -57,9 +57,12 @@ def refused_login(oc) -> bool:
 
 def how_to_log_in(agent: str) -> str:
     from .agents import NAMES, get
+    from .config import MODULES, module_names
+    if agent not in NAMES and agent in module_names():
+        return "turn that module on again (`ccx config set modules.on \"...\"`, the whole list): its file says how to log in"
     if agent not in NAMES:
         return f"its key was refused, check the one that [providers.{agent}] names"
-    keys = get(agent).login_env
+    keys = () if agent in MODULES else get(agent).login_env           # a module's file says how
     return f"its key was refused, check {' or '.join(keys)}" if keys else f"log in once with {get(agent).login_hint()}"
 
 

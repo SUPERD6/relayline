@@ -35,8 +35,9 @@ def parse(value: str, cfg: dict) -> dict:
     if (len(parts) != 3 or any(not p or re.search(r"\s|[\x00-\x1f\x7f]", p) for p in parts)
             or not all(parts[1].split(":"))):         # `codex:x::high`: an empty part inside the model
         raise ValueError("role assignment must be agent:model:effort (each part may be auto)")
-    from .config import DELEGATE_AGENTS
-    if parts[0] not in (*DELEGATE_AGENTS, "auto", "other", *(cfg.get("providers") or {})):
+    from .config import DELEGATE_AGENTS, module_names
+    if parts[0] not in (*DELEGATE_AGENTS, "auto", "other", *(cfg.get("providers") or {})) and \
+            parts[0] not in module_names():           # one that is off is refused when the role is used, not here
         raise ValueError(f"unknown role agent {parts[0]!r}")
     if parts[2] not in EFFORTS:
         raise ValueError(f"unknown role effort {parts[2]!r}")

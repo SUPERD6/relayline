@@ -527,6 +527,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["day_ts"] = part.get("till") or part.get("since")
         if lost := day_lost(record):
             slim["day_lost"] = lost
+        if part.get("module"):                                 # turned off, it is in no list of who shares this money
+            slim["day_with"] = part["with"]
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}

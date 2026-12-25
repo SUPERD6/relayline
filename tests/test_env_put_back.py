@@ -7,7 +7,9 @@ from pathlib import Path
 PROBE = """\
 import os
 KEEP = lambda: {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
-START = KEEP()
+def pytest_sessionstart():          # after conftest.py was read: what that sets is for the whole run
+    global START
+    START = KEEP()
 def pytest_runtest_logfinish(nodeid):
     now = KEEP()
     left = sorted(k for k in START.keys() | now.keys() if START.get(k) != now.get(k))

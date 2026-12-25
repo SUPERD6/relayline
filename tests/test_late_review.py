@@ -75,15 +75,17 @@ class Late(AdapterEnv):
         f = self.plan / "reviews.jsonl"
         return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
-    def quota(self, agent, used):
-        """What is on record here about its quota from now on."""
+    def quota(self, agent, used, paid=False):
+        """What is on record here about its quota from now on. `paid`: it goes on for money once its plan is used up."""
+        time.sleep(0.02)                                     # two in one tick of Windows's clock: neither is the later one
         now = time.time()
         if agent == "codex":
             f = self.home_codex / "sessions" / time.strftime("%Y/%m/%d") / f"rollout-{now}.jsonl"
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "type": "event_msg", "payload": {
                 "type": "token_count", "rate_limits": {"primary": {
-                    "used_percent": used * 100, "window_minutes": 300, "resets_at": int(now + 7200)}}}}) + "\n",
+                    "used_percent": used * 100, "window_minutes": 300, "resets_at": int(now + 7200)},
+                    "credits": {"has_credits": paid}}}}) + "\n",
                 encoding="utf-8")
             return
         self.p.state.mkdir(parents=True, exist_ok=True)
@@ -93,7 +95,7 @@ class Late(AdapterEnv):
             return
         with open(self.p.state / "quota.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": now, "agent": agent, "window": "five_hour", "used": used, "resets_at": now + 7200,
-                                "window_minutes": 300}) + "\n")
+                                "window_minutes": 300, "paid": paid}) + "\n")
 
     def write(self, *args, to="codex", code=0):
         r = self.ccx("run", "--from", "user", "--to", to, "--tier", "T2", "--mode", "write", "--review", "on",
@@ -340,6 +342,73 @@ class TestOneCompanyWroteIt(Late):
         led.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual(self.rec(rec["run_id"])["review"]["by"], rung)
+
+    def test_a_plan_that_would_go_on_for_money_is_waited_for(self):
+        self.steps("codex", {"files": {"one.py": ONE}})
+        self.quota("claude", 0.9, paid=True)
+        _, rec = self.write("--no-worktree")
+        self.assertTrue(owed.is_owed(rec), rec["review"])
+        self.assertEqual(rec["review"]["waiting_for"], ["claude"])
+        self.assertGreater(rec["review"]["until"], time.time() + 3600)
+        self.assertEqual(self.pay()[0]["review"], "not reviewed yet")
+        self.assertEqual(owed.left_to_you(self.rec(rec["run_id"])), "")       # its quota comes back
+        with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(latereview.NotNow) as no:
+            latereview._plan(self.p, load_config(self.p), {**rec, "reviewer": "claude"})
+        self.assertEqual([x["who"] for x in no.exception.waiting], ["claude"])         # named for the run
+        self.assertEqual(self.reviews(), [])
+        self.quota("claude", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "pass")
+
+    def test_a_plan_found_over_the_line_right_before_the_review_is_no_failed_try(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        over = lambda *a, **k: self.quota("codex", 0.9, paid=True)             # noqa: E731 — what the refresh brings in
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.quotaprobe.maybe_refresh", over):
+            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "not reviewed yet")
+        self.assertEqual(owed.read(self.p, rec["run_id"]).get("tries", 0), 0)
+        self.assertEqual(self.rec(rec["run_id"])["review"]["waiting_for"], ["codex"])
+        self.assertEqual(self.reviews(), [])
+
+    def test_a_tool_with_several_quotas_named_alone_is_waited_for(self):
+        """Its T1 model is on the one that is over the line; the other one has room."""
+        _, rec = self.one_vendor()
+        home = Path(self.tmp.name) / "agy"
+        home.mkdir()
+        (home / "settings.json").write_text(json.dumps({"useG1Credits": True}), encoding="utf-8")
+        rows = [{"window": f"{g}-weekly", "group": g, "used": u, "resets_at": time.time() + 7200, "window_minutes": 10080}
+                for g, u in (("gemini", 0.9), ("3p", 0.1))]
+        (self.p.state / "agents-asked.jsonl").write_text(
+            json.dumps({"ts": time.time(), "agent": "antigravity", "quota": rows}) + "\n", encoding="utf-8")
+        cfg = load_config(self.p)
+        cfg["tiers"]["T1"]["antigravity"] = {"model": "gemini-3.6-flash", "effort": "low"}
+        shadow = {k: v for k, v in rec.items() if k != "review"}
+        env = {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("ccx.agents.antigravity.antigravity_home", lambda: home):
+            review.review_run(Request(to="claude", brief="x", cwd=self.repo, review="on", reviewer="antigravity"), self.p, cfg,
+                              shadow, self.repo, self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
+            with self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, cfg, {**rec, "reviewer": "antigravity"})
+        self.assertEqual((shadow["review"].get("owed"), shadow["review"].get("waiting_for")), (True, ["antigravity"]), shadow["review"])
+        self.assertEqual([x["who"] for x in no.exception.waiting], ["antigravity"])
+
+    def test_one_whose_model_is_no_longer_allowed_does_not_come_back_either(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.9, paid=True)
+        cfg = {**load_config(self.p), "security": {"allowed_models": ["codex:other"]}}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertFalse(paidreview.may_come_back(self.p, cfg, {"codex:gpt-6.3-luna:low": "x"}, (Writer("claude", "anthropic"),)))
+            cfg["security"]["allowed_models"].append("codex:gpt-6.3-luna")
+            self.assertTrue(paidreview.may_come_back(self.p, cfg, {"codex:gpt-6.3-luna:low": "x"}, (Writer("claude", "anthropic"),)))
+        self.assertTrue(owed.is_owed(rec))
+
+    def test_one_that_was_uninstalled_does_not_come_back_with_its_quota(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.9, paid=True)
+        gone = {**self.env, "PATH": _path_with_only_python_and_git()}
+        for env, left in ((self.env, False), ({k: v for k, v in gone.items() if k != "CCX_CODEX_BIN"}, True)):
+            with self.subTest(left), mock.patch.dict(os.environ, env, clear=True), self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, load_config(self.p), {**rec, "reviewer": "codex:gpt-6.3-luna:low"})
+            self.assertEqual((bool(no.exception.by_hand), bool(no.exception.waiting)), (left, not left), no.exception)
 
     def test_what_a_paid_agent_wrote_yesterday_is_not_taken_off_today(self):
         cfg = {**load_config(self.p), "agents": {}}
@@ -1653,6 +1722,70 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(Jobs._state(now, False), "done")
         self.assertEqual(_act(now, None, time.time(), None)["why"][0], "w_mutual")
         self.assertEqual((self.pay(), owed.ids(self.p)), ([], []))
+
+    def over_after_the_first_part(self, used, paid):
+        _, rec = self.two_vendors()
+        self.bring_back("codex")
+        real = latereview._ask
+
+        def then_over(*a, **k):
+            got = real(*a, **k)
+            self.quota("codex", used, paid=paid)
+            self.quota("claude", used, paid=paid)
+            return got
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_ask", then_over):
+            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "not reviewed yet")
+        self.assertEqual((len(self.reviews()), owed.read(self.p, rec["run_id"]).get("tries", 0)), (1, 0))
+        self.assertEqual(self.rec(rec["run_id"])["review"]["waiting_for"], ["codex"])
+
+    def test_used_up_after_the_first_part_is_no_failed_try(self):
+        self.over_after_the_first_part(1.0, False)
+
+    def test_over_the_line_after_the_first_part_is_no_failed_try(self):
+        self.over_after_the_first_part(0.9, True)
+        self.quota("claude", 0.1)
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
+        self.assertEqual(len(self.reviews()), 2)                               # the first part was not made again
+
+    def test_whom_it_waits_for_is_named_once(self):
+        _, rec = self.two_vendors()
+        self.quota("claude", 1.0)
+        self.quota("codex", 1.0)
+        shadow = {k: v for k, v in rec.items() if k != "review"}
+        wrote = tuple(Writer(a, v) for a, v in (("codex", "openai"), ("antigravity", "google"), ("claude", "anthropic")))
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(review, "implementation_writers", return_value=wrote):
+            review.review_run(Request(to="claude", brief="x", cwd=self.repo, review="on"), self.p, load_config(self.p), shadow,
+                              self.repo, self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
+        self.assertEqual(sorted(shadow["review"]["waiting_for"]), ["claude", "codex"])
+
+    def test_that_a_reviewer_was_never_seen_with_an_account_is_still_said(self):
+        real = review.reviewer_receipt
+        _, rec = self.two_vendors()
+        self.bring_back("codex")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(
+                review, "reviewer_receipt", lambda *a, **k: {**real(*a, **k), "reviewer_not_proven": "never seen"}):
+            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "reviewed by each other")
+        now = self.rec(rec["run_id"])
+        self.assertEqual(now["review"]["reviewer_not_proven"], "never seen")
+        said = latereview._said_there(self.p, {**now, "verdict": None})                # taken over by the run before it
+        self.assertEqual(said["reviewer_not_proven"], "never seen")
+
+    def test_one_of_the_two_would_go_on_for_money(self):
+        _, rec = self.two_vendors()
+        cfg, shadow = load_config(self.p), {k: v for k, v in rec.items() if k != "review"}
+        self.quota("codex", 0.9, paid=True)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            review.review_run(Request(to="claude", brief="x", cwd=self.repo, review="on"), self.p, cfg, shadow, self.repo,
+                              self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
+        self.assertEqual(shadow["review"]["waiting_for"], ["codex"])           # said at once, not only on the next look
+        self.assertIn("until", shadow["review"])
+        self.quota("codex", 0.9, paid=True)
+        self.assertEqual(self.pay()[0]["review"], "not reviewed yet")
+        now = self.rec(rec["run_id"])
+        self.assertEqual((now["review"]["waiting_for"], owed.left_to_you(now)), (["codex"], ""))
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
 
     def test_an_automatic_merge_refuses_it(self):
         _, rec = self.two_vendors("--worktree", "--check", "python -c 1")
