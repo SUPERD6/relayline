@@ -1,0 +1,31 @@
+# Not for main: the test files this stack changes, on Windows, before the pull request does.
+name: try-windows-28
+on:
+  push:
+    branches: ["try/windows-28"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.python }} ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.11"]
+        part: [0, 1, 2]
+    env:
+      PYTHONUTF8: "1"
+      FILES: >-
+        tests/test_accept_later_runs.py tests/test_accept_lock_1212.py tests/test_accept_rejection_1414.py tests/test_accept_run.py tests/test_accept_target_1112.py tests/test_accept_told.py tests/test_autonomy.py tests/test_autonomy_merge_commits.py tests/test_autonomy_plain_run.py tests/test_autonomy_unfinished_1254.py tests/test_autonomy_where_1289.py tests/test_bg_wait.py tests/test_carry_on.py tests/test_check_baseline.py tests/test_check_reach.py tests/test_config_sensitivity.py tests/test_config_set_values_919.py tests/test_context.py tests/test_events.py tests/test_folders_no_git.py tests/test_git_config_warning_1656.py tests/test_grants_actions_1358.py tests/test_grants_dispatch_1358.py tests/test_guardrails_1500.py tests/test_happened.py tests/test_hook_report_speed.py tests/test_inner_repo_1425.py tests/test_key_files_left_out.py tests/test_lanes.py tests/test_late_review.py tests/test_layers.py tests/test_ledger_side_file_1679.py tests/test_mcp_jobs.py tests/test_merge.py tests/test_one_way_to_write.py tests/test_onlyperson.py tests/test_packs.py tests/test_pipeline_docs_917.py tests/test_pipeline_run_917.py tests/test_project_close.py tests/test_prompts.py tests/test_queue_rejected_1224.py tests/test_record_nesting_1037.py tests/test_review_counts_1796.py tests/test_review_md.py tests/test_run_names_its_process.py tests/test_same_job.py tests/test_snapshots_1872.py tests/test_state_files_kept.py tests/test_takeover_run.py tests/test_tidy.py tests/test_tidy_auto.py tests/test_ui_undo_partial_892.py tests/test_undo_blocked_parent_895.py tests/test_undo_landed.py tests/test_undo_snapshot_names_980.py tests/test_unfinished_folders_stay.py tests/test_untracked_edit_1558.py tests/test_verdict_follows_1626.py tests/test_wake.py tests/test_wake_atomic.py tests/test_way_accept_plan_921.py tests/test_who_changed.py tests/test_workbench.py tests/test_workbench_page.py tests/test_workbench_stream.py tests/test_zstd_usage_904.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::3]]))"
