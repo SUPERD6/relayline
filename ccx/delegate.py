@@ -64,7 +64,7 @@ from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
-from .review_task import rules_from
+from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
@@ -1288,13 +1288,14 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
         takeover_run.held_to(record, spec, first)           # now, not when it stops: the run after this one goes by it too
 
 
-FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
+FOUND_THEN = "\n\nWhat a review of it had found by then, given to the agent of that time to fix:\n"
 
 
-def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "") -> str:
+def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "", start: str | None = None) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
     asked (follow-up.md; `fixes`: also what a review found, given to a fix round; not one that says what `words`, sent as
-    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut."""
+    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut.
+    `start`: go back no further than this run."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
@@ -1305,7 +1306,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
                 asked.append((said, f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
-        if rec.get("went_on_from") or rec.get("fresh_session"):
+        if rec.get("went_on_from") or rec.get("fresh_session") or rec.get("run_id") == start:
             break                           # its brief.md holds all that was asked before it
         try:
             rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
@@ -1316,7 +1317,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
     for x, where, found in asked:
         take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
-        parts.append(f"\n\n{FOUND if found else 'Asked after that:'}\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+        parts.append(f"{FOUND_THEN if found else ASKED_THEN}{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
@@ -1399,6 +1400,17 @@ def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
     task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
     return task + since_then(p, rec, report=False, fixes=False)
+
+
+def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
+    """What the review of `rec`, which goes on from another run, goes by when its diff begins before `rec` did: all that was
+    asked for what is in that diff. None: the diff is this run's own part, and so are the words that go with it."""
+    start = (snap or {}).get("chain_from")
+    if rec.get("went_on") or start and not snap.get("chain_broken"):    # what it is told when it went on by itself is ccx's own
+        return all_asked(p, rec)
+    if not start:
+        return None
+    return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 
 def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
@@ -1952,8 +1964,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     }
     if prev:
         takeover.take_along(record, prev, req.review_round)
-        if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
-            req.whole_task = all_asked(p, prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -2029,6 +2039,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
+        req.whole_task = req.whole_task or (asked_here(p, record, snap) if prev and not cont else None)
         beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and snap and snap.get("chain_from") and owed.on(cfg):

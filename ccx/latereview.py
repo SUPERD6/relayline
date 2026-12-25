@@ -659,7 +659,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     from .queuerules import why_no_more
     from .request import Request
     from .review import fix_rereview
-    from .workspace import write_end_tree
+    from .workspace import run_snapshot, write_end_tree
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
@@ -680,7 +680,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
-                          whole_task=delegate.all_asked(p, rec) if rec.get("went_on") else None,
+                          whole_task=delegate.asked_here(p, rec, run_snapshot(p, rec)),
                           **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
             jobcost.later(p, req, rec, rec)
             if _capped(req, rec, "fix round"):
