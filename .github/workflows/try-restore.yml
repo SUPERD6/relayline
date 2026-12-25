@@ -1,0 +1,38 @@
+# Not for main: a backup put back into an empty folder, with the script for the real computer.
+name: try-restore
+on:
+  push:
+    branches: ["try/restore-trial"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory D:\out | Out-Null
+          git worktree add D:\code HEAD
+          cd D:\code
+          python ccx.py init
+          python ccx.py mem add "ccx test note" --by codex
+          python ccx.py config set run.max_usd 5
+          New-Item -ItemType Directory D:\skills-elsewhere\mine -Force | Out-Null
+          Add-Content -Encoding utf8 $HOME\.ccx-hub\ccx\layout.toml "[layout]`nskills = 'D:/skills-elsewhere'"
+          python -c "from ccx import ledger, backup; from ccx.config import paths; p = paths(); [ledger.append_event(p, {'type': 'test', 'n': i}) for i in range(5)]; print(backup.make(p, 'upgrade')['pack'])"
+          cd D:\
+          python D:\code\scripts\try_restore.py try D:\code "D:\out\还原试用"
+          echo "exit $LASTEXITCODE"
+          $x = $LASTEXITCODE
+          Get-Content -Encoding utf8 "D:\out\还原试用\还原时的输出.txt"
+          python D:\code\scripts\try_restore.py clean "D:\out\还原试用"
+          Test-Path "D:\out\还原试用"
+          exit $x
