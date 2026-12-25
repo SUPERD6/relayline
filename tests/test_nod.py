@@ -70,7 +70,7 @@ class TestTheWholeList(NodEnv):
             stubborn=[{"status": "failed", "summary": "no such table: orders (0.12s)"},
                       {"status": "failed", "summary": "no such table: orders (3.4s)"}, DONE],
             asks=[{"status": "blocked", "summary": "stuck", "open_questions": ["Which currency do the prices have?"]}, DONE],
-            after=[DONE], slow=[{**DONE, "hang": 60}, DONE])
+            after=[DONE], slow=[{**DONE, "hang": 120}, DONE])
         ids = {w: self.add(w) for w in ("good", "flaky", "hopeless", "stubborn", "asks")}
         ids["after"] = self.add("after", "--dep", ids["flaky"])
         ids["slow"] = self.add("slow")
@@ -90,6 +90,12 @@ class TestTheWholeList(NodEnv):
                 return self.asked("slow") and rec.get("session_id") and rec.get("pid") and rec
             rec = wait_for(begun, 90)
             self.assertTrue(rec, "slow never got to work")
+
+            # two are at work at a time: one cut off beside `slow` would rightly be asked once more (#2000)
+            def rested():
+                tries = {"good": 1, "flaky": 2, "hopeless": 3, "stubborn": 2, "asks": 1, "after": 1}
+                return all(len(self.asked(w)) == n and self.item(ids[w])["status"] != "doing" for w, n in tries.items())
+            self.assertTrue(wait_for(rested, 90), "the others never came to rest beside slow")
             self.assertEqual(self.due()["why"], "running")
         finally:
             run.kill()
