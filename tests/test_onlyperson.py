@@ -343,6 +343,11 @@ def test_a_line_that_cannot_be_added_for_a_moment(repo, monkeypatch, ticks):
     for _ in range(onlyperson.MOST + 5):
         onlyperson.through(cli.parse(argv), argv, lambda a: 0)
     assert [x["ok"] for x in onlyperson.to_tell(paths())] == [True] * onlyperson.MOST
+    onlyperson.told(paths(), onlyperson.to_tell(paths()))
+    onlyperson.through(cli.parse(argv), argv, lambda a: 0)
+    for _ in range(2 * onlyperson.MOST):                                    # only looked: these take no place of the others
+        onlyperson.through(cli.parse(argv), argv, lambda a: onlyperson.LOOKED)
+    assert [x["ok"] for x in onlyperson.to_tell(paths())] == [True]
 
 
 @pytest.mark.parametrize("word", ["1", "0" * 32])

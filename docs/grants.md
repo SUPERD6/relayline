@@ -35,6 +35,7 @@ No answer is no yes. If you cancel, nobody answers within a minute, the machine 
 nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but not valid TOML do not count as that: one
 of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
 ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
+A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, though the next start does not tell of it.
 `ccx q confirm` and a higher cap for a job that goes on do not ask either: whether more can be spent is known only
 afterwards, and the next start says so.
 
@@ -44,7 +45,8 @@ program, ccx does not ask, as the new one would come up behind it: nothing is do
 
 1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
 2. `ccx doctor --person-check try` asks once and allows nothing.
-3. If that worked, add this to `ccx/tiers.toml` in your hub. To switch it off, take it out again.
+3. If that worked, add this to `ccx/tiers.toml` in your hub. To switch it off, take it out again; after a restore it may
+   also stand in `ccx/settings.toml`, which goes before that file.
 
 ```toml
 [security]

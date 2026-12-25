@@ -46,16 +46,18 @@ def _start_list(p, one: dict):
     """The same for the queue of a folder: its `ccx q run`, as `--bg` starts it."""
     import json
 
-    from ccx import lead, listwake, queue as wq, unattended
+    from ccx import lead, listwake, personcheck, queue as wq, unattended
     from ccx.commands.common import detach
     from ccx.commands.workqueue import BG
     if not (got := listwake.starts(p, one)):
         return None
     e, came = got
-    env = {BG: "1", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
+    argv = ["q", "run", "--cwd", e["root"], *e.get("args", [])]
+    env = {BG: personcheck.again(p, argv, str(Path(e["root"]).resolve())), "CCX_HUB": str(p.hub),
+           unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
     here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
-    return str(log), detach(["q", "run", "--cwd", e["root"], *e.get("args", [])], log, env, cwd=here)
+    return str(log), detach(argv, log, env, cwd=here)
 
 
 def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:

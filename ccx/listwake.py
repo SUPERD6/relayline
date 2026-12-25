@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import nod, oslock, queue as wq, standby, waitlist
+from . import nod, onlyperson, oslock, personcheck, queue as wq, standby, waitlist
 from .config import load_config
 from .gitpaths import canonical
 from .modes import resolve_mode
@@ -26,8 +26,9 @@ class Watch:
     """While one `ccx q run` works by the yes: the alarm for its list is there."""
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
-        """`how`: {"args", "said" (when a person did), "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
-        wants no more than this round."""
+        """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" (to these args, in the Windows Hello
+        window)} to start it again; `came`: unattended.came() of this one, or None; `once`: a person wants no more than
+        this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
         self.came, self.off = bool(came), False         # off: called off right after the alarm started it
@@ -71,7 +72,7 @@ class Watch:
                 waitlist.clear(self.p, why="it was switched off")
                 return None
             if not self.once:
-                at, why = _when(self.root, cfg, due)
+                at, why = _when(self.root, cfg, due, self.entry)
             if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
                 if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
                     at = None
@@ -168,7 +169,7 @@ def _beat(p, k: str) -> None:
     f.touch()
 
 
-def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
+def _when(root: Path, cfg: dict, due: dict, e: dict) -> tuple[dict | None, str | None]:
     """(when that list goes on by itself, for its entry, why not although it could). The computer is woken only for the end of a
     limit that a tool named; before that the list is tried now and then while the computer is on. One that got further and then
     could not go on (a full disk, say) is tried again as one that got nowhere is for the first time."""
@@ -176,14 +177,21 @@ def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
         due = {"at": time.time() + nod.WAIT_S, "why": "held up"}
     elif due["next"] != "at":
         return None, None
-    if who := _paid(root, cfg):
-        return None, who
+    if no := _paid(root, cfg) or _asks(root, e):
+        return None, no
     back, at = due["named"] + standby.MARGIN_S if due.get("named") else None, due["at"]
     sure = back and at >= due["named"]                  # it is not tried before that end
     at = max(at, back) if sure else at
     if at > time.time() + standby.ALARM_DAYS * 86400:
         return None, "its limit is back only in more than a week"
     return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
+
+
+def _asks(root: Path, e: dict) -> str | None:
+    """Its cap would have to be agreed to in the Windows Hello window (ccx/personcheck.py), where nobody is then."""
+    if e.get("agreed") is True or not onlyperson.lifts(root, e.get("args") or [], e.get("said")) or not personcheck.asks():
+        return None
+    return "nobody agreed to its --max-usd in the Windows Hello window yet: run the same command again and agree there"
 
 
 def _paid(root: Path, cfg: dict) -> str | None:
@@ -240,10 +248,10 @@ def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone) -> dict | None:
     if not root.is_dir():                               # a drive may not be there yet after a restart: go_on.py waits
         return None if os.path.exists(root.anchor) else one
     said = nod.due(p, root, cfg, left_alone(root))
-    if said["next"] == "no" or _paid(root, cfg):
+    if said["next"] == "no" or _paid(root, cfg) or _asks(root, e):
         return None
     if said["next"] == "at" and said["at"] > now:
-        later = _when(root, cfg, said)[0]
+        later = _when(root, cfg, said, e)[0]
         _put(p, k, later and {**e, **later, "cut": None, "since": since}, e)
         return {}
     items = wq.load(root)["items"]
@@ -257,13 +265,14 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         got = waitlist.read(p)
         e = got["lists"].get(one["key"])
         if (e != one["seen"] or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
-                or not _agreed(one["root"])):
+                or not _agreed(one["root"]) or _asks(one["root"], e)):
             return None
         _beat(p, one["key"])
         n = (e.get("n") or 0) + 1
         got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
         waitlist.write(p, got)
-    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said")}
+    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said"),
+               "agreed": e.get("agreed") is True}
 
 
 def refused(p, k: str) -> bool:

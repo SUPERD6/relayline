@@ -119,11 +119,24 @@ def _lifts(a) -> bool:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
         usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, alone=bool(one)))
+        since = getattr(a, "since", None)
+        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, bool(one), since))
                 for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
         return any(cap and not 0 < typed <= cap for cap, typed in have)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
+
+
+def lifts(root: Path, args: list[str], since: float | None) -> bool:
+    """Would `ccx q run *args`, typed at `since` and started again now, lift the cap of a piece in the queue of `root`?"""
+    from types import SimpleNamespace
+    if "--max-usd" not in args:
+        return False
+    try:
+        usd = float(args[args.index("--max-usd") + 1])
+    except (IndexError, TypeError, ValueError):
+        return True
+    return _lifts(SimpleNamespace(cwd=str(root), max_usd=usd, since=since))
 
 
 def _who() -> str:
@@ -199,6 +212,7 @@ def through(a, argv: list[str], run) -> int:
                              ensure_ascii=False, indent=2))
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok")
+        a.person_agreed = answer == "ok"                    # for a list that goes on by itself with the same line
     who = _who() if tell and not again else "user"
     # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
     begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
@@ -210,7 +224,9 @@ def through(a, argv: list[str], run) -> int:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
         if who != "user":
-            looked = code == LOOKED                         # nothing was done: what was written before it is not told
+            # nothing was done: what was written before it is not told. Where this line cannot be written, or as long as
+            # a look waits for an answer ("Put it back?"), it is told as one that had not ended: once too often, not too rarely
+            looked = code == LOOKED
             told_here = begun and _add(p, {"ended": begun, "ok": code == 0, "looked": looked})
             now = p
             with contextlib.suppress(OSError, ValueError):
@@ -360,7 +376,9 @@ def to_tell(p) -> list[dict]:
     except (OSError, ValueError, TypeError, RecursionError):
         since = 0.0
     out, ended, seen = [], {}, set()
-    for x in reversed(lines[-2 * MOST:]):                   # how one ended is a line of its own, after it
+    for x in reversed(lines):                               # how one ended is a line of its own, after it
+        if len(out) == MOST:
+            break
         with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
             row = json.loads(x)
             if "ended" in row:
@@ -376,7 +394,7 @@ def to_tell(p) -> list[dict]:
                 who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
                 out.append({"at": row["at"], "line": row["line"], "who": who,
                             "ok": how if row["ok"] is None else row["ok"] is True})
-    return out[:MOST][::-1]
+    return out[::-1]
 
 
 def told(p, rows: list[dict]) -> None:

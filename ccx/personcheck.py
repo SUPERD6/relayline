@@ -57,6 +57,14 @@ def _on(repair: bool = False) -> bool:
     return value
 
 
+def asks() -> bool:
+    """Does the person have to agree in the window? Also where the switch cannot be read: `check` refuses then."""
+    try:
+        return _on()
+    except (OSError, ValueError):
+        return True
+
+
 def _too_old(system: str | None = None, build: int | None = None) -> str:
     """Why this machine cannot have it, whatever is set up on it. "" when it can."""
     if (system or platform.system()) != "Windows":
@@ -173,6 +181,12 @@ def hand_on(p, argv: list[str]) -> str:
     except OSError:
         return "1"
     return word
+
+
+def again(p, argv: list[str], folder: str) -> str:
+    """The same for a list that ccx starts once more by itself. listwake.py has looked: there is nothing left to ask."""
+    passed(argv, folder, True)
+    return hand_on(p, argv)
 
 
 def handed_on(p, argv: list[str], folder: str) -> dict | None:

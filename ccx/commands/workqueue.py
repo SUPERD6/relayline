@@ -223,7 +223,9 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
            for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
     a.cap_since = (came or {}).pop("said", None)
-    again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session}
+    agreed = (came or {}).pop("agreed", False) if came else getattr(a, "person_agreed", False)
+    again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
+             "agreed": agreed}
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself

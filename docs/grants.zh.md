@@ -29,7 +29,7 @@ PIN、指纹、人脸都算。打开以后，ccx 会弹出 Windows 的窗口，�
 
 没得到回答就不算同意。你点了取消、一分钟没人理、这台电脑问不了，或 ccx 读不懂开关，都不办（退出码 2，
 `refused: person check`）。两种文件不算在内（是 UTF-8、但不是合格的 TOML）：没提到
-`hello_verifier` 的设置文件，和记着 hub 在哪的那份个人配置（读不懂时 ccx 用默认的 hub）。普通设置、把活放进普通分支，都不问。`ccx q confirm`、给接着做的活调高上限，也不问：能花的有没有变多，办完才知道，
+`hello_verifier` 的设置文件，和记着 hub 在哪的那份个人配置（读不懂时 ccx 用默认的 hub）。普通设置、把活放进普通分支，都不问。只看一眼备份（`ccx setup --restore 备份包`，不带 `--yes`）也会问，虽然下次开工不提它。`ccx q confirm`、给接着做的活调高上限，也不问：能花的有没有变多，办完才知道，
 下次开工会告诉你。
 
 同意只在一分钟内有效。时间到了 ccx 就不再等，但 Windows 的窗口可能还开着，从外面关不掉。这时再输 PIN 什么也不会办，点它的「取消」就行。
@@ -37,7 +37,7 @@ PIN、指纹、人脸都算。打开以后，ccx 会弹出 Windows 的窗口，�
 
 1. `ccx doctor --person-check check` 说开关开没开、这台电脑能不能问，不弹窗。
 2. `ccx doctor --person-check try` 问一次，不会批准任何事。
-3. 试通了，再把下面两行写进 hub 里的 `ccx/tiers.toml`。要关就删掉。
+3. 试通了，再把下面两行写进 hub 里的 `ccx/tiers.toml`。要关就删掉；放回过备份的，`ccx/settings.toml` 里可能也有一份，它比前一个文件优先，也要删。
 
 ```toml
 [security]
