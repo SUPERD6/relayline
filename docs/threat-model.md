@@ -112,10 +112,11 @@ desktop.
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
-  changes what may be spent (a higher cap for a job that goes on, too), what AIs may do or start, who checks the work, a
-  safety setting, what goes to GitHub or what a session's start says, or lands work in a protected branch, the next
-  session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or face before these ([person check](grants.md#person-check-windows-hello), experimental,
-  off by default).
+  changes what may be spent (a higher cap for a job that goes on, too), what AIs may do or start, a setting
+  for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
+  (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), or lands work in a protected branch, the next
+  session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or face before these
+  ([person check](grants.md#person-check-windows-hello), experimental, off by default).
 - **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
   recognizes.
 - **What a repository brings:** the `mode`, `review`, `worktree` and `check` in its `.ccx/roles.toml` never make a run looser

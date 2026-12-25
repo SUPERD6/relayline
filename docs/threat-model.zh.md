@@ -94,7 +94,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限也算）、AI 能做
-  什么或能自己开什么、谁来审、安全设置、什么会发到 GitHub、开工那几行说什么，或把活放进受保护的分支，下次开工会说一次。
+  什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
+  `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，或把活放进受保护的分支，下次开工会说一次。
   Windows 11 上可以让 ccx 在办这几件之前先核对 PIN、指纹或人脸（[本人验证](grants.zh.md#本人验证windows-hello)，实验功能，默认关闭）。
 - **命令行里的「同意」只是记一笔，不证明是你本人。**「只有你」的意思是 ccx 认得出是 AI 就不办。
 - **跟着仓库来的：** 它的 `.ccx/roles.toml` 里的 `mode`、`review`、`worktree`、`check` 不会让一次运行比你设的更松；角色用哪家、
