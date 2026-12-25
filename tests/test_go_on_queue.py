@@ -313,7 +313,8 @@ class TheList(Alarmed):
             self.assertEqual(personcheck.LATER in self.windows_asked[-1], says)
 
     def test_nor_does_it_without_a_yes_to_the_list_and_then_the_cap_is_not_kept(self):
-        """Also when that yes comes while the window is open: this run has the cap, and later only what it had begun."""
+        """Also when that yes comes while the window is open: this run has the cap, and later only what it had begun.
+        And a yes that `ccx stop` ended is none."""
         self.switch()
         self.raised(one=[DONE])                             # for the made-up window
         for comes in (False, True):
@@ -334,6 +335,13 @@ class TheList(Alarmed):
                 self.assertEqual([e["agreed"] for e in self.lists().values()], [{}] * comes)
                 for i in (two, three):
                     wq.update(self.work, i, status="done")
+        self.answers(four=[DONE])
+        self.add("four")
+        nod.give(self.work)
+        nod.stopped(self.work)
+        self.ccx("q", "run", "--from", "codex", "--max", "1", "--max-usd", "3")
+        self.assertIn("--max-usd 3", self.windows_asked[-1])
+        self.assertNotIn(personcheck.LATER, self.windows_asked[-1])
 
     def test_a_lower_cap_named_later_for_a_piece_needs_no_window_either(self):
         """The list's own cap raises nothing then, although it is higher."""
