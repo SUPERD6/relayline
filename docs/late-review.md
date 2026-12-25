@@ -55,7 +55,7 @@ counts as a pass. A piece of the queue you had accepted before is held back by `
 is ok (`ccx verify RUN --ok 1`).
 
 **When the work went on meanwhile.** A resume that carried on from exactly what the run left is reviewed together with it,
-once for both. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the
+once for both; where that one waits to go on by itself ([go-on.md](go-on.md)), the review waits for it. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the
 run before: that one gets its own review.
 
 **To stop one that is being made:** `ccx stop ID` with the run's id. The work stays as it is and not reviewed, and ccx does not try

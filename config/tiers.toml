@@ -484,6 +484,14 @@ offline_stop = true
 # Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
 # 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
 min_free_mb = 100
+# Experimental, Windows only: work a usage limit stopped goes on by itself when the limit is back (waking the computer when it is
+# plugged in), and work a restart or a power cut ended goes on when you sign in. false = off (default).
+# 实验性，只有 Windows：额度用完停下的活，额度一恢复自己接着做（插着电源时会叫醒电脑）；重启、断电打断的，登录后自己接着做。
+# 按量付费的不接。没有活在等时，ccx 在 Windows 里什么都不留。关掉：ccx config set run.go_on false，会把定时一起删掉。
+go_on = false
+# Experimental: while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS).
+# 实验性：有活在跑、又插着电源时，不让电脑自己睡（Windows、macOS）；屏幕照常会关。
+keep_awake = false
 # Experimental: stop before any agent starts when a file the brief or --check names is missing; false = only warn (default).
 # 实验性：brief 或 --check 点名的文件不存在就在启动子 agent 之前停下（退出码 2）；false = 只警告（默认）。--no-preflight-files 单次跳过。
 preflight_files = false
@@ -563,6 +571,10 @@ level = "L1"
 max_lines = 80          # L2 自动合并的上限：改动行数（加 + 删，含新文件）
 max_files = 5           # 和文件数
 protected = ["main", "master", "trunk", "release/*"]
+
+[backup]
+# 换了 ccx 版本，第一条命令先把 ccx 自己的数据打一包再干活（ccx/backup.py，docs/backup.md）。没打成照常干活，ccx doctor 写原因；包从不自动删。
+before_upgrade = true
 
 [hooks]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，

@@ -721,6 +721,26 @@ class TestOneCompanyWroteIt(Late):
             latereview._fix(self.p, load_config(self.p), done, note)           # and so does the round of fixes
         self.assertEqual(asked[1:], [(0.04, spent)])
 
+    def test_the_fix_of_work_that_went_on_by_itself_has_the_task_as_given(self):
+        _, rec = self.one_vendor()
+        heard, note = [], {**owed.read(self.p, rec["run_id"]), "again": {}}
+        for on in (None, {"why": "quota"}):
+            done = {**self.rec(rec["run_id"]), "kind": "review_issues", "went_on": on}
+            with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_why_no_fix", return_value=None), \
+                    mock.patch.object(latereview, "_capped", side_effect=lambda req, r, _: heard.append(req.whole_task)
+                                      or r.update(max_usd={"cap": 1}) or True):
+                latereview._fix(self.p, load_config(self.p), done, note)
+        self.assertEqual(heard, [None, delegate.all_asked(self.p, rec)])
+        self.assertTrue(heard[1] and "cannot be read" not in heard[1])
+
+    def test_of_two_that_went_on_in_one_second_the_last_counts(self):
+        at = "20260101-000000-"
+        for name, after in (("bbbb", None), ("ffff", "bbbb"), ("aaaa", "ffff")):
+            (self.p.runs / (at + name)).mkdir(parents=True)
+            ledger.write_record(self.p.runs / (at + name), {"run_id": at + name, "mode": "write", "state": "done",
+                                                            "resumed_from": after and at + after})
+        self.assertEqual(latereview._went_on(self.p, at + "bbbb")["run_id"], at + "aaaa")
+
     def test_no_fix_when_the_settings_of_the_repository_were_not_compared(self):
         got, _ = self.problems(repo_settings_not_compared=["x"])
         self.assertIn("not known whether the run changed settings", got["fix"])
@@ -989,6 +1009,7 @@ class TestOneCompanyWroteIt(Late):
         self.ccx(*q, "nod")                                   # said once more: still no review
         self.ccx(*q, "run")
         self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertIn(one, look()[2]["ids"])                  # it is not in the second yes, and still named
         self.quota("codex", 0.1)
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
@@ -1004,10 +1025,17 @@ class TestOneCompanyWroteIt(Late):
         self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "look", "--mode", "read")
         self.j("q", "--cwd", str(self.repo), "nod")
         files = lambda: len(list((self.p.state / "queue-runs").iterdir()))
-        for held, left in ((True, 2), (False, 0)):                       # its list cannot be written then: the request stays
+        away = self.repo.with_name("away")
+        for held, left in (("lock", 2), ("folder", 2), (None, 0)):       # its list cannot be written then: the request stays
             self.ask_a_runner_to_stop(self.repo)
-            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held else contextlib.nullcontext():
+            if held == "folder":
+                self.repo.rename(away)
+                self.addCleanup(lambda: away.exists() and away.rename(self.repo))
+            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held == "lock" else contextlib.nullcontext():
                 self.assertFalse(self.busy.__exit__(KeyboardInterrupt, KeyboardInterrupt(), None))
+            if held == "folder":
+                self.assertFalse(self.repo.exists())
+                away.rename(self.repo)
             self.assertEqual((files(), bool(wq.load(self.repo)["meta"].get("stopped"))), (left, not held))
 
     def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):

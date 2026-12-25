@@ -136,6 +136,15 @@ class TestDaily(Env):
         self.assertIn("run.json 读不到：1/4", md)
         self.assertIn("2/3 (67%)", md)
 
+    def test_a_fix_round_does_not_count_the_move_of_the_run_before_it_again(self):
+        moved = {"quota_fallback": {"from": "codex", "to": "claude"}}
+        self.put(run("a", to="claude"), run("b", to="claude"), run("c", to="claude"), runs={
+            "a": {**moved, "attempts": [{"agent": "codex", "kind": "quota"}, {"agent": "claude", "kind": "ok"}]},
+            "b": {**moved, "resumed_from": "a", "attempts": [{"agent": "claude", "kind": "ok"}]},
+            "c": {**moved, "hands_before": [{"agent": "codex"}, {"agent": "claude"}], "attempts": []}})       # stopped at once
+        q = self.build()["quota"]
+        self.assertEqual((q["readable"], q["hit"], q["relayed"]), (3, 1, 1))
+
     def test_hand_marked_problems_are_listed_on_the_day_of_the_mark(self):
         self.put(run("a", cwd="/w/alpha"), run("b"), verify("a", False, day="2026-11-11", reason="wrong|bad"),
                  verify("b", True, day="2026-11-11"), verify("b", False, soft=True, day="2026-11-11"),

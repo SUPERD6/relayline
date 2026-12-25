@@ -98,11 +98,12 @@ def queue_runner(p: Paths, qid: str, root: Path):
     try:
         yield request
     finally:
-        if request.exists() and Path(root).is_dir():        # also when a piece or Ctrl-C broke it off
+        if request.exists():                                # also when a piece or Ctrl-C broke it off
             noted = False
             with suppress(OSError, ValueError, RuntimeError):
-                nod.stopped(root)
-                noted = True
+                if Path(root).is_dir():                     # a drive may be out of reach
+                    nod.stopped(root)
+                    noted = True
         if noted:                                           # else both stay, for nod.note_stop
             path.unlink(missing_ok=True)
             request.unlink(missing_ok=True)
@@ -148,6 +149,12 @@ def _fix_may_come(p: Paths, rec: dict) -> bool:
 def _request(run_dir, host: str) -> None:
     atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
     ledger.keep_told(run_dir)               # now: the next one to ask writes over it
+
+
+def call_off(run_dir) -> None:
+    """A stop of a run that is over and would go on by itself (ccx/standby.py)."""
+    if not (run_dir / "stop.request").exists():
+        _request(run_dir, socket.gethostname())
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:

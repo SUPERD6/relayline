@@ -53,6 +53,8 @@ def task_for_review(p: Paths, req: Request) -> str:
 def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
     """(task_for_review, None), or (this round's own brief, why it is not the first run's task) when a run on the way
     back cannot be read (#1566)."""
+    if req.whole_task is not None:
+        return req.whole_task, None
     rid = req.resume_run if (req.review_round and not req.continued) else None
     for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
         if not rid:

@@ -39,6 +39,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [late-review](late-review.md) | `review.late`: work nobody can review now is marked and reviewed later (experimental) |
 | [test-review](test-review.md) | `review.mode tests`: an independent reviewer writes tests from the task |
 | [timeouts](timeouts.md) | `defaults.timeout_sec` per attempt, and what a timed-out run leaves behind |
+| [go-on](go-on.md) | Work that a usage limit, a restart or a power cut stopped goes on by itself (experimental, off) |
 | [user-words](user-words.md) | Carry the user's original wording to sub-agents |
 | [credential-guard](credential-guard.md) | `security.credential_guard`: deny credential directories to sub-agents |
 | [intake](intake.md) | Hand the lead a task from your phone, or use issues as an inbox |
