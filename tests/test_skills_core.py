@@ -49,15 +49,13 @@ DECISION_RULES = {
                  "never write the same files at the same time",
                  "but **without `--proposal`** (that flag says the person agreed to this very piece",   # #1570
                  "Add `--no-fallback` only when the person said that nobody "
-                 "else may do it",
-                 "and for now when they named Codex themselves (a role table is not that) and did not "
-                 "say that another may go on",
-                 "A model that must not change: `--no-escalate --no-fallback`"),
+                 "else may do it", "a name is not that, Codex's neither", "`--no-escalate` alone, another agent may still go on",
+                 "Only this model, or the job waits: `--no-escalate --no-fallback`"),
     "README.zh.md": ("别再派同一份简报", "还在跑的运行不要 `ccx resume`", "`kind` 只按最终结果判断",
                      "仍是 `review_issues`，说明修改轮没跑成", "不要为此 `ccx resume`", "带 `weak`",
                      "绝不同时写同一批文件", "但**不带 `--proposal`**（这个参数等于说他对这一件点过头",
-                     "只有用户说「只用它」「只准 Claude 做」时才加 `--no-fallback`", "用户自己点名 Codex（角色表里写的不算）、又没说别家可以接的",
-                     "型号不许变时用 `--no-escalate --no-fallback`"),
+                     "只有用户说「只用它」「只准 Claude 做」时才加 `--no-fallback`", "点名 Codex 也不算",
+                     "只加 `--no-escalate`，别家照样可以接", "才用 `--no-escalate --no-fallback`"),
 }
 
 

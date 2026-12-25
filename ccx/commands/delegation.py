@@ -2607,9 +2607,9 @@ def register(sub) -> None:
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
-    adv.add_argument("--no-fallback", action="store_true", help="only this agent, for when the person said so or the "
-                   "model must not change (then --no-escalate too). A name does not mean that, but for now Codex's does, "
-                   "unless they said that another may go on. When its quota runs out or it stops without a result, stop "
+    adv.add_argument("--no-fallback", action="store_true", help="only this agent, for when the person said so, or "
+                   "said only this model (then --no-escalate too). A name does not mean that. "
+                   "When its quota runs out or it stops without a result, stop "
                    "instead of going on with another agent (it does not stop a model swap when the account cannot use "
                    "the model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "

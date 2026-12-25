@@ -88,9 +88,10 @@ and task-split only if the job needs decomposition.
 "use Opus" adds `--model opus`, both without `--no-fallback`: out of quota or logged out, another agent able to do it
 may go on; ending midway, only one in `defaults.crash_fallback` (shipped: Claude and Antigravity, which needs a model in
 `tiers.toml`). The first line says who did, or why nobody. Add `--no-fallback` only when the person said that nobody
-else may do it ("only Claude", "只用它"), and for now when they named Codex themselves (a role table is not that) and
-did not say that another may go on. A model that must not change: `--no-escalate --no-fallback` (one the account lacks
-may still be swapped, and the receipt says so). Never add it on your own account. Delegate self-contained, checkable pieces;
+else may do it ("only Claude", "只用它"); a name is not that, Codex's neither. "Codex only with this model" is about
+Codex's model: `--no-escalate` alone, another agent may still go on. Only this model, or the job waits:
+`--no-escalate --no-fallback` (one the account lacks may still be swapped, and the receipt says so). Never add it on your
+own account. Delegate self-contained, checkable pieces;
 parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
 that authorization: follow project-manager section 7 if installed, else your own way of dispatching work).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:

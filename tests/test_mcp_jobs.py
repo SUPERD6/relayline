@@ -170,7 +170,7 @@ class TestJobs(JobsEnv):
     def test_a_named_ai_starts_and_only_to_keeps_the_others_out(self):
         long = "Compare how the three parsers treat broken input and list each difference"
         c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
-        for rule in ("another may go on when it stops", '"only this one"', "must not change", "Codex they named, unless they said"):
+        for rule in ("another may go on when it stops", '"only this one"', "only this model", "not for a mere name"):
             self.assertIn(rule, mcp_jobs.INSTRUCTIONS)
         begun = c.call("run", task=long, to="claude", only_to=True)
         self.assertTrue(begun["only_to"])
