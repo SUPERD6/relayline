@@ -50,13 +50,13 @@ def links_out(root: Path, home: Path | None = None) -> list[str]:
     included. A program that only looks at the name of a path writes through them. The person's own untracked ones (a
     linked node_modules, a virtual environment) are left alone. ValueError when this is a repository and git cannot
     list it: that is not "no links"."""
-    r = _git_z(root, "ls-files", "-s", "-z")         # not --recurse-submodules: before git 2.36 it refuses -s
+    r = git_z(root, "ls-files", "-s", "-z")         # not --recurse-submodules: before git 2.36 it refuses -s
     if r.returncode != 0:
         if home is None and not any((d / ".git").exists() for d in (root.resolve(), *root.resolve().parents)):
             return []
         raise ValueError(f"git could not list the files of {root}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
     out = []
-    home = home or Path(_git(root, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    home = home or Path(git(root, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
     for entry in r.stdout.split(b"\0"):
         name = entry.partition(b"\t")[2].decode("utf-8", "surrogateescape")
         if entry.startswith(b"160000 ") and (root / name / ".git").exists():
