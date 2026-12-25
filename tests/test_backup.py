@@ -7,6 +7,7 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -650,9 +651,32 @@ def test_a_yes_to_real_money_does_not_come_to_another_computer(hub, now, want, c
 
 def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
     here = {f"{s}.{k}": v for s, x in load_config(hub).items() if isinstance(x, dict) for k, v in x.items()}
-    # these make ccx do less, or only stop the computer from sleeping: what is set here stands
-    less = {"check.no_cwd_exe", "security.credential_guard", "run.preflight_files", "run.keep_awake"}
+    # these make ccx or an AI do less, or only stop the computer from sleeping: what is set here stands
+    less = {"check.no_cwd_exe", "security.credential_guard", "run.preflight_files", "run.keep_awake", "claude_subagent.stay_in_folder"}
     assert {k for k, v in here.items() if v is False and onlyperson.a_yes(k)} - less <= {*backup.YES}
+
+
+@pytest.mark.parametrize("key, then, now, want", [
+    # the next start tells of these when an AI changes them, and they are no yes: the backup's comes back
+    ("defaults.tradeoff", "fast", "save", "fast"), ("quota.auto_refresh_min", 5, 60, 5), ("lead.slim_context", True, False, True),
+    ("review.max_diff_chars", 9000, 12000, 9000), ("hooks.timeout_s", 3.0, 2.0, 3.0),
+    # what an AI may do, and whether its work is looked at: no further than here
+    ("review.mode", "off", "read", "read"), ("review.min_lines", 500, 50, 50), ("codex_subagent.write_reach", "config", "project", "project"),
+    ("claude_subagent.stay_in_folder", False, True, True), ("claude_subagent.read_guard", False, True, True),
+    # switches that let it do more: only where both say so, on a new computer too
+    *((k, True, now, False) for now in (None, False) for k in ("codex_subagent.mcp", "claude_subagent.mcp",
+      "claude_subagent.read_project_notes", "review.skip_when_clean")),
+    ("review.must_needs_repro", "downgrade", None, False), ("claude_subagent.mcp", True, True, True)])
+def test_told_of_is_not_the_same_as_held(hub, key, then, now, want, capsys):
+    top, name = key.split(".")
+    settings.write_value(hub.settings, key, then)
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.unlink()
+    if now is not None:
+        settings.write_value(hub.settings, key, now)
+    assert onlyperson._setting(SimpleNamespace(key=key)) != "settings"
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)[top][name] == want and (f"{key} would be " in capsys.readouterr().out) == (want != then)
 
 
 def test_what_the_person_set_here_since_stays(hub, capsys):
