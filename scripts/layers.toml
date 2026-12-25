@@ -111,6 +111,7 @@ tools = [
     "skillstats",
     "subagents",
     "takeover",
+    "tighter",
     "tiermodels",
     "transcript",
     "usage",

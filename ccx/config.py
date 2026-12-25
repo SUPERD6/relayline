@@ -484,6 +484,11 @@ ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
 # check = host-shell acceptance command, adopted only from global defaults or explicit --check.
+# loosest first: a project's own role file, or a backup put back, may only go to the right of your setting, or of
+# ROLE_UNSET where you have none. Without a mode the words of the task decide, so neither can make a task that only
+# reads one that may write.
+ROLE_STRICTNESS = {"mode": ("write", "read"), "review": ("off", "auto", "on"), "worktree": (False, True)}
+ROLE_UNSET = {"mode": "read", "review": "auto", "worktree": False}
 
 
 def check_no_cwd_exe(cfg: dict) -> bool:

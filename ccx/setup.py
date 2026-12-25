@@ -531,10 +531,14 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
              ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    todo += [f"{_plain(key)} would be {_plain(json.dumps(was, ensure_ascii=False))} by the backup, which was not taken over: what "
+    def said(was) -> str:
+        return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False))
+    todo += [f"{_plain(key)} would be {said(was)} by the backup, which was not taken over: what "
              "ccx may do and spend here goes no further than you had set here (now in ccx/settings.toml, which goes before "
              "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
              for key, was in got["yes_not_taken"]]
+    todo += [f"{_plain(key)} is {said(was)}, as in the backup: this computer had no role of that name. Look whether you want it so"
+             for key, was in got["new_roles"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
              "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
     todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "

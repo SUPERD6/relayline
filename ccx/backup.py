@@ -15,8 +15,8 @@ import tomllib
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import __version__, gitpaths, inplace, keyfiles, oslock, overflow
-from .config import Paths, load_config
+from . import __version__, gitpaths, inplace, keyfiles, modules, oslock, overflow, tighter
+from .config import MODULES, Paths, load_config, module_roots
 from .jsonfile import atomic_json
 from .logfile import loads_line
 
@@ -411,12 +411,8 @@ def _config(p: Paths) -> dict:
         return load_config(Paths(folder(p) / "none"))
 
 
-def _parts(x: dict, at: tuple = ()) -> dict:
-    return {k: v for n, y in x.items() for k, v in (_parts(y, (*at, n)) if isinstance(y, dict) else {(*at, n): y}).items()}
-
-
 def _flat(x: dict) -> dict:
-    return {".".join(k): v for k, v in _parts(x).items()}
+    return {".".join(k): v for k, v in tighter.parts(x).items()}
 
 
 def at_work(p: Paths) -> list[str]:
@@ -463,7 +459,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             comes.mkdir()
             made = unpacked(p, path, comes)
             rows = _join(p.hub / LEDGER, comes / LEDGER)
-            held = _no_yes_from_before(p, comes, a_yes)
+            held, new = _no_yes_from_before(p, comes, a_yes)
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
             old = []
             for n in names:
@@ -489,7 +485,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             raise
     return {"restored": len(names), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
             "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
-            "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held,
+            "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held, "new_roles": new,
             "elsewhere": made["elsewhere"], "fill_in": made["about"].get("left_out") or []}
 
 
@@ -699,9 +695,10 @@ def _reads(line: bytes):
         return None
 
 
-def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]]:
-    """Set each of YES in the settings that come to what both sides allow, and leave each other one that is `a_yes` as this
-    computer has it, if it was set here. -> [(setting, what the pack said)]."""
+def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> tuple[list[tuple[str, object]], list[tuple[str, object]]]:
+    """Set each of YES in the settings that come to what both sides allow, leave each other one that is `a_yes` as this
+    computer has it, if it was set here, and let what is only written by hand get stricter, never looser (ccx/tighter.py).
+    -> [(setting, what the pack said)] of what was not taken, and of what came with a role that is new here."""
     from . import settings
     its = Paths(comes)
     there = [f for f in ("settings.toml", "tiers.toml") if (its.state / f).exists()]
@@ -715,7 +712,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
             its.state.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p.state / f, its.state / f)
     try:
-        now, then = _flat(_config(p)), _flat(comes_with := load_config(its))
+        now, then = _flat(is_here := _config(p)), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
@@ -729,18 +726,33 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
         here = {}
         for f in (p.user_tiers, p.settings):
             with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
-                here |= _parts(tomllib.loads(f.read_text(encoding="utf-8")))
+                here |= tighter.parts(tomllib.loads(f.read_text(encoding="utf-8")))
         for parts, v in here.items():
             if len(parts) < 2 or parts[0] == "providers" and parts[1] not in (comes_with.get("providers") or {}):
                 continue                    # says nothing there; a provider the pack does not have goes with its file
             if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
                 settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))
-        return out
+        for name in {*comes_with["permissions"], *MODULES}:
+            if own := _of_module(p, name):                  # its own arguments, under what each side wrote over them
+                for cfg in (is_here, comes_with):
+                    cfg["permissions"][name] = {**own, **cfg["permissions"].get(name, {})}
+        for parts, (v, was) in tighter.held(is_here, comes_with).items():
+            settings.write_value(its.settings, parts, v)
+            out.append((".".join(parts), was))
+        return out, [(".".join(k), v) for k, v in tighter.new_roles(is_here, comes_with).items()]
     finally:
         for f in {"settings.toml", "tiers.toml"} - {*there}:
             if _same(p.state / f, its.state / f):
                 (its.state / f).unlink()
+
+
+def _of_module(p: Paths, name: str) -> dict:
+    """What the module `name` may do as it was made, on or off; {}: it is none, or cannot be used here."""
+    try:
+        return (MODULES.get(name) or modules.read(name, module_roots(p), (), __version__))["permissions"]
+    except (OSError, ValueError):
+        return {}
 
 
 def status(p: Paths) -> tuple[str, str] | None:

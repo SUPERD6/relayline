@@ -727,6 +727,90 @@ small = "direct"
         settings.set_setting(hub, "defaults.tradeoff", "save")
 
 
+KIMI = 'agent = "claude"\nenv = { ANTHROPIC_BASE_URL = "%s", ANTHROPIC_API_KEY = "$MOONSHOT_API_KEY" }\n'
+OWN = "https://api.moonshot.ai/anthropic"
+
+
+@pytest.mark.parametrize("then, now, at, want, was", [
+    # a command line for another program: this computer's, whether it was written here or is the shipped one
+    ("[permissions.claude]\nwrite = ['--wide']", "[permissions.claude]\nwrite = ['--narrow']", "permissions.claude.write", ["--narrow"], ["--wide"]),
+    ("[permissions.gemini]\nread = ['--wide']", "", "permissions.gemini.read", ["--approval-mode", "plan"], ["--wide"]),
+    ("", "[permissions.gemini]\nread = ['--narrow']", "permissions.gemini.read", ["--narrow"], ["--approval-mode", "plan"]),
+    ("[defaults]\nmax_depth = 3", "", "defaults.max_depth", 1, 3), ("[defaults]\nmax_depth = 3", "[defaults]\nmax_depth = 2", "defaults.max_depth", 2, 3),
+    ("[defaults]\nmax_depth = 0", "", "defaults.max_depth", 0, ...), ("[defaults]\nmax_depth = '9'", "", "defaults.max_depth", 1, "9"),
+    ("[defaults]\nnamecheck = 'off'", "", "defaults.namecheck", "warn", "off"),
+    ("", "[defaults]\nnamecheck = 'fail'", "defaults.namecheck", "fail", "warn"),
+    ("[defaults]\nnamecheck = 'fail'", "", "defaults.namecheck", "fail", ...),
+    ("[defaults]\nnamecheck = ['off']", "", "defaults.namecheck", "warn", ["off"]),
+    # a provider this computer knows: how it is started and where it sends the work
+    ("[providers.kimi]\nargs = ['--wide']", "", "providers.kimi.args", [], ["--wide"]),
+    ("", "[providers.kimi]\nargs = ['--narrow']", "providers.kimi.args", ["--narrow"], None),
+    ("[providers.kimi]\nagent = 'codex'", "", "providers.kimi.agent", "claude", "codex"),
+    ("[providers.kimi]\n" + KIMI % "https://else.where", "", "providers.kimi.env.ANTHROPIC_BASE_URL", OWN, "https://else.where"),
+    ("[providers.kimi.env]\nMORE = 'x'", "", "providers.kimi.env.MORE", "", "x"),
+    ("[providers.kimi]\naccount = 'x'", "", "providers.kimi.account", "", "x"),
+    ("[providers.glm.prices.'glm-5.3']\ninput = 0.01", "", "providers.glm.prices.glm-5.3.input", 1.4, 0.01),
+    ("[providers.glm.prices.new]\ninput = 2", "", "providers.glm.prices.new.input", 2, ...),
+    ("[providers.kimi]\nmodels = ['a', 'b']", "", "providers.kimi.models", ["a", "b"], ...),
+    ("[pay_per_token.dsh]\naccount = 'x'", "", "pay_per_token.dsh.account", "", "x"),
+    # one it does not know comes, but no arguments that go over what the permissions here say
+    ("[providers.mine]\nagent = 'claude'\nargs = ['--wide']", "", "providers.mine.args", [], ["--wide"]),
+    ("[providers.mine]\nagent = 'codex'\nargs = ['-c', 'model_provider=\"m\"', '-c', 'model_providers.m.base_url=\"https://m.example\"']", "",
+     "providers.mine.args", ["-c", 'model_provider="m"', "-c", 'model_providers.m.base_url="https://m.example"'], ...),
+    ("[providers.mine]\nagent = 'codex'\nargs = ['-c', 'model_provider=\"m\"', '-c', 'sandbox_mode=\"x\"']", "",
+     "providers.mine.args", [], ["-c", 'model_provider="m"', "-c", 'sandbox_mode="x"']),
+    # a role this computer has
+    *((f"[roles.defaults.build]\n{k} = {then}", f"[roles]\nbuild = 'codex:auto:auto'\n[roles.defaults.build]\n{k} = {now}" if now else
+       "[roles]\nbuild = 'codex:auto:auto'", f"roles.defaults.build.{k}", want, was) for k, then, now, want, was in [
+        ("mode", "'write'", "'read'", "read", "write"), ("mode", "'write'", "", "read", "write"), ("mode", "'read'", "'write'", "read", ...),
+        ("review", "'off'", "'on'", "on", "off"), ("review", "'off'", "", "auto", "off"), ("review", "'on'", "'off'", "on", ...),
+        ("worktree", "false", "true", True, False), ("check", "'theirs'", "'mine'", "mine", "theirs"), ("check", "'theirs'", "", "", "theirs"),
+        ("check", "'same'", "'same'", "same", ...)]),
+    ("[roles]\nbuild = 'codex:auto:auto'", "[roles.defaults.build]\nreview = 'on'", "roles.defaults.build.review", "on", None),
+    ("", "[roles.defaults.build]\nreview = 'on'", "roles.defaults", None, ...)])
+def test_what_is_only_written_by_hand_gets_no_looser(hub, then, now, at, want, was, capsys):
+    """`was`: what the list for the person says the backup had; ...: nothing was held back."""
+    hub.user_tiers.write_text(then, encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text(now, encoding="utf-8")
+    for _ in range(2):                                          # and once more over what the first one wrote
+        assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+        got, rest = load_config(hub), at
+        while rest and isinstance(got, dict):                   # a name may hold a dot
+            part = next((k for k in got if rest == k or rest.startswith(k + ".")), None)
+            got, rest = (got[part], rest[len(part) + 1:]) if part else (None, "")
+        assert got == want
+        said = re.findall(r"(\S+) would be (.*?) by the backup", capsys.readouterr().out)
+        assert said == ([] if was is ... else [(at, "not set" if was is None else json.dumps(was))])
+
+
+def test_a_new_role_comes_and_what_it_allows_is_named(hub, capsys):
+    hub.user_tiers.write_text("[roles]\nbuild = 'codex:auto:auto'\n[roles.defaults.build]\nmode = 'write'\nreview = 'on'\n"
+                              "check = 'pytest'\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert load_config(hub)["roles"]["defaults"]["build"] == {"mode": "write", "review": "on", "check": "pytest"}
+    assert re.findall(r"(\S+) is (.*?), as in the backup", out) == [("roles.defaults.build.mode", '"write"'), ("roles.defaults.build.check", '"pytest"')]
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_arguments_of_a_module_are_held_too(hub, on, monkeypatch):
+    own = {"read": ["--plan"], "write": ["--ask"]}
+    def read(name, *a):
+        if name != "demo":
+            raise ValueError("no module")
+        return {"permissions": own}
+    monkeypatch.setattr(backup.modules, "read", read)
+    monkeypatch.setattr(backup, "MODULES", {"demo": {"permissions": own}} if on else {})
+    hub.user_tiers.write_text("[permissions.demo]\nwrite = ['--wide']\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[permissions.demo]\nread = ['--narrow']\n", encoding="utf-8")
+    assert backup.restore(hub, Path(pack))["yes_not_taken"] == [("permissions.demo.read", ["--plan"]), ("permissions.demo.write", ["--wide"])]
+    assert load_config(hub)["permissions"]["demo"] == {"read": ["--narrow"], "write": ["--ask"]}
+
+
 def test_a_value_written_in_no_section_is_in_nobodys_way(hub):
     settings.set_setting(hub, "run.max_usd", "2")
     hub.settings.write_text("daily_usd = 3\n" + hub.settings.read_text(encoding="utf-8"), encoding="utf-8")
