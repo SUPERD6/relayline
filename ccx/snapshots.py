@@ -394,7 +394,7 @@ def _quoted(folder: Path) -> str:
 def write_down(run_dir: Path, when: str, rec: dict) -> dict:
     """-> the whole of it (a line has room for 200 names of a list), and `unwritten`, why, when it was not written."""
     try:
-        events.append(run_dir, "snapshot", "ccx", events.capped({"when": when, **rec}))
+        events.append(run_dir, "snapshot", "ccx", events.capped({"when": when, **rec}), job=ledger.job_of(run_dir))
     except (OSError, events.Refused) as e:
         print(f"ccx: the copy of the files ({when}) could not be written down: {why_of(e)}", file=sys.stderr)
         rec = {**rec, "unwritten": why_of(e)}

@@ -13,6 +13,7 @@ Off by default (`[lanes] default = 0`): `ccx batch --lanes N` / `ccx q run --lan
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Callable
 
@@ -136,6 +137,17 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
 
 def run_lanes(lanes: list[list], step: Callable, lim: dict, threads: int) -> list[dict]:
     """Lanes side by side (at most `threads` at once), each one in order; results lane by lane."""
+    broke = []
+
+    def one(ctx, n: int, lane: list) -> list[dict]:
+        if broke:                                # nor when any of them raised: `map` tells of that one when its turn comes
+            return []
+        try:
+            return ctx.run(walk, lane, step, lim, n)
+        except BaseException:
+            broke.append(n)
+            raise
     with ThreadPoolExecutor(max_workers=max(1, min(threads, len(lanes)))) as ex:
-        done = list(ex.map(lambda x: walk(x[1], step, lim, x[0]), enumerate(lanes)))
-    return [r for lane in done for r in lane]
+        # map, not submit: when the wait is cut off, the lanes that have not begun do not begin
+        done = ex.map(one, [copy_context() for _ in lanes], range(len(lanes)), lanes)
+        return [r for lane in done for r in lane]

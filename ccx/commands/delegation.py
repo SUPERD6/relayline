@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, grants, holds, jobcost, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, diskroom, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -301,6 +301,11 @@ def _refused_off(p, cfg: dict, a, what: str) -> bool:
     return True
 
 
+def _asker() -> dict:
+    """Who asked for a run that did not start: without an approval, which it did not use up."""
+    return {k: v for k, v in lead.behind().items() if k != "grant"}
+
+
 def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
     """The detached half of `ccx run --bg` whose routing says "do it yourself": no sub-agent starts, so nothing
     would ever write the run.json `ccx show <id> --wait` polls, and the lead waited out its whole timeout. Write a
@@ -310,7 +315,7 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
     if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
         return
     advice = route.get("advice") or "routing advised against delegating this task"
-    rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "not_delegated",
+    rec = {"run_id": rid, "ts": time.time(), "started_by": _asker(), "state": "finished", "ok": False, "kind": "not_delegated",
            "to": route.get("to") or "-", "tier": route.get("tier") or "-",
            "mode": (route.get("mode") or {}).get("mode"), "caller": caller,
            "cwd": str(Path(a.cwd or os.getcwd()).resolve()), "label": getattr(a, "label", None) or "",
@@ -334,7 +339,7 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
 
 def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
                    next_step: str | None = None, **more) -> None:
-    rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
+    rec = {"run_id": rid, "ts": time.time(), "started_by": _asker(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
            "cwd": str(Path(cwd or getattr(a, "cwd", None) or os.getcwd()).resolve()),
@@ -509,7 +514,8 @@ def _with_grant(a, command) -> int:
         admission = prepare(p, a)
         if admission:
             a._grant_files = admission.files
-        return command(a, admission)
+        with lead.acting_for(grant=a.grant):
+            return command(a, admission)
     except grants.Refused as exc:
         out = grants.refusal(p, a.grant, a.cmd, exc, dispatch=True)
         _bg_grant_refused(p, a, out["why"])

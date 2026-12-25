@@ -26,7 +26,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, owed, recover, runners, snapshots
+from . import happened, lead, ledger, oslock, owed, recover, runners, snapshots
 from .assessment import review_word, task_program
 from .config import Paths
 from .jsonfile import atomic_json
@@ -139,7 +139,8 @@ def _fix_may_come(p: Paths, rec: dict) -> bool:
 
 
 def _request(run_dir, host: str) -> None:
-    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host})
+    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
+    ledger.keep_told(run_dir)               # now: the next one to ask writes over it
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -296,9 +297,12 @@ def _abandon(p: Paths, run_id: str) -> dict:
     why = "Abandoned without stopping the process. It may still be running."
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
-        rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
-                                  claim_guard=record_guard(p.runs / run_id, required=True))
-               or ledger.load_run(p, run_id))
+        asked, behind = time.time(), lead.behind()
+        closed = recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
+                                    claim_guard=record_guard(p.runs / run_id, required=True))
+        if closed:
+            happened.note(p.runs / run_id, closed, "stop", {"abandoned": True, "ts": asked}, behind)
+        rec = closed or ledger.load_run(p, run_id)
     out = {"run_id": run_id, "stopped": False, "killed": False, "state": rec.get("state"), "kind": rec.get("kind")}
     if rec.get("state") == "abandoned":
         out.update(status="abandoned", why=why)
@@ -510,7 +514,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if _no_record_yet(p, run_id):
         # #1049: the id is handed out before run.json is written (--bg prints it, `ccx q ls` shows it as `live`). The
         # run looks for the request before it starts the sub-agent, so leave it; there is no record to close
-        _request(run_dir, host)
+        if not (run_dir / "stop.request").exists():         # there is no record yet to tell of the first one who asked
+            _request(run_dir, host)
         # looked at again after the request went in: still no record means the run has not looked for one yet. A
         # record that appeared meanwhile is handled below like any other
         if not (run_dir / "run.json").exists():

@@ -6,7 +6,7 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, keptgit, ledger, oslock, plan_check, project, queue as wq,
+from . import (accept, autonomy, grant_dispatch, grants, keptgit, lead, ledger, oslock, plan_check, project, queue as wq,
                queuerules, unfinished, untracked, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
@@ -308,7 +308,8 @@ def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):
 
     def execute(payload):
         nonlocal result
-        result = act(payload, live)
+        with lead.acting_for(grant=gid):                # who used it is beside it: the one who gave it is in the grant
+            result = act(payload, live)
         return {"exit": result[1]}
 
     g = grants.Guard(grants.ledger_path(p), {op["kind"]: grants.Kind(recheck, execute)})

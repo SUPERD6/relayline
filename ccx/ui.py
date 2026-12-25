@@ -2025,7 +2025,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
-    env = {**os.environ, lead.PAGE: "1"}
+    env = {**os.environ, lead.BEHIND: "page"}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
@@ -2205,7 +2205,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid

@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, ledger, own_files
+from . import gitconfig, holds, lead, ledger, own_files
 from .assessment import task_program
 from .config import Paths
 from .jsonfile import atomic_json, read_json
@@ -218,7 +218,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
             r["resume"] = out.get("resume") or f"ccx resume {wid}"
         return r
     unsure = bool((_holder(folder) or {}).get("unsure"))
-    request = {"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()}
+    request = {"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname(), **lead.behind()}
     atomic_json(folder / STOP_FILE, request)
     try:                     # read again after the request went in: a check after the docs stage that started
         _, again = read(p, wid)  # meanwhile is seen here, or it saw the request itself (#1256)

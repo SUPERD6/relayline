@@ -164,6 +164,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+        self.assertEqual({k: self.rec(got["id"])["started_by"].get(k) for k in ("who", "by")}, {"who": "ai", "by": "claude"})
 
     def test_a_named_ai_starts_and_only_to_keeps_the_others_out(self):
         long = "Compare how the three parsers treat broken input and list each difference"

@@ -6,11 +6,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import events
+from . import events, ledger
 from .gitpaths import worktree_repo
-
-# what undone.json says was not taken back
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
+from .happened import UNDO_LISTS
 
 
 def project_of(rec: dict) -> Path | None:
@@ -120,7 +118,7 @@ def set_aside(it: dict) -> bool:
 def tried(run_dir: Path, who: str, data: dict) -> str | None:
     """Write down what became of a try to put it into the project. -> why it could not be written, None when it is."""
     try:
-        events.append(run_dir, "accept", who, events.capped(data))
+        events.append(run_dir, "accept", who, events.capped(data), job=ledger.job_of(run_dir))
     except (OSError, events.Refused) as e:                  # the ledger and merge.json have it too
         return f"not written down in the run's {events.NAME}: {e}"
     return None

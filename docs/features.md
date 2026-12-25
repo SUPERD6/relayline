@@ -2418,8 +2418,15 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - With `ccx config set snapshots.end true` ccx also copies how the run left the whole folder, and writes down which files changed,
   which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
   changed *while* it ran, not proof of who did it. Experimental, off.
-- Both copies are a line each in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added to
-  and is meant to take the other things that happen in a run as well. A line cut off by a crash costs only itself, and
+- `ccx show RUN --full` ends with what happened in the whole job, from the first run to the last: who started it (you at the
+  command line, you on the page, an AI and which, or ccx itself for a review or a fix round), each attempt and by whom, each
+  check, the review, who had it stopped, who judged it, who put it into the project and who took it back. Used with an
+  approval of yours, the line names that approval. `not known who` means just that: ccx saw neither a person's terminal nor an AI around
+  the command. It is a note for later, not proof: an AI can type in a terminal too. When a run's record is damaged, `ccx show RUN` still tells this,
+  under `what_happened`. A piece of a merged batch that was done again on its own is a job of its own. Runs of an older ccx have no such lines; queues (`q-…`) and pipelines (`w-…`) as such have none either, only the runs in them.
+- All this and the two copies are lines in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added
+  to: no task text, no answer, no command, only names, numbers and codes, and why a change could not be put into the project
+  (which can quote git). A line cut off by a crash costs only itself, and
   `ccx doctor` says so. A list on a line stops at 200 names and says how many more there are.
 - Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
   20 MB, files that are not on this disk or cannot be read, and repositories inside this one (submodules are not looked

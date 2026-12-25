@@ -268,12 +268,16 @@ def review_shown(review: object) -> str:
 def review_word(review: object) -> str:
     """See the module docstring."""
     shown = review_shown(review)
+    return in_words(review.get("verdict") if isinstance(review, dict) else None, shown)
+
+
+def in_words(verdict: object, shown: str) -> str:
+    """review_word of a review of which only the verdict and its review_shown were kept."""
     if shown == "owed":
         return NOT_YET
     if shown == "mutual":
         return MUTUAL
-    return shown if not isinstance(review, dict) or review.get("verdict") != "pass" or shown == "pass" else (
-        "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN))
+    return shown if verdict != "pass" or shown == "pass" else "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN)
 
 
 def _text(value: object) -> str:

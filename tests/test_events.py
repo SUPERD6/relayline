@@ -31,8 +31,7 @@ def xs(run):
 
 
 def test_a_line_and_its_header(run):
-    (run / "run.json").write_text('{"task_id": "the job"}', encoding="utf-8")
-    assert ev.append(run, "snapshot", "line", {"x": "中文 名字.txt"}) == 1
+    assert ev.append(run, "snapshot", "line", {"x": "中文 名字.txt"}, job="the job") == 1
     head, row = [json.loads(x) for x in (run / ev.NAME).read_bytes().decode("utf-8").splitlines()]
     assert {k: head[k] for k in ("fmt", "kind", "run", "job", "n", "who", "ccx")} == {
         "fmt": 1, "kind": "header", "run": "运行 1", "job": "the job", "n": 0, "who": "ccx", "ccx": __version__}
