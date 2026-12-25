@@ -120,10 +120,10 @@ def look(p) -> list[tuple[str, Path, str]]:
         return []
     made = launcher.suffix.lower() != ".exe"
     want, text = launcher.parent / "ccx", script(launcher) if made else None
-    # one of ours further down PATH stays: nothing sees it now, and it is right again when this session's PATH (a virtual
-    # environment, say) is gone
-    at = folders.index(launcher.parent)
-    near = folders[:at] if text else folders if made else folders[:at + 1]
+    # only one that Bash takes now can be wrong; further down PATH it hides nothing, and it is right again when this
+    # session's PATH (a virtual environment or a clone's bin/ in front, say) is gone
+    at, end = folders.index(launcher.parent), next((i for i, f in enumerate(folders) if _theirs(f)), len(folders))
+    near = folders[:min(end, at if text else end if made else at + 1)]
     old = [f for f in near if ours(f / "ccx") and not (text and _same(f, want.parent))]
     steps = [("drop", f / "ccx", f"PowerShell and cmd start {launcher}") for f in old]
     first = next((f for f in folders if f not in old and (_theirs(f) or ours(f / "ccx"))), None)

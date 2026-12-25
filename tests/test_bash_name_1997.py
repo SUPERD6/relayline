@@ -218,7 +218,7 @@ def test_a_file_of_ours_that_no_longer_fits_goes(spot, tmp_path, monkeypatch, ca
     assert [x[0] for x in bashname.look(HUB)] == (["leave"] if case == "cannot be read" else [])
 
 
-@pytest.mark.parametrize("name", ["ccx.exe", "ccx.cmd"])
+@pytest.mark.parametrize("name", ["ccx.exe", "ccx.cmd", "bin of a clone"])
 def test_another_ccx_first_on_path_for_a_while_costs_nothing(spot, tmp_path, monkeypatch, name):
     clone, tools = spot
     apply()
@@ -226,11 +226,14 @@ def test_another_ccx_first_on_path_for_a_while_costs_nothing(spot, tmp_path, mon
     venv.mkdir()
     if name == "ccx.exe":
         (venv / name).write_bytes(b"MZ")
+    elif name != "ccx.cmd":
+        for x in ("ccx", "ccx.cmd"):
+            shutil.copy(ROOT / "bin" / x, venv / x)
     else:
         shutil.copytree(clone, tmp_path / "B")
         launcher(venv, f'"{tmp_path / "B" / "ccx.py"}"')
     monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv, tools))))
-    assert [x[0] for x in bashname.look(HUB)] == ([] if name == "ccx.exe" else ["write"])
+    assert [x[0] for x in bashname.look(HUB)] == (["write"] if name == "ccx.cmd" else [])
     apply()
     assert (tools / "ccx").read_bytes() == kept and bashname.look(HUB) == []
     monkeypatch.setenv("PATH", str(tools))
