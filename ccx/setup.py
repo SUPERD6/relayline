@@ -528,8 +528,10 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     if got["notes_changed"]:
         w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
     todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
+    roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
+    roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
     todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
-             ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
+             roots if not Path(r).expanduser().exists()]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
     def said(was) -> str:
         return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
@@ -537,8 +539,8 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
              "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
              "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
              for key, was in got["yes_not_taken"]]
-    todo += [f"{_plain(key)} is {said(v)} now, as in the backup: it was not set on this computer. Look whether you want it so"
-             for key, v in got["came"]]
+    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ({'it was ' * (was is not None)}{said(was)} here). Look whether you want it so"
+             for key, v, was in got["came"]]
     todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
              f"{got['aside']}" for f in got["unread"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "

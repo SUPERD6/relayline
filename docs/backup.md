@@ -64,7 +64,7 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    `review.late`, `run.go_on`, `quota.paid_overflow`, `codex_subagent.mcp`, `claude_subagent.mcp`,
    `claude_subagent.read_project_notes`, `review.skip_when_clean`, `review.must_needs_repro`, `review.context`.
    They come back only as far as the pack and this computer both allow. The other ones only you change (limits on spending,
-   `security.*`, `check.*`, `claude_subagent.*`, who reviews and whether, and the like) stay as they are where you set them
+   `security.*`, `check.*`, who reviews and whether, and the like) stay as they are where you set them
    on this computer, and come back where you did not, or where the file with them is damaged. Preferences (`defaults.tradeoff`,
    `lead.slim_context`, `hooks.*` and the like) come back as they were. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
@@ -72,18 +72,20 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    the whole pack is refused otherwise.
 6. These can only be written by hand into `tiers.toml`. What an AI may do stays as it is in force on this computer or gets
    stricter, whether you wrote it here or it is what ccx ships with; it is written into `ccx/settings.toml`, which goes
-   before `tiers.toml`, so change it there. The list at the end names each one that was not taken, with what the backup had:
+   before `tiers.toml`, so change it there (without that line, `tiers.toml` or what ccx ships with counts again). The list at the end names each one that was not taken, with what the backup had:
    - `[permissions]` (the arguments that say what an AI may do), and what in `[autonomy]`, `[claude_subagent]` and
      `[codex_subagent]` has no `ccx config set`, stay as they are here: ccx cannot tell which of two command lines allows
      less. If you had made it stricter on the old computer, write that again on the new one.
    - `defaults.max_depth`, `defaults.namecheck` and the `mode`, `review` and `worktree` of `[roles.defaults]`: the stricter
      of the two, where no `mode` counts as `read`. The `check` command of a role stays as it is here.
    - `[providers]` and `[pay_per_token]`: how one that is here is started, where it sends the work and the prices you have
-     stay as they are here; its list of models comes back. A setting of `env` that only the backup has is left empty. One
+     stay as they are here; its list of models comes back. A variable of `env` that only the backup has is empty for it: take
+     that line out if it is to have the one of your computer. One
      that is not here comes as it was, without `args`, unless these only say which server and key to use.
 
    The rest comes back, and the list names what you should look at: a provider this computer did not have, a price or a
-   daily limit that was not set here, what a new role allows, `[presets]`.
+   daily limit that was not set here, what a new role allows, `[presets]`, `[subagents]`. A pack, or a computer, where one
+   of these settings is a table and should be a value, or the other way round, is refused, with its name.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 

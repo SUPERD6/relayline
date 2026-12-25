@@ -344,6 +344,8 @@ def unpacked(p: Paths, path: Path, into: Path) -> dict:
         cfg, elsewhere = load_config(Paths(into)), _own_places(p, into)
         if bad := [k for k in YES if not isinstance(cfg.get(k.partition(".")[0], {}), dict)]:
             raise ValueError(f"{bad[0].partition('.')[0]} is no table")
+        if bad := tighter.no_fit(cfg):
+            raise ValueError(f"{bad} is not what belongs there")
     except (ValueError, TypeError, AttributeError) as e:
         raise ValueError(f"{path.name} holds settings ccx cannot read: {e}") from e
     lay = (Paths(into) if (into / "ccx" / "layout.toml").exists() else p).layout
@@ -694,7 +696,7 @@ def _reads(line: bytes):
 def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
     """Set each of YES in the settings that come to what both sides allow, leave each other one that is `a_yes` as this
     computer has it, if it was set here, and let what is only written by hand get stricter, never looser (ccx/tighter.py).
-    -> yes_not_taken: [(setting, what the pack said)], came: [(what is written by hand and is another now, its value)],
+    -> yes_not_taken: [(setting, what the pack said)], came: [(what is written by hand and is another now, its value, what it was)],
     unread: the settings files of this computer that could not be read."""
     from . import settings
     its = Paths(comes)
@@ -710,6 +712,9 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
             shutil.copyfile(p.state / f, its.state / f)
     try:
         is_here = load_config(p, unread=(unread := []))
+        if bad := tighter.no_fit(is_here):
+            raise ValueError(f"{bad} in the settings of this computer is not what belongs there: put it right, or move the "
+                             "file away, first")
         now, then = _flat(is_here), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
@@ -739,7 +744,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
             settings.write_value(its.settings, parts, v)
             out.append((".".join(parts), was))
         told = {k for k, _ in out} | {*settings.SETTINGS}
-        came = [(k, v) for at, v in tighter.came(is_here, load_config(its), a_yes).items() if (k := ".".join(at)) not in told]
+        came = [(k, *v) for at, v in tighter.came(is_here, load_config(its), a_yes).items() if (k := ".".join(at)) not in told]
         return {"yes_not_taken": out, "came": came, "unread": [f.name for f in unread]}
     finally:
         for f in {"settings.toml", "tiers.toml"} - {*there}:

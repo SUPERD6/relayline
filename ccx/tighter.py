@@ -8,7 +8,13 @@ BY_HAND = ("autonomy", "claude_subagent", "codex_subagent")     # what in these 
 NAMECHECK = ("off", "warn", "fail")
 # of a provider: what stands for "not there" in the file that goes before tiers.toml. Other parts of one just come back
 NOTHING = {"args": [], "agent": "claude", "account": "", "vendor": ""}
+LOOK = ("permissions", "providers", "pay_per_token", "presets", "subagents")     # what of these comes back is named
 WHERE = ("name", "base_url", "env_key", "wire_api")             # of a model provider of Codex
+
+VALUE = (str, int, float)
+_PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {"*": VALUE}}}}
+SHAPE = {"permissions": {"*": {"*": list}}, "providers": _PAID, "pay_per_token": _PAID, "presets": {"*": {}}, "subagents": {},
+         "roles": {"defaults": {"*": {"*": VALUE}}}, "defaults": {}, **{k: {} for k in BY_HAND}}
 
 
 def held(now: dict, then: dict) -> dict[tuple[str, ...], tuple[object, object]]:
@@ -17,19 +23,41 @@ def held(now: dict, then: dict) -> dict[tuple[str, ...], tuple[object, object]]:
     return {**_permissions(now, then), **_paid(now, then), **_roles(now, then), **_defaults(now, then)}
 
 
-def came(now: dict, then: dict, a_yes) -> dict[tuple[str, ...], object]:
-    """What the person should look at afterwards: `then` is what is in force now, and differs in these from what was."""
-    out = {("providers", name): v for name, v in _of(then, "providers").items() if name not in _of(now, "providers")}
+def came(now: dict, then: dict, a_yes) -> dict[tuple[str, ...], tuple[object, object]]:
+    """What the person should look at afterwards: `then` is in force now. -> {a setting: (its value, what it was)}"""
+    out = {("providers", name): (v, None) for name, v in _of(then, "providers").items() if name not in _of(now, "providers")}
     was = parts(now)
     for k, v in parts(then).items():
         if k[:2] in out or k[2:3] == ("models",) or k in was and was[k] == v:
             continue
         if k[:2] == ("roles", "defaults"):
-            if len(k) == 4 and not _knows(now, k[2]) and (k[3] == "check" and v or k[3] in ROLE_STRICTNESS and _strictest(k[3], v, ROLE_UNSET[k[3]]) != v):
-                out[k] = v
-        elif k[0] in ("permissions", "providers", "pay_per_token", "presets") or a_yes(".".join(k)):
-            out[k] = v
+            look = not _knows(now, k[2]) and _allows(k[3], v)
+        else:
+            look = k[0] in LOOK or k == ("defaults", "queue_failure_limit") or a_yes(".".join(k))
+        if look:
+            out[k] = (v, was.get(k))
     return out
+
+
+def no_fit(x, shape: dict = None, at: tuple = ()) -> str | None:
+    """The first of these settings that is a table where a value belongs, or the other way round: neither ccx nor what is
+    held here could go by it."""
+    shape = SHAPE if shape is None else shape
+    if not isinstance(x, dict):
+        return ".".join(at)
+    for k, v in x.items():
+        want = shape.get(k, shape.get("*"))
+        if isinstance(want, dict):
+            if bad := no_fit(v, want, (*at, k)):
+                return bad
+        elif want and not isinstance(v, want):
+            return ".".join((*at, k))
+    return None
+
+
+def _allows(key: str, v) -> bool:
+    """Does this default of a role go further than none?"""
+    return bool(v) if key == "check" else key in ROLE_STRICTNESS and _strictest(key, v, ROLE_UNSET[key]) != v
 
 
 def _of(x, *at: str) -> dict:
@@ -53,18 +81,19 @@ def _paid(now: dict, then: dict) -> dict:
     like any other; which models it offers is no right."""
     out = {}
     for group in ("providers", "pay_per_token"):
-        for name, its in _of(then, group).items():
-            mine = _of(now, group).get(name)
+        here = _of(now, "pay_per_token") if group == "pay_per_token" else {}       # a provider goes with its file
+        for name in dict.fromkeys((*_of(then, group), *here)):
+            its, mine = _of(then, group, name), _of(now, group).get(name)
             if mine is None:
-                if (args := _of(its).get("args")) and not _only_where(args):
+                if (args := its.get("args")) and not _only_where(args):
                     out[group, name, "args"] = ([], args)
                 continue
-            a, b = parts(_of(mine)), parts(_of(its))
+            a, b = parts(_of(mine)), parts(its)
             for k in dict.fromkeys((*a, *b)):
                 nothing = "" if k[0] == "env" and len(k) == 2 else NOTHING.get(k[0])
                 own = a.get(k, nothing)
                 if k == ("unknown_run_usd",) and k not in a:        # then a run counts as the whole day
-                    own = a.get(("daily_usd",))
+                    own = max(a.get(("daily_usd",), 0), b.get(("daily_usd",), 0))
                 elif k[-1].endswith("_usd") or k[0] == "models":
                     continue
                 if own is not None and b.get(k, nothing) != own:

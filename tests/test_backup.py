@@ -822,8 +822,27 @@ def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
 
 def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
     now = {"pay_per_token": {"demo": {"daily_usd": 1.0}}}
-    for said, want in ((0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, {})):
-        assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": 1.0, "unknown_run_usd": said}}}) == want
+    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {})):
+        assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": day, "unknown_run_usd": said}}}) == want
+    shared = {"pay_per_token": {"demo": {"daily_usd": 1.0, "account": "x"}}}
+    assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}
+
+
+def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):
+    hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }]\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }, { kind = 'review' }]\n", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert 'as in the backup (it was [{"kind": "build"}, {"kind": "review"}] here)' in capsys.readouterr().out
+
+
+def test_folders_that_are_no_list_do_not_end_the_list(hub, capsys):
+    for said in ("projects = 3", "[projects]\nroots = 3", "[projects]\nroots = [3, '/not/here']"):
+        hub.settings.write_text(said, encoding="utf-8")
+        pack = backup.make(hub, "test")["pack"]
+        assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+        out = capsys.readouterr().out
+        assert "ccx sync --apply" in out and ("/not/here is in your settings" in out) == ("/not/here" in said)
 
 
 @pytest.mark.parametrize("bad", ["tiers.toml", "settings.toml"])
@@ -849,11 +868,24 @@ def test_a_pack_with_one_settings_file_does_not_loosen_the_other(hub):
     assert load_config(hub)["permissions"]["claude"]["write"] == ["--narrow"]
 
 
-@pytest.mark.parametrize("said", ["permissions = 3", "[permissions]\nclaude = 'x'", "[roles]\ndefaults = 'x'", "[roles.defaults]\nbuild = 'x'"])
-def test_a_value_where_a_table_belongs_changes_nothing(hub, said, capsys):
-    hub.settings.write_text(said, encoding="utf-8")
+@pytest.mark.parametrize("said", ["permissions = 3", "[permissions]\nclaude = 'x'", "[roles]\ndefaults = 'x'", "[roles.defaults]\nbuild = 'x'",
+                                  "[providers]\ndeepseek = false", "[providers.kimi.args]\nx = 1", "[providers.kimi.account]\nx = 1",
+                                  "[providers.kimi]\nenv = 'x'", "[pay_per_token]\ndsh = false"])
+@pytest.mark.parametrize("of_the_pack", [True, False])
+def test_a_value_where_a_table_belongs_changes_nothing(hub, said, of_the_pack, capsys):
+    fine = "[roles.defaults.build]\ncheck = 'x'\n"
+    hub.settings.write_text(said if of_the_pack else fine, encoding="utf-8")
     pack = backup.make(hub, "test")["pack"]
-    hub.settings.write_text("[roles.defaults.build]\ncheck = 'x'\n", encoding="utf-8")
+    hub.settings.write_text(fine if of_the_pack else said, encoding="utf-8")
+    was = data(hub)
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
+    assert "is not what belongs there" in capsys.readouterr().out and data(hub) == was
+
+
+def test_a_table_the_backup_has_a_value_for_changes_nothing(hub, capsys):
+    hub.settings.write_text("[policy]\nbands = 3\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[policy.bands]\nlarge_files = 9\n", encoding="utf-8")
     was = data(hub)
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
     assert "where a table belongs" in capsys.readouterr().out and data(hub) == was
