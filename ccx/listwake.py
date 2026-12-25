@@ -26,8 +26,9 @@ class Watch:
     """While one `ccx q run` works by the yes: the alarm for its list is there."""
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
-        """`how`: {"args", "said" (when a person did), "cwd", "session"} to start it again; `came`: unattended.came() of this one, or None; `once`: a person
-        wants no more than this round."""
+        """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" ({id: what it says} of the
+        pieces for which a person agreed to these args in the Windows Hello window)} to start it again; `came`:
+        unattended.came() of this one, or None; `once`: a person wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
         self.came, self.off = bool(came), False         # off: called off right after the alarm started it
@@ -101,6 +102,12 @@ def key(root: Path) -> str:
 
 def words(e: dict) -> str | None:
     return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
+
+
+def agreed(p, root: Path, args: list[str]) -> dict:
+    """For a `q run` that the alarm started: what its entry says of the person's yes to these very args."""
+    e = waitlist.lists(p).get(key(root), {})
+    return e["agreed"] if e.get("args") == args and isinstance(e.get("agreed"), dict) else {}
 
 
 def tidy(p, where) -> None:

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, restored, settings, tighter
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, restored, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
 from ccx.sync import sync_all
@@ -736,7 +736,8 @@ def test_a_yes_to_real_money_does_not_come_to_another_computer(hub, now, want, c
 def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
     here = {f"{s}.{k}": v for s, x in load_config(hub).items() if isinstance(x, dict) for k, v in x.items()}
     # these make ccx or an AI do less, or only stop the computer from sleeping: what is set here stands
-    less = {"check.no_cwd_exe", "security.credential_guard", "run.preflight_files", "run.keep_awake", "claude_subagent.stay_in_folder"}
+    less = {"check.no_cwd_exe", "security.credential_guard", "run.preflight_files", "run.keep_awake", "claude_subagent.stay_in_folder",
+            "security.hello_verifier"}
     assert {k for k, v in here.items() if v is False and onlyperson.a_yes(k)} - less <= {*backup.YES}
 
 
@@ -750,14 +751,15 @@ def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
     ("review.max_diff_chars", 900, 12000, 12000),
     ("review.by", {"codex": "claude:haiku:low"}, {"codex": "claude:sonnet:medium"}, {"codex": "claude:sonnet:medium"}),
     ("review.tests_model", "codex:x", "claude:sonnet", "claude:sonnet"), ("codex_subagent.write_reach", "config", "project", "project"),
-    ("claude_subagent.stay_in_folder", False, True, True), ("claude_subagent.read_guard", False, True, True),
+    ("security.hello_verifier", False, True, True), ("claude_subagent.stay_in_folder", False, True, True), ("claude_subagent.read_guard", False, True, True),
     # switches that let it do more: only where both say so, on a new computer too
     *((k, True, now, False) for now in (None, False) for k in ("codex_subagent.mcp", "claude_subagent.mcp",
       "claude_subagent.read_project_notes", "review.skip_when_clean", "review.context")),
     ("review.must_needs_repro", "downgrade", None, False), ("review.must_needs_repro", "downgrade", "confirm", False),
     ("claude_subagent.mcp", True, True, True)])
 @pytest.mark.parametrize("by_hand", [False, True])
-def test_told_of_is_not_the_same_as_held(hub, key, then, now, want, by_hand, capsys):
+def test_told_of_is_not_the_same_as_held(hub, key, then, now, want, by_hand, monkeypatch, capsys):
+    monkeypatch.setattr(personcheck, "check", lambda *a: ("ok", ""))        # with the switch on here, the person agrees
     top, name = key.split(".")
     file = hub.user_tiers if by_hand else hub.settings
     settings.write_value(file, key, then)

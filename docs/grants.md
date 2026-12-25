@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental.** Grants cover dispatch and the named actions below. This build has no system verifier.
+**Experimental.** Grants cover dispatch and the named actions below. The [person check](#person-check-windows-hello) that verified ones need is off by default.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -16,6 +16,56 @@ It also records the approval strength, source and deadline. The default lifetime
 | `recorded` | `cli_dispatch` | The guard stores `recorded:` plus a citation. It cannot confirm who approved. |
 
 Unknown kinds are refused. A recorded grant cannot be upgraded.
+
+## Person check (Windows Hello)
+
+**Experimental, off by default, tried on one Windows 11 machine only.** It needs Windows 11 (build 22000
+or later) with Windows Hello set up. A PIN, a fingerprint and a face all count. Once it is on, ccx asks in a Windows
+window whether it is you:
+
+- **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
+  be spent, changing what AIs may do or a safety setting, or landing work in a protected branch. It is the same whether you or
+  an AI at your terminal typed it. The window asks in one sentence, then shows the whole command and the folder (a long one
+  without its beginning, none when the command names it). A command that does not fit is refused. With `--all-ready` it
+  shows that word, not the pieces: a piece that gets ready while the window is open lands too.
+- **On the dashboard,** in desktop agent mode, for the protected buttons [below](#dashboard-experimental). In the ordinary mode
+  its buttons do not ask, except one that raises a queue's limit: that is a command as above.
+
+No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
+nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but not valid TOML do not count as that: one
+of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
+ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
+A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, though the next start does not tell of it.
+`ccx q confirm` and a higher cap for a job that goes on do not ask either: whether more can be spent is known only
+afterwards, and the next start says so.
+
+A yes counts for one minute, once. The one exception is the `--max-usd` of a list that [goes on by itself](go-on.md): it holds
+again each time, for the pieces that were in the list when that run began, and the window says so. After that minute
+ccx no longer waits, but the Windows window may stay open, and nothing outside can close it. A PIN typed into it then does nothing: press Cancel in it. While such a window is open, of ccx or of another
+program, ccx does not ask, as the new one would come up behind it: nothing is done, and it tells you to cancel that one first.
+
+1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
+2. `ccx doctor --person-check try` asks once and allows nothing.
+3. If that worked, add this to `ccx/tiers.toml` in your hub. To switch it off, take it out again; after a restore it may
+   also stand in `ccx/settings.toml`, which goes before that file.
+
+```toml
+[security]
+hello_verifier = true
+```
+
+On the machine it was tried on, both windows came to the front by themselves. The dashboard runs in the background, so the
+[Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) may
+keep its window behind: click the new icon in the taskbar (it may look like PowerShell).
+
+It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
+your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
+
+The PowerShell script is fixed and gets the text as data. Characters other than ASCII and common
+Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`, and so is a backslash that
+would read as part of such a code. A text that is over 512 characters with the words about the
+minute is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or
+late reply does not.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
 
@@ -126,11 +176,11 @@ exit code stands. In both cases the grant is spent. Check the actual outcome bef
 With a verifier, desktop agent mode previews protected buttons and chat `ccx run`. Match the eight-character
 fingerprint in the system dialog, then verify. The child command spends the grant. A background launch only
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
-decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
-actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
-The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot and `\\` for a backslash.
+decisions and replies, and memory approvals remain copy-only. **While the [person check](#person-check-windows-hello) is
+off, all protected actions fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
+The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot. A backslash is shown as it is, and as `\u005c` where it would read as part of such a code.
 In a chat command preview, an invisible character such as a zero-width space appears as `\u200b`. A typed backslash followed by `u200b` appears as `\\u200b`.
-The system summary shortens long project paths after accounting for escaped characters. Check the complete path on the page.
+The system summary shortens long project paths and branch names after accounting for escaped characters. Check the complete ones on the page.
 Chat offers manual commands only for ordinary tasks, `ccx run`, `ccx discuss` and `ccx say`.
 It uses the selected project and checked options, omits `--confirmed` and never copies a `review` shorthand.
 Chat offers no command if the project is missing, a preview has expired, the command would read from standard
@@ -139,7 +189,7 @@ Each `ccx ui` server allows one prompt at a time, so two servers can show two pr
 
 Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
 have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
-The page shows the 10-second retry delay for a failed identity check. A verification error has a separate message.
+The page shows the 10-second retry delay for a failed identity check. After you cancel, the page says only that you canceled and nothing ran; the delay still applies. A verification error has a separate message.
 The server checks the chat role and template before the prompt and again after verification. If either has
 changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
 after verification. Preview again even if you restore the original settings.
@@ -208,7 +258,7 @@ a fresh grant.
 
 ## Limits
 
-Once integrated with a trusted person check, verified actions can resist desktop agents clicking buttons,
+With the person check on, verified actions can resist desktop agents clicking buttons,
 forged text approvals, stale previews and double clicks. Call `consume(id)` while holding the action's own
 lock (merge lock, queue lock), so its target read is the recheck under that lock. Lifetimes are capped at
 one hour.
