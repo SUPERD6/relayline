@@ -1908,7 +1908,8 @@ started, the command waits for you instead ([threat model](threat-model.md)). A 
 one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
-unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
+on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one" or that the model must not change (then `--no-escalate` too), and for now when they named Codex themselves and did not say that another may go on. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
 
