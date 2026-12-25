@@ -26,7 +26,7 @@ from test_ccx import FAKES
 
 ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
-PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # its answer to a start waits for the record of the job (#2033)
+PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # for a test that reads more than `id` in the answer to a start (#2033)
 
 
 class Client:
@@ -138,8 +138,8 @@ class JobsEnv(AdapterEnv):
             time.sleep(0.05)
         self.assertFalse(still, f"{rid} has not ended")
 
-    def client(self, level="write", *flags, actor="claude", **env):
-        c = Client([*PATIENT, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
+    def client(self, level="write", *flags, actor="claude", server=SERVER, **env):
+        c = Client([*server, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
                    {**self.env, **env})
         self.clients.append(c)
         return c
@@ -162,7 +162,7 @@ class JobsEnv(AdapterEnv):
 
 class TestJobs(JobsEnv):
     def test_a_whole_job_from_plan_to_the_view_of_the_one_who_asked(self):
-        c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"')
+        c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"', server=PATIENT)
         plan = c.call("run", task="add half.py", to="codex", reviewer="claude:opus:high", check="small", plan_only=True)
         self.assertEqual((plan["state"], plan["mode"], plan["reviewer"]), ("plan", "write", "claude:opus:high"))
         self.assertTrue(plan["by"].startswith("codex:"))
@@ -250,7 +250,7 @@ class TestJobs(JobsEnv):
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):
             self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
-        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        c = self.client("write", "--max-usd", "0.0001", server=PATIENT, FAKE_STATUS="hang", FAKE_HANG_S="60")
         plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
         self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
         self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
@@ -295,7 +295,7 @@ class TestJobs(JobsEnv):
         look = self.client("look")
         self.assertEqual(sorted(look.tools), ["ccx_note", "ccx_show"])
         self.assertEqual(look.rpc("tools/call", name="ccx_run", arguments={"task": "x"})["error"]["code"], -32602)
-        read = self.client("read")
+        read = self.client("read", server=PATIENT)
         self.assertEqual(read.tools["ccx_run"]["inputSchema"]["properties"]["mode"]["enum"], ["read"])
         self.assertIn("may only read", read.call("run", True, task="fix the bug in half.py")["error"])
         self.assertIn("mode", read.call("run", True, task="look", mode="write")["error"])
@@ -340,6 +340,9 @@ class TestJobs(JobsEnv):
             c = self.client()
             got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)
             self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
+            until = time.time() + 60
+            while not (Paths(self.hub).runs / byhand / "run.json").exists() and time.time() < until:
+                time.sleep(0.05)                                                   # it was begun by hand: only its record says where
             self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
             self._over(byhand)
             again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
@@ -925,7 +928,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.rec(other["id"])["to"], "claude")
 
     def test_a_second_job_that_writes_gets_its_own_copy(self):
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
+        c = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         two = [c.end(x) for x in [c.begin("run", task=f"add part {i}", to="codex") for i in range(2)]]
         self.assertTrue(any(x.get("own_copy") for x in two), two)
         for x in two:
@@ -1771,7 +1774,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(c.call("show", id=rid)["files"], ["half.py"])
 
     def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
-        slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
+        slow = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         first, second = [slow.call("run", task=f"add part {i}", to="codex") for i in range(2)]
         slow.call("decide", id=first["id"], decision="stop")
         self.done(slow, second["id"])
@@ -2015,7 +2018,7 @@ class TestJobs(JobsEnv):
         self.state = self.top / "state2"
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(inner), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")        # both are stopped below
+        c = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")        # both are stopped below
         two = [c.call("run", task=f"add part {i}", to="codex") for i in range(2)]
         self.assertIn("own_copy", two[1])
         for x in two:
