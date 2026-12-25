@@ -686,7 +686,10 @@ def test_every_setting_is_known_to_be_a_yes_of_the_person_or_not():
     PLAIN above. A backup put back may loosen none of the first two but TOLD_ONLY."""
     told = {key for key in SETTINGS if key.startswith(onlyperson.CAPS + onlyperson.RIGHTS)}
     assert set(SETTINGS) - told - PLAIN == set() and not told & PLAIN
-    assert all(key.startswith(onlyperson.CAPS + onlyperson.RIGHTS) for key in onlyperson.TOLD_ONLY)
+    # which model a job gets, the page's layout, what a start says, how long a hook may take, how long a reviewer's text is
+    # kept, a note in the record: none is a limit, a right, or who reviews and what counts. Say why when you add one.
+    assert onlyperson.TOLD_ONLY == {"defaults.tradeoff", "ui.agent_friendly", "lead.slim_context", "hooks.antigravity_start",
+                                    "hooks.timeout_s", "review.cache_ttl", "review.contract_diag"}
 
 
 def test_a_discussion_that_only_says_what_it_would_cost_is_nobodys_yes():
