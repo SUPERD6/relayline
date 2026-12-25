@@ -34,7 +34,10 @@ class Start(Env):
         (support / "sitecustomize.py").write_text(
             f"import sys, time\nsys.path.insert(0, {str(ROOT)!r})\n{patch}", encoding="utf-8")
         r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"], cwd=self.work,
-                           env={**self.env, "PYTHONPATH": str(support), "CCX_HOOK_TIMEOUT_S": limit}, input="{}",
+                           # no process of its own for the counts: one left by a start that is cut off could still
+                           # write while the test's folder is deleted
+                           env={**self.env, "PYTHONPATH": str(support), "CCX_HOOK_TIMEOUT_S": limit,
+                                "CCX_NO_START_SUMMARY": "1"}, input="{}",
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -144,11 +147,13 @@ class TestTheLog(Start):
 
     def test_the_step_is_never_only_a_lambda(self):
         def save(clock):
-            def keep(now, on_saved=None):
+            def late(now, on_saved=None):
                 clock.return_value = 5.0
                 hookbudget.hints(now, "claude", on_saved)
-            start_notice.carry_on(Paths(self.hub), "claude", self.work, [], lambda now, then=None: keep(now, then),
-                                  root=lambda: None, handoff=None, hook=dict)
+            # as in the command itself: the lambda belongs to a ccx module
+            keep = eval("lambda now, then=None: late(now, then)", {"__name__": "ccx.made_up", "late": late})
+            start_notice.carry_on(Paths(self.hub), "claude", self.work, [], keep, root=lambda: None, handoff=None,
+                                  hook=dict)
         self.run_hook(save)
         self.assertEqual(self.logged()[0]["step"], "ccx.start_notice:keep")
 
@@ -168,6 +173,8 @@ class TestTheLog(Start):
         f = hooktimeout.log_file(Paths(self.hub))
         rec = self.logged()[0]
         old = {k: rec[k] for k in ("at", "cmd", "elapsed_s", "limit_s", "step")}
+        f.write_text(json.dumps({**rec, "left_out": []}) + "\n", encoding="utf-8")
+        self.assertIn("s; nothing left out. Limit", hooktimeout.doctor_row(Paths(self.hub))[1])
         damaged = {**rec, "cmd": ["x"], "as": {}, "left_out": [1, None]}
         f.write_text("".join(json.dumps(x) + "\n" for x in (rec, damaged, old)), encoding="utf-8")
         said = hooktimeout.doctor_row(Paths(self.hub))[1]
@@ -178,6 +185,11 @@ class TestTheLog(Start):
         [rec] = self.logged()
         self.assertEqual((rec["cmd"], rec["as"], rec["by_itself"]), ("mem delta", "claude", False))
         self.assertEqual(rec["left_out"], list(start.START_PARTS[start.START_PARTS.index("project notes"):]))
+
+    def test_a_slim_start_cut_off_early_names_only_its_own_parts(self):
+        self.ccx("config", "set", "lead.slim_context", "true")
+        self.begin(stands_still("start_summary", "load"), "4")
+        self.assertEqual(self.logged()[0]["left_out"], list(start.SLIM_PARTS))
 
 
 class TestThePlansAreTrue(Start):
