@@ -19,9 +19,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from test_available import claude_quota  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_modules import put  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, overflow, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -482,6 +484,51 @@ class GoesOn(Alarmed):
                 self.assertEqual((self.resumed, len(self.waits()), self.windows.waker), ([], 1, None))
             self.ccx("stop", "--all")
             self.ccx("stop", "--lift", "--yes")
+
+    def test_a_tool_that_would_go_on_for_money_waits_for_its_reset(self):
+        """Also where the person agreed to that money: with nobody there it is not spent."""
+        for said in "", "claude=ok":
+            with self.subTest(said):
+                self.ccx("config", "set", "quota.paid_overflow", said)
+                rid, _ = self.stopped()
+                claude_quota(0.95, resets_in_h=30, window="seven_day", minutes=10080, age_min=0, paid=True)
+                self.rings()
+                self.assertEqual((self.resumed, len(self.waits()), self.windows.waker), ([], 1, None))
+                self.assertNotIn(overflow.ALONE, os.environ)
+                claude_quota(0.95, resets_in_h=-0.01, window="seven_day", minutes=10080, age_min=0, paid=True)
+                self.rings()
+                self.assertEqual((len(self.resumed), self.waits()), (1, {}))
+                self.resumed.clear()
+
+    def test_so_it_does_when_only_the_new_run_finds_out(self):
+        """It reads the quota anew before it starts; the last reading may be hours old."""
+        rid, _ = self.stopped()
+        f = self.p.state / "go-on.json"
+        got = json.loads(f.read_text(encoding="utf-8"))
+        got["runs"][rid]["idle"] = standby.TRIES - 1        # that is no try which got nowhere
+        f.write_text(json.dumps(got), encoding="utf-8")
+        real = self.detach
+
+        def reads_it_anew(*a, **k):
+            claude_quota(0.95, resets_in_h=30, window="seven_day", minutes=10080, age_min=0, paid=True)
+            return real(*a, **k)
+        with mock.patch.object(common, "detach", reads_it_anew):
+            self.rings()
+        self.assertEqual((len(self.resumed), len(self.waits()), self.last()["run_id"]), (1, 1, rid))
+        self.assertGreater(self.waits()[rid]["at"], time.time() + go_on.AGAIN_S - 60)
+        claude_quota(0.95, resets_in_h=-0.01, window="seven_day", minutes=10080, age_min=0, paid=True)
+        self.rings()
+        self.assertEqual((len(self.resumed), self.waits(), self.last()["resumed_from"]), (2, {}, rid))
+
+    def test_the_alarm_knows_the_modules_of_its_own_ccx_folder(self):
+        """Which are billed per token, say: also where CCX_HUB was set in one window only."""
+        put(self.hub / "modules")
+        self.ccx("config", "set", "modules.on", "demo")
+        code = ("import runpy, sys\nsys.argv = ['x', sys.argv[1]]\ntry:\n    runpy.run_path(%r, run_name='__main__')\n"
+                "except SystemExit:\n    pass\nfrom ccx import config\nprint([*config.MODULES])" % go_on.__file__)
+        env = {k: v for k, v in os.environ.items() if k != "CCX_HUB"}
+        got = subprocess.run([sys.executable, "-c", code, str(self.hub)], env=env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(got.stdout.strip(), "['demo']", got.stderr)
 
     def test_stopped_or_judged_while_the_files_are_compared(self):
         real = standby._changed

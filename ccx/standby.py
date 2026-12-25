@@ -416,10 +416,11 @@ def starts(p, cfg: dict, one: dict, new: str) -> bool:
 
 
 def not_started(p, rid: str) -> None:
-    """`starts` said yes, and then no process came of it."""
+    """`starts` said yes, and then no work came of it: no process, or one that found its tool's plan nearly used up."""
     with waitlist.lock(p):
         got = waitlist.read(p)
-        if got["runs"].get(rid, {}).pop("new", None):
+        if (e := got["runs"].get(rid, {})).pop("new", None):
+            e["idle"] = max(0, e.get("idle", 0) - 1)
             waitlist.write(p, got)
 
 

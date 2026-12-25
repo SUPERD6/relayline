@@ -1089,7 +1089,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
-                return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left}
+                return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
+                        **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}

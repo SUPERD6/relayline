@@ -319,6 +319,67 @@ class TheList(Alarmed):
         _, got = self.waiting("--max", "1", one=[LIMIT, DONE])
         self.assertIn("not by itself: ccx may give a piece to a tool that is billed per token", got["go_on"])
 
+    def used(self, share, hours, paid=True):
+        """What Claude Code last said of its weekly quota, for a plan that goes on for money."""
+        with open(self.p.state / "quota.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": time.time(), "agent": "claude", "window": "seven_day", "used": share, "paid": paid,
+                                "resets_at": time.time() + hours * HOUR, "window_minutes": 10080}) + "\n")
+
+    def test_one_not_started_so_near_the_end_of_its_plan_waits_for_the_reset(self):
+        """As at a usage limit: the computer is woken for it, and it does not give up before."""
+        self.used(0.85, 72)
+        (one,), got = self.waiting(one=[DONE])
+        self.assertEqual((got["results"][0]["refused"], got["list"]["why"], self.asked("one")), ("no_quota", "limit", 0))
+        at = time.time() + 72 * HOUR
+        self.assertAlmostEqual(self.windows.waker["at"], at + standby.MARGIN_S, delta=30)
+        self.assertAlmostEqual(got["list"]["at"], at, delta=30)
+        self.used(0.85, -0.01)
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(one), self.windows.none()), ("done", True))
+
+    def test_when_another_piece_waits_for_something_else_the_list_is_tried_before_that_too(self):
+        self.used(0.85, 72)
+        self.answers(one=[DONE], two=[DONE])
+        for word, to in ("one", "claude"), ("two", "codex"):               # codex cannot be started
+            self.add(word, to=to)
+        self.ccx("q", "nod")
+        got = self.ccx("q", "run", "--from", "codex")[1]
+        self.assertAlmostEqual(got["list"]["at"], time.time() + nod.WAIT_S, delta=30)
+        self.assertAlmostEqual(self.windows.waker["at"], time.time() + 72 * HOUR + standby.MARGIN_S, delta=30)
+
+    def test_a_yes_to_paid_use_is_not_one_with_nobody_there(self):
+        self.ccx("config", "set", "quota.paid_overflow", "claude=ok")
+        (one, two), _ = self.waiting("--max", "1", one=[LIMIT, DONE], two=[DONE])
+        self.used(0.95, 72)
+        self.limit_is_back()
+        wq.set_meta(self.work, "nod", lambda q: {**q["meta"]["nod"], "wait": {**q["meta"]["nod"]["wait"], "named": time.time() - 180}})
+        self.alarm()
+        self.assertEqual((self.asked("one"), self.asked("two")), (1, 0))
+        self.assertAlmostEqual(self.windows.waker["at"], time.time() + 72 * HOUR + standby.MARGIN_S, delta=30)
+        self.ccx("q", "run", "--from", "codex")             # a person did
+        self.assertEqual((self.status(one), self.status(two), self.windows.none()), ("done", "done", True))
+
+    def test_a_tool_that_is_not_there_any_more_does_not_hold_up_the_others(self):
+        """A module that is off now, or no name at all; how the network is, is asked for another tool."""
+        for to in "gone-module", "auto":
+            with self.subTest(to), mock.patch.dict(os.environ), mock.patch.object(netlook, "_nobody", lambda: False):
+                self.answers(two=[LIMIT, DONE])
+                one, two = self.add("one", to=to) if to == "auto" else self.add("one"), self.add("two")
+                wq.update(self.work, one, to=to, **({"status": "done"} if to == "auto" else {}))
+                self.ccx("q", "nod")
+                self.ccx("q", "run", "--from", "codex", "--max", "1")
+                self.assertEqual(self.asked("two"), 1)
+                self.limit_is_back()
+                del os.environ["CCX_NO_NET_LOOK"]
+                with mock.patch.object(nod, "due", side_effect=lambda *a, real=nod.due, **k: self.first(real(*a, **k), one)):
+                    self.alarm()
+                self.assertEqual(self.status(two), "done")
+
+    @staticmethod
+    def first(due, i):
+        return {**due, "ids": [i, *due["ids"]]} if due.get("ids") else due
+
     def test_on_battery_or_with_somebody_at_work_it_waits(self):
         (one,), _ = self.waiting(one=[LIMIT, DONE])
         self.limit_is_back()

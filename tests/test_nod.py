@@ -743,6 +743,17 @@ class TestTheNextStart(NodEnv):
                     at = self.starts(lambda now: first if now == self.start else later, dated=False)
                     self.assertEqual(at, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, hours])
 
+    def test_a_piece_not_started_near_the_end_of_a_plan_waits_for_the_reset_of_the_tool_it_names(self):
+        """One for any tool is tried before that too: another may be back sooner."""
+        row = {"id": "q1", "status": "todo", "skipped": "it could cost real money", "refused": "no_quota",
+               "resets_at": self.start + 72 * 3600}
+        for to, at in ("claude", [72.0]), ("auto", [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, 72.0]), (None, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, 72.0]):
+            with self.subTest(to=to):
+                self.now = self.start
+                wq.update(self.work, "q1", to=to)
+                self.q("nod")
+                self.assertEqual(self.starts(lambda now: {"results": [row]})[:len(at)], at)
+
     def test_a_start_that_was_refused_does_not_wait_for_a_limit(self):
         first = {"kind": "quota", "resets_at": self.start + 72 * 3600}
         self.assertEqual(self.starts(lambda now: first if now == self.start else {})[:3], [72.0, 72.3, 73.0])

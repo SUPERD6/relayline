@@ -1886,7 +1886,8 @@ credits go on for real money, without an error. So a tool whose switch is on, or
 the quota its model uses is over `quota.avoid_above` (0.8: less than a fifth left). `--to auto`, a take-over and a review go to
 another tool; a run, `discuss` turn, `relay` or `send` that names the tool starts nothing and says why (a piece of a batch or the
 queue is left out, the others run). `--force` and `quota.routing = "off"` do not open this. With the switch off, the tool is used as
-before, to the end. A tool without any quota reading is not stopped: nothing says that little is left.
+before, to the end. A tool without any quota reading is not stopped: nothing says that little is left. Your yes is for work you start:
+what goes on by itself after a limit or a restart ([go-on.md](go-on.md)) waits for the reset instead.
 
 | tool | where ccx reads it (never a key or a login file) |
 |---|---|
