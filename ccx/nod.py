@@ -325,7 +325,8 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     if asks:
         return {"next": "no", "why": "question", "ids": asks}
     more = [it for i in q["order"] if (it := q["items"][i])["status"] in OPEN and not nod.allows(it)]
-    ids = [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and (nod.halted or i in nod.covered)] or [it["id"] for it in more]
+    ids = [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and (
+        nod.halted or i in nod.covered or q["items"][i]["status"] == "unverified")] or [it["id"] for it in more]
     return {"next": "no", "why": "look", "ids": ids, **({"say": nod.ask(more)} if more else {})} if ids else {
         "next": "no", "why": "done"}
 

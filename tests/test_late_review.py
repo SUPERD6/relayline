@@ -989,6 +989,7 @@ class TestOneCompanyWroteIt(Late):
         self.ccx(*q, "nod")                                   # said once more: still no review
         self.ccx(*q, "run")
         self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertIn(one, look()[2]["ids"])                  # it is not in the second yes, and still named
         self.quota("codex", 0.1)
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
@@ -1004,10 +1005,17 @@ class TestOneCompanyWroteIt(Late):
         self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "look", "--mode", "read")
         self.j("q", "--cwd", str(self.repo), "nod")
         files = lambda: len(list((self.p.state / "queue-runs").iterdir()))
-        for held, left in ((True, 2), (False, 0)):                       # its list cannot be written then: the request stays
+        away = self.repo.with_name("away")
+        for held, left in (("lock", 2), ("folder", 2), (None, 0)):       # its list cannot be written then: the request stays
             self.ask_a_runner_to_stop(self.repo)
-            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held else contextlib.nullcontext():
+            if held == "folder":
+                self.repo.rename(away)
+                self.addCleanup(lambda: away.exists() and away.rename(self.repo))
+            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held == "lock" else contextlib.nullcontext():
                 self.assertFalse(self.busy.__exit__(KeyboardInterrupt, KeyboardInterrupt(), None))
+            if held == "folder":
+                self.assertFalse(self.repo.exists())
+                away.rename(self.repo)
             self.assertEqual((files(), bool(wq.load(self.repo)["meta"].get("stopped"))), (left, not held))
 
     def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):

@@ -98,11 +98,12 @@ def queue_runner(p: Paths, qid: str, root: Path):
     try:
         yield request
     finally:
-        if request.exists() and Path(root).is_dir():        # also when a piece or Ctrl-C broke it off
+        if request.exists():                                # also when a piece or Ctrl-C broke it off
             noted = False
             with suppress(OSError, ValueError, RuntimeError):
-                nod.stopped(root)
-                noted = True
+                if Path(root).is_dir():                     # a drive may be out of reach
+                    nod.stopped(root)
+                    noted = True
         if noted:                                           # else both stay, for nod.note_stop
             path.unlink(missing_ok=True)
             request.unlink(missing_ok=True)
