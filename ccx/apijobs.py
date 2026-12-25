@@ -6,6 +6,7 @@ the first one. A new task in the same conversation is a job of its own; a messag
 never speaks for its result. Pieces of a queue that have not started have no record yet, so they are not jobs here."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -489,12 +490,15 @@ class Facts:
     def ended_at(self) -> int | None:
         if self.running or self.state in NOT_BEGUN:
             return None
-        if known := [t for t in (when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)) if t]:
-            return max(known)
-        try:                                               # who wrote its end claimed that first
-            return when((self.p.runs / self.rec["run_id"] / "final.lock").stat().st_mtime)
-        except OSError:
-            return None
+        known = [when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)]
+        # the last AI has no start in the record when it was closed for a ccx that died: those before it do not tell the end
+        if not any(known) or not when((ledger.attempts_of(self.rec) or [{}])[-1].get("started_at")):
+            marks = []                                     # who wrote its end claimed that first; a ccx that died was found later, its beat had stopped
+            for name in ("final.lock", *(() if self.rec.get("kind") == "user_stopped" else ("beat",))):          # a stop ended it, whenever it last beat
+                with contextlib.suppress(OSError):
+                    marks.append(when((self.p.runs / self.rec["run_id"] / name).stat().st_mtime))
+            known.append(min((t for t in marks if t), default=None))
+        return max((t for t in known if t), default=None)
 
     def can(self) -> list[str]:
         """What the person may do; `for_ai` takes away what an AI may not."""

@@ -454,6 +454,44 @@ class TestReads(AdapterEnv):
         told = [self.ask("look"), self.ask("job", {"id": rid}), *(self.ask("text", {"id": rid, "what": w}) for w in ("answer", "check", "review"))]
         self.assertNotIn(key, json.dumps(told))
 
+    def test_a_new_way_to_number_the_rows_leaves_the_end_of_a_job_where_it_was(self):
+        """An update of ccx may work `rev` out in another way: then every row counts as changed at the next look."""
+        began = time.time() - 6 * 3600
+        rid = self.record(ts=began, attempts=[{"rung": "codex:gpt-x:low", "agent": "codex", "started_at": began, "seconds": 60}])
+        with mock.patch("ccx.apiread.time.time", return_value=began + 100):
+            before = self.row(rid)
+        rev = apijobs.Facts.rev
+        with mock.patch.object(apijobs.Facts, "rev", lambda f: rev(f) + "-new"):
+            after = self.row(rid)
+        self.assertEqual((before["changed_at"], before["ended_at"]), (round(began + 100), round(began + 60)))
+        self.assertGreater(after["changed_at"], before["changed_at"] + 3600)
+        self.assertEqual(after["ended_at"], before["ended_at"])
+
+    def test_one_that_broke_off_after_a_change_of_hands_ended_when_it_was_closed(self):
+        began = time.time() - 6 * 3600
+        rid = self.record(ts=began, ok=False, kind="interrupted", result=None, attempts=[
+            {"rung": "codex:gpt-x:low", "agent": "codex", "started_at": began, "seconds": 60},
+            {"rung": "claude:sonnet:low", "agent": "claude", "seconds": 7200, "recovered": True}])      # as recover.close_dead writes it
+        lock = self.p.runs / rid / "final.lock"
+        lock.write_text("{}", encoding="utf-8")
+        os.utime(lock, (began + 7300, began + 7300))
+        self.assertEqual(self.row(rid)["ended_at"], round(began + 7300))
+        beat = self.p.runs / rid / "beat"                  # the computer went down: the end was written hours later, when somebody looked
+        beat.write_text("", encoding="utf-8")
+        os.utime(beat, (began + 5000, began + 5000))
+        self.assertEqual(self.row(rid)["ended_at"], round(began + 5000))
+
+    def test_one_that_was_stopped_before_its_ai_began_ended_with_the_stop(self):
+        began = time.time() - 600
+        rid = self.record(ts=began, ok=False, kind="user_stopped", result=None)
+        for name, at in (("beat", began), ("final.lock", began + 41)):
+            (self.p.runs / rid / name).write_text("{}", encoding="utf-8")
+            os.utime(self.p.runs / rid / name, (at, at))
+        with mock.patch("ccx.apiread.time.time", return_value=began + 40):
+            apiread.Seen(self.p).note_came(rid, "stop", "page")
+        full = self.ask("job", {"id": rid})
+        self.assertEqual((full["job"]["ended_at"], [(s["what"], s["who"]) for s in full["steps"]]), (round(began + 41), [("stopped", "page")]))
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]
