@@ -1,0 +1,31 @@
+# Not for main: the test files of batch/stay-in-folder-4, paid-overflow-4 and agent-modules-4, on Windows.
+name: try-windows-29
+on:
+  push:
+    branches: ["try/windows-29"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.python }} ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.11"]
+        part: [0, 1]
+    env:
+      PYTHONUTF8: "1"
+      FILES: >-
+        tests/test_acp.py tests/test_adapters.py tests/test_antigravity.py tests/test_available.py tests/test_ccx.py tests/test_config_set_values_919.py tests/test_env_put_back.py tests/test_late_review.py tests/test_layers.py tests/test_merge.py tests/test_models_from_tiers.py tests/test_modules.py tests/test_one_account_day.py tests/test_onlyperson.py tests/test_own_files_after_check.py tests/test_paid_overflow.py tests/test_queue_not_installed_1663.py tests/test_quota_routing.py tests/test_quota_sources_1399.py tests/test_receipt_headline.py tests/test_recovery_drills.py tests/test_repo_files.py tests/test_stay_in_folder.py tests/test_takeover_run.py tests/test_vendor_install.py tests/test_ways.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::2]]))"
