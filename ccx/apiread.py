@@ -358,14 +358,16 @@ class Reads:
         out = []
         for r in rows:
             quota = [kept({"minutes": MINUTES.get(q["window"]), "models": q.get("group"),
-                           "left_pct": round(100 * (1 - q["used"])) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
-                           "resets_at": when(q["resets_at"]), "old": bool(q.get("old"))}) for q in r["quota"]]
+                           "left_pct": available.percent_left(q["used"]) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
+                           "resets_at": when(q["resets_at"]),
+                           "old": bool(q.get("old")) and not (q["used"] is not None and q["used"] >= 1 and (q["resets_at"] or 0) > now)})
+                     for q in r["quota"]]              # `old`: used up holds until it resets, however long ago that was read
             fix = r.get("set_model") and r["usable"] == "no" and not r.get("used_up") and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
             back = [q["resets_at"] for q in quota if q.get("left_pct") == 0 and q.get("resets_at")]
             out.append(kept({
                 "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),
                 "usable": r["usable"], "last": bool(r.get("tight")), "why": clean(r["why"]), "fix": fix or None,
-                "back_at": max(back) if back and r["usable"] == "no" else None, "quota": quota, "models": [str(m) for m in r["models"]["list"]],
+                "back_at": max(back) if back and r["usable"] == "no" else None, "left_pct": available.left(r), "quota": quota, "models": [str(m) for m in r["models"]["list"]],
                 "doing": doing.get(r["agent"], []), "handed_to": moves.get(r["agent"]) if r["usable"] == "no" else None}))
         return out
 

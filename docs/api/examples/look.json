@@ -45,6 +45,7 @@
      "usable": "yes",
      "last": false,
      "why": "64% of its five hours and 71% of its week are left",
+     "left_pct": 64,
      "quota": [
       {
        "minutes": 300,
@@ -85,6 +86,7 @@
      "usable": "yes",
      "last": true,
      "why": "9% of its week is left: new work goes elsewhere unless you name it",
+     "left_pct": 9,
      "quota": [
       {
        "minutes": 10080,
@@ -107,6 +109,7 @@
      "last": false,
      "why": "its five hours are used up",
      "back_at": 1798102500,
+     "left_pct": 0,
      "quota": [
       {
        "minutes": 300,

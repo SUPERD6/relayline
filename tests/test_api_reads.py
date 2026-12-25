@@ -200,6 +200,11 @@ class TestReads(AdapterEnv):
         (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_undone": []}), encoding="utf-8")
         row = self.row(rid)
         self.assertEqual((row["undone"], row["in_folder"]), (True, "no"))
+        self.assertNotIn("as_before", row)                     # undone by a ccx that did not compare
+        (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_compared": ["b.sh"], "as_before": False}), encoding="utf-8")
+        row, step = self.row(rid), self.ask("job", {"id": rid})["steps"][-1]
+        self.assertEqual((row["undone"], "as_before" in row, step["ok"]), (True, False, True))
+        self.assertIn("b.sh", step["say"])
 
     # ---- a job is what went on from it ----
 
@@ -650,6 +655,15 @@ class TestReads(AdapterEnv):
                     upto[n] = got["upto"]
                     told.append(any(k == "agents" for _, k, _ in got["news"]))
         self.assertEqual(told, [True, True] + [False] * 6)
+
+    def test_what_is_left_is_told(self):
+        now = time.time()
+        r = {"agent": "antigravity", "installed": {"ok": True, "version": None}, "login": {"state": "yes", "source": "last_run"}, "usable": "yes", "why": "",
+             "models": {"list": ["gemini-pro"]}, "quota": [{"window": "5h", "group": "gemini", "used": .25, "at": now, "resets_at": now + 3600},
+                                                           {"window": "5h", "group": "3p", "used": 1.02, "at": now, "resets_at": now + 3600, "old": True}]}
+        with mock.patch.object(available, "survey", return_value={"agents": [r]}):
+            a, = apiread.Reads(self.p, shared=apiread.Shared())._now("en")["agents"]
+        self.assertEqual((a["left_pct"], [(q["left_pct"], q["old"]) for q in a["quota"]]), (75, [(75, False), (0, False)]))
 
     def test_two_languages_read_the_same_quota(self):
         """One that has just been read is not older news for whoever asks in another language."""

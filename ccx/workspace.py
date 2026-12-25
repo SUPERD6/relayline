@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, notkept, own_files, printed, staging, waitlist
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, waitlist
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -2711,6 +2711,14 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
     return root
 
 
+def _out_of_git(repo: Path) -> None:
+    """The copies are no files of the project: git is not to list them, nor `git add .` to take them. Never raises."""
+    with suppress(OSError):
+        _make_parents(repo, note := repo / ".ccx" / "undo" / ".gitignore")
+        with open(undo_path(note), "xb") as f:
+            f.write(b"*\n")
+
+
 @contextmanager
 def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: list[str],
                  index_data: bytes | None = None):
@@ -3362,6 +3370,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. A file whose copy fails is not put back.
         trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files, *gone])
+        if needs_recovery:
+            _out_of_git(repo)
         for rel in copyable:
             try:
                 src = repo / rel
@@ -3484,6 +3494,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                     raise RuntimeError(f"git {act[0]} failed, no file was moved aside or taken out of the index{copies}"
                                        + (f"; put back already: {_names(done_first)}" if done_first else "") + ": "
                                        + (msg or f"exit {rc}, git said nothing"))
+            not_compared = lineends.put_back(repo, base, todo, p.runs / (snap.get("chain_from") or run_id))
             # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
             # that was not put back: that file stays as it is, in the index too
             drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
@@ -3553,6 +3564,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if put:
                 out["warning"] += (f". Of these, put back all the same: {_names(put)} (what is there now is from before "
                                    "the run; the content it had is in the copy)")
+        if not_compared:
+            out["not_compared"] = not_compared
+            out["warning"] += (f". Put back, but not known to be the very same bytes as before the run (line ends are as git writes "
+                               f"them): {_names(not_compared)}")
         if backed_up:
             out["backed_up"] = backed_up
         if not_restored:
@@ -3586,11 +3601,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # record nothing is told apart, so nothing is left for that reason and the list is empty
         made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         new_left = [x for x in late_tracked if x in made and x not in carried]
-        done = {"ts": time.time(), "wrong": wrong, **behind}
+        done = {"ts": time.time(), "wrong": wrong, "not_compared": not_compared, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
+        # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
+        done["as_before"] = not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy) and (
+            all((snap.get("untracked_marks") or {}).get(n) is not None for n in snap.get("untracked") or [] if not n.startswith(".ccx/"))
+            and not untracked_changed(snap))
         atomic_json(p.runs / run_id / "undone.json", done)
         waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,

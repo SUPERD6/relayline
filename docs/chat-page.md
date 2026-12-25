@@ -24,7 +24,7 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   or begin the text ("Have Codex fix the …"). A name or model anywhere else is asked about, one question after the other,
   unless it plainly belongs to the task ("the Codex log"); then the plan says that it was taken for that. ("Cursor", "cc", "o3" and "astra"
   count only behind a word like "use" or in a clause of their own ("cc reviews"); in quotes only a name that stands there alone does.) Nothing starts meanwhile. What is not said is left to ccx.
-- **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
+- **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its

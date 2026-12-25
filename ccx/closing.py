@@ -308,7 +308,7 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
          "why": "records, briefs, reviews and costs: choosing a model and `ccx stats` need them"},
     ]
     if undo.is_dir():
-        groups.append({"id": "undo", "count": sum(1 for d in undo.iterdir()), "bytes": guardrails._dir_size(undo),
+        groups.append({"id": "undo", "count": sum(d.is_dir() for d in undo.iterdir()), "bytes": guardrails._dir_size(undo),
                        "action": "keep", "why": f"copies `ccx undo` made; nothing clears them yet: {undo}"})
     if snaps:
         groups.append({"id": "snapshots", "count": snaps, "bytes": snap_bytes, "action": "keep",

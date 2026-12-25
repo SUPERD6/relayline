@@ -1,0 +1,163 @@
+"""`ccx undo` gives the files back byte for byte, whatever line ends git would write them with, and says so only when that was
+compared. Real git, the real command line, a fake sub-agent."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+
+from ccx import filemoves, lineends  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from test_accept_run import proj  # noqa: E402,F401
+from test_folders_no_git import everything, home  # noqa: E402,F401
+
+FILES = {"index.html": b"<p>\none\n</p>\n", "win.txt": b"one\r\ntwo\r\n", "mixed.txt": b"one\r\ntwo\nthree\r\n", "sub/run.sh": b"#!/bin/sh\necho\n",
+         "one line.txt": b"no end", "none.txt": b"", "pic.bin": bytes(range(256)) * 9, "\u4e2d \u6587.txt": b"a\nb\n"}
+ALL = "import os\nfor at, _, names in os.walk('.'):\n  if '.git' not in at and '.ccx' not in at:\n    for n in names:\n" \
+      "      if n not in ('.gitignore', '.gitattributes'): open(os.path.join(at, n), 'ab').write(b'more\\n')"
+RUN = ("run", "--to", "codex", "--mode", "write", "--no-escalate", "--review", "off", "do it")
+GIT = [("true", ""), ("input", ""), ("false", ""), ("true", "* text=auto eol=lf\n"), ("false", "* text=auto eol=crlf\n"),
+       ("false", "*.sh text eol=lf\n*.txt text eol=crlf\n*.bin -text\n")]
+
+
+def start(proj, autocrlf="true", attributes=""):
+    proj.git("config", "core.autocrlf", autocrlf)
+    proj.git("config", "core.safecrlf", "false")
+    proj.put({**FILES, ".gitignore": b"*.log\n", **({".gitattributes": attributes.encode()} if attributes else {})})
+    proj.git("add", "-A")
+    proj.git("commit", "-qm", "files")
+    proj.put(FILES)
+    return everything_of(proj)
+
+
+def everything_of(proj):
+    return {k: v for k, v in everything(proj.work).items() if v is not None and not k.startswith(".git/")}
+
+
+def write(proj, do=ALL, *args):
+    rec, r = proj.run_it(do, *(args or RUN))
+    assert rec and rec["ok"], r.stdout + r.stderr
+    return rec["run_id"]
+
+
+def undo(proj, run):
+    r = proj.ccx("undo", run, "--apply")
+    assert r.stdout, r.stderr
+    out = json.loads(r.stdout)
+    assert out["applied"], out
+    return out, json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("autocrlf, attributes", GIT)
+def test_byte_for_byte(proj, autocrlf, attributes):  # noqa: F811
+    before = start(proj, autocrlf, attributes)
+    run = write(proj)
+    after = everything_of(proj)
+    assert all(after[n] == before[n] + b"more\n" for n in FILES)
+    out, note = undo(proj, run)
+    assert everything_of(proj) == before
+    assert note["not_compared"] == [] and note["as_before"] is True and "not_compared" not in out
+    assert proj.git("status", "--porcelain") == ""                       # and nothing of ccx's own to commit by mistake
+    p = Paths(proj.hub)
+    filemoves.note_undo(p, run, out, proj.work)                          # as the page does
+    assert filemoves.bring_back(p, run) == len(after) - len([n for n in after if n.startswith(".git")])
+    assert everything_of(proj) == after
+
+
+def test_changes_of_the_persons_that_were_not_committed(proj):  # noqa: F811
+    start(proj)
+    proj.put({"index.html": b"mine\nand mine\n", "mixed.txt": b"mine\nand\r\nmine\n", "win.txt": b"mine\r\n"})
+    before = everything_of(proj)
+    out, note = undo(proj, write(proj))
+    assert everything_of(proj) == before and note["not_compared"] == []
+
+
+def test_a_deleted_and_a_renamed_file(proj):  # noqa: F811
+    before = start(proj)
+    out, note = undo(proj, write(proj, "import os; os.remove('index.html'); os.rename('mixed.txt', 'other.txt'); os.remove('sub/run.sh')"))
+    assert everything_of(proj) == before and note["not_compared"] == []
+
+
+def test_two_rounds_go_back_to_the_first(proj):  # noqa: F811
+    before = start(proj)
+    first = write(proj)
+    out, note = undo(proj, write(proj, "open('index.html', 'wb').write(b'x\\r\\ny\\r\\n')", "resume", first, "--review", "off", "again"))
+    assert everything_of(proj) == before and note["not_compared"] == []
+
+
+def test_the_settings_were_changed_since(proj):  # noqa: F811
+    before = start(proj, "false")
+    run = write(proj)
+    proj.git("config", "core.autocrlf", "true")
+    undo(proj, run)
+    assert everything_of(proj) == before
+
+
+@pytest.mark.parametrize("bad", ["none", "damaged", "short of time"])
+def test_not_known_is_said(proj, bad):  # noqa: F811
+    """Without the note of how the files were: their text is back, and `ccx undo` names those it cannot vouch for."""
+    before = start(proj)
+    run = write(proj)
+    f = proj.runs / run / lineends.FILE
+    if bad == "none":
+        f.unlink()
+    elif bad == "damaged":
+        f.write_text("{", encoding="utf-8")
+    else:                                                               # only the sizes were kept
+        note = json.loads(f.read_text(encoding="utf-8"))
+        note.update(sizes={"win.txt": len(FILES["win.txt"]), "mixed.txt": len(FILES["mixed.txt"])}, other=[], less=[])
+        f.write_text(json.dumps(note), encoding="utf-8")
+    out, note = undo(proj, run)
+    now = everything_of(proj)
+    assert {n: x.replace(b"\r\n", b"\n") for n, x in now.items() if n != "pic.bin"} == {
+        n: x.replace(b"\r\n", b"\n") for n, x in before.items() if n != "pic.bin"}
+    assert note["not_compared"] == out["not_compared"] and note["as_before"] is False and "mixed.txt" in out["warning"]
+    assert {n for n in FILES if now[n] != before[n]} <= set(out["not_compared"])
+    assert set(out["not_compared"]).isdisjoint({"one line.txt", "none.txt", "pic.bin"})
+    if bad == "short of time":
+        assert out["not_compared"] == ["mixed.txt"]
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_file_of_the_persons_that_git_does_not_track(proj, ours):  # noqa: F811
+    """`ccx undo` leaves such a file as the run left it: then the folder is not as it was, whatever else was compared."""
+    start(proj)
+    proj.put({"notes.txt": b"mine\n"})
+    out, note = undo(proj, write(proj, "open('index.html', 'wb').write(b'x')" + ("; open('notes.txt', 'wb').write(b'y')" if ours else "")))
+    assert note["not_compared"] == [] and note["as_before"] is not ours
+
+
+def test_a_program_of_the_projects_writes_the_file(proj):  # noqa: F811
+    """What a filter keeps out of git is not kept by ccx either: such a file is as the filter writes it, and named."""
+    start(proj)
+    proj.put({".gitattributes": b"index.html filter=up\n"})
+    proj.git("config", "filter.up.clean", "git stripspace"), proj.git("config", "filter.up.smudge", "cat")
+    proj.git("add", "-A"), proj.git("commit", "-qm", "filter")
+    out, note = undo(proj, write(proj))
+    assert out["not_compared"] == ["index.html"]
+
+
+def test_a_folder_without_git(home):  # noqa: F811
+    home.put({"win.txt": b"one\r\ntwo\r\n", "lf.txt": b"one\ntwo\n", "mixed.txt": b"one\r\ntwo\n"})        # .gitattributes there: *.txt eol=crlf
+    before = everything(home.work)
+    run = write(home, ALL, "run", "--to", "codex", "--mode", "write", "--no-escalate", "do it")
+    after = everything(home.work)
+    out, note = undo(home, run)
+    assert everything(home.work) == before and note["not_compared"] == [] and note["as_before"] is True
+    filemoves.note_undo(Paths(home.hub), run, out, home.work)
+    filemoves.bring_back(Paths(home.hub), run)
+    assert everything(home.work) == after
+
+
+def test_the_copies_are_not_the_projects(proj):  # noqa: F811
+    """A project that does not ignore .ccx: `git add .` after an undo takes nothing of ccx's."""
+    start(proj)
+    undo(proj, write(proj))
+    assert (proj.work / ".ccx/undo").is_dir()
+    assert ".ccx/undo" not in proj.git("status", "--porcelain", "-uall")
+    (proj.work / ".ccx/undo/.gitignore").write_text("mine\n", encoding="utf-8")            # what is there stays
+    undo(proj, write(proj))
+    assert (proj.work / ".ccx/undo/.gitignore").read_text(encoding="utf-8") == "mine\n"

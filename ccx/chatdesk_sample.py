@@ -226,6 +226,8 @@ class Sample:
         for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved"):
             if j.get(k):
                 row[k] = j[k]
+        if j["undone"]:
+            row["as_before"] = True
         if j["need"]:
             row["need"] = j["need"]["id"]
         return row
@@ -245,7 +247,7 @@ class Sample:
         for agent, left, week, resets in (("claude", 64, 71, 2.2), ("codex", 31, 55, 1.4), ("antigravity", 0, 20, 3.6)):
             doing = [{"job": r["id"], "title": r["title"], "part": "reviews" if r["lane"] == "reviewing" else "does"} for r in rows if r["state"] == "running" and
                      (r["by"]["agent"] == agent if r["lane"] == "doing" else r.get("reviewer", {}).get("agent") == agent)]
-            a = {"agent": agent, "installed": True, "signed_in": "yes", "usable": "yes" if left else "no", "last": False, "why": "",
+            a = {"agent": agent, "installed": True, "signed_in": "yes", "usable": "yes" if left else "no", "last": False, "why": "", "left_pct": min(left, week),
                  "models": [m[0] for m in MODELS[agent]], "doing": doing,
                  "quota": [{"minutes": 300, "left_pct": left, "resets_at": now + resets * hour, "old": False},
                            {"minutes": 10080, "left_pct": week, "resets_at": now + 74 * hour, "old": False}]}
@@ -390,7 +392,7 @@ class Sample:
         notes = [*(["quota_out"] if agent == "antigravity" else []), *(["not_split"] if wish.get("split") else []), *(["says_first"] if first else []),
                  *([] if reads or first or project["git"] else ["no_undo"])]
         return {"mode": "read" if reads or first else "write", "by": _by(agent, model), "why": "named" if wish.get("to") else "read" if reads else size,
-                "why_review": "read" if first else why_review, **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)},
+                "why_review": "read" if first else why_review, **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)}, "why_cost": "expected",
                 "can_undo": "yes" if reads or first or project["git"] else "no", "notes": notes}, reviewer, why_review
 
     def _start(self, asked: dict) -> dict:

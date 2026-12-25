@@ -378,7 +378,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     if advanced and not w.yes:          # --yes never downloads; the one-question path never asks
         install_plugins(w, agents)
     p = paths()
-    plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp"])
+    plan = sync_all(p, apply=False, parts=["skills", "memory", "hooks", "mcp", "command"])
     if not plan.actions:
         w.say("  nothing to change — already wired")
     for x in plan.actions:
@@ -388,8 +388,11 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     applied = False
     if plan.actions and w.ask("Make these changes? (each changed file is backed up first)"):
         with contextlib.redirect_stdout(io.StringIO()):
-            sync_all(p, apply=True, parts=["skills", "memory", "hooks", "mcp"])
+            done = sync_all(p, apply=True, parts=["skills", "memory", "hooks", "mcp", "command"])
         applied = True
+        for x in done.warnings:
+            if x not in plan.warnings:
+                w.say("  ! " + x)
         w.say("  done")
     elif plan.actions:
         w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall` removes it again)")
@@ -528,13 +531,24 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     if got["notes_changed"]:
         w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
     todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
-    todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
-             ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
+    roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
+    roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
+    todo += [f"{_plain(r)} is in your settings (projects.roots) and not on this computer" for r in roots if not _there(r)]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    todo += [f"{_plain(key)} would be {_plain(json.dumps(was, ensure_ascii=False))} by the backup, which was not taken over: what "
-             "ccx may do and spend here goes no further than you had set here (now in ccx/settings.toml, which goes before "
+    def said(was) -> str:
+        return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
+    todo += [f"{_plain(key)} would be {said(was)} by the backup, which was not taken over: what "
+             "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
              "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
              for key, was in got["yes_not_taken"]]
+    unset, here = ("no settings file here that could be read had it", "here, as far as that could be read") if got["unread"] else (
+        "it was not set here", "here")
+    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ("
+             + (f"{unset}; ccx ships with {'none' if was is None else said(was)}). `ccx config set {key} ...` if you want it otherwise" if key in SETTINGS
+                else f"{'it was ' * (was is not None)}{said(was)} {here}). Look whether you want it so")
+             for key, v, was in got["came"]]
+    todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
+             f"{got['aside']}" for f in got["unread"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
              "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
     todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
@@ -551,6 +565,13 @@ _NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": 
            "twice": "another file has the same name in other capitals; copy it yourself",
            "unread": "it could not be read; copy it yourself",
            "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
+
+
+def _there(folder: str) -> bool:
+    try:
+        return Path(folder).expanduser().exists()
+    except (OSError, ValueError, RuntimeError):         # closed to this user, no path here, or the home of somebody unknown
+        return False
 
 
 def _plain(text: str) -> str:

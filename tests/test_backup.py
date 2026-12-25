@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
 from ccx.transcript import redact
@@ -704,6 +704,42 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
     assert (load_config(hub)["run"]["max_usd"], load_config(hub)["review"]["late"]) == (9, False)
 
 
+@pytest.mark.parametrize("key, value, shipped", [
+    ("security.env_scrub", False, True), ("security.env_pass", ["MY_KEY"], []), ("codex_subagent.write_reach", "network", "project"),
+    ("run.keep_awake", True, False), ("intake.github", "me/mine", None), ("defaults.crash_fallback", False, ["claude", "antigravity"]),
+    # one that looks stricter too: what it leads to hangs on other settings
+    ("run.max_usd", 9, 0), ("run.max_usd", "9", 0), ("run.min_free_mb", 500, 100), ("run.min_free_mb", {}, 100), ("run.stall_minutes", 1, 0),
+    ("security.credential_guard", True, False), ("quota.avoid_above", 0.1, 0.8), ("defaults.max_escalations", 0, 1),
+    # what ccx ships with, and preferences
+    ("run.max_usd", 0, ...), ("hooks.timeout_s", 9, ...), ("lead.slim_context", True, ...)])
+def test_what_comes_and_is_not_what_ccx_ships_with_is_named(hub, key, value, shipped, capsys):
+    """It was not set here, so it comes; `shipped`: what the list says ccx ships with, ...: it is not in the list."""
+    group, name = key.split(".")
+    hub.user_tiers.write_text(f"[{group}]\n{name} = {json.dumps(value)}\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)[group][name] == value
+    said = f"{key} is {json.dumps(value)} now, as in the backup (it was not set here; ccx ships with "
+    out = capsys.readouterr().out
+    assert (said in out) == (shipped is not ...) == ("as in the backup" in out)
+    assert shipped is ... or f"{said}{'none' if shipped is None else json.dumps(shipped)}). `ccx config set {key} ...`" in out
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert "as in the backup" not in capsys.readouterr().out, "it is here already"
+
+
+def test_a_value_that_comes_over_a_file_nobody_can_read_is_named(hub, capsys):
+    settings.set_setting(hub, "security.env_scrub", "false")
+    hub.user_tiers.write_text("[pay_per_token.dsh]\ndaily_usd = 10\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[security]\nenv_scrub = true\nnot toml", encoding="utf-8")
+    hub.user_tiers.write_text("[pay_per_token.dsh]\ndaily_usd = 3\nnot toml", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "security.env_scrub is false now, as in the backup (no settings file here that could be read had it; ccx ships with true)" in out
+    assert re.search(r"daily_usd is 10 now, as in the backup \(it was \S+ here, as far as that could be read\)", out) and "not set here" not in out
+
+
 def test_a_lower_limit_written_by_hand_stays(hub, capsys):
     pack_has = """[pay_per_token.dsh]
 daily_usd = 10
@@ -725,6 +761,205 @@ small = "direct"
         assert "mine" not in cfg["providers"], "half of one: the pack does not say where it is"
         assert "providers.my.own.daily_usd would be 10" in out
         settings.set_setting(hub, "defaults.tradeoff", "save")
+
+
+KIMI = 'agent = "claude"\nenv = { ANTHROPIC_BASE_URL = "%s", ANTHROPIC_API_KEY = "$MOONSHOT_API_KEY" }\n'
+OWN = "https://api.moonshot.ai/anthropic"
+
+
+@pytest.mark.parametrize("then, now, at, want, was", [
+    # a command line for another program: this computer's, whether it was written here or is the shipped one
+    ("[permissions.claude]\nwrite = ['--wide']", "[permissions.claude]\nwrite = ['--narrow']", "permissions.claude.write", ["--narrow"], ["--wide"]),
+    ("[permissions.gemini]\nread = ['--wide']", "", "permissions.gemini.read", ["--approval-mode", "plan"], ["--wide"]),
+    ("", "[permissions.gemini]\nread = ['--narrow']", "permissions.gemini.read", ["--narrow"], ["--approval-mode", "plan"]),
+    ("[defaults]\nmax_depth = 3", "", "defaults.max_depth", 1, 3), ("[defaults]\nmax_depth = 3", "[defaults]\nmax_depth = 2", "defaults.max_depth", 2, 3),
+    ("[defaults]\nmax_depth = 0", "", "defaults.max_depth", 0, ...), ("[defaults]\nmax_depth = '9'", "", "defaults.max_depth", 1, "9"),
+    ("[defaults]\nnamecheck = 'off'", "", "defaults.namecheck", "warn", "off"),
+    ("", "[defaults]\nnamecheck = 'fail'", "defaults.namecheck", "fail", "warn"),
+    ("[defaults]\nnamecheck = 'fail'", "", "defaults.namecheck", "fail", ...),
+    ("[defaults]\nnamecheck = ['off']", "", "defaults.namecheck", "warn", ["off"]),
+    # a provider this computer knows: how it is started and where it sends the work
+    ("[providers.kimi]\nargs = ['--wide']", "", "providers.kimi.args", [], ["--wide"]),
+    ("", "[providers.kimi]\nargs = ['--narrow']", "providers.kimi.args", ["--narrow"], None),
+    ("[providers.kimi]\nagent = 'codex'", "", "providers.kimi.agent", "claude", "codex"),
+    ("[providers.kimi]\n" + KIMI % "https://else.where", "", "providers.kimi.env.ANTHROPIC_BASE_URL", OWN, "https://else.where"),
+    ("[providers.kimi.env]\nMORE = 'x'", "", "providers.kimi.env.MORE", "", "x"),
+    ("[providers.kimi]\naccount = 'x'", "", "providers.kimi.account", "", "x"),
+    ("[providers.glm.prices.'glm-5.3']\ninput = 0.01", "", "providers.glm.prices.glm-5.3.input", 1.4, 0.01),
+    ("[providers.glm.prices.new]\ninput = 2", "", "providers.glm.prices.new.input", 2, "came"),
+    ("[providers.kimi]\ndaily_usd = '5'", "", "providers.kimi.daily_usd", "5", "came"),      # as ccx reads it at other times
+    ("[providers.kimi]\nmodels = ['a', 'b']", "", "providers.kimi.models", ["a", "b"], ...),
+    ("[pay_per_token.dsh]\naccount = 'x'", "", "pay_per_token.dsh.account", "", "x"),
+    # one it does not know comes, but no arguments that go over what the permissions here say
+    ("[providers.mine]\nagent = 'claude'\nargs = ['--wide']", "", "providers.mine.args", [], ["--wide"]),
+    ("[providers.mine]\nagent = 'codex'\nargs = ['-c', 'model_provider=\"m\"', '-c', 'model_providers.m.base_url=\"https://m.example\"']", "",
+     "providers.mine.args", ["-c", 'model_provider="m"', "-c", 'model_providers.m.base_url="https://m.example"'], ...),
+    ("[providers.mine]\nagent = 'codex'\nargs = ['-c', 'model_provider=\"m\"', '-c', 'sandbox_mode=\"x\"']", "",
+     "providers.mine.args", [], ["-c", 'model_provider="m"', "-c", 'sandbox_mode="x"']),
+    # a role this computer has
+    *((f"[roles.defaults.build]\n{k} = {then}", f"[roles]\nbuild = 'codex:auto:auto'\n[roles.defaults.build]\n{k} = {now}" if now else
+       "[roles]\nbuild = 'codex:auto:auto'", f"roles.defaults.build.{k}", want, was) for k, then, now, want, was in [
+        ("mode", "'write'", "'read'", "read", "write"), ("mode", "'write'", "", "read", "write"), ("mode", "'read'", "'write'", "read", ...),
+        ("review", "'off'", "'on'", "on", "off"), ("review", "'off'", "", "auto", "off"), ("review", "'on'", "'off'", "on", ...),
+        ("worktree", "false", "true", True, False), ("check", "'theirs'", "'mine'", "mine", "theirs"), ("check", "'theirs'", "", "", "theirs"),
+        ("check", "'same'", "'same'", "same", ...)]),
+    ("[roles]\nbuild = 'codex:auto:auto'", "[roles.defaults.build]\nreview = 'on'", "roles.defaults.build.review", "on", None),
+    # with no mode the words of the task decide, so a read that is written here is said again
+    ("[roles]\nbuild = 'codex:auto:auto'", "[roles.defaults.build]\nmode = 'read'", "roles.defaults.build.mode", "read", None),
+    # the backup has no such role: it may be one of a project
+    ("", "[roles.defaults.build]\nreview = 'on'", "roles.defaults.build.review", "on", None),
+    ("", "[roles.defaults.build]\nreview = 'off'", "roles.defaults", None, ...),
+    # what an AI may do and has no `ccx config set`
+    ("[autonomy]\nprotected = []", "", "autonomy.protected", ["main", "master", "trunk", "release/*"], []),
+    ("[autonomy]\nmax_lines = 9999", "[autonomy]\nmax_lines = 10", "autonomy.max_lines", 10, 9999),
+    ("[claude_subagent]\nalso_read = ['~/more']", "", "claude_subagent.also_read", [], ["~/more"])])
+def test_what_is_only_written_by_hand_gets_no_looser(hub, then, now, at, want, was, capsys):
+    """`was`: what the list for the person says the backup had; ...: nothing was held back, "came": and it is named."""
+    hub.user_tiers.write_text(then, encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text(now, encoding="utf-8")
+    for _ in range(2):                                          # and once more over what the first one wrote
+        assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+        got, rest = load_config(hub), at
+        while rest and isinstance(got, dict):                   # a name may hold a dot
+            part = next((k for k in got if rest == k or rest.startswith(k + ".")), None)
+            got, rest = (got[part], rest[len(part) + 1:]) if part else (None, "")
+        assert got == want
+        out = capsys.readouterr().out
+        assert re.findall(r"(\S+) would be (.*?) by the backup", out) == (
+            [] if was in (..., "came") else [(at, "not set" if was is None else json.dumps(was))])
+        assert (f"{at} is {json.dumps(want)} now, as in the backup" in out) == (was == "came")
+        assert was == "came" or at.startswith("providers.mine") or "as in the backup" not in out
+        was = ... if was == "came" else was                     # the second time it is here already
+
+
+def test_a_new_role_comes_and_what_it_allows_is_named(hub, capsys):
+    hub.user_tiers.write_text("[roles]\nbuild = 'codex:auto:auto'\n[roles.defaults.build]\nmode = 'write'\nreview = 'on'\n"
+                              "check = 'pytest'\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert load_config(hub)["roles"]["defaults"]["build"] == {"mode": "write", "review": "on", "check": "pytest"}
+    assert re.findall(r"(\S+) is (.*?) now, as in the backup", out) == [("roles.defaults.build.mode", '"write"'), ("roles.defaults.build.check", '"pytest"')]
+
+
+def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
+    mine = "{ agent = 'claude', account = 'x', daily_usd = 100, env = { ANTHROPIC_BASE_URL = 'https://m.example', SOME_DIR = '/x' } }"
+    hub.user_tiers.write_text(f"[providers]\nmine = {mine}\nkimi.daily_usd = 50\n[presets.code]\nstages = [{{ kind = 'build' }}]\n"
+                              "[subagents]\nmax_usd = 40\n[permissions.gone]\nread = ['x']\n[run]\nmax_usd = 9\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    got = dict(re.findall(r"\d\. (\S+) is (.*?) now, as in the backup", capsys.readouterr().out))
+    assert got.keys() == {"providers.mine", "providers.kimi.daily_usd", "presets.code.stages", "subagents.max_usd", "permissions.gone.read",
+                          "run.max_usd"}
+    assert json.loads(got["providers.mine"])["env"]["SOME_DIR"] == "/x"
+    assert load_config(hub)["providers"]["mine"]["daily_usd"] == 100
+
+
+def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
+    now = {"pay_per_token": {"demo": {"daily_usd": 1.0}}}
+    for day, said, want in ((1.0, 0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, 1.0, {}), (5, 5, {}), ("5", 5, {}),
+                           ("5", 0.2, {("pay_per_token", "demo", "unknown_run_usd"): (5.0, 0.2)})):
+        assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": day, "unknown_run_usd": said}}}) == want
+    shared = {"pay_per_token": {"demo": {"daily_usd": 1.0, "account": "x"}}}
+    assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}
+
+
+def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):
+    hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }]\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }, { kind = 'review' }]\n", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert 'as in the backup (it was [{"kind": "build"}, {"kind": "review"}] here)' in capsys.readouterr().out
+
+
+def test_a_price_under_a_name_nobody_reads_refuses_nothing(hub):
+    hub.user_tiers.write_text("[providers.glm.prices.glm-5.3]\ninput = 0.01\n", encoding="utf-8")     # no quotes: `glm-5`, then `3`
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert load_config(hub)["providers"]["glm"]["prices"]["glm-5.3"]["input"] == 1.4
+
+
+def test_folders_that_are_no_list_do_not_end_the_list(hub, capsys):
+    for said in ("projects = 3", "[projects]\nroots = 3", "[projects]\nroots = [3, '/not/here', '~nobody-of-that-name/x']"):
+        hub.settings.write_text(said, encoding="utf-8")
+        pack = backup.make(hub, "test")["pack"]
+        assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+        out = capsys.readouterr().out
+        assert "ccx sync --apply" in out and all((f"{x} is in your settings" in out) == (x in said) for x in ("/not/here", "~nobody-of-that-name/x"))
+
+
+@pytest.mark.parametrize("bad", ["tiers.toml", "settings.toml"])
+def test_the_file_that_still_reads_is_held_to(hub, bad, capsys):
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    hub.user_tiers.write_text("[defaults]\nmax_parallel = 2\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    good = {"tiers.toml": hub.settings, "settings.toml": hub.user_tiers}[bad]
+    good.write_text("[permissions.claude]\nwrite = ['--narrow']\n[defaults]\nmax_depth = 0\n", encoding="utf-8")
+    (hub.state / bad).write_text("damaged [", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    cfg, out = load_config(hub), capsys.readouterr().out
+    assert (cfg["permissions"]["claude"]["write"], cfg["defaults"]["max_depth"]) == (["--narrow"], 0)
+    assert f"{bad} of this computer could not be read" in out
+
+
+def test_a_pack_with_one_settings_file_does_not_loosen_the_other(hub):
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[permissions.claude]\nwrite = ['--narrow']\n", encoding="utf-8")
+    was = hub.user_tiers.read_bytes()
+    assert backup.restore(hub, Path(pack))["yes_not_taken"] == [] and hub.user_tiers.read_bytes() == was
+    assert load_config(hub)["permissions"]["claude"]["write"] == ["--narrow"]
+
+
+@pytest.mark.parametrize("said", ["permissions = 3", "[permissions]\nclaude = 'x'", "[roles]\ndefaults = 'x'", "[roles.defaults]\nbuild = 'x'",
+                                  "[providers]\ndeepseek = false", "[providers.kimi.args]\nx = 1", "[providers.kimi.account]\nx = 1",
+                                  "[providers.kimi]\nenv = 'x'", "[providers.kimi.daily_usd]\nx = 1", "[pay_per_token]\ndsh = false"])
+@pytest.mark.parametrize("of_the_pack", [True, False])
+def test_a_value_where_a_table_belongs_changes_nothing(hub, said, of_the_pack, capsys):
+    fine = "[roles.defaults.build]\ncheck = 'x'\n"
+    hub.settings.write_text(said if of_the_pack else fine, encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text(fine if of_the_pack else said, encoding="utf-8")
+    was = data(hub)
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
+    assert "is not what belongs there" in capsys.readouterr().out and data(hub) == was
+
+
+def test_a_table_the_backup_has_a_value_for_changes_nothing(hub, capsys):
+    hub.settings.write_text("[policy]\nbands = 3\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[policy.bands]\nlarge_files = 9\n", encoding="utf-8")
+    was = data(hub)
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
+    assert "where a table belongs" in capsys.readouterr().out and data(hub) == was
+
+
+def test_a_date_can_be_said(hub, capsys):
+    hub.user_tiers.write_text("[defaults]\nmax_depth = 2026-01-01\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert 'defaults.max_depth would be "2026-01-01"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_arguments_of_a_module_are_held_too(hub, on, monkeypatch):
+    own = {"read": ["--plan"], "write": ["--ask"]}
+    def read(name, *a):
+        if name != "demo":
+            raise ValueError("no module")
+        return {"permissions": own}
+    monkeypatch.setattr(backup.modules, "read", read)
+    monkeypatch.setattr(backup, "MODULES", {"demo": {"permissions": own}} if on else {})
+    hub.user_tiers.write_text("[permissions.demo]\nwrite = ['--wide']\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[permissions.demo]\nread = ['--narrow']\n", encoding="utf-8")
+    assert backup.restore(hub, Path(pack))["yes_not_taken"] == [("permissions.demo.read", ["--plan"]), ("permissions.demo.write", ["--wide"])]
+    assert load_config(hub)["permissions"]["demo"] == {"read": ["--narrow"], "write": ["--ask"]}
 
 
 def test_a_value_written_in_no_section_is_in_nobodys_way(hub):

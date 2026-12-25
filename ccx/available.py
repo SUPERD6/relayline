@@ -18,6 +18,8 @@ every fact with its source and the time it was read. What could not be found out
           the person does about it
   models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
   used_up True: `usable` is "no" because of the quota, whatever else is missing
+  stopped a job was turned away because of the quota since the last reading: True, it is used up; False, nobody knows
+          how much is left. Missing otherwise
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
   paid_overflow  does it go on for real money once the plan is used up (ccx/overflow.py)? {"on", "source": "read",
           "person" or "assumed", "at", "agreed", "until"}. On and not agreed: a window over quota.avoid_above counts
@@ -579,13 +581,14 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
         row["used_up"] = not by_name or stop["model"] == by_name["model"]
+        row["stopped"] = row["used_up"]
         return end("no" if row["used_up"] else "unknown", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now",
                    reset=_clock(stop["reset"]))
     if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
         off = [m for m in models if any(word in m for word in limits)]
         if off and len(off) == len(models):
             until = min((at for word, at in limits.items() if at and any(word in m for m in models)), default=0)     # the first one back
-            row["used_up"] = True
+            row["used_up"] = row["stopped"] = True
             return end("no", "avail_why_stopped" if until else "avail_why_stopped_now", reset=_clock(until))
         if off:
             row["models_stopped"] = off
@@ -599,6 +602,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         named = own and (allowed is None or allowed(agent, own["model"]))
         return end("no", "avail_why_some_models" if named else "avail_why_model")
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
+        row["stopped"] = False
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_refused", do=row["log_in"]) if "log_in" in row else end("unknown", "avail_why_login_unknown")
@@ -858,23 +862,53 @@ def row_for(p, cfg: dict, agent: str, model: str) -> dict:
     return rows(p, cfg, [agent])[0]
 
 
+def counted(r: dict) -> list[dict]:
+    """The quota windows of a row that its models use; all of them for a tool with one quota, or when nobody knows its model."""
+    mine = _groups(r["agent"], r["models"]["list"])
+    return [q for q in r["quota"] if not mine or q.get("group") in mine]
+
+
+def percent_left(used: float) -> int:
+    """0 only when it is used up: a little is not nothing."""
+    return 0 if used >= 1 else max(1, round(100 * (1 - used)))
+
+
+def left(r: dict) -> int | None:
+    """What is left for the models a row's tool uses, in percent, by its tightest window. None: not known, as `usable` and `why`
+    say it. With several quotas one that is used up does not count while the models of another still run."""
+    if "stopped" in r:                                     # a job was turned away since the last reading
+        return 0 if r["stopped"] else None
+    by_name = r.get("by_name") and agents.get(r["agent"]).quota_group          # its own model may be on any of them
+    now, of = time.time(), {g: [] for g in (GROUPS if by_name else _groups(r["agent"], r["models"]["list"]))}
+    for q in r["quota"] if by_name else counted(r):
+        of.setdefault(q.get("group"), []).append(q)
+
+    def least(windows: list[dict]) -> int | None:
+        known = [q for q in windows if q["used"] is not None and (q["resets_at"] or now) >= now]
+        if any(q["used"] >= 1 and (q["resets_at"] or not q.get("old")) for q in known):    # holds until the reset, however old
+            return 0
+        return None if any(q.get("old") for q in known) else min((percent_left(q["used"]) for q in known), default=None)
+    each = [least(windows) for windows in of.values()]
+    unsure = by_name or not r["models"]["list"]            # nobody knows which of them counts
+    if not any(each) and None not in each and each:
+        return 0
+    some = each if unsure else [x for x in each if x != 0]
+    return min(some) if some and None not in some and 0 not in some else None
+
+
 def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:
     """The rows of the tools that can take work, best first, in groups: quota left and read lately, worked just now,
     not known, tight; inside a group official tools, then the one with most quota left. Whoever also weighs price or
     models does so inside a group, so that a cheap one with little quota left never goes before one with room."""
     now, max_age = time.time(), _max_age(cfg) * 60
 
-    def read(r) -> list[dict]:                             # only the quotas its models use
-        mine = _groups(r["agent"], r["models"]["list"])
-        return [q for q in r["quota"] if not mine or q.get("group") in mine]
-
     def group(r) -> tuple:
-        current = bool(read(r)) and all(q["used"] is not None and now - q["at"] <= max_age for q in read(r))
+        current = bool(counted(r)) and all(q["used"] is not None and now - q["at"] <= max_age for q in counted(r))
         return bool(r.get("tight")), r["usable"] != "yes", not current
 
     def order(r) -> tuple:
         return (*group(r), agents.get(r["agent"]).support != "official",
-                max((q["used"] for q in read(r) if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
+                max((q["used"] for q in counted(r) if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
     return [list(g) for _, g in groupby(sorted((r for r in rows_ if r["usable"] != "no"), key=order), key=group)]
 
 

@@ -2,6 +2,8 @@
 
 [中文](relay-demo.zh.md)
 
+The relay is not recommended any more: use `ccx run --carry-on` ([relay](relay.md)).
+
 > **This is a manual trigger, not a natural quota event.** Nobody hit a usage limit: the old side's handoff packet
 > was saved by hand with `ccx relay capture`, and the new lead was started by hand with `ccx relay continue --launch`.
 > It shows that the **handover path works end to end** (packet → new vendor → ccx's own check → receipt → two ledger

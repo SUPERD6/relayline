@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import apispec, apistart, config, ledger, modules, projects, quota
+from ccx import apiread, apispec, apistart, config, ledger, modules, projects, quota
 from ccx.api import Caller
 from ccx.config import Paths
 from test_adapters import FAKES, AdapterEnv
@@ -72,9 +72,32 @@ class TestPlan(Calls):
         self.assertEqual((plan["by"]["agent"], plan["reviewer"]["agent"], plan["why"], plan["why_review"], plan["mode"], plan["project"]["id"]),
                          ("codex", "claude", "named", "named", "write", self.pid))
         self.assertEqual(plan["title"], "修一下翻页少一条的毛病")
-        self.assertEqual((plan["cost"], plan["can_undo"]), ({}, "yes"))
+        self.assertEqual((plan["cost"], plan["why_cost"], plan["can_undo"]), ({}, "too_few", "yes"))
         self.assertGreater(plan["until"], time.time() + 600)
         self.assertEqual(self.runs(), [])
+
+    def test_a_named_one_costs_what_its_earlier_jobs_did(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "claude", "model": "sonnet"}}
+        self.p.ledger.parent.mkdir(parents=True, exist_ok=True)
+
+        def ran(*costs, mode="write", rung="claude:sonnet:low", **more):
+            with self.p.ledger.open("a", encoding="utf-8", newline="") as f:
+                f.writelines(json.dumps({"run_id": f"r{x}", "mode": mode, "rungs": [rung], "ae_usd": x, "ts": 1.0, **more}) + "\n" for x in costs)
+        ran(.1, .2, .3, .4)
+        ran(9, mode="read"), ran(9, rung="claude:opus:low"), ran(9, label="eval-x"), ran(9, ae_unknown=1), ran(0), ran(9, label="review: x")
+        ran(9, rungs=["claude:haiku:low", "claude:sonnet:low"])                  # two models worked: not what one costs
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertEqual((plan["cost"], plan["why_cost"], "cost_unknown" in plan["notes"]), ({}, "too_few", True))
+        ran(.5)
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertEqual((plan["cost"], plan["why_cost"], plan["cost_low"], plan["cost_high"], plan["cost_runs"]), ({"usd": .3}, "earlier", .2, .4, 5))
+        self.assertNotIn("cost_unknown", plan["notes"])
+        ran(1, label=5)                                    # a damaged line costs the price, not the plan
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_cost"], "too_few")
+
+    def test_no_price_is_said_as_that(self):
+        costs = apistart.Plans(apiread.Reads(self.p))._costs({"agent": "antigravity", "model": "gemini-x"}, "write", None)
+        self.assertEqual(costs, {"cost": {}, "why_cost": "no_price"})
 
     def test_nobody_named(self):
         plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]

@@ -369,6 +369,19 @@ def test_the_background_check_starts_only_when_something_changed(tool, monkeypat
     assert len(begun) == 3
 
 
+@pytest.mark.parametrize("ahead, again", [(0.02, False), (3600, True)])
+def test_a_stamp_ahead_of_the_clock(tool, monkeypatch, ahead, again):
+    """Windows: a file just written can have a time a few milliseconds after `time.time()`. An hour: the clock was set back."""
+    begun, now = [], time.time()
+    monkeypatch.setattr(selfcheck.subprocess, "Popen", lambda argv, **kw: begun.append(argv) if "--self-check" in argv else None)
+    monkeypatch.setattr(selfcheck, "names", lambda: ["claude"])
+    p, cfg = switched()
+    assert selfcheck.check_later(p, cfg)
+    os.utime(p.state / "cli-check.stamp", (now + ahead,) * 2)
+    monkeypatch.setattr(selfcheck.time, "time", lambda: now)
+    assert (selfcheck.check_later(p, cfg), len(begun)) == (again, 1 + again)
+
+
 def test_a_day_later_only_the_version_is_asked_unless_it_had_failed(tool):
     p, cfg = switched()
     broken(p, result="ok", version="2.9.0 (Claude Code, fake)", looked=0, readonly=True)

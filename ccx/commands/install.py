@@ -69,7 +69,7 @@ def cmd_selftest(a) -> int:
 
 def cmd_sync(a) -> int:
     from ..sync import sync_all
-    parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp"]
+    parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
     plan = sync_all(paths(), apply=a.apply, parts=parts)
     for x in plan.actions:
         print(x)
@@ -310,6 +310,8 @@ def cmd_uninstall(a) -> int:
     plan = uninstall(paths(), apply=a.apply)
     for x in plan.actions:
         print(x)
+    for x in plan.warnings:
+        print("WARN", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:
@@ -391,7 +393,7 @@ def register(sub) -> None:
     stt.set_defaults(fn=cmd_selftest)
     s = sub.add_parser("sync", help="link skills/memory/hooks/MCP into both tools (dry run unless --apply)")
     s.add_argument("--apply", action="store_true")
-    s.add_argument("--only", help="comma list of: skills,memory,hooks,mcp")
+    s.add_argument("--only", help="comma list of: skills,memory,hooks,mcp,command")
     s.set_defaults(fn=cmd_sync)
     i = sub.add_parser("init", help="create the shared hub skeleton")
     i.add_argument("--hub", help="where your personal hub lives; remembered in ~/.ccx/config.toml")

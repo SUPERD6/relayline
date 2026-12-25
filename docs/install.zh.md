@@ -85,6 +85,11 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 然后从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
 （把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）。
 
+**Windows 上，PATH 里只有自己放的 `ccx.cmd` 时：**PowerShell 和 cmd 找得到，Git Bash 找不到，而 Claude Code 的命令是在 Git Bash 里跑的。
+这时 `ccx sync --apply`（`ccx setup` 里也有这一步）会在它旁边写一个小文件 `ccx`，启动的是同一个 ccx；以前装过的，跑一次就补上，改过 `ccx.cmd` 以后再跑一次（会重写这个小文件，不再合用时把它拿掉）。
+它只认最普通的写法，也就是一行 `"C:\path\python.exe" -X utf8 "C:\path\ccx.py" %*` 这样的；别的写法它会说明认不出，这时在 Git Bash 里打全名 `ccx.cmd` 总是能用的。
+已经有同名的文件或文件夹时不动它；Git Bash 里缺它时 `ccx doctor` 会说；`ccx uninstall --apply` 会把它拿掉。上面几种装法，和克隆里的 `bin/` 文件夹，都用不着这个。
+
 **从插件市场装**（仓库本身就是一个插件市场，名字 `relayline`）：
 
 ```bash
@@ -362,7 +367,7 @@ ccx run --project "桌宠" "简报"          # 派进那个项目（先读它的
                                          # 算总管派活：太小的活退回自己做，人写明了 --to 也一样（还写了 --model、--provider 或 T0 以上的 --tier 的除外）
                                          # --force 跳过「太小」这一关和别的选谁做的建议，自主档位照旧（L1 改文件前要 --approved，L0 只出方案）
 ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1（默认）/ L2
-ccx sync [--apply] [--only skills,memory,hooks,mcp]
+ccx sync [--apply] [--only skills,memory,hooks,mcp,command]
 ccx doctor
 ```
 
