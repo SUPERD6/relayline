@@ -249,11 +249,11 @@ class Plans:
             a["reviewer"] = self.reviewer(wish["reviewer"], lang)
         if barred:
             a["flags"].append("--no-fallback")             # else one of them could take over
-        free = auto_agents(cfg, [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES])
+        able = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]
         out = jobs.dry(a)
         judge = wish["reviewer"]["agent"] if a.get("reviewer") and not wish.get("to") else None          # it does not judge its own work
         if out["to"] in (*barred, judge):
-            others = [x for x in free if x != judge]
+            others = [x for x in auto_agents(cfg, able) if x != judge]
             if not others:
                 raise Refused("cannot", say("api_nobody_left", self.p, lang=lang))
             a["to"] = others[0]
@@ -275,7 +275,7 @@ class Plans:
             if applies:
                 notes.append(name)
         tier = (out.get("route") or {}).get("tier")
-        why = ("named" if wish.get("to") else "read" if mode == "read" else "only_one" if free == [by["agent"]] else
+        why = ("named" if wish.get("to") else "read" if mode == "read" else "only_one" if able == [by["agent"]] else
                "small" if tier == "T1" else "big" if tier in ("T3", "T4") else "best_placed")
         now = time.time()
         plan = kept({

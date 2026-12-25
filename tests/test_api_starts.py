@@ -155,7 +155,7 @@ class TestPlan(Calls):
         with mock.patch.dict(os.environ, {"CCX_DEMO_BIN": self.env["CCX_DEMO_BIN"]}), on(modules.check(plugin(), "demo", set(), "0.8.2")), \
                 mock.patch.object(apistart, "NAMES", (*apistart.NAMES, "demo")), mock.patch.object(config, "DELEGATE_AGENTS", (*config.DELEGATE_AGENTS, "demo")):
             others = [x["agent"] for x in self.ask("look")["agents"] if x["agent"] != "demo"]
-            self.assertIn("nobody can work now", self.no("cannot", "plan", wish={**task, "not_these": others}))
+            self.assertIn("only when you name it", self.no("cannot", "plan", wish={**task, "not_these": others}))
             self.assertEqual(self.ask("plan", wish={**task, "to": {"agent": "demo"}})["plan"]["by"]["agent"], "demo")
             ask = self.ask("plan", wish={**task, "reviewer": {"agent": "claude"}, "not_these": [x for x in others if x != "claude"]})["ask"]
             self.assertIn("review:demo", [o["key"] for o in ask["options"]])
