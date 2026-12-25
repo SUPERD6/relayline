@@ -2,14 +2,14 @@
 
 PowerShell and cmd find `ccx.cmd`; Bash looks for `ccx` or `ccx.exe` and says "command not found", and Bash is what Claude
 Code runs its commands in. `ccx sync --apply` then puts a small `ccx` next to that file, as npm does for its commands: it
-starts what the `ccx.cmd` starts, which is read from its text. A name that is taken is left alone; `ccx doctor` shows
-what is missing and `ccx uninstall --apply` takes away what this wrote. pip, pipx, uv and the `bin/` of a clone bring
-a name of their own for Bash and need nothing."""
+starts what the `ccx.cmd` starts, which is read from its text. Only the plain form is read, one command that hands its
+arguments on; anything more is said and not guessed. A name that is taken is left alone, a file of ours that no longer
+fits goes, and `ccx uninstall --apply` takes the rest away. pip, pipx, uv and the `bin/` of a clone bring a name of their
+own for Bash and need nothing."""
 from __future__ import annotations
 
 import os
 import re
-import sys
 from pathlib import Path
 
 from .wake import trial_hub
@@ -17,7 +17,10 @@ from .wake import trial_hub
 HEAD = ("#!/bin/sh\n"
         "# Written by `ccx sync --apply`: Git Bash does not find the ccx.cmd beside it (`ccx uninstall --apply` removes it).\n")
 _WORD = r"'(?:[^'\n]|'\\'')*'"
-_OURS = re.compile(re.escape(HEAD) + rf'(?:\[ -f {_WORD} \] && exec {_WORD} -X utf8 {_WORD} "\$@"\n)?exec (?:sh )?{_WORD} "\$@"\n')
+_OURS = re.compile(re.escape(HEAD) + rf'exec (?:/bin/sh )?{_WORD}(?:(?: -X utf8)? {_WORD})? "\$@"\n')
+_NOISE = re.compile(r"\s*(?:@?\s*(?:(?:rem\b|::).*|echo off|setlocal|endlocal|chcp \d+(?:\s*>\s*nul)?|exit /b(?: %errorlevel%)?)\s*)?\Z", re.I)
+_PART = r'(?:"([^"\n]+)"|([^\s"]+))'
+_LINE = re.compile(rf'\s*@?\s*(?:call\s+)?{_PART}(?:(?:\s+(-X\s+utf8)|\s+-3[\d.]*)?\s+{_PART})?\s+%\*\s*\Z', re.I)
 
 
 def _here(p) -> bool:
@@ -36,88 +39,106 @@ def _folders() -> list[Path]:
     return list(dict.fromkeys(found))
 
 
-def _read(path: Path) -> str | None:
+def _read(path: Path) -> str:
     try:
         raw = path.read_bytes()
     except OSError:
-        return None
+        return ""
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return raw.decode("mbcs" if os.name == "nt" else "latin-1", "replace")
 
 
-def _bash_runs(folder: Path) -> bool:
-    """Whether Bash takes a `ccx` from this folder: an .exe, or a file that says what runs it."""
-    return (folder / "ccx.exe").is_file() or (folder / "ccx").is_file() and (_read(folder / "ccx") or "")[:2] in ("#!", "MZ")
-
-
 def ours(path: Path) -> bool:
     """A file this module wrote and nobody has changed since."""
-    return path.is_file() and bool(_OURS.fullmatch(_read(path) or ""))
+    return os.path.isfile(path) and bool(_OURS.fullmatch(_read(path)))      # os.path: a folder nobody may read is only a no
 
 
-def _starts(launcher: Path) -> Path | None:
-    """The ccx.py or ccx.exe that a ccx.cmd starts; None when its text names none that is there, or more than one."""
-    text = "\n".join(line for line in (_read(launcher) or "").splitlines() if not re.match(r"\s*@?\s*(?:rem\b|::)", line, re.I))
-    text = re.sub(r"%~dp0\\?", lambda _: str(launcher.parent) + os.sep, text, flags=re.I)
-    found = {}
-    for quoted, bare in re.findall(r'"([^"\n]*)"|([^\s"]+)', text):
-        name = os.path.expandvars(quoted or bare)
-        if not re.search(r"[\\/]ccx(?:\.(?:py|cmd|exe))?\Z", name, re.I) or not os.path.isabs(name):
-            continue
-        file = Path(os.path.normpath(name))
-        if file.suffix.lower() in ("", ".cmd") and file.parent.name.lower() == "bin":      # a clone's own bin/
-            file = file.parent.parent / "ccx.py"
-        if file.is_file() and (file.suffix.lower() == ".exe" or (file.parent / "ccx" / "cli.py").is_file()):
-            found[os.path.normcase(str(file))] = file
-    return next(iter(found.values())) if len(found) == 1 else None
+def _theirs(folder: Path) -> bool:
+    """Whether Bash finds a ccx in this folder that is not ours: an .exe, or a file that says what runs it."""
+    file = folder / "ccx"
+    return os.path.isfile(folder / "ccx.exe") or os.path.isfile(file) and _read(file)[:2] in ("#!", "MZ") and not ours(file)
 
 
-def _word(path) -> str:
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
+def _word(path: Path) -> str:
     return "'" + str(path).replace("\\", "/").replace("'", "'\\''") + "'"
 
 
-def script(target: Path) -> str:
-    """The text of the `ccx` for Bash. A clone's ccx.py runs with the Python that runs this; when that one is gone,
-    the clone's own bin/ccx looks for another."""
-    if target.suffix.lower() == ".exe":
-        return HEAD + f'exec {_word(target)} "$@"\n'
-    py = _word(sys.executable)
-    return (HEAD + f'[ -f {py} ] && exec {py} -X utf8 {_word(target)} "$@"\n'
-            f'exec sh {_word(target.parent / "bin" / "ccx")} "$@"\n')
+def script(launcher: Path) -> str | None:
+    """The `ccx` for Bash that starts what this ccx.cmd starts; None when its text is not the plain form."""
+    lines = [line for line in _read(launcher).splitlines() if not _NOISE.match(line)]
+    m = _LINE.match(lines[0]) if len(lines) == 1 else None
+    if not m:
+        return None
+    first, target = m[1] or m[2], m[4] or m[5]
+    python, flags = (first, " -X utf8" if m[3] else "") if target else ("", "")
+    file = _path(target or first, launcher)
+    if file is None:
+        return None
+    name, clone = file.name.lower(), file.parent
+    if not python and name == "ccx.exe":
+        return HEAD + f'exec {_word(file)} "$@"\n'
+    if not python and name in ("ccx.cmd", "ccx") and clone.name.lower() == "bin":           # a clone's own bin/
+        file, clone = clone / "ccx", clone.parent
+    elif not python or name != "ccx.py":
+        return None
+    if not all(os.path.isfile(x) for x in (file, clone / "ccx.py", clone / "ccx" / "cli.py")):
+        return None
+    if python and not re.fullmatch(r"(?:python3?|py)(?:\.exe)?", python, re.I):
+        exe = _path(python, launcher)
+        if exe is None or not re.fullmatch(r"python[\d.]*(?:\.exe)?", exe.name, re.I):
+            return None
+        return HEAD + f'exec {_word(exe)}{flags} {_word(file)} "$@"\n'
+    # `python` alone is whatever PATH has: the clone's bin/ccx looks for one that is new enough
+    own = clone / "bin" / "ccx"
+    return HEAD + f'exec /bin/sh {_word(own)} "$@"\n' if os.path.isfile(own) else None
 
 
-def look(p) -> tuple[str, Path, str] | None:
-    """What Bash lacks: ("write", the file, its text), or ("leave", the file, why ccx does not write it). None: nothing."""
-    if not _here(p):
+def _path(text: str, launcher: Path) -> Path | None:
+    """A file named in a ccx.cmd, as cmd.exe reads the name; None when it is not there or cannot be told."""
+    text = os.path.expandvars(re.sub(r"%~dp0\\?", lambda _: str(launcher.parent) + os.sep, text, flags=re.I))
+    if re.search(r"[%^&|<>!]", text) or not os.path.isabs(text) or not os.path.isfile(text):
         return None
-    folders = _folders()
-    launcher = next((f / n for f in folders for n in ("ccx.exe", "ccx.bat", "ccx.cmd") if (f / n).is_file()), None)
-    if launcher is None or launcher.suffix.lower() == ".exe":
-        return None
-    here = launcher.parent / "ccx"
-    first = next((f for f in folders if _bash_runs(f)), None)
-    if first is not None and not (first == launcher.parent and ours(here)):
-        return None
-    target = _starts(launcher)
-    if first is None and os.path.lexists(here):
-        return "leave", here, f"something else has that name. In Git Bash type `{launcher.name}`"
-    if target is None:
-        return None if first else ("leave", here, f"ccx cannot tell what {launcher} starts. In Git Bash type `{launcher.name}`")
-    text = script(target)
-    return None if first and _read(here) == text else ("write", here, text)
+    return Path(os.path.normpath(text))
+
+
+def look(p) -> list[tuple[str, Path, str]]:
+    """What to do for Bash: ("drop", a file of ours that no longer fits, why), ("write", the file, its text), or
+    ("leave", the file, why ccx does not write it)."""
+    folders = _folders() if _here(p) else []
+    launcher = next((f / n for f in folders for n in ("ccx.exe", "ccx.bat", "ccx.cmd") if os.path.isfile(f / n)), None)
+    if launcher is None:
+        return []
+    made = launcher.suffix.lower() != ".exe"
+    want, text = launcher.parent / "ccx", script(launcher) if made else None
+    steps = [("drop", f / "ccx", f"it is out of date: {launcher} is the ccx of PowerShell and cmd") for f in folders
+             if ours(f / "ccx") and not (text and _same(f, want.parent))]
+    mine = ours(want)
+    if not made or any(map(_theirs, folders)) and not (text and mine):
+        return steps
+    if text is None or not mine and os.path.lexists(want):
+        why = f"ccx cannot tell what {launcher} starts" if text is None else "something else has that name"
+        return [*steps, ("leave", want, f"{why}. In Git Bash type `{launcher.name}`")]
+    return steps if mine and _read(want) == text else [*steps, ("write", want, text)]
 
 
 def add(p, plan) -> None:
-    """`ccx sync`: write the missing file, or bring one of ours up to date."""
-    if not (row := look(p)):
-        return
-    what, path, text = row
-    if what == "leave":
-        plan.warnings.append(f"Git Bash does not find `ccx`, and {path} is not written: {text}")
-        return
-    plan.do(f"write {path}, so that `ccx` works in Git Bash too", lambda: _put(plan, path, text))
+    """`ccx sync`: write the missing file, or put right what an earlier one of ours does wrong."""
+    for what, path, text in look(p):
+        if what == "leave":
+            plan.warnings.append(f"Git Bash does not find `ccx`, and {path} is not written: {text}")
+        elif what == "drop":
+            plan.do(f"remove {path} (the `ccx` for Git Bash; {text})", lambda path=path: _drop(plan, path))
+        else:
+            plan.do(f"write {path}, so that `ccx` works in Git Bash too", lambda path=path, text=text: _put(plan, path, text))
 
 
 def _put(plan, path: Path, text: str) -> None:
@@ -127,7 +148,7 @@ def _put(plan, path: Path, text: str) -> None:
         with open(path, "x", encoding="utf-8", newline="") as fh:       # x: never over a file that came up meanwhile
             fh.write(text)
     except OSError as e:
-        plan.warnings.append(f"{path} could not be written ({e.strerror or e}). In Git Bash type `ccx.cmd`")
+        plan.warnings.append(f"{path} could not be written ({e.strerror or e}): `ccx` alone does not work in Git Bash")
 
 
 def remove(p, plan) -> None:
@@ -135,22 +156,25 @@ def remove(p, plan) -> None:
     for path in (f / "ccx" for f in _folders()) if _here(p) else ():
         if ours(path):
             plan.do(f"remove {path} (the `ccx` for Git Bash)", lambda path=path: _drop(plan, path))
-        elif (_read(path) or "").startswith(HEAD):
+        elif os.path.isfile(path) and _read(path).startswith(HEAD):
             plan.warnings.append(f"{path} was written by ccx and changed since: left alone")
 
 
 def _drop(plan, path: Path) -> None:
     try:
-        path.unlink()
+        path.unlink(missing_ok=True)
     except OSError as e:
         plan.warnings.append(f"{path} could not be removed ({e.strerror or e})")
 
 
 def row(p) -> tuple[str, str] | None:
     """The line of `ccx doctor`, when there is something to say."""
-    if not (found := look(p)):
+    if not (steps := look(p)):
         return None
-    what, path, text = found
+    what, path, text = steps[-1]
     if what == "leave":
         return "info", f"not found there, and ccx does not write {path}: {text}"
-    return "missing", f"PowerShell and cmd find ccx, Git Bash does not (or the file there is out of date): {path}"
+    if what == "drop":
+        return "missing", f"{path} starts another ccx than PowerShell and cmd do: {text}"
+    return "missing", (f"PowerShell and cmd find ccx, Git Bash needs {path}, which is not there or out of date. Where ccx "
+                       "may not write there, type the name with its ending, as in `ccx.cmd`")
