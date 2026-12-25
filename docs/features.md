@@ -2466,7 +2466,7 @@ and leaves alone what you changed after the run. Experimental, checked with fake
   there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
   once. In a made-up folder of 2,000 files (20 MB) the first copy took 0.6 s, a later one 0.3 s, and 100 runs took 5 MB.
 - **No copy, no run.** When the disk is full, git is missing, the folder has over 50,000 files or 2 GB to copy, or the hub
-  cannot be written, the sub-agent is not started and the message says why. `ccx run --no-copy` (and `ccx resume
+  cannot be written, the sub-agent is not started and the message says why; a one-time yes (`--grant`) stays good for the next try. `ccx run --no-copy` (and `ccx resume
   --no-copy`) starts it all the same: its receipt then says that it cannot be undone, and so does `ccx undo`. What goes on from
   such a run, a fix round or a resume, starts without a copy too. A queue, a batch and a pipeline have no such option.
 - Files that look like they hold a key, files over 20 MB, files that cannot be read, what is behind a link to another folder

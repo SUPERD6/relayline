@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -875,6 +875,13 @@ def _run_task(a, admission, held) -> int:
         project = proj["name"] if proj else None
         op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
                          mode=mode["mode"], brief=text)
+        if a.grant is not None and not a.bg:
+            try:
+                folders.before_a_yes(p, cfg, mode["mode"], a.no_copy, Path(a.cwd or os.getcwd()).resolve())
+            except diskroom.NotStarted as e:
+                with suppress(OSError):
+                    _bg_refused(p, a, caller, str(e), next_step="see the error; the yes was not used")
+                raise
         refusal = dispatch_grant(p, a, op, person_proposal)
         if refusal:
             _bg_refused(p, a, caller, refusal["why"], next_step="check the grant and command before retrying")

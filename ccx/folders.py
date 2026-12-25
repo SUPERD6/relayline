@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import diskroom, holds, oslock, snapshots, untracked, workspace
@@ -269,20 +269,48 @@ def _started_without(p: Paths, prev: str | None) -> bool:
     return bool(prev and (snapshots.copies(p.runs / prev)[0] or {}).get("no_copy"))
 
 
+def _wanted(cfg: dict, mode: str, cwd: Path) -> bool:
+    return bool(mode == "write" and (cfg.get("snapshots") or {}).get("no_git") and not in_git(cwd))
+
+
+def before_a_yes(p: Paths, cfg: dict, mode: str, no_copy: bool, cwd: Path, prev: str | None = None) -> None:
+    """Before a one-time yes is spent on a run that `begin` will copy the folder for: raise its NoCopy now. It is copied here,
+    not only looked at, so nothing that can go wrong is left out; `begin` finds the files there and has little to do."""
+    if not _wanted(cfg, mode, cwd) or no_copy or _started_without(p, prev):
+        return
+    first = Path(f"look-{os.getpid()}-{time.time_ns()}")            # the name of no run
+    with _or_no_copy(p, cwd):
+        if prev and _goes_on(p, p.runs / first, cwd, prev)[1]:
+            return
+        own = Path(_copy(p, first, cwd)[0]["store"])
+        with reading(env_for(own, canonical(cwd))):
+            snapshots.Git(Store(canonical(cwd)), WHOLE_S).run("update-ref", "-d", f"refs/ccx/{first}")
+        snapshots.wipe(own)
+
+
 def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) -> dict | None:
     """Before anything of a write run is sent: copy the folder -> the record of the copy; None where there is nothing to
     do (the switch is off, a run that only reads, a project in git). Raises NoCopy. `prev`: the run it goes on from."""
-    if req.mode != "write" or not (cfg.get("snapshots") or {}).get("no_git") or in_git(cwd):
+    if not _wanted(cfg, req.mode, cwd):
         return None
     if req.no_copy or _started_without(p, prev):
         return snapshots.write_down(run_dir, "start", {"store": "ccx", "no_copy": True})
-    try:
+    with _or_no_copy(p, cwd):
         snap, rec = _goes_on(p, run_dir, cwd, prev) if prev else ({}, None)
         if not rec:
             broken = snap
             snap, rec = _copy(p, run_dir, cwd)
             snap.update(broken)
         workspace.keep_snapshot(run_dir, snap)
+    rec = snapshots.write_down(run_dir, "start", rec)
+    snapshots.tell_left_out(rec)
+    return rec
+
+
+@contextmanager
+def _or_no_copy(p: Paths, cwd: Path):
+    try:
+        yield
     except holds.Held:
         raise
     except Exception as e:                          # noqa: BLE001 — whatever it is: without a copy nothing starts
@@ -291,9 +319,6 @@ def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) 
             f"Folder: {canonical(cwd)}; the copies are kept in {p.state / 'folders'}. Without the copy nothing the run changes "
             "could be undone. To run it all the same: `--no-copy` with `ccx run` or `ccx resume` "
             "(没开工：这个文件夹没用 git，开工前的副本没存成；确定不要副本就加 --no-copy)") from e
-    rec = snapshots.write_down(run_dir, "start", rec)
-    snapshots.tell_left_out(rec)
-    return rec
 
 
 def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None) -> dict:

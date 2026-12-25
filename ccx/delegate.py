@@ -1566,7 +1566,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
+    on_from = req.resume_run if prev and not cont and not req.side_message else None
     if req.before_start:
+        folders.before_a_yes(p, cfg, req.mode, req.no_copy, req.cwd.resolve(), on_from)
         req.before_start(req, prev, not_held)
         req.before_start = None
 
@@ -1597,7 +1599,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
-    beat.copied = folders.begin(p, cfg, req, run_dir, cwd, req.resume_run if prev and not cont and not req.side_message else None)
+    beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
