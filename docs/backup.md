@@ -70,17 +70,20 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
    a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
    the whole pack is refused otherwise.
-6. What can only be written by hand into `tiers.toml` stays as it is on this computer or gets stricter, whether you wrote it
-   here or it is what ccx ships with. The list at the end names each one that was not taken and what the backup had, so that
-   you can write it yourself:
-   - `[permissions]` (the arguments that say what an AI may do) stays as it is here: ccx cannot tell which of two command
-     lines allows less. If you had made it stricter on the old computer, write that again on the new one.
+6. These can only be written by hand into `tiers.toml`. What an AI may do stays as it is in force on this computer or gets
+   stricter, whether you wrote it here or it is what ccx ships with; it is written into `ccx/settings.toml`, which goes
+   before `tiers.toml`, so change it there. The list at the end names each one that was not taken, with what the backup had:
+   - `[permissions]` (the arguments that say what an AI may do), and what in `[autonomy]`, `[claude_subagent]` and
+     `[codex_subagent]` has no `ccx config set`, stay as they are here: ccx cannot tell which of two command lines allows
+     less. If you had made it stricter on the old computer, write that again on the new one.
    - `defaults.max_depth`, `defaults.namecheck` and the `mode`, `review` and `worktree` of `[roles.defaults]`: the stricter
-     of the two. The `check` command of a role stays as it is here. A role this computer does not have comes as it was, and
-     the list names what it allows.
-   - `[providers]` and `[pay_per_token]`: how one that is here is started, where it sends the work and what its models cost
-     stay as they are here; its list of models comes back. One that is not here comes as it was, without `args`, unless
-     these only say which server and key to use.
+     of the two, where no `mode` counts as `read`. The `check` command of a role stays as it is here.
+   - `[providers]` and `[pay_per_token]`: how one that is here is started, where it sends the work and the prices you have
+     stay as they are here; its list of models comes back. A setting of `env` that only the backup has is left empty. One
+     that is not here comes as it was, without `args`, unless these only say which server and key to use.
+
+   The rest comes back, and the list names what you should look at: a provider this computer did not have, a price or a
+   daily limit that was not set here, what a new role allows, `[presets]`.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 

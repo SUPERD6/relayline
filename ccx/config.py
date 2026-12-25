@@ -335,7 +335,8 @@ def models_in_use(p) -> dict:
         return {}
 
 
-def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
+def load_config(p: Paths | None = None, *, documents: dict | None = None, unread: list | None = None) -> dict:
+    """`unread`: a file that cannot be read is put into it and left out, where it is an error otherwise."""
     p = p or paths()
     snapshot = current_snapshot(p)
     if snapshot is not None and documents is None:
@@ -350,8 +351,14 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
         if f.exists():
-            with open(f, "rb") as fh:
-                over = tomllib.load(fh)
+            try:
+                with open(f, "rb") as fh:
+                    over = tomllib.load(fh)
+            except (OSError, ValueError):
+                if unread is None:
+                    raise
+                unread.append(f)
+                continue
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)

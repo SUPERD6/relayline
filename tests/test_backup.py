@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
 from ccx.transcript import redact
@@ -750,7 +750,7 @@ OWN = "https://api.moonshot.ai/anthropic"
     ("[providers.kimi.env]\nMORE = 'x'", "", "providers.kimi.env.MORE", "", "x"),
     ("[providers.kimi]\naccount = 'x'", "", "providers.kimi.account", "", "x"),
     ("[providers.glm.prices.'glm-5.3']\ninput = 0.01", "", "providers.glm.prices.glm-5.3.input", 1.4, 0.01),
-    ("[providers.glm.prices.new]\ninput = 2", "", "providers.glm.prices.new.input", 2, ...),
+    ("[providers.glm.prices.new]\ninput = 2", "", "providers.glm.prices.new.input", 2, "came"),
     ("[providers.kimi]\nmodels = ['a', 'b']", "", "providers.kimi.models", ["a", "b"], ...),
     ("[pay_per_token.dsh]\naccount = 'x'", "", "pay_per_token.dsh.account", "", "x"),
     # one it does not know comes, but no arguments that go over what the permissions here say
@@ -767,9 +767,17 @@ OWN = "https://api.moonshot.ai/anthropic"
         ("worktree", "false", "true", True, False), ("check", "'theirs'", "'mine'", "mine", "theirs"), ("check", "'theirs'", "", "", "theirs"),
         ("check", "'same'", "'same'", "same", ...)]),
     ("[roles]\nbuild = 'codex:auto:auto'", "[roles.defaults.build]\nreview = 'on'", "roles.defaults.build.review", "on", None),
-    ("", "[roles.defaults.build]\nreview = 'on'", "roles.defaults", None, ...)])
+    # with no mode the words of the task decide, so a read that is written here is said again
+    ("[roles]\nbuild = 'codex:auto:auto'", "[roles.defaults.build]\nmode = 'read'", "roles.defaults.build.mode", "read", None),
+    # the backup has no such role: it may be one of a project
+    ("", "[roles.defaults.build]\nreview = 'on'", "roles.defaults.build.review", "on", None),
+    ("", "[roles.defaults.build]\nreview = 'off'", "roles.defaults", None, ...),
+    # what an AI may do and has no `ccx config set`
+    ("[autonomy]\nprotected = []", "", "autonomy.protected", ["main", "master", "trunk", "release/*"], []),
+    ("[autonomy]\nmax_lines = 9999", "[autonomy]\nmax_lines = 10", "autonomy.max_lines", 10, 9999),
+    ("[claude_subagent]\nalso_read = ['~/more']", "", "claude_subagent.also_read", [], ["~/more"])])
 def test_what_is_only_written_by_hand_gets_no_looser(hub, then, now, at, want, was, capsys):
-    """`was`: what the list for the person says the backup had; ...: nothing was held back."""
+    """`was`: what the list for the person says the backup had; ...: nothing was held back, "came": and it is named."""
     hub.user_tiers.write_text(then, encoding="utf-8")
     pack = backup.make(hub, "test")["pack"]
     hub.user_tiers.write_text(now, encoding="utf-8")
@@ -780,8 +788,12 @@ def test_what_is_only_written_by_hand_gets_no_looser(hub, then, now, at, want, w
             part = next((k for k in got if rest == k or rest.startswith(k + ".")), None)
             got, rest = (got[part], rest[len(part) + 1:]) if part else (None, "")
         assert got == want
-        said = re.findall(r"(\S+) would be (.*?) by the backup", capsys.readouterr().out)
-        assert said == ([] if was is ... else [(at, "not set" if was is None else json.dumps(was))])
+        out = capsys.readouterr().out
+        assert re.findall(r"(\S+) would be (.*?) by the backup", out) == (
+            [] if was in (..., "came") else [(at, "not set" if was is None else json.dumps(was))])
+        assert (f"{at} is {json.dumps(want)} now, as in the backup" in out) == (was == "came")
+        assert was == "came" or at.startswith("providers.mine") or "as in the backup" not in out
+        was = ... if was == "came" else was                     # the second time it is here already
 
 
 def test_a_new_role_comes_and_what_it_allows_is_named(hub, capsys):
@@ -792,7 +804,67 @@ def test_a_new_role_comes_and_what_it_allows_is_named(hub, capsys):
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     out = capsys.readouterr().out
     assert load_config(hub)["roles"]["defaults"]["build"] == {"mode": "write", "review": "on", "check": "pytest"}
-    assert re.findall(r"(\S+) is (.*?), as in the backup", out) == [("roles.defaults.build.mode", '"write"'), ("roles.defaults.build.check", '"pytest"')]
+    assert re.findall(r"(\S+) is (.*?) now, as in the backup", out) == [("roles.defaults.build.mode", '"write"'), ("roles.defaults.build.check", '"pytest"')]
+
+
+def test_what_comes_by_hand_and_was_not_here_is_named(hub, capsys):
+    mine = "{ agent = 'claude', account = 'x', daily_usd = 100, env = { ANTHROPIC_BASE_URL = 'https://m.example', SOME_DIR = '/x' } }"
+    hub.user_tiers.write_text(f"[providers]\nmine = {mine}\nkimi.daily_usd = 50\n[presets.code]\nstages = [{{ kind = 'build' }}]\n"
+                              "[subagents]\nmax_usd = 40\n[permissions.gone]\nread = ['x']\n[run]\nmax_usd = 9\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    got = dict(re.findall(r"\d\. (\S+) is (.*?) now, as in the backup", capsys.readouterr().out))
+    assert got.keys() == {"providers.mine", "providers.kimi.daily_usd", "presets.code.stages", "subagents.max_usd", "permissions.gone.read"}
+    assert json.loads(got["providers.mine"])["env"]["SOME_DIR"] == "/x"
+    assert load_config(hub)["providers"]["mine"]["daily_usd"] == 100
+
+
+def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
+    now = {"pay_per_token": {"demo": {"daily_usd": 1.0}}}
+    for said, want in ((0, {("pay_per_token", "demo", "unknown_run_usd"): (1.0, 0)}), (1.0, {})):
+        assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": 1.0, "unknown_run_usd": said}}}) == want
+
+
+@pytest.mark.parametrize("bad", ["tiers.toml", "settings.toml"])
+def test_the_file_that_still_reads_is_held_to(hub, bad, capsys):
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    hub.user_tiers.write_text("[defaults]\nmax_parallel = 2\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    good = {"tiers.toml": hub.settings, "settings.toml": hub.user_tiers}[bad]
+    good.write_text("[permissions.claude]\nwrite = ['--narrow']\n[defaults]\nmax_depth = 0\n", encoding="utf-8")
+    (hub.state / bad).write_text("damaged [", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    cfg, out = load_config(hub), capsys.readouterr().out
+    assert (cfg["permissions"]["claude"]["write"], cfg["defaults"]["max_depth"]) == (["--narrow"], 0)
+    assert f"{bad} of this computer could not be read" in out
+
+
+def test_a_pack_with_one_settings_file_does_not_loosen_the_other(hub):
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("[permissions.claude]\nwrite = ['--narrow']\n", encoding="utf-8")
+    was = hub.user_tiers.read_bytes()
+    assert backup.restore(hub, Path(pack))["yes_not_taken"] == [] and hub.user_tiers.read_bytes() == was
+    assert load_config(hub)["permissions"]["claude"]["write"] == ["--narrow"]
+
+
+@pytest.mark.parametrize("said", ["permissions = 3", "[permissions]\nclaude = 'x'", "[roles]\ndefaults = 'x'", "[roles.defaults]\nbuild = 'x'"])
+def test_a_value_where_a_table_belongs_changes_nothing(hub, said, capsys):
+    hub.settings.write_text(said, encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.settings.write_text("[roles.defaults.build]\ncheck = 'x'\n", encoding="utf-8")
+    was = data(hub)
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
+    assert "where a table belongs" in capsys.readouterr().out and data(hub) == was
+
+
+def test_a_date_can_be_said(hub, capsys):
+    hub.user_tiers.write_text("[defaults]\nmax_depth = 2026-01-01\n", encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.unlink()
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert 'defaults.max_depth would be "2026-01-01"' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("on", [False, True])

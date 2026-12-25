@@ -393,7 +393,7 @@ def brings(p: Paths, path: Path) -> dict:
             servers = [*(raw.get("mcpServers") or raw.get("servers") or {})]
         except (ValueError, AttributeError):
             servers = []
-        now, then = _flat(_config(p)), _flat(load_config(its))
+        now, then = _flat(load_config(p, unread=[])), _flat(load_config(its))
         try:
             fmt = json.loads((its.state / "version.json").read_text(encoding="utf-8")).get("hub_format")
         except (OSError, ValueError, AttributeError):
@@ -401,14 +401,6 @@ def brings(p: Paths, path: Path) -> dict:
         return {"made": made, "skills": sorted(d.name for d in skills.iterdir()) if skills.is_dir() else [], "servers": servers,
                 "settings": sorted(k for k in {*now, *then} if now.get(k) != then.get(k)),
                 "command": lay.layout["external_sync"] if lay.layout["external_sync"] != p.layout["external_sync"] else "", "format": fmt}
-
-
-def _config(p: Paths) -> dict:
-    """The settings in force; where they cannot be read, as shipped."""
-    try:
-        return load_config(p)
-    except (OSError, ValueError):
-        return load_config(Paths(folder(p) / "none"))
 
 
 def _flat(x: dict) -> dict:
@@ -459,7 +451,11 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             comes.mkdir()
             made = unpacked(p, path, comes)
             rows = _join(p.hub / LEDGER, comes / LEDGER)
-            held, new = _no_yes_from_before(p, comes, a_yes)
+            try:
+                said = _no_yes_from_before(p, comes, a_yes)
+            except (TypeError, AttributeError) as e:
+                raise ValueError(f"the settings of this computer or of the backup have a value where a table belongs ({e}): "
+                                 "put that right, or move the file away, first") from e
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
             old = []
             for n in names:
@@ -485,7 +481,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             raise
     return {"restored": len(names), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
             "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
-            "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held, "new_roles": new,
+            "later": str(_later(aside)) if _later(aside).exists() else None, **said,
             "elsewhere": made["elsewhere"], "fill_in": made["about"].get("left_out") or []}
 
 
@@ -695,10 +691,11 @@ def _reads(line: bytes):
         return None
 
 
-def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> tuple[list[tuple[str, object]], list[tuple[str, object]]]:
+def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
     """Set each of YES in the settings that come to what both sides allow, leave each other one that is `a_yes` as this
     computer has it, if it was set here, and let what is only written by hand get stricter, never looser (ccx/tighter.py).
-    -> [(setting, what the pack said)] of what was not taken, and of what came with a role that is new here."""
+    -> yes_not_taken: [(setting, what the pack said)], came: [(what is written by hand and is another now, its value)],
+    unread: the settings files of this computer that could not be read."""
     from . import settings
     its = Paths(comes)
     there = [f for f in ("settings.toml", "tiers.toml") if (its.state / f).exists()]
@@ -712,7 +709,8 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> tuple[list[tuple[str, o
             its.state.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p.state / f, its.state / f)
     try:
-        now, then = _flat(is_here := _config(p)), _flat(comes_with := load_config(its))
+        is_here = load_config(p, unread=(unread := []))
+        now, then = _flat(is_here), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
@@ -723,7 +721,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> tuple[list[tuple[str, o
             if both != b:
                 settings.write_value(its.settings, key, both)
                 out.append((key, b))
-        here = {}
+        here = {k: v for k, v in tighter.parts(is_here).items() if k[0] in tighter.BY_HAND and ".".join(k) not in settings.SETTINGS}
         for f in (p.user_tiers, p.settings):
             with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
                 here |= tighter.parts(tomllib.loads(f.read_text(encoding="utf-8")))
@@ -740,7 +738,9 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> tuple[list[tuple[str, o
         for parts, (v, was) in tighter.held(is_here, comes_with).items():
             settings.write_value(its.settings, parts, v)
             out.append((".".join(parts), was))
-        return out, [(".".join(k), v) for k, v in tighter.new_roles(is_here, comes_with).items()]
+        told = {k for k, _ in out} | {*settings.SETTINGS}
+        came = [(k, v) for at, v in tighter.came(is_here, load_config(its), a_yes).items() if (k := ".".join(at)) not in told]
+        return {"yes_not_taken": out, "came": came, "unread": [f.name for f in unread]}
     finally:
         for f in {"settings.toml", "tiers.toml"} - {*there}:
             if _same(p.state / f, its.state / f):
@@ -751,7 +751,7 @@ def _of_module(p: Paths, name: str) -> dict:
     """What the module `name` may do as it was made, on or off; {}: it is none, or cannot be used here."""
     try:
         return (MODULES.get(name) or modules.read(name, module_roots(p), (), __version__))["permissions"]
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return {}
 
 
