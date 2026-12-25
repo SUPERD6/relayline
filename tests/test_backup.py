@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,67 @@ def test_two_versions_in_turn_make_two_packs(hub, monkeypatch):
         monkeypatch.setattr(backup, "this_version", lambda n=n: str(n % 2))
         assert backup.before_upgrade(hub) is None
     assert len(found(hub)) == 2
+
+
+def test_another_commit_of_a_checkout_makes_a_pack_once_a_day(hub, monkeypatch, capsys):
+    def runs(version, later=0.0):
+        monkeypatch.setattr(backup, "this_version", lambda: version)
+        monkeypatch.setattr(backup, "time", SimpleNamespace(**{**vars(time), "time": lambda: time.time() + later}))
+        assert cli.main(["config", "set", "defaults.tradeoff", "save"]) == 0
+        assert capsys.readouterr().err == ""
+        return len(found(hub))
+    day = backup.DAY_S
+    assert runs("1") == 1 and runs("1@aaa") == 2, "the first time its commit counts"
+    assert runs("1@bbb") == 2 and runs("1@ccc", day / 2) == 2, "the last pack is younger than a day"
+    assert dict(doctor_rows(hub))["backup of ccx's data"][0] == "ok"
+    assert runs("1@ccc", day * 2) == 2, "it has written here already"
+    assert runs("1@ddd", day * 2) == 3 and runs("2@eee", day * 2) == 4, "another number is always packed for"
+    assert runs("2@fff", day) == 5, "the clock was put back"
+    Path(json.loads(backup._state(hub).read_text(encoding="utf-8"))["pack"]).unlink()
+    assert runs("2@ggg", day) == 5, "the last pack is gone"
+    assert len(json.loads(backup._state(hub).read_text(encoding="utf-8"))["seen"]) == 9
+
+
+def test_a_pack_that_failed_is_made_up_for_unless_there_is_a_young_one(hub, monkeypatch):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    real = packs.pack
+    monkeypatch.setattr(backup, "this_version", lambda: "1@aaa")
+    monkeypatch.setattr(packs, "pack", full)
+    assert "could not back up" in backup.before_upgrade(hub)
+    monkeypatch.setattr(packs, "pack", real)
+    monkeypatch.setattr(backup, "this_version", lambda: "1@bbb")
+    assert backup.before_upgrade(hub) is None and len(found(hub)) == 1
+
+
+def test_which_commit_is_checked_out(tmp_path, monkeypatch):
+    def git(at, *a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=at, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    top, more = tmp_path / "a", tmp_path / "b"
+    top.mkdir()
+    assert backup._commit(top) is None, "no repository"
+    git(top, "init", "-q", "-b", "side/main")
+    assert backup._commit(top) is None, "no commit yet"
+    git(top, "commit", "-q", "--allow-empty", "-m", "1")
+    first = git(top, "rev-parse", "HEAD")[:12]
+    assert backup._commit(top) == first
+    git(top, "pack-refs", "--all")
+    assert not (top / ".git/refs/heads/side/main").exists() and backup._commit(top) == first
+    git(top, "worktree", "add", "-q", "-b", "more", str(more))
+    git(more, "commit", "-q", "--allow-empty", "-m", "2")
+    second = git(more, "rev-parse", "HEAD")[:12]
+    assert (backup._commit(top), backup._commit(more)) == (first, second) and first != second
+    git(top, "checkout", "-q", "--detach", second)
+    assert backup._commit(top) == second
+    (top / "below").mkdir()
+    assert backup._commit(top / "below") is None, "a repository around it is not its own"
+    (top / ".git/HEAD").write_bytes(b"\xff\0")
+    assert backup._commit(top) is None
+    monkeypatch.setattr(backup, "__file__", str(more / "ccx" / "backup.py"))
+    assert backup.this_version() == f"{backup.__version__}@{second}"
+    (more / f"relayline-{backup.__version__}.dist-info").mkdir()
+    assert "@" not in backup.this_version() and "+" in backup.this_version(), "put there by pip"
 
 
 def test_two_first_commands_at_once_make_one_pack(hub):
