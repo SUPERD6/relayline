@@ -982,7 +982,9 @@ one line to `ccx/hook-timeouts.jsonl`: the command, for which tool (`as`), secon
 (`left_out`; such a part may have had nothing to say) and whether the hook noticed it by itself (`by_itself`). `ccx doctor`
 shows their count over 7 days, and for the last one the parts left out. What a start or a turn says (memory
 and project notes, board messages, finished runs, changes of the shared document, the other tools' work) is marked as seen
-only once it is in the saved output, so a hook that is cut off repeats it next time instead of losing it. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
+only once it is in the saved output, so a hook that is cut off repeats it next time instead of losing it (or
+another conversation of the same tool has said it by then). What a turn cannot mark, because the file is locked or cannot be
+written, waits for a later turn, so it is not said every turn. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
 busy work. Its failure does not affect hook output. The two steps at the end of a start that read the whole history
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
 (#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is

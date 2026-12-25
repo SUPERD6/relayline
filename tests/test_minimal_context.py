@@ -142,7 +142,7 @@ def test_turn_keeps_completion_notices_without_consuming_board(tmp_path, monkeyp
     from ccx import board, wake
     p = Paths(Path(os.environ["CCX_HUB"]))
     set_setting(p, "lead.slim_context", "true")
-    monkeypatch.setattr(board, "turn_text", lambda *args: pytest.fail("must not consume board messages"))
+    monkeypatch.setattr(board, "turn_text", lambda *args, **kw: pytest.fail("must not consume board messages"))
     notice = wake.text("fixture-run", "finished successfully")
-    monkeypatch.setattr(wake, "take", lambda *args: [notice])
+    monkeypatch.setattr(wake, "take", lambda *args, **kw: [notice])
     assert turn_output("claude", {"cwd": str(tmp_path)}, 1) == notice

@@ -196,7 +196,7 @@ def load_cursors(p: Paths) -> dict:
 def _save_cursors(p: Paths, c: dict) -> None:
     try:
         tailread.save_json(_cursors(p), c)
-    except PermissionError as e:      # in use (Windows): better the same notes once more than a note or a start lost
+    except OSError as e:    # in use (Windows), a full disk: better the same notes once more than a note or a start lost
         hooktimeout.note(e, "memory cursor")
 
 
@@ -415,11 +415,12 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
 
 
 def _seen_up_to(p: Paths, me: str, seq: int) -> None:
+    """OSError when it cannot be written: a turn then takes the notes back, or every turn would say them (#2018)."""
     with locked(p):
         c = load_cursors(p)
         if c.get(me, 0) < seq:              # another start of the same tool may have read further meanwhile
             c[me] = seq
-            _save_cursors(p, c)
+            tailread.save_json(_cursors(p), c)
 
 
 def mark_seen(later: list) -> None:

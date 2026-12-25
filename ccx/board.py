@@ -19,7 +19,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, hooktimeout, memory, oslock, printed
+from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
 from .metering import cost_unknown, cost_words
 from .jsonfile import atomic_json
 
@@ -119,7 +119,9 @@ def _json(f: Path) -> dict:
 
 
 def _save(f: Path, data: dict) -> None:
-    atomic_json(f, data)                # a reader may have it open (Windows)
+    # A reader may have it open (Windows): asked again for up to 3 s, in a hook for 0.5 s at most. Waiting out the
+    # hook's whole time here would cut it off before it can take back what it could not mark (#2018).
+    atomic_json(f, data, time.monotonic() + hookbudget.lock_wait(3.0))
 
 
 # #1526: an OS lock (oslock.hold) the system releases when its holder dies, under its own name: an older ccx still
@@ -481,11 +483,14 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
 
     def say(piece: str, later: list) -> None:
         parts.append(piece)
+        keep = save or (lambda text, then: then())
         try:
-            (save or (lambda text, then: then()))("\n\n".join(parts), lambda: [mark() for mark in later])
+            keep("\n\n".join(parts), lambda: [mark() for mark in later])
         except Exception:
             parts.pop()
+            keep("\n\n".join(parts), lambda: None)      # a cut from here on does not print it either
             raise
+    hookbudget.part("board messages")
     try:
         later: list = []
         if msgs := read(root, reader, later=later):
@@ -503,11 +508,17 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
         hooktimeout.busy("board messages", e)
         parts.append(BUSY_LINE)
         used += len(BUSY_LINE)
+    except Exception as e:  # noqa: BLE001 — e.g. a cursor file nobody can write: the rest of the turn still comes
+        print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
+        hooktimeout.note(e, "board messages")
+        parts.append(f"[ccx board: unread messages could not be shown ({type(e).__name__}): `ccx board --peek`]")
+        used += len(parts[-1])
     # the notes first: a handoff is named in them, and what comes last is cut
     for name, step in (("project notes",
                         lambda later: project.delta_text(root, vendor_of(reader), in_a_turn=True, later=later)),
                        ("shared document", lambda later: context_changes(root, reader, later=later))):
         later = []
+        hookbudget.part(name)
         try:
             extra = step(later)
             if not extra:
@@ -519,8 +530,6 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
             hooktimeout.busy(name, e)
             continue
         except Exception as e:  # noqa: BLE001 — the messages above are marked read: losing them here is for good (#889)
-            if not parts:
-                raise
             print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
             hooktimeout.note(e, name)
             continue
