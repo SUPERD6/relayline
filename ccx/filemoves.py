@@ -269,20 +269,30 @@ def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]
     return {os.fsdecode(name): tuple(said.decode("ascii")[1:].split()[:4]) for said, name in zip(got[::2], got[1::2])}
 
 
+def _in_already(p, rec: dict) -> bool:
+    """Are the files of this round in the project, taken in here or merged by git (`ccx q accept`, or the person)?"""
+    return bool(taken(p, rec).get("in")) or (p.runs / rec["run_id"] / "merge.json").exists()
+
+
 def _made(p, copy: Path, runs: list[dict]) -> tuple[str, str, str, bool]:
     """(the tree before the rounds in this copy that are not in the project yet, the tree with what they changed, all that is
     there now, whether an earlier round is in already)"""
     known = [r for r in runs if (p.runs / r["run_id"] / "undo.json").exists()]
-    i = next((i for i in range(len(known) - 1, -1, -1) if taken(p, known[i]).get("in")), -1)
+    i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i])), -1)
+    merged = i >= 0 and _json(p.runs / known[i]["run_id"] / "merge.json")           # git has it: what came after that merge is new
     rounds = known[i + 1:]
     snaps, tree = [run_snapshot(p, r) or {} for r in rounds], full_tree(copy)
     if not snaps or not tree or not isinstance(snaps[-1].get("after"), dict) or not snaps[-1]["after"].get("tree"):
         raise Cannot("ccx cannot tell what it changed; its files are in its copy")
     if subprocess.run([git_exe(copy), "cat-file", "-e", snaps[-1]["after"]["tree"]], cwd=copy, env=real_objects(None), capture_output=True, stdin=subprocess.DEVNULL).returncode:
         raise Cannot("git has cleaned up what was kept to tell what it changed; its files are still in its copy")
-    base = taken(p, known[i])["tree"] if i >= 0 else git_base(snaps[0])
+    if merged:
+        there = merged.get("head") or merged.get("at") or _git(_top(worktree_repo(copy)), "rev-parse", "HEAD").decode("ascii").strip()
+        base = _git(copy, "rev-parse", _git(copy, "merge-base", there, "HEAD").decode("ascii").strip() + "^{tree}").decode("ascii").strip()
+    else:
+        base = taken(p, known[i])["tree"] if i >= 0 else git_base(snaps[0])
     drop = _as_left(copy, base, tree, snaps[-1])
-    if i < 0:
+    if i < 0 or merged:
         given = _names_of(snaps[0].get("untracked") or [])
         if given is None:
             raise Cannot("ccx cannot read the names of the files that were in its copy before")
@@ -320,9 +330,10 @@ def take(p, runs: list[dict]) -> int:
             base, made, tree, again = _made(p, copy, here)
             items = _stage(d, top, copy, base, made)
             for r in reversed(here[:-1]):                  # what is in already is not a part of this
-                if taken(p, r).get("in"):
+                if _in_already(p, r):
                     break
-                atomic_json(p.runs / r["run_id"] / ALONG, {"run": rec["run_id"]})
+                if not (p.runs / r["run_id"] / UNDONE).exists():       # else `ccx undo` had put it back in the copy before
+                    atomic_json(p.runs / r["run_id"] / ALONG, {"run": rec["run_id"]})
             state = {"ts": time.time(), "files": len(items), "names": [n for n, _, _ in items[:NAMES]], "tree": tree, "in": False,
                      "again": again, "items": items}
         if not state["in"] or "to" in state:

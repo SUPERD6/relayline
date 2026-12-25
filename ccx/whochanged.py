@@ -291,10 +291,10 @@ def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
     """What became of the change, by the newest run that says so."""
     for r in runs:
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
-        on_page = [notin.taken_in(p.runs / i) for i in (r.id, *(x for x in job if r.id in notin.earlier(recs, x)))]
-        if "in" in on_page:                                # also after `ccx undo`: that one works in the copy
-            return "was put into the project folder on the chat page, not committed (收下了，还没提交)"
-        if "unclear" in on_page:
+        on_page = notin.taken_in(p.runs / r.id)
+        if on_page == "in":                                # also after `ccx undo`: that one works in the copy
+            return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
+        if on_page == "unclear":
             return notin.CUT_OFF + " (放到一半断了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back (`ccx undo {by}`) (撤回了)"
@@ -304,7 +304,7 @@ def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
                 return f"was put into {one_line(said.get('into'), 80)} (收下了)"
             if (p.runs / i / "merge.json").is_file():
                 return "was put into the project (收下了)"
-        if "out" in on_page:
+        if on_page == "out":
             return "taken back on the chat page (撤回了)"
         if notin.project_of(r.rec):
             return ("in a copy of its own, not put into the project by ccx (还在它自己的副本里)" if Path(r.rec["cwd"]).is_dir()

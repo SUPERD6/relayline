@@ -1,5 +1,6 @@
 """The other calls of the one interface that do something (ccx/apidoes.py, ccx/filemoves.py) with fake AIs: go_on, stop, accept,
 undo with confirm, answer. None of them acts on what the caller has not seen, and none acts twice."""
+import contextlib
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, events, filemoves, handoff_store, ledger, notin, owed, queue, whochanged
+from ccx import adopt, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
 from ccx.api import Api
 from test_api_starts import LINE, ME, Caller, Calls
 
@@ -240,12 +241,12 @@ class TestAccept(Writes):
         self.assertEqual(notin.waits(at, rec(), {"ok": True}), self.work.resolve())
         yes = self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="1")["done"]["job"]
         self.assertEqual((rec()["verdict"]["who"], notin.waits(at, rec()), notin.taken_in(at)), ("page", None, "in"))
-        self.assertIn("commit them", adopt._row(self.p, self.work, self.work, queue.load(self.work), rid)[2])
+        self.assertIn("commit them, or take", adopt._row(self.p, self.work, self.work, queue.load(self.work), rid)[2])
         told = lambda: " ".join(json.dumps(whochanged.history(self.p, str(self.work / "b.py")), default=str).split())  # noqa: E731
         self.assertIn("project folder on the chat page", told())
         self.assertFalse(owed.undone(self.p, rid))
         (at / "undone.json").write_text('{"ts": 1}')       # `ccx undo` works in the copy: the folder still has it
-        self.assertIn("not committed", told())
+        self.assertIn("commits nothing", told())
         (at / "undone.json").unlink()
         note = json.loads((at / "taken.json").read_text())
         for cut in ({**note, "in": False, "to": True}, {**note, "to": False}):
@@ -274,6 +275,36 @@ class TestAccept(Writes):
             self.assertEqual((row["in_folder"], "accept" in row["can"]), ("no", True), row)
             got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id=f"a{n}")["done"]
             self.assertEqual(((self.work / "b.py").read_text(), got["job"]["in_folder"]), (text, "yes"), got)
+
+    def test_a_piece_of_a_queue_that_went_on_comes_in(self):
+        """Its row names the first run. After a merge, a further round comes in as changes that are not committed; a round that
+        changed nothing is taken too; and a call that was cut off after the merge is finished."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+
+        def go_on(text=None, rid="g"):
+            row = self.ask("job", id=first)["job"]
+            with writes("b.py=" + text) if text else contextlib.nullcontext():
+                self.ask("go_on", job=first, seen=row["rev"], say="one more", request_id=rid)
+                return self.ended(first)
+
+        def take(row, rid):
+            return self.ask("accept", job=first, seen=row["rev"], ok=True, request_id=rid)["done"]["job"]
+        for title in ("add y to b.py", "beside it"):       # two that write at once each get a copy
+            self.ccx("q", "add", "--to", "codex", "--mode", "write", title)
+        said = self.ccx("q", "run", "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
+        first = queue.load(self.work)["items"]["q1"].get("run")
+        self.assertTrue(first, said.stdout + said.stderr)
+        row = go_on("y = 3", "g1")
+        with mock.patch.object(filemoves, "take", side_effect=OSError("cut off")):
+            self.no("cannot", "accept", job=first, seen=row["rev"], ok=True, request_id="a1")
+        self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"))
+        got = take(row, "a1")
+        self.assertEqual(((self.work / "b.py").read_text(), got["in_folder"], "accept" in got["can"]), ("y = 3", "yes", False), got)
+        self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"))
+        got = take(go_on("y = 4", "g2"), "a2")
+        self.assertEqual(((self.work / "b.py").read_text(), got["in_folder"]), ("y = 4", "yes"), got)
+        got = take(go_on(None, "g3"), "a3")
+        self.assertEqual(((self.work / "b.py").read_text(), got["taken"] is not None), ("y = 4", True), got)
 
     def test_a_round_that_another_took_along_waits_no_more(self):
         """The first AI's round was judged right on the command line, another went on in its copy, and the page took both."""
@@ -672,6 +703,7 @@ class TestNoGit(Calls):
         """With `[snapshots] no_git` ccx copies a folder that is not in git, and an undo on the page goes by that copy."""
         (self.work / ".git").rename(self.work.parent / "git-was")
         (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        (self.work / "big.bin").write_bytes(b"0" * (keptgit.BIG_BYTES + 1))
         self.ccx("config", "set", "snapshots.no_git", "true")
         plan = self.ask("plan", wish={"task": "change a.py", "mode": "write", "to": {"agent": "codex"}})["plan"]
         self.assertEqual(plan["can_undo"], "yes")
@@ -679,9 +711,12 @@ class TestNoGit(Calls):
             row = self.ended(self.ask("start", plan=plan["id"], request_id="s")["done"]["job"]["id"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
         self.assertIn("+x = 1", self.ask("text", id=row["id"], what="diff")["text"])
+        (self.work / "big.bin").write_bytes(b"1" * (keptgit.BIG_BYTES + 1))              # never copied, and changed since
         ask = self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]
         done = self.ask("confirm", token=ask["confirm"]["token"])["done"]
         self.assertEqual((done["did"], (self.work / "a.py").read_text(), done["job"]["undone"]), (True, "x = 0\n", True))
+        self.assertIn("big.bin", ask["confirm"]["say"])
+        self.assertIn("big.bin", done["say"])
         self.assertIn("bring_back", done["job"]["can"])
         self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")

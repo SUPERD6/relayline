@@ -27,6 +27,7 @@ STOP_WAIT = 3                # seconds a stop waits for each job to end
 CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|makefile|\.gitlab-ci\.yml|"
                     r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
+NOT_BACK = ("cannot_undo", "not_checked")           # what an undo says of files it has no copy of
 
 
 def touchy(names: list[str]) -> list[str]:
@@ -338,20 +339,23 @@ class Does:
 
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
-        changes that are not committed."""
+        changes that are not committed. So is what came after a merge."""
         rid = f.work["run_id"]
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
-            if not rows:
+            row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
+            if not row:
                 continue
-            row = next((it for it in rows if it["run"] == rid), None)            # else of an earlier round: git merges what came since
-            if not (row and row.get("merged")):
-                name = row["id"] if row else rid
+            if not row.get("merged"):
+                name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                    raise Refused("cannot", clean(why), f'ccx q accept {name} --cwd "{root}"')
-            return f.files() or 0
+                    allow = f'ccx q accept {name} --cwd "{root}" --into-protected' if "--into-protected" in why else None
+                    raise Refused("cannot", clean(why), allow)
+            if row["run"] == rid:
+                return f.files() or 0
+            break                                          # it is noted for that round alone: `take` finds nothing more, and says so
         with self._moving(a, "not_taken"):
             return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1])
 
@@ -390,6 +394,7 @@ class Does:
         text = self._say("undo_last" if f.stays else "undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
         if rules := touchy(names):
             text += self._say("undo_rules", a, files=line(", ".join(rules[:5]) + ("…" if len(rules) > 5 else ""), 400))
+        text += "".join(f" {clean(shown[k])}." for k in NOT_BACK if shown[k])
         text += self._say("undo_named", a, title=f.title())                # an AI may have written it: last, and as a quote
         token = "c-" + uuid.uuid4().hex
         with closing(self._db()) as db:
@@ -405,13 +410,13 @@ class Does:
         if not f.can_undo:
             raise Refused("cannot", self._say("no_undo", a))
         if f.copy:
-            return dict.fromkeys(UNDO_LISTS, [])
+            return dict.fromkeys((*UNDO_LISTS, *NOT_BACK), [])
         from .ui import undo_preview
         try:
             got = undo_preview(self.p, f.work["run_id"], full=True)
         except LookupError as exc:
             raise Refused("cannot", clean(exc.args[0])) from None
-        return {k: got.get(k) or [] for k in UNDO_LISTS}
+        return {k: got.get(k) or [] for k in (*UNDO_LISTS, *NOT_BACK)}
 
     def _stands(self, token: str, a: dict, caller: Caller) -> dict:
         with closing(self._db()) as db:
@@ -454,6 +459,8 @@ class Does:
         if left := f.undo.get("undo_left"):
             names = [n for v in left.values() if isinstance(v, list) for n in v]
             return self._done(jid, caller, a, "undone_part", files=line(", ".join(names), 400))
+        if no_copy := " ".join(clean(shown["plan"][k]) for k in NOT_BACK if shown["plan"].get(k)):
+            return self._done(jid, caller, a, "undone_part", files=line(no_copy, 600))
         return self._done(jid, caller, a, "undone_last" if f.stays else "undone" if f.can_back else "undone_before")
 
     def _yes(self, token: str, state: str) -> None:
@@ -462,7 +469,7 @@ class Does:
 
     def _undo_now(self, f: Facts, shown: dict, a: dict, begun: bool) -> None:
         def same(plan):
-            if {k: plan.get(k) or [] for k in UNDO_LISTS} != shown["plan"]:
+            if {k: plan.get(k) or [] for k in shown["plan"]} != shown["plan"]:
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         if begun and f.copy.get("to") is False and f.work["run_id"] == shown["run"]:
             with self._moving(a):

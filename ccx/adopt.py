@@ -56,8 +56,8 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
     if "unclear" in on_page:
         return None, None, notin.CUT_OFF + " (放到一半断了)"
     if "in" in on_page:
-        return None, None, ("its changes, or those of the run it went on from, were put into the project folder on the chat page and are "
-                            "there, not committed: commit them yourself, or take the rest in there too (改动已经在项目文件夹里，还没提交)")
+        return None, None, ("its changes, or those of the run it went on from, were put into the project folder on the chat page, "
+                            "where ccx commits nothing by itself: commit them, or take the rest in there too (改动已经收进项目文件夹了，ccx 没有替你提交)")
     owner = autonomy.repo_of(wt)
     if owner is None or canonical(owner) != canonical(top):
         return None, None, (
