@@ -11,7 +11,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import automerge, landed, queue as wq, standby, takeout, ui, waitlist  # noqa: E402
+from ccx import automerge, landed, listwake, nod, queue as wq, standby, takeout, ui, waitlist  # noqa: E402
 from ccx.config import Paths, load_config, paths  # noqa: E402
 from test_accept_later_runs import queued  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
@@ -257,7 +257,7 @@ def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
     other = proj.give("open('c.txt','w').write('c')", "something else")["run_id"]
     reads = proj.run_it("", "run", "--after", one, "--to", "codex", "--mode", "read", "--review", "off", "look at it")[0]["run_id"]
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
-    waitlist.write(p, {"runs": {i: {"at": 4e9} for i in (two, reads, other)}})
+    waitlist.write(p, {"runs": {i: {"at": 4e9} for i in (two, reads, other)}, "lists": {}})
 
     def goes_on():
         now, on = time.time(), set()
@@ -277,6 +277,34 @@ def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
     assert "will_not_go_on" not in taken(proj, put(proj, "open('e.txt','w').write('e')", "one more")), "not by this one"
     proj.git("revert", "--no-edit", out["commit"])
     assert goes_on() == {two, other}, "it is there again"
+
+
+@pytest.mark.parametrize("of", ["q1", "q3"])
+def test_a_list_that_waits_does_not_go_on_from_it_by_itself(proj, of):  # noqa: F811
+    """A queue with the person's yes, its last piece cut off by a usage limit after it had begun from the work of `q1`."""
+    p, one = Paths(proj.hub), queued(proj)["run_id"]
+    proj.ccx("q", "done", "q1", "--ok", "1")
+    proj.accept("q1")
+    if of == "q3":                                                  # it waits on a piece that was split, q1 is a part of that
+        proj.ccx("q", "add", "--to", "codex", "--mode", "write", "the whole")
+        wq.put(proj.work, lambda q: [{"ev": "update", "id": "q3", "status": "done"}, {"ev": "update", "id": "q1", "parent": "q3", "depth": 1}])
+    last = json.loads(proj.ccx("q", "add", "--to", "codex", "--mode", "write", "--dep", of, "after it").stdout)["id"]
+    proj.run_it("open('later.txt','w').write('x')", "q", "run", "--max", "1")
+    wq.put(proj.work, lambda q: [{"ev": "update", "id": last, "status": "todo", "resume": "limit", "verdict": None, "verified_run": None}])
+    proj.ccx("q", "nod")
+
+    def goes_on():
+        now, key = time.time(), listwake.key(proj.work)
+        e = {"root": str(proj.work), "at": now - 1, "since": now - 60, "why": "limit", "n": 0}
+        one = listwake._due(p, load_config(p), key, e, now, lambda root: lambda: False)
+        return bool(one) and nod.due(p, proj.work, load_config(p))["ids"] == [last]
+    assert proj.items()[last]["run"] and goes_on(), nod.due(p, proj.work, load_config(p))
+    assert taken(proj, one).get("built_on_it") == ([last] if of == "q1" else None) and not goes_on()      # by way of a split it is not named (#1985)
+    proj.ccx("q", "run", "--max", "1")
+    assert proj.items()[last]["status"] == "todo", "nor when a person starts the list"
+    proj.git("revert", "--no-edit", "HEAD")
+    proj.accept("q1", code=None)
+    assert goes_on(), "it is there again"
 
 
 def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
