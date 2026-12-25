@@ -24,6 +24,7 @@ VERIFIED = "verified"
 DEFAULT_TTL_S = 120
 MAX_TTL_S = 3600          # no long-lived grants
 MAX_CLOCK_GAP_S = 5
+DIALOG_BYTES = 920         # of UTF-16: 512 characters without what ccx/hello.py adds (NOTE)
 LOCK_WAIT_S = 2.0
 
 NEEDS = {"spend": "verified", "write_mode": "verified", "merge": "verified", "accept": "verified",
@@ -56,11 +57,11 @@ class Kind:
 
 
 def _dialog(text: str, fingerprint: str) -> str:
-    """Single line within the system dialog's 512 UTF-16 code units."""
+    """Single line within DIALOG_BYTES."""
     text = "".join(c if c.isprintable() else " " for c in text)
     suffix = " · #" + fingerprint[:8]
-    if len((text + suffix).encode("utf-16-le")) > 1024:
-        short = text.encode("utf-16-le")[:900].decode("utf-16-le", "ignore")
+    if len((text + suffix).encode("utf-16-le")) > DIALOG_BYTES:
+        short = text.encode("utf-16-le")[:DIALOG_BYTES - 124].decode("utf-16-le", "ignore")
         text = f"{short}… ({len(text) - len(short)} characters omitted)"
     return text + suffix
 

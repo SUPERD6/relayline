@@ -1585,8 +1585,9 @@ def test_now_hook_failure_keeps_existing_output(project, hook, tmp_path, slow):
         f"    if {slow}: time.sleep(60)\n"
         "    raise RuntimeError('private detail')\n"
         "now.collect = fail\n", encoding="utf-8", newline="")
-    # room for a slow machine to reach the card, the step that stands still here (#1967)
-    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "4"}
+    # slow: room for a slow machine to reach the card, the step that stands still here (#1967); else the error has to
+    # come before the limit on a slow machine too (#1995)
+    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "4" if slow else "30"}
     assert "Keep this note" in hook("mem", "delta", **env)
     assert "Keep this message" in hook("turn", **env)
     records = hooktimeout.recent(p) if slow else hooktimeout.recent_errors(p)

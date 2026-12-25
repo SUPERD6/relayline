@@ -554,13 +554,13 @@ def test_a_link_that_appears_at_the_last_moment_stops_the_write(begun, tmp_path)
 
 
 def test_what_is_set_aside_is_kept_where_the_project_cannot_lead_it(begun, tmp_path):
-    put(begun, FORGED[0])
+    put(begun, {**FORGED[0], "budget_usd": 98765432109})       # 500 may be in a time or an id (#1937)
     try:
         os.symlink(kept(begun), there(begun).with_name("set-aside.jsonl"))
     except OSError:
         pytest.skip("no links here")
     yes(begun, ok=False)
-    assert waits(begun) == [] and wq.load(begun)["budget_usd"] == 1.0 and b"500" not in kept(begun).read_bytes()
+    assert waits(begun) == [] and wq.load(begun)["budget_usd"] == 1.0 and b"98765432109" not in kept(begun).read_bytes()
 
 
 # ---- a folder that is moved, copied or emptied

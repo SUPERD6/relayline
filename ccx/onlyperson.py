@@ -118,19 +118,43 @@ def _lifts(a) -> bool:
     try:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, alone=bool(one)))
-                for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
-        return any(cap and not 0 < typed <= cap for cap, typed in have)
+        return lifts([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
+                     a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
+
+
+def _later(a) -> bool:
+    """Does this start a list that has the person's yes, and so may go on by itself with the same line?"""
+    if a.cmd != "q" or a.q_cmd not in ("run", "resume") or a.approved or a.once or getattr(a, "retry", None) is not None:
+        return False
+    from . import nod, queue, queuerules
+    from .config import load_config, paths
+    with contextlib.suppress(OSError, ValueError):
+        return ((load_config(paths()).get("run") or {}).get("go_on") is True
+                and bool((yes := nod.standing(queue.load(queuerules.root_of(a)))) and yes.covered))
+    return False
+
+
+def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
+    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
+    from . import queue
+    usual = (cfg.get("run") or {}).get("max_usd")
+    have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)) for it in items]
+    return any(cap and not 0 < typed <= cap for cap, typed in have)
+
+
+def _who() -> str:
+    """Who typed this: CCX_LEAD can say that an AI did, not that none did (as in lead.a_person)."""
+    from .lead import lead_identity
+    who = lead_identity()
+    return who if who != "user" else lead_identity({k: v for k, v in os.environ.items() if k != "CCX_LEAD"})
 
 
 def raised_cap(p, line: str) -> None:
     """A job goes on with a higher cap than it had (jobcost.take_over): told as the commands above are. A sub-agent never
     gets there, it can start no work."""
-    from .lead import lead_identity
-    if (who := lead_identity()) != "user":
+    if (who := _who()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
 
@@ -149,7 +173,7 @@ def through(a, argv: list[str], run) -> int:
         return run(a)
     from . import nested                                    # not for every command (#1686)
     from .config import paths
-    from .lead import a_person, lead_identity
+    from .lead import a_person
     what, tell = said
     try:
         p = paths()
@@ -168,7 +192,10 @@ def through(a, argv: list[str], run) -> int:
     row = _request(a, argv, what)
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
-    again = "CCX_QUEUE_BG" in os.environ                    # the detached half of `q run --bg`: the first one came through here
+    again = None                                            # the detached half of `q run --bg`: the first one came through here
+    if tell or os.environ.get("CCX_QUEUE_BG"):              # used up also where nothing has to be asked
+        from . import personcheck
+        again = personcheck.handed_on(p, argv, row["folder"])
     if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)
         print(json.dumps({
@@ -178,6 +205,25 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result that this waits for the person; `ccx now` shows it to them" if kept else
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
+    if tell:                                                # off unless the person has switched it on
+        later = _later(a) if not again else again.get("later") is True
+        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
+        if answer not in ("off", "ok"):
+            print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
+                              "the person has to agree in the Windows Hello window, and " + (
+                                  "they did not" if answer == "no" else "they could not be asked, or nobody answered")
+                              + f" ({why})", "next": "an AI does not try another way and tells the person. The person: type it again and "
+                              "agree in that window; `ccx doctor --person-check check` says what is missing; the switch is "
+                              "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
+                             ensure_ascii=False, indent=2))
+            return 2
+        personcheck.passed(argv, row["folder"], answer == "ok", later=later)
+        # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
+        a.person_agreed = answer == "ok" and not (again or {}).get("by_itself")
+        a.agreed_later = later                              # the window said so
+    who = _who() if tell and not again else "user"
+    # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
+    begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
     code = None
     try:
         code = run(a)
@@ -185,19 +231,23 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and code != LOOKED and (who := lead_identity()) != "user":
+        if who != "user":
+            # nothing was done: what was written before it is not told. Where this line cannot be written, or as long as
+            # a look waits for an answer ("Put it back?"), it is told as one that had not ended: once too often, not too rarely
+            looked = code == LOOKED
+            told_here = begun and _add(p, {"ended": begun, "ok": code == 0, "looked": looked})
+            now = p
             with contextlib.suppress(OSError, ValueError):
-                p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
-            if p:
-                _note(p, row, who, code == 0)
+                now = paths()                               # another hub now, after `ccx init --hub`: starts read that one
+            if now and not looked and not (told_here and now.state == p.state):
+                _note(now, row, who, code == 0, begun)
     return 0 if code == LOOKED else code
 
 
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
-    from .lead import lead_identity
-    if (who := lead_identity()) != "user":
+    if (who := _who()) != "user":
         _note(paths(), {"what": "cap", "short": line}, who, ok)
 
 
@@ -302,18 +352,29 @@ def waiting(p) -> tuple[list[dict], int]:
     return out, bad
 
 
-def _note(p, row: dict, who: str, ok: bool) -> None:
-    with contextlib.suppress(OSError):
+def _note(p, row: dict, who: str, ok: bool | None, note: str = "") -> str:
+    """Its id, "" when it could not be written. `ok` None: it is about to be done; a line {"ended": id, "ok"} follows,
+    with "looked" when it only showed something."""
+    note = note or os.urandom(8).hex()
+    done = _add(p, {"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"], "id": note})
+    return note if done else ""
+
+
+def _add(p, row: dict) -> bool:
+    try:
         f = p.state / FOLDER / "done.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         with f.open("a", encoding="utf-8", newline="") as out:
-            out.write(json.dumps({"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"]}) + "\n")
+            out.write(json.dumps(row) + "\n")
+        return True
+    except OSError:
+        return False
 
 
 def to_tell(p) -> list[dict]:
     """What leading AIs did in the person's place that no session's start has told yet (`told`), oldest first. This goes into
     a prompt: nothing but plain words of a command line and a tool's name. `ok` False: it ended with an error, and may have
-    done a part (`ccx q accept` of two pieces, one of them refused)."""
+    done a part (`ccx q accept` of two pieces, one of them refused). None: it had not ended, or was stopped by force."""
     try:
         lines = (p.state / FOLDER / "done.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except (OSError, ValueError):
@@ -322,14 +383,26 @@ def to_tell(p) -> list[dict]:
         since = _then(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError, RecursionError):
         since = 0.0
-    out = []
-    for x in lines[-MOST:]:
+    out, ended, seen = [], {}, set()
+    for x in reversed(lines):                               # how one ended is a line of its own, after it
+        if len(out) == MOST:
+            break
         with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
             row = json.loads(x)
-            if _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
+            if "ended" in row:
+                ended[row["ended"]] = row["ok"] is True, row.get("looked") is True
+                continue
+            note = row["id"] if "id" in row else None           # an older ccx wrote none
+            again = note in seen                                # how it ended could not be added at first
+            if note:
+                seen.add(note)
+            how, looked = ended.get(note, (None, False))
+            if not (again or looked) and _then(row["at"]) > since and re.fullmatch(
+                    r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
                 who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
-                out.append({"at": row["at"], "line": row["line"], "who": who, "ok": row["ok"] is True})
-    return out
+                out.append({"at": row["at"], "line": row["line"], "who": who,
+                            "ok": how if row["ok"] is None else row["ok"] is True})
+    return out[::-1]
 
 
 def told(p, rows: list[dict]) -> None:
