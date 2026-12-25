@@ -293,12 +293,29 @@ def test_had_back_and_changed_since(proj, how):  # noqa: F811
     assert "the same places were changed since" in refused(proj, run)["in_project"]
 
 
-@pytest.mark.parametrize("changed", [False, True])
+def test_a_part_of_it_is_all_that_is_wanted(proj):  # noqa: F811
+    """The person had one file back and says that this is it: a second yes counts, and what waits on the piece goes on."""
+    for title in ("change a", "beside it"):
+        proj.ccx("q", "add", "--to", "codex", "--mode", "write", title)
+    proj.run_it(DO, "q", "run", "--max", "2")
+    one = proj.items()["q1"]["run"]
+    proj.ccx("q", "done", "q1", "--ok", "1"), proj.accept("q1")
+    out = taken(proj, one)["commit"]
+    for _ in range(3):
+        proj.ccx("q", "done", "q1", "--ok", "1")
+    assert not proj.items()["q1"].get("merged") and wq.awaiting_merge(proj.items()["q1"])      # all of it is out: a yes is no merge
+    proj.git("checkout", f"{out}^1", "--", "new.txt"), proj.commit({})
+    for _ in range(2):
+        proj.ccx("q", "done", "q1", "--ok", "1")
+    assert not wq.awaiting_merge(proj.items()["q1"]), proj.items()["q1"]
+
+
+@pytest.mark.parametrize("changed", [None, "a.txt", "new.txt"])
 def test_only_one_file_had_back(proj, changed):  # noqa: F811
     run = put(proj)
     out = taken(proj, run)["commit"]
     proj.git("checkout", f"{out}^1", "--", "new.txt")
-    proj.commit({"a.txt": "mine\n"} if changed else {})
+    proj.commit({}), proj.commit({changed: "mine\n"} if changed else {})
     assert "taken out again" not in now_of(proj, "a.txt")
     if changed:
         assert "taken out again" not in refused(proj, run)["in_project"]

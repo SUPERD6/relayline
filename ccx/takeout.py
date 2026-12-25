@@ -145,7 +145,7 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
     try:
         autonomy.keep_merge(p, x["run"], {**row, "taken_out": {
             "commit": new, "merge": x["head"], "into": x["into"], "ts": time.time(),
-            **({"there": were[:50]} if were else {}), **lead.behind()}})
+            **({"there": were} if were else {}), **lead.behind()}})
     except OSError as e:
         return None, f"{nothing}it could not be written down first: {e}"
     if autonomy.project_moved(root, x["into"], tip):

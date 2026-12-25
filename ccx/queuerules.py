@@ -90,7 +90,7 @@ def held_for_merge(root: Path, now: dict, *, again: bool = False) -> dict | None
     p, top, hold = paths(), _top(root), {"verified_run": now.get("run")}
     if landing_busy(p, top):                 # in the branch now, perhaps, but a running accept may still take it back
         return {} if again else hold
-    if unfinished.of_piece(p, root, top, now) or taken_out(p, root, own_runs(now), some=True):
+    if unfinished.of_piece(p, root, top, now) or taken_out(p, root, own_runs(now), some=not again):
         return hold
     gone = not Path(now["worktree"]).exists()
     if not wq.awaiting_merge(now) and branch_landed(root, now) and (gone or worktree_clean(now)):
