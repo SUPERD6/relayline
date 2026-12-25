@@ -181,10 +181,28 @@ class TestRunIds(unittest.TestCase):
         from ccx import ledger
         p = SimpleNamespace(runs=Path(tempfile.mkdtemp()) / "runs")
         same = [uuid.UUID(int=0)] * 2 + [uuid.UUID(int=1 << 127)]
-        with mock.patch("time.strftime", return_value="20261027-000000-"), mock.patch("uuid.uuid4", side_effect=same):
+        with mock.patch("time.strftime", return_value="20261027-000000-"), mock.patch("uuid.uuid4", side_effect=same), \
+                mock.patch("time.time", return_value=1.0):
             a, b = ledger.new_run_id(p), ledger.new_run_id(p)
         self.assertNotEqual(a, b)
         self.assertTrue((p.runs / a).is_dir() and (p.runs / b).is_dir())
+
+    def test_the_later_run_of_a_second_has_the_larger_id(self):
+        """#1975: which of two runs of a job is the newer one is read off their ids."""
+        import tempfile
+        import uuid
+        from types import SimpleNamespace
+        from unittest import mock
+        from ccx import ledger
+        p = SimpleNamespace(runs=Path(tempfile.mkdtemp()) / "runs")
+        drawn = [uuid.UUID(int=(255 - n) << 120) for n in range(100)]                    # each draw smaller than the last
+        with mock.patch("time.time", side_effect=[1.8e9 + n / 100 for n in range(100)]), mock.patch("uuid.uuid4", side_effect=drawn):
+            ids = [ledger.new_run_id(p) for _ in range(100)]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(len({x[:15] for x in ids}), 1)
+        self.assertRegex(ids[0], r"^\d{8}-\d{6}-[0-9a-f]{4}$")
+        with mock.patch("time.time", return_value=1.8e9 + 5):                            # a clock that stands still
+            self.assertEqual(len({ledger.new_run_id(p) for _ in range(400)}), 400)
 
     def test_a_foreground_run_draws_its_id_from_new_run_id(self):
         import inspect
