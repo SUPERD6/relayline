@@ -25,7 +25,7 @@ window whether it is you:
 
 - **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
   be spent, what AIs may do, or a setting for checks and reviews, for safety, for what goes to GitHub or for whether a start
-  reports in full, or landing work in a protected branch. It is the same whether you or an AI at your
+  reports in full (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), or landing work in a protected branch. It is the same whether you or an AI at your
   terminal typed it. The window asks in one sentence, then shows the whole command and the folder (a long one
   without its beginning, none when the command names it). A command that does not fit is refused. With `--all-ready` it
   shows that word, not the pieces: a piece that gets ready while the window is open lands too.
