@@ -40,7 +40,7 @@ ccx setup --restore <包>          # 先显示会换掉什么，问过再做
 2. 先把现在的数据也打一包。没打成就什么都不动。
 3. 包里的每个文件换掉现在的那个，现在的先复制一份到 `backups/replaced-<时间>/`。包里没有的文件留在原处。有一个换不了，就全部换回；换到一半断电，ccx 的下一条命令把没做完的做完，并告诉你。这中间你或别的工具改过的文件先复制一份到 `backups/replaced-<时间>-later/`，账本的行补进账本（原来没有账本、又没换成的，只在那个文件夹里）。
 4. 账本现有的行一行不丢，只补上包里才有的，花过的钱照样算，也不会算两遍。记忆不自动合并：写明哪个文件里有后来的，放在哪。
-5. 有十三项设置会让 ccx 自己多做事、接着花钱，或让 AI 够得更远、活少审一道：`autonomy.level`、`policy.picked`、`check.plan_commands`、`routing.auto_paid`、`relay.enabled`、`review.late`、`run.go_on`、`quota.paid_overflow`、`codex_subagent.mcp`、`claude_subagent.mcp`、`claude_subagent.read_project_notes`、`review.skip_when_clean`、`review.must_needs_repro`。只恢复到包里和这台电脑都允许的程度。别的只有你能改的设置（花费上限、`security.*`、`check.*`、`claude_subagent.*`、谁来审、审不审这类），你在这台电脑上设过的保持不动，没设过的（或者记着它们的文件坏了的）照包里的来。没照搬的会逐项写明。技能、MCP 登记表或笔记原来放在 hub 外面的，也一样写明：那个文件夹不在包里。放在 hub 里点开头的文件夹（`.agents/skills`）的，要先在这台电脑的 `ccx/layout.toml` 写上同一处，不然整包不收。
+5. 有十四项设置会让 ccx 自己多做事、接着花钱，或让 AI 够得更远、活少审一道：`autonomy.level`、`policy.picked`、`check.plan_commands`、`routing.auto_paid`、`relay.enabled`、`review.late`、`run.go_on`、`quota.paid_overflow`、`codex_subagent.mcp`、`claude_subagent.mcp`、`claude_subagent.read_project_notes`、`review.skip_when_clean`、`review.must_needs_repro`、`review.context`。只恢复到包里和这台电脑都允许的程度。别的只有你能改的设置（花费上限、`security.*`、`check.*`、`claude_subagent.*`、谁来审、审不审这类），你在这台电脑上设过的保持不动，没设过的（或者记着它们的文件坏了的）照包里的来。偏好（`defaults.tradeoff`、`lead.slim_context`、`hooks.*` 这类）照包里的来。没照搬的会逐项写明。技能、MCP 登记表或笔记原来放在 hub 外面的，也一样写明：那个文件夹不在包里。放在 hub 里点开头的文件夹（`.agents/skills`）的，要先在这台电脑的 `ccx/layout.toml` 写上同一处，不然整包不收。
 6. 最后给你一张单子：哪几个文件没存、要你自己重新填；要重新登录哪几家；哪些项目文件夹这台电脑上没有。
 
 想退回旧版 ccx，装回那个版本就行；数据不用动，因为格式没变过。

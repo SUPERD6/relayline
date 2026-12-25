@@ -658,9 +658,10 @@ def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
 
 @pytest.mark.parametrize("key, then, now, want", [
     # the next start tells of these when an AI changes them, and they are no yes: the backup's comes back
-    ("defaults.tradeoff", "fast", "save", "fast"), ("quota.auto_refresh_min", 5, 60, 5), ("lead.slim_context", True, False, True),
+    ("defaults.tradeoff", "fast", "save", "fast"), ("lead.slim_context", True, False, True),
     ("review.contract_diag", True, False, True), ("hooks.timeout_s", 3.0, 2.0, 3.0),
     # what an AI may do, and whether its work is looked at: no further than here
+    ("quota.auto_refresh_min", 0, 60, 60), ("quota.probe_timeout", 0.01, 15.0, 15.0),
     ("quota.routing", "off", "on", "on"), ("review.mode", "off", "read", "read"), ("review.min_lines", 500, 50, 50),
     ("review.max_diff_chars", 900, 12000, 12000),
     ("review.by", {"codex": "claude:haiku:low"}, {"codex": "claude:sonnet:medium"}, {"codex": "claude:sonnet:medium"}),
@@ -668,7 +669,7 @@ def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
     ("claude_subagent.stay_in_folder", False, True, True), ("claude_subagent.read_guard", False, True, True),
     # switches that let it do more: only where both say so, on a new computer too
     *((k, True, now, False) for now in (None, False) for k in ("codex_subagent.mcp", "claude_subagent.mcp",
-      "claude_subagent.read_project_notes", "review.skip_when_clean")),
+      "claude_subagent.read_project_notes", "review.skip_when_clean", "review.context")),
     ("review.must_needs_repro", "downgrade", None, False), ("review.must_needs_repro", "downgrade", "confirm", False),
     ("claude_subagent.mcp", True, True, True)])
 @pytest.mark.parametrize("by_hand", [False, True])
