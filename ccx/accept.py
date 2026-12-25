@@ -27,7 +27,7 @@ from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, 
                queue as wq, staging, unfinished)
 from .assessment import assess, late_problems
 from .config import paths
-from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
+from .stillthere import _came_in, _few, merge_tree, _names, _rec, _taken_out
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
@@ -1367,7 +1367,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if not m["merged"]:
             moved = autonomy.project_moved(root, target, tip)
             # somebody committed while `git merge` had the piece staged: no merge, but the piece is in that commit
-            tree = _merge_tree(root, tip, sha) if moved else None
+            tree = merge_tree(root, tip, sha) if moved else None
             mixed = _names(root, "diff-tree", "-r", "--name-only", tip, ref) if moved else set()
             if tree:
                 mixed -= _names(root, "diff-tree", "-r", "--name-only", tree, ref)

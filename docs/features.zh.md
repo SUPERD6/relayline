@@ -1344,7 +1344,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   改动不在了就拒绝（先撤销那次 revert）；看不出来在不在时也拒绝（自己看一眼，没问题就 `ccx q done <id> --ok 1`；git 低于 2.40 时，
   它的文件后来只要改过就看不出来）。目标分支正在 rebase 时不动它：先做完或放弃那次 rebase，再重跑 `q accept`
   （很早以前没收尾的 rebase 用 `git rebase --quit` 结束，别 abort，它会把分支放回旧提交）。
-  同一个项目一次只进行一个验收或合并（#1212）：期间再来的 `ccx q accept`、`ccx autonomy merge --apply`，以及对这个项目里
+  同一个项目一次只进行一个验收或合并（#1212）：期间再来的 `ccx q accept`、`ccx autonomy merge --apply`，以及对这个项目里（或它的副本里）
   某次运行的 `ccx undo <id> --apply`（#1234），都会立刻被拒（`busy`，退出码 2），什么也不改；`--dry-run` 和不带 `--apply`
   的 `ccx undo` 只是看一眼。验收在合并之后、记账之前被中断（进程被杀、关了窗口、断电；#1229）时，这次合并会留在分支上、没检查过：
   下一次往这个项目验收会停下（`unfinished`：是哪一块、`prev` 合并前分支所在的提交、`head` 那次合并；退出码 2），不往上叠任何合并。
@@ -1392,6 +1392,10 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - 一份副本是整个文件夹：git 管的文件按磁盘上的样子存，新文件也存。git 已经有的内容不另占地方；超过 50 个包会合成一个
   （已被 `git maintenance` 编进 git 自己包清单的除外）。
 - 运行结束时，撤回要对照的那份状态也会留下：隔了几周再 `ccx undo`，运行之后*你自己*改的仍然原样不动。
+- `ccx undo` 撤的是运行自己的副本（`--worktree`），回答里会写明（`only_its_copy`）。ccx 把改动收进项目以后（`ccx q accept`，单独收的或随同一副本里后来的运行一起进去的），
+  它什么也不动、什么也不记：回答里的 `in_project` 说改动在哪；认得出是哪一次合并时，`take_out` 给出撤掉它的 git 命令：
+  会把那次合并带进来的全撤掉，回答里点名里面还有哪几次运行。手动合并或手动拷过去的，ccx 没有记录（合并后说过 `ccx verify <运行编号> --ok 1` 的，会认出来记上）：照常退副本，项目文件夹里还和运行改完一样的文件在 `still_in_project` 里点名。
+  不动的时候，`--apply` 的退出码是 2；带授权的、`--wrong` 也一样，页面上的撤回也这么说。
 - `ccx undo` 放回的是 git 管的文件。开工前就有、git 没管的文件，保持运行改完的样子；回执会点名，并写明哪份副本（`tree`）里有它原来的内容。
   要取回：先把现在的内容另存一份，再在项目最上层文件夹里运行 `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <文件>`。
   git 会改换行符的项目，原样的内容在副本的第二份里（`events.jsonl` 里的 `exact`），先试那一份。

@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import delegate, ledger, nested, recover, runners
+from ccx import delegate, lead, ledger, nested, recover, runners
 from ccx import stop as stop_mod
 from ccx.config import Paths
 from test_beat_while_preparing_1050 import Beat1050
@@ -35,11 +35,12 @@ class TestFirstWrite(Beat1050):
                 raise PermissionError(13, "held by another program")
             return write(run_dir, record)
         with self.patched(), mock.patch.object(ledger, "write_record", held):
+            who = lead.behind()
             rec = delegate.run(self.request(), Paths(self.hub))
         self.assertEqual(self.record(rec["run_id"])["state"], "finished")
         named = on_disk[0]["started_by"]
         self.assertAlmostEqual(named.pop("clock"), runners.clock_base(), delta=1)
-        self.assertEqual(named, by(os.getpid()))
+        self.assertEqual(named, by(os.getpid(), **who))                         # and who started it
         self.assertNotIn("ccx_pid", on_disk[0])
         self.assertIn(rec["run_id"], asked[0] or "")
 
