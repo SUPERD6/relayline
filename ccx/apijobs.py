@@ -493,8 +493,11 @@ class Facts:
         known = [when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)]
         # the last AI has no start in the record when it was closed for a ccx that died: those before it do not tell the end
         if not any(known) or not when((ledger.attempts_of(self.rec) or [{}])[-1].get("started_at")):
-            with contextlib.suppress(OSError):             # who wrote its end claimed that first
-                known.append(when((self.p.runs / self.rec["run_id"] / "final.lock").stat().st_mtime))
+            marks = []                                     # who wrote its end claimed that first; a ccx that died was found later, its beat had stopped
+            for name in ("final.lock", "beat"):
+                with contextlib.suppress(OSError):
+                    marks.append(when((self.p.runs / self.rec["run_id"] / name).stat().st_mtime))
+            known.append(min((t for t in marks if t), default=None))
         return max((t for t in known if t), default=None)
 
     def can(self) -> list[str]:

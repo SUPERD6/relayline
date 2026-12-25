@@ -476,6 +476,10 @@ class TestReads(AdapterEnv):
         lock.write_text("{}", encoding="utf-8")
         os.utime(lock, (began + 7300, began + 7300))
         self.assertEqual(self.row(rid)["ended_at"], round(began + 7300))
+        beat = self.p.runs / rid / "beat"                  # the computer went down: the end was written hours later, when somebody looked
+        beat.write_text("", encoding="utf-8")
+        os.utime(beat, (began + 5000, began + 5000))
+        self.assertEqual(self.row(rid)["ended_at"], round(began + 5000))
 
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
