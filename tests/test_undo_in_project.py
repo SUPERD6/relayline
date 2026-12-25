@@ -4,14 +4,15 @@ with a space and Chinese in their names."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import automerge, landed, queue as wq, takeout, ui, waitlist  # noqa: E402
-from ccx.config import Paths, paths  # noqa: E402
+from ccx import automerge, landed, queue as wq, standby, takeout, ui, waitlist  # noqa: E402
+from ccx.config import Paths, load_config, paths  # noqa: E402
 from test_accept_later_runs import queued  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_autonomy import L2, git, repo_with_run  # noqa: E402
@@ -254,10 +255,18 @@ def test_what_waited_in_its_copy_does_not_go_on_by_itself(proj):  # noqa: F811
     p, one = Paths(proj.hub), put(proj)
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
     other = proj.give("open('c.txt','w').write('c')", "something else")["run_id"]
-    waitlist.write(p, {"runs": {i: {"at": 4e9} for i in (two, other)}})
-    undo(proj, one)
-    assert set(waitlist.listed(p)) == {two, other}, "a look changes nothing"
-    assert taken(proj, one)["will_not_go_on"] == [two] and set(waitlist.listed(p)) == {other}
+    going = proj.give("open('d.txt','w').write('d')", "and d", after=one)["run_id"]
+    waitlist.write(p, {"runs": {**{i: {"at": 4e9} for i in (two, other)}, going: {"at": None}}})
+
+    def why_not(rid):
+        now = time.time()
+        return standby._not_any_more(p, load_config(p), json.loads((proj.runs / rid / "run.json").read_text(encoding="utf-8")), now, now)
+    assert why_not(going) is why_not(other) is None
+    out = taken(proj, one)
+    assert out["will_not_go_on"] == [two] and why_not(other) is None
+    assert f"run {one}, which it goes on from, was taken out of work again" in why_not(going), why_not(going)
+    proj.git("revert", "--no-edit", out["commit"])
+    assert why_not(going) is None, "it is there again"
 
 
 def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
