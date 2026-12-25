@@ -1398,7 +1398,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                     snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
-                if (wrote := lineends.wrote(Path(str(snap["repo"])), run_dir, run_dir.parent / (snap.get("chain_from") or run_dir.name))) is not None:
+                first = snap.get("began_in") or (snap.get("chain_gap") or {}).get("after") or run_dir.name
+                if (wrote := lineends.wrote(Path(str(snap["repo"])), run_dir, run_dir.parent / first)) is not None:
                     snap["wrote"] = wrote
                 snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
@@ -1545,7 +1546,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         return snap
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
-    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
+    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
                                                             "end_marks", "end_blobs", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
@@ -1597,13 +1598,16 @@ def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
 def run_snapshot(p: Paths, record: dict, depth: int = 5, stored: bool = False) -> dict | None:
     """The undo snapshot a run's changes count from: its own, or (a resume, a review fix round) the one of the
     run it continued, followed back a few links. None too for one of a folder without git, unless the caller reads its
-    copy (ccx/keptgit.py) or says that it knows of them (`stored`): to all others such a run is one git knows nothing of."""
+    copy (ccx/keptgit.py) or says that it knows of them (`stored`): to all others such a run is one git knows nothing of.
+    `began_in`: the run that has it, whose start it is (`chain_from` may be one that only read)."""
     rec = record
     for _ in range(depth):
         f = p.runs / str(rec.get("run_id")) / "undo.json"
         try:
             if f.exists():
                 snap = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(snap, dict):
+                    snap.setdefault("began_in", snap.get("chain_from") or rec["run_id"])
                 return snap if not (isinstance(snap, dict) and snap.get("store")) or stored or keptgit.active() else None
             if not rec.get("resumed_from"):
                 return None
@@ -3100,8 +3104,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     new_files = sorted(n for n in set(untracked) - before_untracked if not n.startswith(closed))
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     # files that only got other line ends: git does not show them. What was done to one after the run stays, as elsewhere
-    flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / (snap.get("chain_from") or run_id))
-    of_group = [_json_or_none(p.runs / x / "undo.json") or {} for x in sorted(group)]
+    began_in = snap.get("began_in") or snap.get("chain_from") or run_id
+    flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / began_in)
+    of_group = [_json_or_none(p.runs / x / "undo.json") or {} for x in sorted({*group, began_in})]
     flips = {n: mark for n, mark in flips.items() if n not in changed}
     others.difference_update(changed)
     # git was told not to look at these, and the run changed them (without a record of what it wrote: it may have)
@@ -3518,7 +3523,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                     raise RuntimeError(f"git {act[0]} failed, no file was moved aside or taken out of the index{copies}"
                                        + (f"; put back already: {_names(done_first)}" if done_first else "") + ": "
                                        + (msg or f"exit {rc}, git said nothing"))
-            not_compared = lineends.put_back(repo, base, todo, p.runs / (snap.get("chain_from") or run_id))
+            not_compared = lineends.put_back(repo, base, todo, p.runs / began_in)
             # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
             stuck = [x for x in not_compared if x in ours]
             not_restored.extend(stuck)
@@ -3594,8 +3599,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                    "the run; the content it had is in the copy)")
         if not_compared:
             out["not_compared"] = not_compared
-            out["warning"] += (". Put back by git, but not known to be byte for byte as before the run (line ends, or a repository "
-                               f"of its own): {_names(not_compared)}")
+            out["warning"] += (". Put back by git, but not known to be byte for byte as before the run (line ends, a repository of "
+                               f"its own, or git was told not to look at it when the run started): {_names(not_compared)}")
         if left_ends:
             out["warning"] += f". Other line ends since the run ended, left as they are: {_names(left_ends)}"
         if hidden:

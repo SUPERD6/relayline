@@ -2472,7 +2472,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   (`core.autocrlf`, `eol=`), and it is read again to make sure. Files where ccx cannot say that are put back too and named
   (`not_compared`): their text is back, their line ends are as git writes them. These are runs that an older ccx started,
   files that a filter such as git-lfs writes, files that have both kinds of line ends in a project too big to read in 4 seconds,
-  files over 20 MB, repositories inside this one, and all of them when the whole folder could
+  files over 20 MB, files that git was told not to look at when the run started, repositories inside this one, and all of them when the whole folder could
   not be copied at the start. Files that only got other line ends, which `git diff` does not show, are put back too; those whose
   line ends were changed after the run stay (`line_ends_left`). A file that git was told to take for unchanged (`skip-worktree`,
   `assume-unchanged`) is not put back; when the run changed it, it is named (`hidden_from_git`), and the page leaves that undo to
