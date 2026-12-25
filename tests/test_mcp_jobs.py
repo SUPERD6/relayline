@@ -26,7 +26,7 @@ from test_ccx import FAKES
 
 ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
-PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # for a test that reads more than `id` in the answer to a start (#2033)
+PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # for a test of what a start is answered once the job has a record (#2033)
 
 
 class Client:
@@ -342,7 +342,7 @@ class TestJobs(JobsEnv):
             self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
             until = time.time() + 60
             while not (Paths(self.hub).runs / byhand / "run.json").exists() and time.time() < until:
-                time.sleep(0.05)                                                   # it was begun by hand: only its record says where
+                time.sleep(0.05)                                                   # until then ccx_show knows of no such job (#2034)
             self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
             self._over(byhand)
             again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
@@ -1958,7 +1958,7 @@ class TestJobs(JobsEnv):
         return rid
 
     def test_a_job_that_died_before_its_record_is_not_running_for_ever(self):
-        c = self.client()
+        c = self.client(server=PATIENT)
         ids = [self._dead_start(f"r{i}") for i in range(mcp_jobs.LIVE)]
         out = c.call("show", id=ids[0])
         self.assertEqual((out["state"], out["why"]), ("not started", "it ended before it began: ccx: error: the disk is full"))
