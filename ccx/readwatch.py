@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import holds
 from .git_pending import guard_env
-from .gitpaths import places
+from .gitpaths import canonical, places
 from .runners import git_exe
 from .workspace import record_name, run_tree
 
@@ -47,7 +47,10 @@ def look(cwd: Path, scratch: Path) -> dict | None:
         found = places(say, cwd, ("--show-toplevel",), ("--git-common-dir",), ("--git-dir",))
         if found is None:
             return None
-        repo, shared, own = found
+        repo, *found = found
+        # by its name in the project where it is that one: a `.git` that is a link may lead elsewhere at the next look
+        link = repo / ".git"
+        shared, own = (link if x == canonical(link) else x for x in found)
         names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         if names is None:
             return None

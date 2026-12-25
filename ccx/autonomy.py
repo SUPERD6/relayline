@@ -321,9 +321,9 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
     dirs = git_dirs(start)
-    # git was asked for both just now; again only when it could not be run or did not answer in time (#1999)
+    # git was asked for both just now; again where it named no top: a git that failed once must not hide an L0 (#1999)
     found = find_root(start, git=dirs)
-    tops = git_tops(start) if dirs.error else _tops_from(f"{dirs.top}\n{dirs.common}") if dirs.top else []
+    tops = _tops_from(f"{dirs.top}\n{dirs.common}") if dirs.top else git_tops(start)
     cands, seen = [], set()
     for c in ([found] if found else []) + [start] + tops:
         k = os.path.normcase(str(c))

@@ -95,6 +95,26 @@ def test_the_other_operations(repo, made, said):
     assert git_pending.inspect(repo)["operations"] == ["merge", *said]
 
 
+def test_a_merge_that_begins_during_a_look_is_seen(repo, monkeypatch):
+    """Where it would be is asked first; whether it is there, last."""
+    types = git_pending._types
+
+    def slow(*args):
+        (repo / ".git" / "MERGE_HEAD").write_text("", encoding="utf-8")
+        return types(*args)
+    monkeypatch.setattr(git_pending, "_types", slow)
+    assert git_pending.inspect(repo)["operations"] == ["merge"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right of its own on Windows")
+def test_a_git_folder_that_is_a_link_is_looked_at_by_its_name(repo, tmp_path):
+    """readwatch looks at the same paths again after a hold: where the link leads by then counts."""
+    os.rename(repo / ".git", tmp_path / "real")
+    (repo / ".git").symlink_to(tmp_path / "real")
+    f, _ = readwatch.look(repo, tmp_path / "scratch")["files"][b".git/config"]
+    assert f == repo.resolve() / ".git" / "config"
+
+
 def test_what_changes_between_two_looks_is_seen(repo, tmp_path):
     """Where things are is asked anew at each look: nothing is kept from the one before the run."""
     first = readwatch.look(repo, tmp_path / "scratch")
@@ -175,9 +195,10 @@ def test_a_plain_run_knows_the_same_folders(repo, tmp_path, linked, monkeypatch)
     assert len(seen[0]) == 3
 
 
-def test_a_git_that_did_not_answer_is_asked_again(repo, tmp_path, monkeypatch):
-    """An L0 of the project must not be missed because git was slow once."""
-    monkeypatch.setattr(autonomy, "git_dirs", lambda start: project.GitDirs(start, None, None, OSError("busy")))
+@pytest.mark.parametrize("error", [None, OSError("busy")])
+def test_a_git_that_did_not_answer_is_asked_again(repo, tmp_path, monkeypatch, error):
+    """An L0 of the project must not be missed because git was slow, or failed, once."""
+    monkeypatch.setattr(autonomy, "git_dirs", lambda start: project.GitDirs(start, None, None, error))
     seen = []
     monkeypatch.setattr(autonomy, "_l0_around", lambda p, cfg, tops, *a, **k: seen.append(tops))
     autonomy.plain_l0(project_paths(tmp_path), {}, repo / "sub")
