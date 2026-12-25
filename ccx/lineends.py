@@ -187,33 +187,44 @@ def _links(repo: Path, base: str, names: list[str]) -> list[str]:
     return out
 
 
-def _written(then: _Then) -> tuple[list[tuple[str, list[int], bytes | None, bytes | None]], bool]:
-    """([(name, its stamp, its bytes, its bytes then)] of the files that may not be as they were; is that all of them). None
-    for bytes that cannot be told. Only a file written since is read."""
-    look_at, out, sure, until = {}, [], True, time.monotonic() + READ_S
+def _written(then: _Then) -> tuple[list[tuple[str, list[int], str | None]], set[str], bool]:
+    """([(name, its stamp, "same" | "ends" | "text": what is other than then; None: cannot be told)] of the files that may not
+    be as they were, those that are gone or no file any more, whether every other one could be looked at). Only a file written
+    since is read."""
+    look_at, out, gone, sure, until = {}, [], set(), True, time.monotonic() + READ_S
     for rel, (_, size) in then.now.items():
         try:
-            st = os.lstat(f := undo_path(then.repo / rel))
-            if not stat.S_ISREG(st.st_mode):        # git shows that, but not of a file it was told not to look at
-                sure = sure and rel not in then.unread
-                continue
-            plain = rel in then.known and rel not in then.sizes and rel not in then.other
-            of_git = then.crlf == (rel in then.less)
-            if rel in then.absent or max(st.st_mtime, st.st_ctime) >= then.ts - 2 or plain and of_git != (st.st_size == size) and size:
-                look_at[rel] = st                   # 2: a disk may keep even seconds
+            st = os.lstat(undo_path(then.repo / rel))
         except FileNotFoundError:
-            sure = sure and rel not in then.unread
+            st = None
         except (OSError, ValueError):
             sure = False
-    own = _own(then.repo, list(look_at))
+            continue
+        if st is None or not stat.S_ISREG(st.st_mode):
+            if rel not in then.absent:
+                gone.add(rel)
+            continue
+        if rel in then.sizes:
+            other_size = st.st_size != then.sizes[rel]
+        elif rel in then.other:
+            other_size = st.st_size != then.kept.get(rel, (None, -1))[1]
+        else:                                       # with CRLF it is bigger than in git
+            other_size = rel in then.known and size and (then.crlf == (rel in then.less)) != (st.st_size == size)
+        if other_size or rel in then.absent or max(st.st_mtime, st.st_ctime) >= then.ts - 2:     # 2: a disk may keep even seconds
+            look_at[rel] = st
+    own, seen = _own(then.repo, list(look_at)), set()
     for rel, text, texts in then.each(list(look_at)):
-        f, st, now, was = undo_path(then.repo / rel), look_at[rel], None, None
+        if time.monotonic() > until:
+            break
+        f, st, state = undo_path(then.repo / rel), look_at[rel], None
         with suppress(OSError):
-            if text is not None and rel not in own and rel in then.known and not getattr(st, "st_file_attributes", 0) & CLOUD \
-                    and st.st_size <= 2 * LOOK_BYTES and time.monotonic() < until:
-                now, was = f.read_bytes(), then.was(rel, text, texts)
-        out.append((rel, [st.st_size, st.st_mtime_ns], now, was))
-    return out, sure
+            if text is not None and rel not in own and rel in then.known and st.st_size <= 2 * LOOK_BYTES \
+                    and not getattr(st, "st_file_attributes", 0) & CLOUD and (was := then.was(rel, text, texts)) is not None:
+                now = f.read_bytes()
+                state = "same" if now == was else "ends" if _lf(now) == _lf(was) else "text"
+        seen.add(rel)
+        out.append((rel, [st.st_size, st.st_mtime_ns], state))
+    return out + [(rel, [st.st_size, st.st_mtime_ns], None) for rel, st in look_at.items() if rel not in seen], gone, sure
 
 
 def wrote(repo: Path, run_dir: Path) -> dict[str, list[int]] | None:
@@ -221,25 +232,26 @@ def wrote(repo: Path, run_dir: Path) -> dict[str, list[int]] | None:
     if keptgit.active() or not (run_dir / FILE).is_file():
         return None
     try:
-        return {rel: mark for rel, mark, now, was in _written(_Then(repo, None, None, run_dir))[0] if was is None or now != was}
+        return {rel: mark for rel, mark, state in _written(_Then(repo, None, None, run_dir))[0] if state != "same"}
     except FAILS:
         return None
 
 
-def flipped(repo: Path, base: str, run_dir: Path) -> tuple[dict[str, list[int]], bool]:
-    """({name: its stamp} of the files that have the text they had when the run of `run_dir` began, but other line ends;
-    is that all of them). git does not show these."""
+def flipped(repo: Path, base: str, run_dir: Path) -> tuple[dict[str, list[int]], set[str], bool]:
+    """({name: its stamp} of the files that have the text they had when the run of `run_dir` began, but other line ends; those
+    that are gone or have another text; is that all of them). git does not show the first, nor any that it was told to take for
+    unchanged."""
     if keptgit.active():                            # that git keeps every byte, and shows every change
-        return {}, True
+        return {}, set(), True
     try:
         then = _Then(repo, base, None, run_dir)
         if then.ts is None:
-            return {}, False
-        rows, sure = _written(then)
+            return {}, set(), False
+        rows, gone, sure = _written(then)
     except FAILS:
-        return {}, False
-    return ({rel: mark for rel, mark, now, was in rows if was is not None and now != was and _lf(now) == _lf(was)},
-            sure and all(was is not None for *_, was in rows))
+        return {}, set(), False
+    return ({rel: mark for rel, mark, state in rows if state == "ends"}, gone | {rel for rel, _, state in rows if state == "text"},
+            sure and all(state for *_, state in rows))
 
 
 def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str]:
