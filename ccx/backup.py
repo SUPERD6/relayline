@@ -15,7 +15,7 @@ import tomllib
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import __version__, gitpaths, inplace, keyfiles, oslock
+from . import __version__, gitpaths, inplace, keyfiles, oslock, overflow
 from .config import Paths, load_config
 from .jsonfile import atomic_json
 from .logfile import loads_line
@@ -33,7 +33,7 @@ LEDGER = "ccx/ledger.jsonl"
 GROWS = ("ledger.jsonl", "journal.jsonl")       # as long as they are, they go in
 # a yes that is an ordinary setting: after a restore it holds only where the pack and this computer both say it
 YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid", "relay.enabled",
-       "review.late", "run.go_on", "quota.paid_overflow", "modules.on")
+       "review.late", "run.go_on", overflow.KEY)
 AGAIN_S = 3600.0                # a pack that failed is tried again then, not at every command
 UNHEARD = "CCX_UNHEARD"         # set for what ccx starts by itself with no output: what the pack lacks would be said to nobody
 MARK = "under-way.json"         # in `folder`: a restore has begun to replace files
@@ -718,7 +718,8 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
-            both = (b if a == b else min(a, b) if key == "autonomy.level" and {a, b} <= {"L0", "L1", "L2"}
+            both = (b if a == b else overflow.both(now, then) if key == overflow.KEY
+                    else min(a, b) if key == "autonomy.level" and {a, b} <= {"L0", "L1", "L2"}
                     else [x for x in b if x in a] if isinstance(a, list) and isinstance(b, list)
                     else {"autonomy.level": "L0", "policy.picked": "", "check.plan_commands": []}.get(key, False))
             if both != b:

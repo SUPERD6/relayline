@@ -634,16 +634,18 @@ def test_a_yes_from_before_does_not_come_back(hub, then, now, want, by_hand, cap
     assert ("autonomy.level would be" in out) == (then["autonomy.level"] == "L2" and want[0] != "L2")
 
 
-@pytest.mark.parametrize("now, want", [("", []), ("codex=on", []), ("claude=ok;codex=on", ["claude=ok"])])
+@pytest.mark.parametrize("now, want", [
+    ("", ["antigravity=on"]), ("codex=on;claude=off", ["antigravity=on", "codex=on", "claude=off"]),      # what holds it back here stays
+    ("codex=2099-01-01;claude=ok", ["antigravity=on", "claude=ok"]), ("claude=ok;claude=on", ["antigravity=on", "claude=on"])])
 def test_a_yes_to_real_money_does_not_come_to_another_computer(hub, now, want, capsys):
-    settings.set_setting(hub, "quota.paid_overflow", "claude=ok")
+    settings.set_setting(hub, "quota.paid_overflow", "claude=ok;antigravity=on")
     pack = backup.make(hub, "test")["pack"]
     hub.settings.unlink()
     if now:
         settings.set_setting(hub, "quota.paid_overflow", now)
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
-    assert load_config(hub)["quota"]["paid_overflow"] == want
-    assert ("quota.paid_overflow would be" in capsys.readouterr().out) == (not want)
+    assert sorted(load_config(hub)["quota"]["paid_overflow"]) == sorted(want)
+    assert ("quota.paid_overflow would be" in capsys.readouterr().out)
 
 
 def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):

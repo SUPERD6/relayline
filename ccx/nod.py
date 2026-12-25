@@ -335,7 +335,8 @@ def _view(p, q: dict, cfg: dict) -> dict:
     # as they are written: whether one makes sense is for the run that goes by it
     day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(x.get("daily_usd") for k in ("providers", "pay_per_token")
                                                            for _, x in sorted((cfg.get(k) or {}).items()) if isinstance(x, dict))]
-    may = [(cfg.get(s) or {}).get(k) for s, k in (("quota", "paid_overflow"), ("modules", "on"))]      # who may work, by the person's word
+    may = [x.get(k) if isinstance(x := cfg.get(s), dict) else x                     # who may work, by the person's word
+           for s, k in (("quota", "paid_overflow"), ("modules", "on"))]
     return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": [*day, *may]}
 
 
