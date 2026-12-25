@@ -32,7 +32,7 @@ ccx config set run.keep_awake true   # Windows、macOS：有活在跑时不让�
 
 Windows「任务计划程序」里的一条，叫 `\ccx-go-on-...`；有活在等额度时再多一条 `\ccx-go-on-...-wake`，只有它能叫醒电脑。都只属于你这个账号：不要管理员、不要密码、没有一直开着的程序、不弹窗口。有活开始或开始等的时候放进去，没有活在做、也没有活在等时就删掉。万一 ccx 已经不在了，Windows 会在 8 天后自己删掉它们。Windows 不让放的话，回执里会写明，活照常做。
 
-- 不要这一件自己接：`ccx stop <run_id>`；排队的在那个文件夹里用 `ccx q nod --off`。
+- 不要这一件自己接：`ccx stop <run_id>`；排队的在那个文件夹里用 `ccx q nod --off`，或者在网页上停掉那个项目。
 - 全部关掉：`ccx config set run.go_on false`，定时当场删掉。
 - 现在有什么：`ccx doctor` 里「goes on by itself」那一行。
 

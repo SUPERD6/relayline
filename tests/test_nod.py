@@ -747,10 +747,12 @@ class TestTheNextStart(NodEnv):
         """One for any tool is tried before that too: another may be back sooner."""
         row = {"id": "q1", "status": "todo", "skipped": "it could cost real money", "refused": "no_quota",
                "resets_at": self.start + 72 * 3600}
-        for to, at in ("claude", [72.0]), ("auto", [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, 72.0]), (None, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, 72.0]):
-            with self.subTest(to=to):
+        now_and_then = [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, 72.0]
+        for to, resume, at in (("claude", False, [72.0]), ("auto", False, now_and_then), (None, False, now_and_then),
+                               (None, "limit", [72.0])):       # half done in a conversation: only that tool can go on with it
+            with self.subTest(to=to, resume=resume):
                 self.now = self.start
-                wq.update(self.work, "q1", to=to)
+                wq.update(self.work, "q1", to=to, resume=resume)
                 self.q("nod")
                 self.assertEqual(self.starts(lambda now: {"results": [row]})[:len(at)], at)
 

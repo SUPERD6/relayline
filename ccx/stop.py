@@ -87,6 +87,11 @@ def queue_request(p: Paths, qid: str) -> Path:
     return p.state / "queue-runs" / (qid + ".stop")
 
 
+def queue_runs(p: Paths, qid: str) -> bool:
+    """Has this `q run` not ended, as far as its own note in the hub says?"""
+    return queue_request(p, qid).with_suffix(".json").exists()
+
+
 @contextmanager
 def queue_runner(p: Paths, qid: str, root: Path):
     """A queue has a local project lock. Publish its identity in the hub too, even between pieces. A stop that came while it
@@ -162,6 +167,26 @@ def call_off(run_dir) -> None:
         _request(run_dir, socket.gethostname())
 
 
+def not_by_itself(p: Paths, run_id: str | None = None) -> dict[str, dict]:
+    """It was stopped, so it does not go on by itself either (docs/go-on.md); None: nothing does. What was to. OSError,
+    oslock.Busy: it may still."""
+    from . import waitlist
+    with suppress(OSError, ValueError):                 # its ccx may be about to put it on the list
+        if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
+            call_off(p.runs / run_id)
+    return waitlist.clear(p, run_id)
+
+
+def queue_runners(p: Paths) -> dict[str, Path]:
+    """{id: the folder of its list} of each `q run` that has not ended, also between two pieces."""
+    out = {}
+    for f in (p.state / "queue-runs").glob("q-*.json"):
+        with suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+            if not _runner_gone(rec := ledger.read_record(f)):
+                out[f.stem] = Path(rec["root"])
+    return out
+
+
 def _no_record_yet(p: Paths, run_id: str) -> bool:
     """#1049: `run_id` names a run folder that has no run.json (yet). Only a folder of its own directly under p.runs:
     "", "." or ".." name p.runs or its parents (on Windows trailing dots and spaces are dropped from a path too).
@@ -171,6 +196,7 @@ def _no_record_yet(p: Paths, run_id: str) -> bool:
     return d.name == run_id == run_id.strip(" .") and d.is_dir() and not (d / "run.json").exists()
 
 
+NOT_RUNNING = "not running: nothing to stop"
 _HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,255}")
 
 
@@ -356,7 +382,7 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     local = rec["host"] == socket.gethostname()
     deadline = time.monotonic() + wait
     while True:
-        if (_exited(pid, rec.get("pid_start")) if local else not queue_request(p, rid).with_suffix(".json").exists()):
+        if (_exited(pid, rec.get("pid_start")) if local else not queue_runs(p, rid)):
             _no_more_yes(rec)
             return {"run_id": rid, "stopped": True, "pid": pid, "host": rec["host"],
                     "closed_by": "queue runner exited" if local else "remote queue runner released the queue"}
@@ -506,7 +532,7 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         if unknown:
             out.setdefault("status", "stop_unknown")
             out.setdefault("hint", unknown["hint"])
-        elif out.get("why") == "not running: nothing to stop":
+        elif out.get("why") == NOT_RUNNING:
             out.update(stopped=True, why="The parent had already ended. Its active descendants stopped.")
     return out
 
@@ -617,7 +643,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                            "but it may start any moment (up to 30 s after the run ended): stop again in a moment, or "
                            f"watch with `ccx show {run_id} --wait`"}
         return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
-                "why": "not running: nothing to stop"}
+                "why": NOT_RUNNING}
     _request(run_dir, host)
     if rec.get("host") and rec["host"] != host:
         # the run's own ccx sees the request: within about a second while the sub-agent or the check runs

@@ -119,7 +119,7 @@ def test_the_page_says_what_was_not_taken(server):  # noqa: F811
     local = configure(p, root, defaults='[roles.defaults.build]\nmode="write"\nreview="off"\n')
 
     def shown(text, **more):
-        code, got = request(srv, "/api/chat/prepare", {"project": ui._pid(root), "text": text, **more})
+        code, got = request(srv, "/api/chat/prepare", {"project": ui.project_key(root), "text": text, **more})
         assert code == 200, got
         return got["argv"][got["argv"].index("--mode") + 1], got["role"]
     mode, role = shown("ccx run --role build Read parser")

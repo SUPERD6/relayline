@@ -24,6 +24,7 @@ from test_ccx import Env  # noqa: E402
 from test_modules import put  # noqa: E402
 
 from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, overflow, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -529,6 +530,45 @@ class GoesOn(Alarmed):
         env = {k: v for k, v in os.environ.items() if k != "CCX_HUB"}
         got = subprocess.run([sys.executable, "-c", code, str(self.hub)], env=env, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(got.stdout.strip(), "['demo']", got.stderr)
+
+    def test_a_stop_on_the_page_calls_it_off(self):
+        for n, which in enumerate(("job", "project", "all")):
+            with self.subTest(which):
+                rid, _ = self.stopped()
+                self.assertEqual(list(self.waits()), [rid])
+                api = Api(self.p)
+                [row] = [j for j in api.call("look", {"trial": True}, Caller("person"))["data"]["jobs"] if j["id"] == rid]
+                what = {"job": rid, "project": row["project"], "all": True}[which]
+                ask = {"trial": True, which: what, "request_id": f"s{n}"}
+                for _ in range(2):                          # the same request again says the same
+                    self.assertEqual(api.call("stop", ask, Caller("person"))["data"], {"stopped": [rid], "stopping": [], "failed": []})
+                self.assertEqual((self.waits(), stop.dispatch_mark(self.p).exists()), ({}, False))
+                self.rings()
+                self.assertEqual(self.resumed, [])
+
+    def test_a_stop_on_the_page_reaches_what_goes_on_right_now(self):
+        rid, _ = self.stopped()
+        said = []
+
+        def starting(args, log, env):
+            run = self.p.runs / env["CCX_RUN_ID"]
+            run.mkdir(exist_ok=True)
+            said.append((run.name, Api(self.p).call("stop", {"trial": True, "job": rid, "request_id": "s"}, Caller("person"))["data"]))
+            return Ended()
+        with mock.patch.object(common, "detach", starting):
+            self.rings()
+        [(new, got)] = said
+        self.assertEqual(got["stopped"], [])                # it has no record yet: nobody can say that it stopped
+        self.assertTrue(got["stopping"] == [rid] or got["failed"][0]["yourself"] == f"ccx stop {new}", got)
+
+    def test_a_stop_sent_again_is_about_the_wait_of_then(self):
+        rid, _ = self.stopped()
+        ask = {"trial": True, "all": True, "request_id": "s"}
+        api = Api(self.p)
+        self.assertEqual(api.call("stop", ask, Caller("person"))["data"]["stopped"], [rid])
+        later, _ = self.stopped()
+        self.assertEqual(api.call("stop", ask, Caller("person"))["data"]["stopped"], [rid])
+        self.assertEqual(list(self.waits()), [later])
 
     def test_stopped_or_judged_while_the_files_are_compared(self):
         real = standby._changed

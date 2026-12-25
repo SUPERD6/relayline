@@ -188,7 +188,7 @@ def test_routing_off_does_not_open_it(monkeypatch):
     assert not can("claude", "m") and not can("codex", "m")
 
 
-def test_with_nobody_there_the_yes_does_not_count_and_another_is_taken(monkeypatch):
+def test_with_nobody_there_the_yes_does_not_count(monkeypatch):
     installed(monkeypatch, ("claude", "codex"))
     claude_quota(0.95, paid=True)
     codex_quota(85)

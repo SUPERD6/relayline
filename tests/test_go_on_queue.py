@@ -15,8 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import diskroom, doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, waitlist  # noqa: E402
-from ccx.commands import go_on, workqueue  # noqa: E402
+from ccx import apidoes, diskroom, doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, waitlist  # noqa: E402
+from ccx.api import Api, Caller  # noqa: E402
+from ccx.commands import common, go_on, workqueue  # noqa: E402
 from ccx.commands.workqueue import left_alone  # noqa: E402
 from ccx.config import load_config  # noqa: E402
 
@@ -75,6 +76,10 @@ class TheList(Alarmed):
         """Hours later: for the alarm, and in the queue."""
         self.change(at=time.time() - 60)
         wq.set_meta(self.work, "nod", lambda q: {**q["meta"]["nod"], "wait": {**q["meta"]["nod"]["wait"], "until": time.time() - 180}})
+
+    def limit_is_over(self):
+        """For the queue only; no alarm is set."""
+        wq.set_meta(self.work, "nod", lambda q: {k: v for k, v in q["meta"]["nod"].items() if k != "wait"})
 
     def alarm(self):
         go_on.main(str(self.hub))
@@ -616,6 +621,68 @@ class TheList(Alarmed):
         with a, b, mock.patch.object(workqueue, "_start", side_effect=RuntimeError("refused")), self.assertRaises(RuntimeError):
             workqueue.cmd_q(cli_args("q", "run", "--cwd", self.key))
         self.assertEqual(self.lists()[self.key], entry)
+
+    # ------------------------------------------------------------ a stop on the page
+    def page(self, **what):
+        return Api(self.p).call("stop", {"trial": True, **what}, Caller("person"))
+
+    def project(self):
+        return Api(self.p).call("look", {"trial": True}, Caller("person"))["data"]["jobs"][0]["project"]
+
+    def test_a_stop_on_the_page_calls_it_off(self):
+        self.waiting(one=[LIMIT, DONE])
+        project = self.project()
+        for n, what in enumerate(({"project": project}, {"all": True})):
+            with self.subTest(what):
+                if n:
+                    self.ccx("q", "nod")
+                    self.answers(one=[LIMIT, DONE])
+                    self.limit_is_over()
+                    self.ccx("q", "run", "--from", "codex")
+                self.assertEqual(list(self.lists()), [self.key])
+                self.assertEqual(self.page(**what, request_id=f"s{n}")["data"], {"stopped": [], "stopping": [], "failed": []})
+                self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+        self.alarm()
+        self.assertEqual(self.resumed, [])
+
+    def test_a_stop_of_another_project_leaves_it(self):
+        self.waiting(one=[LIMIT, DONE])
+        with mock.patch.object(apidoes.Reads, "_known"):
+            self.page(project="another", request_id="s")
+        self.assertEqual(list(self.lists()), [self.key])
+
+    def test_a_stop_on_the_page_that_could_not_be_written_down_says_so(self):
+        self.waiting(one=[LIMIT, DONE])
+        with mock.patch.object(waitlist, "clear", side_effect=OSError("no")):
+            got = self.page(project=self.project(), request_id="s")["error"]
+        self.assertIn("ccx q --cwd", str(got))
+        self.assertIn("nod --off", str(got))
+        self.page(project=self.project(), request_id="s")   # the same request again
+        self.assertEqual(self.lists(), {})
+
+    def test_a_stop_sent_again_leaves_a_list_started_since(self):
+        self.waiting(one=[LIMIT, DONE])
+        ask = {"project": self.project(), "request_id": "s"}
+        self.page(**ask)
+        self.answers(one=[LIMIT, DONE])
+        self.limit_is_over()
+        self.ccx("q", "run", "--from", "codex")
+        self.assertEqual(list(self.lists()), [self.key])
+        self.page(**ask)
+        self.assertEqual(list(self.lists()), [self.key])
+
+    def test_a_stop_on_the_page_reaches_one_that_starts_right_now(self):
+        self.waiting(one=[LIMIT, DONE])
+        project, real = self.project(), common.detach
+
+        def stopped_first(*a, **k):
+            self.page(project=project, request_id="s")
+            return real(*a, **k)
+        self.limit_is_back()
+        with mock.patch.object(common, "detach", stopped_first):
+            go_on.main(str(self.hub))
+        self.assertNotIn("this very moment", json.dumps(wq.load(self.work)["meta"]), "nothing to try again")
+        self.assertEqual((self.asked("one"), self.lists(), self.windows.none()), (1, {}, True))
 
     # ------------------------------------------------------------ order, and what is left
     @staticmethod

@@ -11,3 +11,8 @@
 - A yes to a list is no review: with `[review] late` on, a piece that nobody could review yet stays `unverified`, what
   waits on it does not start, and the list goes on once the later review has passed. Problems found by such a review
   are left to you, with no fix begun, once the list was stopped or its budget or the piece's is used up.
+- The page and `ccx api` beside a list: a question of one of its pieces is asked once, and a piece that its list will
+  take up again (one that failed and is to be tried again, with or without a yes; one that was cut off under a yes) is
+  gone on with there only: the job says with which command.
+  "Stop" there also ends what `run.go_on` would have taken up later, and stopping a project stops a list that is
+  between two pieces.
