@@ -9,7 +9,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, lineends, workspace  # noqa: E402
+from ccx import filemoves, lineends, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything, home  # noqa: E402,F401
@@ -135,6 +135,8 @@ def test_only_the_line_ends_were_changed(proj, autocrlf, attributes, more):  # n
     run = write(proj, FLIP + more)
     after = everything_of(proj)
     assert {n for n in FILES if after[n] != before[n]} == {"index.html", "win.txt", "mixed.txt"}
+    if more:
+        assert set(ui.undo_preview(Paths(proj.hub), run, full=True)["restore"]) == {"index.html", "win.txt", "mixed.txt"}
     out, note = undo(proj, run)
     assert everything_of(proj) == before and note["as_before"] is True
     assert (Path(out["moved_to"]) / "win.txt").read_bytes() == after["win.txt"]
@@ -148,9 +150,80 @@ def test_line_ends_that_the_person_changed_after_the_run_stay(proj):  # noqa: F8
     start(proj)
     run = write(proj, "open('mixed.txt', 'ab').write(b'more\\n')")
     proj.put({"index.html": FILES["index.html"].replace(b"\n", b"\r\n")})
+    p = Paths(proj.hub)
+    assert ui.undo_preview(p, run)["restore"] == ["mixed.txt"]                   # the page still offers it
     out, note = undo(proj, run)
-    assert "index.html" not in out["restore"] and out["left_alone"] == ["index.html"] and note["as_before"] is False
+    assert out["restore"] == ["mixed.txt"] and out["line_ends_left"] == ["index.html"] and note["as_before"] is False
     assert everything_of(proj)["index.html"].count(b"\r\n") == 3 and everything_of(proj)["mixed.txt"] == FILES["mixed.txt"]
+
+
+def test_line_ends_that_the_person_changed_between_two_rounds_stay(proj):  # noqa: F811
+    before = start(proj)
+    first = write(proj, "open('mixed.txt', 'ab').write(b'more\\n')")
+    proj.put({"index.html": FILES["index.html"].replace(b"\n", b"\r\n")})
+    run = write(proj, "open('win.txt', 'ab').write(b'more\\n')", "resume", first, "--review", "off", "again")
+    out, note = undo(proj, run)
+    assert out["line_ends_left"] == ["index.html"] and note["as_before"] is False
+    assert everything_of(proj) == {**before, "index.html": FILES["index.html"].replace(b"\n", b"\r\n")}
+
+
+@pytest.mark.parametrize("notes", [True, False])
+def test_a_later_round_that_is_undone_along(proj, notes):  # noqa: F811
+    """A file that turned up between two rounds: the second counts on its own, and is undone with the first."""
+    start(proj)
+    proj.put({"notes.txt": b"mine\n"})
+    before = everything_of(proj)
+    first = write(proj, FLIP + "; open('new.txt', 'w').write('n')")
+    proj.put({"cache.tmp": b"c"})
+    run = write(proj, "open('mixed.txt', 'ab').write(b'more\\n')" + ("; open('notes.txt', 'wb').write(b'y')" if notes else ""),
+                "resume", first, "--review", "off", "again")
+    out, note = undo(proj, first)
+    assert out["also_undone"] == [run]
+    assert everything_of(proj) == {**before, "cache.tmp": b"c", **({"notes.txt": b"y"} if notes else {})}
+    assert note["as_before"] is not notes
+    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is not notes
+
+
+def test_a_hidden_file_that_is_gone(proj):  # noqa: F811
+    start(proj)
+    proj.git("update-index", "--assume-unchanged", "one line.txt")
+    out, note = undo(proj, write(proj, "import os; os.remove('one line.txt'); open('index.html', 'ab').write(b'x')"))
+    assert not (proj.work / "one line.txt").exists() and note["as_before"] is False
+
+
+def test_a_repository_inside_is_not_vouched_for(proj, tmp_path):  # noqa: F811
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    (inner / "x.txt").write_bytes(b"x\n")
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        proj.git(*args, cwd=inner)
+    start(proj)
+    proj.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub2"), proj.git("commit", "-qm", "sub")
+    out, note = undo(proj, write(proj, "import os, shutil, stat\ndef rw(f, p, _): os.chmod(p, stat.S_IWRITE); f(p)\n"
+                                       "shutil.rmtree('sub2', onerror=rw)"))
+    assert out["not_compared"] == ["sub2"] and note["as_before"] is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a right there")
+def test_a_link(proj):  # noqa: F811
+    start(proj)
+    (proj.work / "link").symlink_to("index.html")
+    proj.git("add", "link"), proj.git("commit", "-qm", "link")
+    out, note = undo(proj, write(proj, "import os; os.remove('link'); open('link', 'w').write('x')"))
+    assert (proj.work / "link").is_symlink() and note["as_before"] is True
+
+
+def test_a_file_that_cannot_be_written(proj, monkeypatch):  # noqa: F811
+    """In use by another program, on Windows: it is as the run left it, and that is what is said."""
+    start(proj)
+    run = write(proj, FLIP + "; open('new.txt', 'w').write('n')")
+
+    def busy(*_):
+        raise PermissionError(13, "in use")
+    monkeypatch.setattr(lineends, "_write", busy)
+    out = workspace.undo(Paths(proj.hub), run, True)
+    assert set(out["not_restored"]) == {"index.html", "win.txt", "mixed.txt"} and "not_compared" not in out
+    assert "could not be written" in out["warning"] and "safe copy" not in out["warning"]
 
 
 def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: F811
@@ -159,7 +232,7 @@ def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: 
     run = write(proj)
     proj.git("checkout", "HEAD", "--", ".")
     out = json.loads(proj.ccx("undo", run, "--apply").stdout)
-    assert not out["applied"] and "index.html" in out["nothing_to_undo"] and "index.html" in out["left_alone"]
+    assert not out["applied"] and "index.html" in out["nothing_to_undo"] and "index.html" in out["line_ends_left"]
     assert not (proj.runs / run / "undone.json").exists() and everything_of(proj) != before
 
 

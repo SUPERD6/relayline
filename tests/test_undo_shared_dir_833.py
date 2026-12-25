@@ -111,7 +111,8 @@ def test_the_run_s_own_tracked_edit_is_copied_too_and_only_the_warning_and_backe
     assert not (repo / ".ccx").exists()
     out = undo(p, RID, apply=True)
     assert out["backed_up"] == ["mine.py"] and out["moved_to"] == str(repo / ".ccx" / "undo" / RID)
-    assert {k: v for k, v in out.items() if k not in ("backed_up", "moved_to", "warning", "verdict")} == {
+    assert {k: v for k, v in out.items() if k not in ("backed_up", "moved_to", "warning", "verdict",
+                                                "not_compared")} == {      # the last where git writes CRLF: no note of the start here
         "run_id": RID, "restore": ["mine.py"], "move_aside": [], "applied": True}
 
 
