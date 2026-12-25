@@ -36,7 +36,7 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 `Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；
 它的 Read、Write 工具也不限路径（`[claude_subagent] stay_in_folder` 默认关，打开后把这几个工具留在仓库里，管不到它启动的程序：
 [advanced](advanced.zh.md)）；不能再派（`max_depth = 1`，
-`config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git
+`config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 和这条命令上面的进程检查；存心把两样都甩掉的程序仍能绕过）；可选 git
 worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
 （`ccx/workspace.py::undo_snapshot`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、
 邮箱、机器名或本机状态文件就失败（`tests/test_repo_hygiene.py`，`.github/workflows/hygiene.yml`）。
@@ -84,7 +84,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
 这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`；`ccx discuss --confirmed`（等于替你
-答应花费）；`ccx roles set`、`ccx roles unset`、`ccx models use`、`ccx models back`（决定谁来做、谁来审）；`ccx relay continue --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
+答应花费）；`ccx roles set`、`ccx roles unset`、`ccx models use`、`ccx models back`（决定谁来做、谁来审）；`ccx relay continue --launch` 和 `ccx fresh --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
 `ccx ui --chat --icon`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
@@ -92,8 +92,10 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
-  `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
-- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限也算）、AI 能做
+  `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
+- **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办，请你自己另开一个。
+  **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收。
+- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。

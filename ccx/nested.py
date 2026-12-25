@@ -4,9 +4,13 @@
 its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a
 parent's parent and so on, that a running job's record names. When the tree, or the record of a job that may be running,
 cannot be read, or the line of parents does not show which side of a running job this process is on, the answer is
-"maybe", never "no"."""
+"maybe", never "no".
+
+A check that ccx runs (workspace.run_check) starts code a sub-agent wrote, also when no job is at work any more: what it
+starts counts as part of a job, too (`checking`)."""
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -15,11 +19,14 @@ import time
 from pathlib import Path
 
 from . import ledger, runners
+from .jsonfile import atomic_json
 from .recover import STALE_SEC
 
 WINDOWS, LINUX = os.name == "nt", sys.platform.startswith("linux")
 DAYS = 3                    # a job still running after this long is not looked for
 QUIET = STALE_SEC           # seconds without a file written in its folder: that job ended (a live one writes `beat`)
+CHECK = "CCX_IN_CHECK"
+IN_CHECK = "a check that ccx runs started this command"
 LATER = 2                   # seconds: see _began_after
 UNREADABLE = (OSError, ValueError, RecursionError)          # what reading a record raises: refused, or damaged
 
@@ -194,6 +201,34 @@ def _unclear(rec: dict) -> bool:
     return LINUX and _adopter() not in line[top + 1:]       # elsewhere only 1 is given any
 
 
+@contextlib.contextmanager
+def checking(p, env: dict):
+    """While this process runs a check with `env`: that says so, for this hub only (a test may have one of its own), and so
+    does a note under this process's number, for what the check starts with other variables."""
+    env[CHECK], note = str(p.hub), p.state / "checks" / f"{os.getpid()}-{os.urandom(4).hex()}.json"
+    try:
+        with contextlib.suppress(OSError):
+            if p.state.is_dir():
+                note.parent.mkdir(exist_ok=True)
+                atomic_json(note, {"pid": os.getpid(), "start": runners.proc_start(os.getpid()), "host": socket.gethostname(),
+                                   "clock": runners.clock_base()})
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            note.unlink(missing_ok=True)
+
+
+def _in_check(p, ups: dict, mine: str | None, here: str) -> bool:
+    for f in (p.state / "checks").glob("*.json"):
+        with contextlib.suppress(*UNREADABLE, AttributeError):      # one that is just being taken away
+            by = ledger.read_record(f)
+            if _starter(by, ups, mine, here) == "above":
+                return True
+            if by.get("host") == here and not runners.pid_alive(by.get("pid")):        # that ccx was ended by force
+                f.unlink()
+    return False
+
+
 def look(p) -> tuple[list[dict], list[str]]:
     """(the records of the running jobs, what could not be read and may be a running job too)"""
     since, out, unread = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), [], []
@@ -271,11 +306,15 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
         deep = True
     if deep or os.environ.get("CCX_ROLE") == "subagent":
         return "this AI is doing a job ccx gave it"
+    if os.environ.get(CHECK) == str(p.hub):
+        return IN_CHECK
     ups = ancestors()
     if ups is None:
         return None if sure else ("ccx cannot tell here whether this AI is itself doing a ccx job (the process list is "
                                   "not readable)")
     mine, here = runners.proc_start(os.getpid()), socket.gethostname()
+    if _in_check(p, ups, mine, here):
+        return IN_CHECK
     sessions = {_session(n) for n in (os.getpid(), *ups)} - {None}
     jobs, unread = look(p)
     unclear = far = None
