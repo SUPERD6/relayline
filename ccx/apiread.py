@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, jobcost, ledger, livecap, projects, queue, review_tests, viewdata, waiting
+from . import agents, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -51,6 +51,11 @@ class Refused(Exception):
     def __init__(self, code: str, text: str, then: str | None = None):
         super().__init__(text)
         self.code, self.then = code, then
+
+
+def _held(q: dict, it: dict) -> str | None:
+    """The run its list takes up again by itself: of a piece that is to be done (once more), or that was cut off under a yes."""
+    return it.get("run") if it["status"] == "todo" else it.get("live") if it["status"] == "doing" and nod.standing(q) else None
 
 
 class Seen:
@@ -224,8 +229,7 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {it["run"]: f"ccx q{in_folder(root)} run" for root, q in self.queues.items() for it in q["items"].values()
-                  if it.get("run") and it.get("status") == "todo" and (it.get("resume") or it.get("questions"))}
+        listed = {rid: self.list_goes_on(root) for root, q in self.queues.items() for it in q["items"].values() if (rid := _held(q, it))}
         came = self._try("jobs", self.seen.came, {})
         good, bad = {}, {}
         for job in jobs.values():
@@ -237,6 +241,11 @@ class Reads:
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
+
+    def list_goes_on(self, root: Path) -> str:
+        """The command with which that list (`ccx q`) goes on: once it was stopped, the person says yes to it again."""
+        yes = nod.standing(self.queues[root])
+        return f"ccx q{in_folder(root)} {'nod' if yes and yes.halted else 'run'}"
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}

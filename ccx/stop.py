@@ -195,6 +195,7 @@ def _no_record_yet(p: Paths, run_id: str) -> bool:
     return d.name == run_id == run_id.strip(" .") and d.is_dir() and not (d / "run.json").exists()
 
 
+NOT_RUNNING = "not running: nothing to stop"
 _HOST_NAME = re.compile(r"[A-Za-z0-9._-]{1,255}")
 
 
@@ -530,7 +531,7 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         if unknown:
             out.setdefault("status", "stop_unknown")
             out.setdefault("hint", unknown["hint"])
-        elif out.get("why") == "not running: nothing to stop":
+        elif out.get("why") == NOT_RUNNING:
             out.update(stopped=True, why="The parent had already ended. Its active descendants stopped.")
     return out
 
@@ -641,7 +642,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                            "but it may start any moment (up to 30 s after the run ended): stop again in a moment, or "
                            f"watch with `ccx show {run_id} --wait`"}
         return {"run_id": run_id, "stopped": False, "state": rec.get("state"), "kind": rec.get("kind"),
-                "why": "not running: nothing to stop"}
+                "why": NOT_RUNNING}
     _request(run_dir, host)
     if rec.get("host") and rec["host"] != host:
         # the run's own ccx sees the request: within about a second while the sub-agent or the check runs

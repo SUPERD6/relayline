@@ -493,6 +493,30 @@ class GoesOn(Env):
                 self.rings()
                 self.assertEqual(self.resumed, [])
 
+    def test_a_stop_on_the_page_reaches_what_goes_on_right_now(self):
+        rid, _ = self.stopped()
+        said = []
+
+        def starting(args, log, env):
+            run = self.p.runs / env["CCX_RUN_ID"]
+            run.mkdir(exist_ok=True)
+            said.append((run.name, Api(self.p).call("stop", {"trial": True, "job": rid, "request_id": "s"}, Caller("person"))["data"]))
+            return Ended()
+        with mock.patch.object(common, "detach", starting):
+            self.rings()
+        [(new, got)] = said
+        self.assertEqual(got["stopped"], [])                # it has no record yet: nobody can say that it stopped
+        self.assertTrue(got["stopping"] == [rid] or got["failed"][0]["yourself"] == f"ccx stop {new}", got)
+
+    def test_a_stop_sent_again_is_about_the_wait_of_then(self):
+        rid, _ = self.stopped()
+        ask = {"trial": True, "all": True, "request_id": "s"}
+        api = Api(self.p)
+        self.assertEqual(api.call("stop", ask, Caller("person"))["data"]["stopped"], [rid])
+        later, _ = self.stopped()
+        self.assertEqual(api.call("stop", ask, Caller("person"))["data"]["stopped"], [rid])
+        self.assertEqual(list(self.waits()), [later])
+
     def test_stopped_or_judged_while_the_files_are_compared(self):
         real = standby._changed
         for argv, busy in ((("stop",), False), (("verify", "--ok", "1"), False), (("verify", "--ok", "1"), True)):

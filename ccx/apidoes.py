@@ -201,9 +201,11 @@ class Does:
             before = None
         out: dict = {"stopped": [], "stopping": [], "failed": []}
         everything = self.reads._now(a.get("lang"))
-        good, lists, waits = everything["facts"], [], set()
+        good, lists, off = everything["facts"], [], {}
         with contextlib.suppress(OSError):                 # then `not_by_itself` says so
-            waits = {jid for jid, f in good.items() if not f.running and {*waitlist.listed(self.p)} & {*f.job.ids}}
+            later = {*waitlist.listed(self.p)}
+            off = {jid: rids for jid, f in good.items() if (rids := sorted(later & {*f.job.ids}))}
+        waits = {jid for jid in off if not good[jid].running}
         if before:
             meant = before["jobs"]                         # {job: the round that was at work}
         elif a.get("job"):
@@ -216,31 +218,45 @@ class Does:
             self.reads._known(everything, scope, a.get("lang"))
             meant = {jid: f.rec["run_id"] if f.running else None for jid, f in good.items() if (f.running or jid in waits)
                      and (scope is None or f.job.project == scope) and (caller.kind != "ai" or self.reads.own(caller, f))}
-        if a.get("project") and caller.kind != "ai":       # a list between two of its pieces has no job at work
+        if not before and a.get("project") and caller.kind != "ai":     # a list between two of its pieces has no job at work
             lists = [q for q, root in stop.queue_runners(self.p).items()
                      if viewdata.project_key(viewdata.shown_project(root)) == a["project"]]
-        waits = {*before["waits"]} if before and "waits" in before else waits & {*meant}
-        first, before = not before, before or {"jobs": meant, "waits": sorted(waits),
-                                               **({"paused": stop.dispatch_mark(self.p).exists()} if a.get("all") else {})}
-        if first:
+        if not before:                                     # sent again, it is about the rounds and lists of then
+            before, first = {"jobs": meant, "waits": sorted(waits & {*meant}), "lists": lists,
+                             "off": {jid: sorted({good[jid].rec["run_id"], *off.get(jid, ())}) for jid in meant}}, True
+            if a.get("all"):
+                before["paused"] = stop.dispatch_mark(self.p).exists()
             note(before)
+        else:
+            first = False
+        waits = {*before["waits"]}
         now = [f for jid, rid in meant.items() if (f := good.get(jid)) and f.running and f.goes_on_by_itself(rid)]
         with contextlib.suppress(sqlite3.Error):
             for f in now:
                 self.reads.seen.note_came(f.job.id, "stop", source(caller))
         try:
-            said = self._stop_all() if first and a.get("all") else self._stop_each(now, bool(a.get("project") or a.get("all")), lists)
-            still = self._not_by_itself(None if a.get("all") else [f for jid in meant if (f := good.get(jid))])
+            said = self._stop_all() if first and a.get("all") else self._stop_each(now, bool(a.get("project") or a.get("all")), before["lists"])
+            still, new = self._not_by_itself(before["off"], first and bool(a.get("all")))
+            if new:                                        # ccx goes on with those right now
+                said |= self._stop_runs([*new.values()])
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
-                if not before["paused"]:
+                if not before.pop("paused"):
                     stop.dispatch_mark(self.p).unlink(missing_ok=True)
-                note({"jobs": meant, "waits": sorted(waits)})
+                note(before)
+        for q in said:
+            if q.startswith("q-") and stop.queue_runs(self.p, q) and not stop.queue_request(self.p, q).exists():
+                raise Refused("cannot", self._say("list_not_stopped", a), f"ccx stop {q}")
         after = self.reads._now(a.get("lang"))["facts"]
         for jid, rid in meant.items():
             f = after.get(jid)
             why = still.get(jid) or jid in waits and still.get("")
-            if why or rid is None and jid in waits and f and f.running:              # ccx had gone on with it by then
+            if jid in new and said[new[jid]].get("why") != stop.NOT_RUNNING and not said[new[jid]].get("stopped"):
+                if said[new[jid]].get("requested"):
+                    out["stopping"].append(jid)
+                else:
+                    out["failed"].append({"job": jid, "why": clean(said[new[jid]].get("why")) or self._say("not_stopped", a), "yourself": f"ccx stop {new[jid]}"})
+            elif why or rid is None and jid in waits and f and f.running:            # ccx had gone on with it by then
                 out["failed"].append({"job": jid, "why": why or self._say("not_stopped", a)})
             elif rid is None and jid in waits:
                 out["stopped"].append(jid)
@@ -260,16 +276,17 @@ class Does:
         got = stop.stop_all(self.p, STOP_WAIT)
         return {r["run_id"]: r for r in (*got["stopped"], *got["stop_unknown"])}
 
-    def _not_by_itself(self, jobs: list[Facts] | None) -> dict[str, str]:
-        """What was stopped does not go on when its limit is over either (docs/go-on.md); None: nothing does. -> {job: why it may}"""
-        out = {}
-        for f in [None] if jobs is None else jobs:
+    def _not_by_itself(self, off: dict[str, list[str]], everything: bool) -> tuple[dict[str, str], dict[str, str]]:
+        """What was stopped does not go on when its limit is over either (docs/go-on.md): these runs of each job, or `everything`.
+        -> ({job: why it still may}, {job: the run with which it goes on already})"""
+        why, gone = {}, {}
+        for jid, rids in ({"": [None]} if everything else off).items():
             try:
-                for rid in {None} if f is None else {f.rec["run_id"], *waitlist.listed(self.p)} & {f.rec["run_id"], *f.job.ids}:
-                    stop.not_by_itself(self.p, rid)
+                for rid in rids:
+                    gone |= stop.not_by_itself(self.p, rid)
             except (OSError, oslock.Busy) as exc:
-                out[f.job.id if f else ""] = clean(exc)
-        return out
+                why[jid] = clean(exc)
+        return why, {jid: gone[rid]["new"] for jid, rids in off.items() for rid in rids if gone.get(rid, {}).get("new")}
 
     def _stop_each(self, jobs: list[Facts], whole: bool, lists: list[str]) -> dict:
         """whole: the queues that started them too, or the next piece would begin."""
@@ -277,7 +294,9 @@ class Does:
         if whole:
             ids = [*dict.fromkeys((*lists, *(q for f in jobs if str(q := f.rec.get("parent_run") or "").startswith("q-")
                                              and stop.queue_runs(self.p, q)))), *ids]
+        return self._stop_runs(ids)
 
+    def _stop_runs(self, ids: list[str]) -> dict:
         def one(rid):
             try:
                 return stop.stop_for_cli(self.p, rid, STOP_WAIT)
@@ -574,4 +593,4 @@ class Does:
         except ValueError as exc:
             raise Refused("changed" if "conflict" in str(exc) else "cannot", clean(exc)) from None
         self._note(a, caller, job=need.get("job") or "-")
-        return self._done(need.get("job"), caller, a, "answer_kept")
+        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1]))

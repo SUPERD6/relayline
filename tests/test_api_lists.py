@@ -3,10 +3,12 @@ place, and a stop reaches a list between two pieces. Fake AI tools only."""
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
-from ccx import queue as wq
+from _own_procs import end_own
+from ccx import ledger, queue as wq, stop
 from test_api_starts import ME
 from test_api_writes import Writes
 from test_ccx import ROOT
@@ -33,10 +35,33 @@ class TestBesideAList(NodEnv, Writes):
         self.assertEqual((need["ask"], need["job"], "decide q1.1" in need["yourself"], "go_on" in row["can"]),
                          ("Which currency?", row["id"], True, False))
         self.assertIn("list", self.no("cannot", "go_on", job=row["id"], seen=row["rev"], request_id="g", say="euro"))
-        self.ask("answer", need=need["id"], say="euro", request_id="a")
-        self.assertEqual(self.ask("look")["needs"], [])
+        self.assertIn(" run`", self.ask("answer", need=need["id"], say="euro", request_id="a")["done"]["say"])
+        look = self.ask("look")
+        self.assertEqual((look["needs"], " run`" in look["jobs"][0]["proof_why"]), ([], True))
         self.run_list()
         self.assertEqual((self.item(piece)["status"], [r["resuming"] for r in self.asked("asks")]), ("done", [False, True]))
+
+    def test_a_piece_that_was_cut_off_goes_on_with_its_list_only(self):
+        self.answers(slow=[{**DONE, "hang": 60}, DONE])
+        piece = self.add("slow")
+        self.q("nod")
+        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work, env=self.env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        until, rec = time.time() + 60, {}
+        while not (self.asked("slow") and rec.get("session_id") and rec.get("pid")) and time.time() < until:
+            time.sleep(0.1)
+            rec = ledger.look_record(self.p.runs / str(self.item(piece).get("live")) / "run.json")[0] or {}
+        run.kill()
+        run.wait()
+        end_own(rec["pid"], rec.get("pid_start"))
+        until = time.time() + 20
+        while (row := self.ask("look")["jobs"][0])["lane"] == "doing" and time.time() < until:
+            time.sleep(0.2)
+        self.assertNotIn("go_on", row["can"])
+        self.assertIn(" run`", row["proof_why"])
+        self.no("cannot", "go_on", job=row["id"], seen=row["rev"], request_id="g")
+        self.run_list()
+        self.assertEqual((self.item(piece)["status"], len(self.asked("slow"))), ("done", 2))
 
     def test_without_a_yes_the_question_is_the_run_s_own(self):
         self.answers(asks=[ASKS, DONE])
@@ -79,6 +104,9 @@ class TestBesideAList(NodEnv, Writes):
         going.wait(30)
         going.stdout.close()
         self.assertTrue(wq.load(self.work)["meta"]["stopped"])
+        with mock.patch.object(stop, "queue_runners", lambda p: {qid: self.work}), mock.patch.object(stop, "queue_runs", lambda p, q: True), \
+                mock.patch.object(stop, "stop_for_cli", side_effect=OSError("no")):
+            self.no("cannot", "stop", project=self.pid, request_id="t")       # it still works, and the answer has no place for it
 
 
 if __name__ == "__main__":

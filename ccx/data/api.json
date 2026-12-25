@@ -745,8 +745,8 @@
    "stage": "trial",
    "kind": "write",
    "who": "anyone",
-   "en": "Stop a job, a project's jobs, or all; those that wait for another job too. Never asks for a check of the person. Every job meant is in exactly one of the three lists",
-   "zh": "停一件、停一个项目、全部停，在排队的也停，从不要求本人确认。该停的每一件都在三张单子里的一张上",
+   "en": "Stop a job, a project's jobs, or all; those that wait for another job too, and lists (`ccx q`) with their project. What was stopped does not go on by itself later either. Never asks for a check of the person. Every job meant is in exactly one of the three lists",
+   "zh": "停一件、停一个项目、全部停，在排队的也停，单子（`ccx q`）跟着项目停；停了的到点也不会自己接着做。从不要求本人确认。该停的每一件都在三张单子里的一张上",
    "confirm": [],
    "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "cannot"],
    "in": {

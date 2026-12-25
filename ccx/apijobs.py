@@ -274,7 +274,7 @@ class Facts:
     def proof_why(self) -> str | None:
         proof, by = self.proof, str(_dict(self.rec.get("review")).get("by") or "?").split(":")[0]
         if proof == "unfinished":
-            return self.say("why_asks") if self.asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
+            return self.say("why_listed", cmd=self.listed) if self.listed else self.say("why_asks") if self.asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
         if proof == "failed":
             return self.say("why_check_failed") if self.check == "failed" else self.say("why_review_issues", who=by)
         if proof == "not_reviewed":
