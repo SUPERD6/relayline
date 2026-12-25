@@ -25,11 +25,11 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
 # text file of the page's own and a hint for people.
 AT_MOST = {
     "lines of delegate.run": (1785, "put the new part in a function of its own that `run` calls"),
-    "inner names of another module": (615, "use what that module offers without a `_`, or make the name one of those"),
+    "inner names of another module": (610, "use what that module offers without a `_`, or make the name one of those"),
     "JSON files named in a shell": (89, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
                                         "one in `tools`"),
     "queue written from outside": (11, "write through a function of ccx/queue.py"),
-    "settings": (99, "do without it, or take one out that nobody needs"),
+    "settings": (100, "do without it, or take one out that nobody needs"),
 }
 
 

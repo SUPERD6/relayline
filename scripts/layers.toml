@@ -41,6 +41,7 @@ base = [
     "newname",
     "oslock",
     "osproc",
+    "packs",
     "personcheck",
     "printed",
     "readscope",
@@ -141,6 +142,7 @@ records = [
     "relay_state",
     "repofiles",
     "resources",
+    "tidy",
     "uiactions",
 ]
 # plan, run, check, review, judge, land, undo, hand over
@@ -154,6 +156,7 @@ work = [
     "briefcheck",
     "capacity",
     "changed",
+    "closing",
     "check_artifacts",
     "check_baseline",
     "check_programs",

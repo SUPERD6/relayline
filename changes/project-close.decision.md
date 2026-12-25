@@ -1,0 +1,1 @@
+| 2026-12-24 | Closing a project packs and archives; it never deletes a pack, and the person's own conversations are only listed | 项目收尾只打包和归档，从不删压缩包，用户自己的对话只列出来 | The person asked for one step to end a project and to be asked before anything is deleted for good / 用户要一步收尾，永久删除每次先问 | `ccx/closing.py`, docs/tidy.md |

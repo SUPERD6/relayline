@@ -614,3 +614,15 @@ def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | Non
         rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
         return rec, why not in (None, ledger.MISSING)
     return None, False
+
+
+def may_be_at_work(rec: dict, run_dir: Path) -> bool:
+    """Is a run still at it, for whoever wants to put its files away: its ccx is there, or the sub-agent it left behind
+    is, also when a sweep or `ccx stop` has closed the record since; another machine's, which cannot be asked, when it
+    gave a sign of life lately."""
+    if rec.get("state") not in ("running", "interrupted", "stopped", "abandoned"):
+        return False                                    # it closed itself, having waited for its sub-agent
+    its_ccx = rec["state"] in ("running", "abandoned")  # `ccx stop --abandon` closes the record while it may still work
+    if rec.get("host") not in (None, socket.gethostname()):
+        return its_ccx and _changed_lately(run_dir / "beat")
+    return its_ccx and ccx_alive(rec) or left_running(rec, run_dir) is not None

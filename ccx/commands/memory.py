@@ -113,7 +113,7 @@ def cmd_handoff(a) -> int:
         from .. import gitpaths, start_notice, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if gitpaths._path_stays_inside(hpath, root_can):
+        if gitpaths.path_stays_inside(hpath, root_can):
             out.update(arrival(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix(), start_notice.has_run(p, a.to)))
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
@@ -852,16 +852,21 @@ def _unfinished_tasks(git=None) -> str:
 
 
 def cmd_project(a) -> int:
-    from .. import project
+    from .. import project, workspace
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
+    if a.project_cmd in ("prune", "close", "reopen"):
+        # git sets these for a hook: every question would be answered for the repository they name, not for this folder
+        for k in workspace._REPO_VARS:
+            os.environ.pop(k, None)
     start = Path(a.cwd) if a.cwd is not None else Path.cwd()
     # A missing child or file would otherwise lead find_root back to its parent project.
     if a.cwd is not None and (not a.cwd or not start.is_dir()):
         raise ValueError(f"not a directory: {a.cwd}")
     root = project.find_root(start)
-    if not root:
+    back = getattr(a, "restore", None)
+    if not root and back is None:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
         pp = project.ProjectPaths(root)
@@ -875,9 +880,28 @@ def cmd_project(a) -> int:
         _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
+    elif a.project_cmd == "close":
+        from .. import closing
+        if not a.apply:
+            _out(closing.preview(root, paths(), worktrees=not a.no_worktrees, cwd=Path.cwd()))
+            return 0
+        out = closing.close(root, paths(), anyway=a.anyway, worktrees=not a.no_worktrees, cwd=Path.cwd())
+        _out(out)
+        return 1 if out["mode"] == "refused" else 0
+    elif a.project_cmd == "reopen":
+        from .. import closing
+        out = closing.reopen(root, paths(), anyway=a.anyway, cwd=Path.cwd())
+        _out(out)
+        return 1 if out["mode"] == "partly" else 0
     elif a.project_cmd == "prune":
-        from .. import guardrails
-        _out(guardrails.prune_project(
+        from .. import closing, guardrails, tidy
+        if back is not None:
+            if a.apply or a.run_output:
+                raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
+            _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
+            return 0
+        leave, unread, _ = (frozenset(), [], []) if a.no_worktrees else closing.needed(root, paths())
+        out = guardrails.prune_project(
             root,
             paths(),
             apply=bool(a.apply),
@@ -885,8 +909,23 @@ def cmd_project(a) -> int:
             keep_reports_days=a.keep_reports_days,
             keep_runs_days=a.keep_runs_days,
             prune_worktrees=not bool(a.no_worktrees),
+            run_output=bool(a.run_output),
+            keep_output_days=a.keep_output_days,
+            max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
-        ))
+            leave=leave,
+        )
+        out["worktrees"]["errors"] += unread
+        if "pack" in out:
+            out["pack"] = closing.with_way_back(out["pack"], root, Path.cwd())
+        try:
+            auto = {"on": guardrails.auto_on(load_config())}
+        except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
+            auto = {"on": False, "error": str(e)}
+        last = tidy.auto_last(root)
+        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, Path.cwd(), leave):
+            out["worktrees_you_decide"] = guardrails.summed_up(theirs)
+        _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0
 
 
@@ -1043,19 +1082,32 @@ def register(sub) -> None:
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune, close, reopen")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
     pp = pjs.add_parser("prune", help="preview (or --apply) archiving old seen handoffs/reports and removing clean merged ccx worktrees")
-    pp.add_argument("--apply", action="store_true", help="move eligible handoffs/reports to .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--apply", action="store_true", help="put eligible handoffs/reports into a pack in .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--restore", metavar="PACK", help="bring the files of a pack back (its name, or a run id for that run's output); never over a file that is there")
+    pp.add_argument("--run-output", action="store_true", help="with --apply: also pack what the tools of old finished runs printed, in each run's folder")
+    pp.add_argument("--keep-output-days", type=float, default=30.0, help="that output younger than D days stays (default 30)")
+    pp.add_argument("--max-output-mb", type=float, default=500.0, help="above M MB for the project, the oldest goes first, from 2 days on (default 500)")
     pp.add_argument("--keep-handoffs", type=int, default=50, help="keep at least the newest N handoffs (default 50)")
     pp.add_argument("--keep-reports-days", type=float, default=30.0, help="archive .ccx/reports files older than D days (default 30)")
     pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
     pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
     pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    cl = pjs.add_parser("close", help="a project that is over: list what is unfinished and what would be put away; --apply does it (nothing "
+                        "but merged worktrees is deleted, `ccx project reopen` gives the rest back)")
+    cl.add_argument("--apply", action="store_true", help="put handoffs, reports, printed output and ccx's conversations away, clear merged worktrees")
+    cl.add_argument("--anyway", action="store_true", help="with --apply: although something is unfinished (it stays where it is)")
+    cl.add_argument("--no-worktrees", action="store_true", help="leave the worktrees: their runs can still be undone")
+    cl.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    ro = pjs.add_parser("reopen", help="give back what `ccx project close` put away (worktrees are not made again)")
+    ro.add_argument("--anyway", action="store_true", help="list the project again although something could not come back")
+    ro.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
     hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "
