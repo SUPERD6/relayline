@@ -3,12 +3,13 @@ clicked there is done. What the page itself does with odd answers: tests/test_ch
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import ledger, ui
+from ccx import apiread, ledger, ui
 from ccx.commands.ui import _chat
 from test_chat_page import KEY
 from test_api_writes import HANGS, Writes, writes
@@ -21,14 +22,26 @@ SAY = "(()=>{const s=document.getElementById('say');s.value='%s';s.dispatchEvent
 class TestFromASentenceToAResult(Writes):
     def setUp(self):
         super().setUp()
+        self.pages = []
         self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
-        self.addCleanup(self.srv.httpd.shutdown)
+
+    def tearDown(self):
+        """The page asks all the time: it ends, and what it asked last, before the folder it reads and writes goes."""
+        for b in self.pages:
+            b.close()
+        self.srv.httpd.shutdown()
+        later = mock.Mock(wraps=time, monotonic=lambda: time.monotonic() + 60)            # whoever waits for news has waited enough
+        with mock.patch.object(apiread, "time", later):
+            for t in threading.enumerate():
+                if "process_request_thread" in t.name:
+                    t.join(30)
+        super().tearDown()
 
     def page(self):
         b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], Path(self.tmp.name) / "browser")
-        self.addCleanup(b.close)
+        self.pages.append(b)
         b.call("Page.navigate", {"url": self.srv.url})
         b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
         b.evaluate("localStorage.setItem('ccx-chat-lang','zh')")
