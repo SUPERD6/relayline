@@ -49,7 +49,7 @@ DECISION_RULES = {
                  "never write the same files at the same time",
                  "but **without `--proposal`** (that flag says the person agreed to this very piece",   # #1570
                  "Add `--no-fallback` only when the person said that nobody "
-                 "else may do it", "a name is not that, Codex's neither", "`--no-escalate` alone, another agent may still go on",
+                 "else may do it", "a name is not that, Codex's neither", "(no retry at more effort either), another agent may still go on",
                  "Only this model, or the job waits: `--no-escalate --no-fallback`", "Either way a model the account lacks"),
     "README.zh.md": ("别再派同一份简报", "还在跑的运行不要 `ccx resume`", "`kind` 只按最终结果判断",
                      "仍是 `review_issues`，说明修改轮没跑成", "不要为此 `ccx resume`", "带 `weak`",

@@ -2606,7 +2606,7 @@ def register(sub) -> None:
     adv.add_argument("--namecheck", choices=["warn", "fail", "off"], help="static check for names no scope "
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
-    adv.add_argument("--no-escalate", action="store_true", help="no stronger model of this agent after a failure: for \"X only "
+    adv.add_argument("--no-escalate", action="store_true", help="no stronger model or more effort of this agent after a failure: for \"X only "
                    "with this model\". Another agent may still go on (a model the account lacks is still swapped)")
     adv.add_argument("--no-fallback", action="store_true", help="only this agent, or the job waits: for when the person said so "
                    "(\"only this model, or wait\": --no-escalate too). A name does not mean that, nor does a named model. "
