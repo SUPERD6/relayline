@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import daymoney, ledger
+from . import daymoney, ledger, notin
 from .assessment import given_up, late_problems, receipt_ok, review_status
 from .config import Paths
 from .jsonfile import atomic_json, read_json
@@ -45,7 +45,7 @@ def left_to_you(record: dict) -> str:
 
 
 def undone(p: Paths, run_id: str) -> bool:
-    return (p.runs / run_id / "undone.json").exists()
+    return (p.runs / run_id / "undone.json").exists() or notin.taken_in(p.runs / run_id) == "out"
 
 
 def waits(p: Paths, record: dict) -> bool:

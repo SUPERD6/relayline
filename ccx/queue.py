@@ -410,8 +410,8 @@ def runs_named(root: Path) -> set[tuple[str, str]]:
 
 
 def _finite(v) -> bool:
-    from .ledger import _is_finite_num
-    return _is_finite_num(v)
+    from .ledger import is_finite_num
+    return is_finite_num(v)
 
 
 def read_event(line: str) -> dict | None:

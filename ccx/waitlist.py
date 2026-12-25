@@ -61,7 +61,7 @@ def arm(p, got: dict) -> None:
         return
     mains, times = awake.on_mains(), {True: [], False: []}
     for e in got["runs"].values():
-        if ledger._is_finite_num(e.get("at")):
+        if ledger.is_finite_num(e.get("at")):
             times[mains and not e.get("quiet")].append(e["at"])
     at, wake = min(times[False], default=None), min(times[True], default=None)
     if (not have.get("left") and (have.get("at", 0), have.get("wake", 0)) == (at, wake)

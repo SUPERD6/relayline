@@ -84,10 +84,11 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
 这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`；`ccx discuss --confirmed`（等于替你
-答应花费）；`ccx relay continue --launch`；`ccx report --publish`；`ccx undo --apply`。
+答应花费）；`ccx relay continue --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
+`ccx ui --chat --icon`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
-  `ccx now`、两个网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
+  `ccx now`、`ccx ui` 的网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
@@ -103,6 +104,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 
 - **自主度档位**：L0 只给建议，L1（默认）让主导在写入前停下等你批准，L2 自己派并可能合并小的、检查过的分支。这些约束的是
   照 ccx 输出办事的主导，挡不住被带偏的主导。`ccx autonomy set L0 --project 名字`；项目也可以在 `.ccx/autonomy.toml` 里把自己压低。
+  级别读不出，或者分不清是给哪个文件夹设的，就按可能的最严一档算；拒绝时和 `ccx doctor` 都会说怎么恢复。
 - **`--mode read`**：只读沙箱 / 只读工具，用于审查和分析。
   Claude 的 read 是一份允许清单（Read/Grep/Glob、`git status|diff|log`、`ls`），外加两道检查，防 `git diff --output=<文件>` 这类写文件或执行程序的命令（#650）。
   第一道是 PreToolUse hook（`ccx/readguard.py`，#706）：按 bash 规则把每条 Bash 命令拆成参数（引号、反斜杠、`;`/`&&`/`|`、子 shell；
@@ -299,7 +301,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   这些条目是配合之前的命令实测的，git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（当时的 `tests/test_read_run_git_766.py`：真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
   没覆盖：子 agent 自己跑的 `git status` 仍可能启动 filter（#765，见上）。
   有意不覆盖：write 运行（它的子 agent 本来就执行仓库代码，给 ccx 自己的调用加保护什么也保护不了；
-  它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（`ccx ui`、项目列表；
+  它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（不带 `--chat` 的 `ccx ui`、项目列表；
   没有逐个跟踪）。
   没实测：Linux、macOS（新测试在 CI 上跑）、低于 2.54 的 git。
 

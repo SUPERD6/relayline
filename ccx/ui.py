@@ -84,7 +84,7 @@ import traceback
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions
@@ -92,7 +92,7 @@ from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
-from .metering import _is_finite_num, cost_unknown
+from .metering import is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -104,9 +104,9 @@ from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the wo
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
-    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
-    _max_machine, month_start, _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
-    _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
+    _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
+    _short, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries
 from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
@@ -507,7 +507,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "act": act,
         "ctl": [_btn("b_stop", ["ccx", "stop", rec["run_id"]], "bad")] if running and not act else [],
     }
-    can_undo, undo_note = _undo_state(rd, rec)
+    can_undo, undo_note = undo_state(rd, rec)
     if can_undo:                                     # shown beside the change on the card (U1), two steps as always
         piece["ctl"].append({**_btn("b_undo", ["ccx", "undo", rec["run_id"], "--apply"], "bad"),
                              "note": "act_undo_note"})
@@ -1180,7 +1180,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
 
     for r in shown.values():
         roots.setdefault(root_of(r), {})
-    catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
+    catalog = catalog_of(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
         if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
@@ -1220,12 +1220,12 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             hist += hist_of_run(r, it.get("title") or "")
         aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
         tasks_by_root[root].append({
-            "id": f"queue-{_pid(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
+            "id": f"queue-{project_key(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
             "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
-            "budget": q["budget_usd"] if _is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
+            "budget": q["budget_usd"] if is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -1259,7 +1259,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             own = [x for x in runs if x not in keeps]
             piece_run.update({x: x if x in keeps else latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
             title = (shown[head].get("label") if shown[head].get("label") and not str(shown[head]["label"]).startswith("q:")
-                     else "") or _short(_brief_of(p.runs / head, rd)) or head
+                     else "") or _short(brief_of(p.runs / head, rd)) or head
             pc = piece_of_run(rd, latest, verdicts.get(latest["run_id"]), now, title)
             pc["id"] = _sid(head)
             pc["test"] = any(is_test(shown[x], scratch) for x in own)
@@ -1313,7 +1313,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             extra = lead_hist(sw, t)
             if extra:
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
-        projects.append({"id": _pid(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
+        projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
                          "folders": [str(r) for r in homes if r != top],
                          "tasks": tasks[:30], "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
@@ -1347,7 +1347,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if c:
             top = top_of(root)
             if top != root:                   # its own board and replies, listed under its repository (#1174)
-                c.update(group=_pid(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
                 linked.setdefault(c["group"], []).append((root, c))
             convs.append(c)
     convs.sort(key=lambda c: -(c["last"] or 0))
@@ -1577,7 +1577,7 @@ def _run_row(rd: Reader, rec: dict) -> dict:
             display_status = "review_error"
     d = rd.p.runs / rec["run_id"]
     task = _visible_brief(d)
-    return {"run_id": rec["run_id"], "ts": ts, "project": _pid(root) if root else None,
+    return {"run_id": rec["run_id"], "ts": ts, "project": project_key(root) if root else None,
             "headline": leadview.record_headline(rec),
             "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
@@ -1870,6 +1870,7 @@ def judge(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ U2 / I1: the agents' conversation (the board)
+API_BODY_MAX = 256 * 1024     # one call of the shared interface: a job's text may be 24000 characters
 SAY_BODY_MAX = 64_000         # bytes of the JSON body that carries it (escapes included)
 CONV_PROJECTS_MAX = 30        # projects with a board in /api/data
 CONV_TODOS_MAX = 40           # to-dos of one project in /api/data
@@ -1882,9 +1883,9 @@ def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, P
     """The projects whose board the page reads: the ones it shows and the `ccx projects` catalog (with --project only
     that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
     out: dict[str, Path] = {}
-    for r in ([proj, *roots] if proj else [*roots, *_catalog(rd)]):
+    for r in ([proj, *roots] if proj else [*roots, *catalog_of(rd)]):
         if r is not None and board.journal(r).exists():
-            out.setdefault(_pid(r), r)
+            out.setdefault(project_key(r), r)
     return out
 
 
@@ -1906,7 +1907,7 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
                       "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
                       "reply_version": rd.draft_version(e)})
     todos.sort(key=lambda x: -x["id"])
-    return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
+    return {"id": project_key(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
             "last": _board_ts(es[-1].get("ts")), "todos": todos[:CONV_TODOS_MAX],
             "test": is_scratch(root, scratch)}
@@ -2381,13 +2382,15 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, parse=None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None):
         self.p, self.project, self.days = p, project, days
+        self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
         self.workbench = workbench
+        self.chat = chat          # `ccx ui --chat` (experimental): its own files, the heartbeat and the shared interface, nothing else
         if workbench:
             from .workbench import Desk
             from .workbench_actions import Clerk
@@ -2417,7 +2420,7 @@ class UI:
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)
-        self.run_seen = {} if workbench else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
+        self.run_seen = {} if workbench or chat else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
                                               if (self.reader.json_file(f) or {}).get("state") != "running"}
         ui = self
 
@@ -2456,6 +2459,8 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
+                if ui.chat:
+                    return self._chat_page(path)
                 if ui.workbench:
                     name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
                     if name in WORKBENCH_TYPES:
@@ -2605,6 +2610,10 @@ class UI:
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+                if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
+                    return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
+                if ui.chat:
+                    return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
                 if urlsplit(self.path).path == "/api/agent-friendly":
                     return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
@@ -2616,6 +2625,16 @@ class UI:
                 if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
                     return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
                 return self._send(404, b'{"error":"not found"}')
+
+            def _chat_page(self, path: str):
+                """The files of `ccx ui --chat`. What it asks goes to the shared interface, like any page's (_v1)."""
+                from .chatdesk import FILES
+                name = "chat.html" if path == "/" else path.lstrip("/")
+                try:
+                    kind = FILES[name]
+                    return self._send(200, _static(name), kind)
+                except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
+                    return self._send(404, b'{"error":"not found"}')
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
@@ -2634,6 +2653,44 @@ class UI:
                 if not isinstance(body, dict):
                     raise ValueError("a JSON object")
                 return body
+
+            def _attach(self):
+                """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
+                from .chatdesk_files import FILE_MAX
+                if not self._same_origin():
+                    return self._deny("origin")
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= FILE_MAX:
+                    return self._send(413, b'{"error":"size"}')
+                self._drained = True
+                data = self.rfile.read(n)
+                ui.beat(hidden=ui.hidden)
+                return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+            def _v1(self, name: str):
+                """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    asked = self._body(API_BODY_MAX)
+                except (ValueError, TypeError, RecursionError):
+                    return self._send(400, b'{"error":"bad_request"}')
+                ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
+                try:
+                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
+                    out = ui.api.call(name, asked)
+                except _PersonCheckRefused:
+                    out = ui.api.not_you(name, asked)
+                except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
+                    _log_failure("/api/v1/" + name[:40])
+                    return self._send(500, b'{"error":"server"}')
+                ui.beat(hidden=ui.hidden)                  # `changes` may have waited for most of a minute
+                try:
+                    return self._send(200, json.dumps(out).encode())
+                except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
+                    self.close_connection = True
 
             def _act(self, step: str, say: bool = False, chat: bool = False):
                 """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
@@ -2829,6 +2886,13 @@ class UI:
         if not isinstance(enabled, bool):
             raise ValueError("ui.agent_friendly must be true or false")
         return enabled
+
+    @property
+    def api(self):
+        with self._api_lock:
+            if self._api and not hasattr(self._api, "call"):
+                self._api = self._api()
+            return self._api
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
                      argv: list[str] | None = None, given: dict | None = None,
@@ -3088,20 +3152,20 @@ class UI:
         """Select a server-known project, including one that has no board yet."""
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
-        roots = { _pid(r): r for r in _catalog(self.reader) }
+        roots = { project_key(r): r for r in catalog_of(self.reader) }
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
             root = project_root(rec.get("cwd")) if isinstance(rec, dict) else None
             if root:
-                roots[_pid(root)] = root
+                roots[project_key(root)] = root
         # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
         for root in list(roots.values()):
             top = shown_project(root)
-            roots.setdefault(_pid(top), top)
+            roots.setdefault(project_key(top), top)
         if self.project:                              # --project: its own folder, also under the repository's id
             root = project_root(str(self.project)) or self.project
-            roots[_pid(root)] = roots[_pid(shown_project(root))] = root
-        tops = {_pid(shown_project(root)) for root in roots.values()}
+            roots[project_key(root)] = roots[project_key(shown_project(root))] = root
+        tops = {project_key(shown_project(root)) for root in roots.values()}
         if not pid and len(tops) == 1:
             return roots[tops.pop()]
         if pid not in roots:
@@ -3227,7 +3291,7 @@ class UI:
                            max_machine=_max_machine(self.reader.cfg()))
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
-            return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
+            return {"ok": True, "posted": e["id"], "href": f"/#/conv/{project_key(root)}"}
         with self._confirmed(job, gate, "/api/chat/run") as command:
             out = execute_chat(self.p, command, root)
             if job.get("gid"):
@@ -3408,7 +3472,7 @@ class UI:
         elif project is not None and not _PID.fullmatch(project):
             raise ValueError("bad project id")
         elif project is None and self.project:
-            project = _pid(shown_root(str(self.project)) or self.project)
+            project = project_key(shown_root(str(self.project)) or self.project)
         rows = self._ledger_rows()
         now = time.time()
         with self.flow_lock:
@@ -3422,7 +3486,7 @@ class UI:
                     and (r.get("ts") or 0) >= since
                     and (tests or not (ledger.is_eval(r) or is_scratch(r.get("cwd"), scratch)))
                     and (not out["project"] or (shown_root(r.get("cwd")) is not None
-                         and _pid(shown_root(r.get("cwd"))) == out["project"]))]
+                         and project_key(shown_root(r.get("cwd"))) == out["project"]))]
         out["totals"]["quota_units"] = round(sum(ledger.row_quota(r) for r in selected), 6)
         by_id = {r["run_id"]: r for r in selected}
         for task in out["tasks"]:
@@ -3509,7 +3573,7 @@ class UI:
         while not self._done.wait(1.0):
             with self.lock:
                 self._drop_expired(time.time())
-            if not self.workbench and time.time() - observed >= 5:
+            if not self.workbench and not self.chat and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
                 except (OSError, ValueError):          # run.json may be replaced while a process finishes

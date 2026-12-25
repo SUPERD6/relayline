@@ -81,7 +81,7 @@ def alone(record: dict) -> dict:
 
 
 def clock(at) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger._is_finite_num(at) else "a time not kept"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger.is_finite_num(at) else "a time not kept"
 
 
 def _tokens(record: dict) -> dict:

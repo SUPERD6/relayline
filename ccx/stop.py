@@ -87,6 +87,11 @@ def queue_request(p: Paths, qid: str) -> Path:
     return p.state / "queue-runs" / (qid + ".stop")
 
 
+def queue_runs(p: Paths, qid: str) -> bool:
+    """Has this `q run` not ended, as far as its own note in the hub says?"""
+    return queue_request(p, qid).with_suffix(".json").exists()
+
+
 @contextmanager
 def queue_runner(p: Paths, qid: str, root: Path):
     """A queue has a local project lock. Publish its identity in the hub too, even between pieces."""
@@ -355,7 +360,7 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     local = rec["host"] == socket.gethostname()
     deadline = time.monotonic() + wait
     while True:
-        if (_exited(pid, rec.get("pid_start")) if local else not queue_request(p, rid).with_suffix(".json").exists()):
+        if (_exited(pid, rec.get("pid_start")) if local else not queue_runs(p, rid)):
             _no_more_yes(rec)
             return {"run_id": rid, "stopped": True, "pid": pid, "host": rec["host"],
                     "closed_by": "queue runner exited" if local else "remote queue runner released the queue"}

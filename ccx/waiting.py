@@ -1,7 +1,7 @@
 """What waits for the person and is no run, piece or message of its own, so that no list showed it: a job an AI asked for
 over MCP that needs their yes, a command only they may give that a sub-agent typed, a repository or an AI tool ccx stopped
 until they have looked, a question ccx put on a GitHub issue, a work queue with something in it that ccx did not write
-(`ccx q confirm`). One list, read by `ccx now` (through the workbench's index), both web pages and the line a session starts
+(`ccx q confirm`). One list, read by `ccx now` (through the workbench's index), the web pages and the line a session starts
 with; what a finished run or a piece asks is told by needsyou.py and workbench.py, and a message to the person by board.py.
 
 Reads only: no git, no other program, no network. The words come from AIs, repositories and issues: what leaves here has no

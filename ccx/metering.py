@@ -20,7 +20,7 @@ def _is_num(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
-def _is_finite_num(x) -> bool:
+def is_finite_num(x) -> bool:
     """A real number: not `inf` / `NaN`, not an integer too large for a float (`math.isfinite` raises OverflowError
     on it) (#1151)."""
     if not _is_num(x):
@@ -34,7 +34,7 @@ def _is_finite_num(x) -> bool:
 def _bad_num(x) -> bool:
     """A number that is not a real one (`inf`, `NaN`, an integer no float can hold): what a damaged record or ledger
     line can carry. A string, None or a bool is not this: it is as wrong or as fine as it was before (#1158)."""
-    return _is_num(x) and not _is_finite_num(x)
+    return _is_num(x) and not is_finite_num(x)
 
 
 def _ok_num(x, default=0):
@@ -195,7 +195,7 @@ def usage_unread(attempt: object) -> bool:
 
 def amount(v) -> float:
     """A number read off disk, 0 for anything else."""
-    return float(v) if _is_finite_num(v) else 0.0
+    return float(v) if is_finite_num(v) else 0.0
 
 
 def day_part(record) -> dict:

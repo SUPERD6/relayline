@@ -37,7 +37,7 @@ def _project(root: Path) -> str:
 
 
 def _number(n):
-    return n if ledger._is_finite_num(n) else None
+    return n if ledger.is_finite_num(n) else None
 
 
 def _dict(x) -> dict:
@@ -154,7 +154,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     label = str(rec.get("label") or "")
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
-    undone = viewdata._undo_state(rd, rec)[1] if rec else {}
+    undone = viewdata.undo_state(rd, rec)[1] if rec else {}
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))
@@ -208,7 +208,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
-        title = viewdata._brief_of(run_dir, rd)
+        title = viewdata.brief_of(run_dir, rd)
     pid = _project(root)
     qid = item.get("id")
     end = _dict(rd.json_file(run_dir / "end.json")).get("tree") if run_dir else None
@@ -327,7 +327,7 @@ class Entry:
         return {**self.row, "cwd": rec.get("cwd") or str(self.root), "kind": rec.get("kind"),
                 "caller": rec.get("caller"), "session": rec.get("session_id"), "started": rec.get("ts"),
                 "retry_after": _text(_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
-                "brief": _text(item.get("brief") or (viewdata._brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
+                "brief": _text(item.get("brief") or (viewdata.brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
                 "files": (result.get("files_changed") or [])[:viewdata.JUDGE_FILES_MAX],
@@ -404,7 +404,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     # tempfile.gettempdir() in scratch_roots can itself create a probe file.
     if scratch is None:
         scratch = [] if scope and days is None else viewdata.scratch_roots(rd.p)
-    catalog = viewdata._catalog(rd)
+    catalog = viewdata.catalog_of(rd)
     roots = {scope} if scope else {r for r in catalog if demo or not viewdata.is_scratch(r, scratch)}
     if scope and days is None:
         roots.add(group(scope))  # the main checkout can have a board or queue even without runs

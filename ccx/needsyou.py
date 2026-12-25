@@ -186,7 +186,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
         name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
         on = rec["go_on"].get("at") if isinstance(rec.get("go_on"), dict) else None
-        if ledger._is_finite_num(on) and now < on + 3600:           # past that something kept it from going on
+        if ledger.is_finite_num(on) and now < on + 3600:           # past that something kept it from going on
             return {"kind": "decide", "what": "a_" + name, "why": ["w_goes_on", {"when": clock(on)}], "alone": True,
                     "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return {"kind": "decide", "what": "a_" + name,

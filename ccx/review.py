@@ -656,6 +656,10 @@ def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str)
     return group(model) == group(other_model) if group else same_vendor(agent, other, cfg)
 
 
+class NoModel(ValueError):
+    """The tool named as the reviewer has none that ccx knows of."""
+
+
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
@@ -692,7 +696,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"({agent} allows: {', '.join(verdict['allowed_models'])})")
     else:
         if not known:
-            raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
+            raise NoModel(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
         known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
                  or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
         if not known:
