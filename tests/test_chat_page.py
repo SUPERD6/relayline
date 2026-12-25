@@ -629,17 +629,28 @@ def test_an_answer_that_arrived_without_a_word_back_is_not_called_unsent(served,
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_an_ended_job_tells_when_it_ended_also_after_an_update(served, tmp_path, monkeypatch):
-    row = chatdesk_sample.Sample._row
-    # the first look by a new version of ccx: it finds a change in every job
-    monkeypatch.setattr(chatdesk_sample.Sample, "_row", lambda self, j: {**row(self, j), "changed_at": self.now()})
+    row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
+
+    def after_an_update(self, j):                        # the first look by a new version of ccx: it finds a change in every job
+        new = {**row(self, j), "changed_at": self.now()}
+        if j["id"] == "s6":                               # gone on with today, and it did not start: settings want a look first
+            new.update(state="needs_the_person", lane="needs_you", need="n-look")
+            del new["ended_at"]
+        return new
+
+    def with_it(self, asked):
+        out = look(self, asked)
+        return {**out, "needs": [*out["needs"], {"id": "n-look", "kind": "look", "ask": "Look first", "options": [], "job": "s6", "since": self.now() - 630}]}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_row", after_an_update)
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", with_it)
     b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
     try:
         b.call("Page.navigate", {"url": served.url})
         b.wait_for("!!document.querySelector('[data-f=s4]')")
         b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
         b.wait_for("document.querySelector('[data-f=s4] .side')?.innerText.includes('ago')")
-        side = {i: b.evaluate(f"document.querySelector('[data-f={i}] .side').innerText").split(" · ")[-1] for i in ("s1", "s2", "s4", "s5")}
-        assert side.pop("s1") in ("2 min ago", "3 min ago", "4 min ago") and side == {"s2": "just now", "s4": "1 h ago", "s5": "2 h ago"}
+        side = {i: b.evaluate(f"document.querySelector('[data-f={i}] .side').innerText").split(" · ")[-1] for i in ("s1", "s2", "s4", "s5", "s6")}
+        assert side.pop("s1") in ("2 min ago", "3 min ago", "4 min ago") and side == {"s2": "just now", "s4": "1 h ago", "s5": "2 h ago", "s6": "10 min ago"}
         b.evaluate("document.querySelector('[data-f=s5]').click()")
         b.wait_for("!!document.querySelector('#job .jobhead + p')")
         assert b.evaluate("document.querySelector('#job .jobhead + p').innerText").split("\n")[0].endswith("2 h ago")

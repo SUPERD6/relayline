@@ -467,6 +467,16 @@ class TestReads(AdapterEnv):
         self.assertGreater(after["changed_at"], before["changed_at"] + 3600)
         self.assertEqual(after["ended_at"], before["ended_at"])
 
+    def test_one_that_broke_off_after_a_change_of_hands_ended_when_it_was_closed(self):
+        began = time.time() - 6 * 3600
+        rid = self.record(ts=began, ok=False, kind="interrupted", result=None, attempts=[
+            {"rung": "codex:gpt-x:low", "agent": "codex", "started_at": began, "seconds": 60},
+            {"rung": "claude:sonnet:low", "agent": "claude", "seconds": 7200, "recovered": True}])      # as recover.close_dead writes it
+        lock = self.p.runs / rid / "final.lock"
+        lock.write_text("{}", encoding="utf-8")
+        os.utime(lock, (began + 7300, began + 7300))
+        self.assertEqual(self.row(rid)["ended_at"], round(began + 7300))
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]

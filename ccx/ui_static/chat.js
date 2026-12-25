@@ -306,8 +306,8 @@
     const m = Math.floor((clock() - ts) / 60);
     return m < 1 ? t("now") : m < 60 ? t("ago_m", {n: m}) : m < 1440 ? t("ago_h", {n: Math.floor(m / 60)}) : t("ago_d", {n: Math.floor(m / 1440)});
   }
-  /* When it ended; of one at work, when it last moved. `changed_at` alone will not do: a new version of ccx may notice a change in every job. */
-  const age = (j, at = j.ended_at || j.state === "running" && j.changed_at || j.started_at) => at && ago(at);
+  /* When it ended; of one at work, when it last moved; else since when it waits, or when it began. `changed_at` alone will not do: a new version of ccx may notice a change in every job. */
+  const age = (j, at = j.ended_at || j.state === "running" && j.changed_at || data.needs.find(n => n.id === j.need)?.since || j.started_at) => at && ago(at);
   const LANES = [["needs_you", "needs"], ["doing", "doing"], ["reviewing", "reviewing"], ["ended", "done"]];
   const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "unreadable"];        // it ended, and not with a result to accept as it is
   const lane = j => LANES.find(l => l[0] === j.lane)?.[1] || "unsure";      // a lane this page does not know is not "finished"
