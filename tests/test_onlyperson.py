@@ -632,7 +632,7 @@ def test_other_commands_load_none_of_it():
     ("review.late", "cap"),
     ("check.plan_commands", "write"), ("acp.agents", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
     ("codex_subagent.write_reach", "write"), ("claude_subagent.stay_in_folder", "write"), ("review.mode", "write"),
-    ("ui.agent_friendly", "write"), ("quota.routing", "cap"), ("lead.slim_context", "write"),
+    ("modules.on", "write"), ("ui.agent_friendly", "write"), ("quota.routing", "cap"), ("lead.slim_context", "write"),
     ("ui.lang", "settings"), ("quota.probe_timeout", "settings")])
 def test_which_settings_are_a_yes_of_the_person(key, what):
     a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # some are still in pull requests

@@ -109,8 +109,10 @@ def _nobody() -> bool:
 
 
 def offline(cli: str, env: Mapping[str, str]) -> bool:
-    """After an attempt of `cli` on its own service that ran with `env`. False also when ccx cannot tell."""
-    if os.environ.get("CCX_NO_NET_LOOK") or _elsewhere(cli, env):
+    """After an attempt of `cli` on its own service that ran with `env`. False also when ccx cannot tell: a tool whose
+    service it does not know (a module) may use one in the house."""
+    from . import agents
+    if os.environ.get("CCX_NO_NET_LOOK") or not agents.get(cli).services or _elsewhere(cli, env):
         return False
     try:
         if not _nobody():
