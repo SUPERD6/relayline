@@ -9,7 +9,7 @@ from pathlib import Path
 from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
-from .jsonfile import read_json
+from .jsonfile import atomic_json, read_json
 
 
 def project_of(rec: dict) -> Path | None:
@@ -29,6 +29,18 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) in ("in", "out") else project
+
+
+def merged(run_dir: Path) -> bool:
+    """Did git merge its change into the project (autonomy.keep_merge)?"""
+    return (run_dir / "merge.json").exists()
+
+
+def merged_with(runs: Path, rid: str, of: str) -> None:
+    """The merge that is written down for run `of` took along what `rid` did in the same copy after it."""
+    said, _ = read_json(runs / of / "merge.json")
+    if of != rid and isinstance(said, dict) and not merged(runs / rid):
+        atomic_json(runs / rid / "merge.json", {**said, "with": of})
 
 
 CUT_OFF = "ccx was cut off while it moved these files into or out of the project folder: ask for it again on the chat page"

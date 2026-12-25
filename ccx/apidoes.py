@@ -15,7 +15,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, ledger, oslock, stop, workspace
+from . import agents, decisions, filemoves, handoff_store, ledger, notin, oslock, stop, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -305,17 +305,18 @@ class Does:
         if ok:
             key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
             if f.waits or f.cut_off or begun and f.apart:
-                key, words = "taken_in", {"n": self._bring_in(f, a, caller), "where": f.job.root.name}
+                n = self._bring_in(f, a, caller)
+                key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
             got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
             if got.get("error") or got.get("refused"):
                 raise Refused("cannot", clean(got.get("error") or got.get("why") or got["refused"]))
         except Refused as exc:
-            if key != "taken_in":
+            if key not in ("taken_in", "taken_merged"):
                 raise
             raise Refused("unsure", self._say("in_not_noted", a, why=str(exc))) from None
-        if key == "taken_in" and (still := got.get("not_in_project")):
+        if key in ("taken_in", "taken_merged") and (still := got.get("not_in_project")):
             raise Refused("cannot", self._say("not_taken", a, why=clean(still.get("why"))))
         self._note(a, caller, job=f.job.id)
         return f, key, words
@@ -337,27 +338,27 @@ class Does:
         except (handoff_store.Rejected, subprocess.TimeoutExpired) as exc:
             raise Refused("unsure" if isinstance(exc, subprocess.TimeoutExpired) else "cannot", clean(exc)) from None
 
-    def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int:
+    def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int | None:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
-        changes that are not committed. So is what came after a merge."""
-        rid = f.work["run_id"]
+        changes that are not committed; how many files. So is what came after a merge. None: git merged it."""
+        rid, landed = f.work["run_id"], set()
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
-            if not row:
-                continue
-            if not row.get("merged"):
+            landed |= {it["run"] for it in rows if it.get("merged")}
+            if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
                     allow = f'ccx q accept {name} --cwd "{root}" --into-protected' if "--into-protected" in why else None
                     raise Refused("cannot", clean(why), allow)
-            if row["run"] == rid:
-                return f.files() or 0
-            break                                          # it is noted for that round alone: `take` finds nothing more, and says so
+                with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
+                    notin.merged_with(self.p.runs, rid, row["run"])
+            if row:
+                return None
         with self._moving(a, "not_taken"):
-            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1])
+            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], landed)
 
     @contextlib.contextmanager
     def _moving(self, a: dict, key: str | None = None):
@@ -459,9 +460,12 @@ class Does:
         if left := f.undo.get("undo_left"):
             names = [n for v in left.values() if isinstance(v, list) for n in v]
             return self._done(jid, caller, a, "undone_part", files=line(", ".join(names), 400))
-        if no_copy := " ".join(clean(shown["plan"][k]) for k in NOT_BACK if shown["plan"].get(k)):
+        no_copy, unsure = (clean(shown["plan"].get(k) or "") for k in NOT_BACK)
+        if no_copy:
             return self._done(jid, caller, a, "undone_part", files=line(no_copy, 600))
-        return self._done(jid, caller, a, "undone_last" if f.stays else "undone" if f.can_back else "undone_before")
+        out = self._done(jid, caller, a, "undone_last" if f.stays else "undone" if f.can_back else "undone_before")
+        out["done"]["say"] += f" {line(unsure, 400)}." if unsure else ""
+        return out
 
     def _yes(self, token: str, state: str) -> None:
         with closing(self._db()) as db:

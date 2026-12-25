@@ -292,19 +292,49 @@ class TestAccept(Writes):
         for title in ("add y to b.py", "beside it"):       # two that write at once each get a copy
             self.ccx("q", "add", "--to", "codex", "--mode", "write", title)
         said = self.ccx("q", "run", "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
-        first = queue.load(self.work)["items"]["q1"].get("run")
-        self.assertTrue(first, said.stdout + said.stderr)
+        first, other = (queue.load(self.work)["items"][i].get("run") for i in ("q1", "q2"))
+        self.assertTrue(first and other, said.stdout + said.stderr)
         row = go_on("y = 3", "g1")
-        with mock.patch.object(filemoves, "take", side_effect=OSError("cut off")):
-            self.no("cannot", "accept", job=first, seen=row["rev"], ok=True, request_id="a1")
+        done = self.ask("accept", job=first, seen=row["rev"], ok=True, request_id="a1")["done"]
+        got, (one, two) = done["job"], [ledger.load_run(self.p, r) for r in self.rounds() if r != other]
         self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"))
-        got = take(row, "a1")
+        self.assertIn("merged into work", done["say"])
+        self.assertEqual((notin.merged(self.p.runs / two["run_id"]), notin.taken_in(self.p.runs / two["run_id"])), (True, None))
+        (self.p.runs / two["run_id"] / "merge.json").unlink()                     # as when it was cut off before that was noted
+        self.assertEqual(filemoves.take(self.p, [one, two], {first}), 0)
         self.assertEqual(((self.work / "b.py").read_text(), got["in_folder"], "accept" in got["can"]), ("y = 3", "yes", False), got)
         self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"))
         got = take(go_on("y = 4", "g2"), "a2")
         self.assertEqual(((self.work / "b.py").read_text(), got["in_folder"]), ("y = 4", "yes"), got)
         got = take(go_on(None, "g3"), "a3")
         self.assertEqual(((self.work / "b.py").read_text(), got["taken"] is not None), ("y = 4", True), got)
+
+    def test_a_piece_the_person_merged_goes_on(self):
+        """Merged by hand, then one more round: only what is new comes in. From a branch without that merge, all of it does."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        for title in ("add y to b.py", "beside it"):
+            self.ccx("q", "add", "--to", "codex", "--mode", "write", title)
+        said = self.ccx("q", "run", "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
+        it = queue.load(self.work)["items"]["q1"]
+        self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "by hand", it["branch"]], cwd=self.work, check=True)
+        said = self.ccx("verify", it["run"], "--ok", "1")
+        self.assertTrue(queue.load(self.work)["items"]["q1"].get("merged"), said.stdout + said.stderr)
+        row = self.ask("job", id=it["run"])["job"]
+        with writes("c.py=z = 3"):
+            self.ask("go_on", job=it["run"], seen=row["rev"], say="and c", request_id="g")
+            row = self.ended(it["run"])
+        got = self.ask("accept", job=it["run"], seen=row["rev"], ok=True, request_id="a")["done"]
+        changed = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.work, capture_output=True, text=True).stdout.split()
+        self.assertEqual([x for x in changed if x.endswith(".py")], ["c.py"])
+        self.assertIn(": 1.", got["say"])
+        (self.work / "c.py").unlink()
+        subprocess.run(["git", "switch", "-qc", "without", "HEAD~1"], cwd=self.work, check=True)
+        for f in self.p.runs.glob("*/taken.json"):
+            f.unlink()
+        last = [ledger.load_run(self.p, r) for r in self.rounds()]
+        last = [r for r in last if r["cwd"] == it["worktree"]]
+        self.assertEqual((filemoves.take(self.p, last, {it["run"]}), (self.work / "b.py").exists(), (self.work / "c.py").exists()), (2, True, True))
 
     def test_a_round_that_another_took_along_waits_no_more(self):
         """The first AI's round was judged right on the command line, another went on in its copy, and the page took both."""

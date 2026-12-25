@@ -269,26 +269,31 @@ def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]
     return {os.fsdecode(name): tuple(said.decode("ascii")[1:].split()[:4]) for said, name in zip(got[::2], got[1::2])}
 
 
-def _in_already(p, rec: dict) -> bool:
-    """Are the files of this round in the project, taken in here or merged by git (`ccx q accept`, or the person)?"""
-    return bool(taken(p, rec).get("in")) or (p.runs / rec["run_id"] / "merge.json").exists()
+def _in_already(p, rec: dict, landed) -> bool:
+    """Are the files of this round in the project, taken in here or merged by git? `landed`: runs a queue says so of."""
+    return bool(taken(p, rec).get("in")) or rec["run_id"] in landed or (p.runs / rec["run_id"] / "merge.json").exists()
 
 
-def _made(p, copy: Path, runs: list[dict]) -> tuple[str, str, str, bool]:
+def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]:
     """(the tree before the rounds in this copy that are not in the project yet, the tree with what they changed, all that is
     there now, whether an earlier round is in already)"""
     known = [r for r in runs if (p.runs / r["run_id"] / "undo.json").exists()]
-    i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i])), -1)
-    merged = i >= 0 and _json(p.runs / known[i]["run_id"] / "merge.json")           # git has it: what came after that merge is new
+    i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i], landed)), -1)
+    merged = i >= 0 and not taken(p, known[i]).get("in")
     rounds = known[i + 1:]
     snaps, tree = [run_snapshot(p, r) or {} for r in rounds], full_tree(copy)
     if not snaps or not tree or not isinstance(snaps[-1].get("after"), dict) or not snaps[-1]["after"].get("tree"):
         raise Cannot("ccx cannot tell what it changed; its files are in its copy")
     if subprocess.run([git_exe(copy), "cat-file", "-e", snaps[-1]["after"]["tree"]], cwd=copy, env=real_objects(None), capture_output=True, stdin=subprocess.DEVNULL).returncode:
         raise Cannot("git has cleaned up what was kept to tell what it changed; its files are still in its copy")
-    if merged:
-        there = merged.get("head") or merged.get("at") or _git(_top(worktree_repo(copy)), "rev-parse", "HEAD").decode("ascii").strip()
-        base = _git(copy, "rev-parse", _git(copy, "merge-base", there, "HEAD").decode("ascii").strip() + "^{tree}").decode("ascii").strip()
+    if merged:                                             # new is what the project's history does not have, as it is now
+        said = _json(p.runs / known[i]["run_id"] / "merge.json")
+        if said.get("result") == "by_hand" and not said.get("at"):         # a squash, on the person's word
+            base = git_base(snaps[0])
+        else:
+            now = _git(_top(worktree_repo(copy)), "rev-parse", "HEAD").decode("ascii").strip()
+            both = _git(copy, "merge-base", now, "HEAD").decode("ascii").strip()
+            base = _git(copy, "rev-parse", both + "^{tree}").decode("ascii").strip()
     else:
         base = taken(p, known[i])["tree"] if i >= 0 else git_base(snaps[0])
     drop = _as_left(copy, base, tree, snaps[-1])
@@ -312,7 +317,7 @@ def _made(p, copy: Path, runs: list[dict]) -> tuple[str, str, str, bool]:
     return base, made, tree, i >= 0
 
 
-def take(p, runs: list[dict]) -> int:
+def take(p, runs: list[dict], landed=()) -> int:
     """Bring what the rounds of one job left in its copy into the project folder, as changes that are not committed; how many
     files. Asked again it does nothing more."""
     rec = runs[-1]
@@ -327,10 +332,10 @@ def take(p, runs: list[dict]) -> int:
             for r in here[:-1]:                            # an earlier round's files were cut off on their way: those first
                 if "to" in (cut := taken(p, r)):
                     _move(p, r, top, cut, cut["to"])
-            base, made, tree, again = _made(p, copy, here)
+            base, made, tree, again = _made(p, copy, here, landed)
             items = _stage(d, top, copy, base, made)
             for r in reversed(here[:-1]):                  # what is in already is not a part of this
-                if _in_already(p, r):
+                if _in_already(p, r, landed):
                     break
                 if not (p.runs / r["run_id"] / UNDONE).exists():       # else `ccx undo` had put it back in the copy before
                     atomic_json(p.runs / r["run_id"] / ALONG, {"run": rec["run_id"]})

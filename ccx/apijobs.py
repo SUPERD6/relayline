@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import filemoves, handdown, keptgit, ledger, projects, viewdata, workbench
+from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
 from .lang import say
@@ -196,7 +196,7 @@ class Facts:
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
-        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in"))
+        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.apart and notin.merged(self.p.runs / self.work["run_id"])
         self.running = self._running()
         self.state = "blocked" if self._asks() and not self.running else state_word(Jobs._state(rec, self.running))
         self.check = self._check()
