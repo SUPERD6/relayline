@@ -18,7 +18,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_undo_in_project.py tests/test_api_writes.py tests/test_onlyperson.py tests/test_undo_landed.py tests/test_accept_run.py tests/test_folders_no_git.py tests/test_same_job.py tests/test_one_account_day.py tests/test_nod.py tests/test_filemoves.py tests/test_who_changed.py tests/test_api_lists.py
+        tests/test_undo_in_project.py tests/test_api_writes.py tests/test_onlyperson.py tests/test_undo_landed.py tests/test_accept_run.py tests/test_folders_no_git.py tests/test_same_job.py tests/test_one_account_day.py tests/test_nod.py tests/test_filemoves.py tests/test_who_changed.py tests/test_api_lists.py tests/test_go_on.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
