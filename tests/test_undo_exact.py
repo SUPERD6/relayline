@@ -239,9 +239,10 @@ def test_a_file_that_one_round_took_away_and_the_next_brought_back(proj):  # noq
 def test_through_a_round_that_only_read(proj):  # noqa: F811
     before = start(proj)
     first = write(proj, FLIP)
-    look = proj.run_it("pass", "resume", first, "--mode", "read", "--review", "off", "look")[0]
+    look = proj.run_it("", "run", "--after", first, "--to", "codex", "--mode", "read", "--review", "off", "look")[0]
     assert not (proj.runs / look["run_id"] / "undo.json").exists()
-    last = write(proj, "open('win.txt', 'ab').write(b'more\n')", "resume", look["run_id"], "--mode", "write", "--review", "off", "again")
+    last = write(proj, "open('win.txt', 'ab').write(b'more\\n')", "run", "--after", look["run_id"], "--to", "codex", "--mode", "write",
+                 "--no-escalate", "--review", "off", "again")
     assert json.loads((proj.runs / last / "undo.json").read_text(encoding="utf-8"))["chain_from"] == look["run_id"]
     out, note = undo(proj, last)
     assert everything_of(proj) == before and out["line_ends"] and "not_compared" not in out and note["as_before"] is True
