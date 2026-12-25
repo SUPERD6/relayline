@@ -93,7 +93,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
 | `ability` | （`set` 不推荐：不影响路由，选模型用 `run --to` / `--model`）按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
 | `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
-| `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 不推荐：改用 `ccx run --carry-on`（实验性，需主动开启；见 [relay](relay.zh.md)） |
+| `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性，需主动开启；不推荐：改用 `ccx run --carry-on`（见 [relay](relay.zh.md)） |
 | `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`、`--model`、`--effort`、`--no-fallback`：硬钉住，不换型号、不转别家，不行就直接报错） | 普通功能 |
 | `now` | 只读显示本项目未完成的事 | 实验性 |
 | `held` | 列出 ccx 停下来等本人看一眼的事，以及该看哪个文件；`--ok`：看过了，可以继续（留给本人在终端里输入，[能认到什么程度](threat-model.zh.md#仓库自带的设置)）。`--kind`、文件夹：只管那一类、那一处；`--lang zh\|en`：用哪种语言问 | 普通功能 |
@@ -150,7 +150,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 
 | 分组 | 选项 | 标签 |
 |---|---|---|
-| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这四个实验性（只有假 CLI） |
+| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这四个实验性（假 CLI；`--carry-on` 另在真的 Claude Code、Antigravity 会话上各试过一次） |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
@@ -301,7 +301,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `projects.roots`（空） | `ccx projects scan` 去哪找 | 普通功能 |
 | `projects.exclude`（空） | 扫描时略过的目录及其下面所有内容（用 `;` 分隔；写绝对路径，支持 `~`；相对路径不生效；Windows 以外区分大小写，macOS 上请按目录实际大小写写）。本来就跳过：系统临时目录下的目录（根目录本身在临时目录里时除外）、`pytest-of-*`、`tmp` 后接正好 8 个字母、数字或 `_` 且至少有一个数字的名字。如果你用 `--basetemp` 把 pytest 临时目录指到系统临时目录之外，请把它加进 `projects.exclude`：里面的子目录靠名字认不出来 | 普通功能 |
 | `autonomy.level`（`L1`） | L0 只给建议，L1 只读的自己派，L2 可合并小分支（文件里：`max_lines` 80、`max_files` 5、`protected`） | 普通功能（L0/L1）；L2 实验性（自动合并的端到端尚未验证） |
-| `relay.enabled`（`false`） | 额度捕获和显式续接 | 不推荐：改用 `ccx run --carry-on` |
+| `relay.enabled`（`false`） | 额度捕获和显式续接 | 实验性；不推荐：改用 `ccx run --carry-on` |
 | 环境变量 `CCX_HUB`、`CCX_CONFIG` | 用另一个 hub，或另一个个人配置文件 | 普通功能 |
 
 ### 子智能体开关（只能改文件；没有单次运行的选项）

@@ -1123,7 +1123,9 @@ when:
 Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
-`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs, and once each on a real
+Claude Code and a real Antigravity session whose process was ended on purpose; not at a real quota limit, and not yet on
+a real Codex session that was cut off.
 
 **State files are written in one step.** Each JSON file ccx keeps is written next to its place and then put in place, so a
 killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk

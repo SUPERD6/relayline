@@ -44,7 +44,7 @@ ccx setup     # setup asks one question; the full steps are under "Quick start"
 
 **Not promised:** saving money or time (whether starting on a cheap model saves money is still Unknown; in the
 [measured rounds](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating was slower than doing it yourself in every round that compared the two, from about 2.5× (dev set) to about 5.5× (P4, whose acceptance had a known contamination limit), listed [round by round](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#wall-time), and small strict-interface tasks were not worth delegating); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
-**experimental** and not verified on a real quota stop, see [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
+**experimental** and not verified on a real quota stop, see `ccx run --carry-on` and [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
 sub-agents (an allow-list, see [Safety boundary](#safety-boundary)); or that a passing check means the work is right.
 Every command and switch, labelled measured / experimental / not recommended, is on one page:
 [docs/advanced.md](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md). A fixed pipeline you set up once

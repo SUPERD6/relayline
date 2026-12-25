@@ -2,6 +2,8 @@
 
 [English](relay-demo.md)
 
+额度接力已不推荐：改用 `ccx run --carry-on`（[relay](relay.zh.md)）。
+
 > **这是手动触发，不是自然额度事件。** 没有任何人撞到额度：旧一方的接力包是手动用 `ccx relay capture` 存的，
 > 新主导是手动用 `ccx relay continue --launch` 起的。它只证明**交接这条路能走通**（存包 → 另一家 → ccx 自己跑检查
 > → 回执 → 账本两行）；**不**证明真实的额度事件会触发钩子，也**不计入**[路线图](ROADMAP.zh.md)第 10 格的

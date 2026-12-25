@@ -106,7 +106,8 @@ def test_first_screen_is_the_core_commands_and_ask_now_sit_under_advanced():
 
 @pytest.mark.parametrize("argv, instead", [
     (["improve", "-h"], "GitHub issue"), (["ctx", "init", "-h"], "ccx project init"),
-    (["ability", "set", "-h"], "--model"), (["inbox", "-h"], "file's path"), (["intake", "-h"], "issue link")])
+    (["ability", "set", "-h"], "--model"), (["inbox", "-h"], "file's path"), (["intake", "-h"], "issue link"),
+    (["relay", "-h"], "--carry-on")])
 def test_unused_commands_say_not_recommended_and_what_to_use(argv, instead, capsys):
     with pytest.raises(SystemExit) as e:
         cli.parse(argv)

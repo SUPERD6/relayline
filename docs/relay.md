@@ -2,10 +2,18 @@
 
 [中文](relay.zh.md)
 
-**Use `ccx run --carry-on` instead** ([features](features.md)): it goes on with a session that stopped for any reason,
-needs no goal registered beforehand and nothing turned on. It starts a run of the other agent, not a new lead
-conversation. Tried on real sessions of Claude Code and Antigravity that were cut off; for Codex so far with fake CLIs
-and a look at a real old session (`--dry-run`). The relay stays off by default and is to be removed.
+**Use `ccx run --carry-on` instead** ([features](features.md)). It does not matter why the session stopped, no goal is
+registered beforehand and nothing is turned on. Before you change over:
+
+- It is experimental too. It went on once each with a real Claude Code and a real Antigravity session whose process was
+  ended on purpose, not at a real quota limit; for Codex so far only fake CLIs and a `--dry-run` on a real old session.
+- It starts a run of the other agent, not a new lead conversation.
+- It reads the old conversation, and what you asked for there (secrets masked) goes to the agent that takes over. The
+  relay reads no transcript.
+- A session that wrote no ending (its window was closed, its process killed) needs `--old-stopped`, once you have made sure
+  that it stopped. When ccx cannot tell which conversation or folder it was, it starts nothing and says what to give.
+
+The relay stays off by default and is to be removed.
 
 ## Three steps
 
