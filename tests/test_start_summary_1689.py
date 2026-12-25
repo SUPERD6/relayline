@@ -279,10 +279,9 @@ class TestTheProcess(Base):
 
     def _sweep_with(self, live):
         old, young = time.time() - ss.TMP_KEEP_S - 60, time.time() - 60
-        dead = 4242
+        dead = 2147480000        # never given out: a low number may be, before the sweep looks (#2011)
         from ccx.runners import pid_alive
-        while pid_alive(dead):
-            dead += 1
+        self.assertFalse(pid_alive(dead))
         files = {}
         for name, at in ((f"start-summary.json.{dead}.tmp", young),      # its writer is dead
                          (f"waiting-count.json.{live.pid}.tmp", old),    # over an hour: its pid was reused
