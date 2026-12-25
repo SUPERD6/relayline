@@ -280,10 +280,16 @@ def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | No
         return f"its folder {cwd} is not there"
     if rec.get("mode") != "read" and (what := _changed(p, rid, cwd, since)):
         return f"{what} since it stopped, so somebody has worked there"
-    if project := notin.project_of(rec):
-        from .stillthere import not_wanted_back                    # here: every run loads this module
-        return not_wanted_back(p, project, [rid], f"ccx verify {rid} --ok 0")
-    return None
+    return taken_out(p, rec)
+
+
+def taken_out(p, rec: dict) -> str | None:
+    """Did `ccx undo` take what this run goes on from out of the project? Whatever is checked out there now."""
+    if not (project := notin.project_of(rec)):
+        return None
+    from .stillthere import not_wanted_back                    # here: every run loads this module
+    why = not_wanted_back(p, project, [rec["run_id"]], f"ccx verify {rec['run_id']} --ok 0", at=None)
+    return why and f"{why}. To go on with it all the same: `ccx resume {rec['run_id']} \"go on\"`"
 
 
 def _mtime(f: Path) -> float:

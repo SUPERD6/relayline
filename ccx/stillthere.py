@@ -70,9 +70,9 @@ def tip_of(root: Path, into: str) -> str:
     return "HEAD"
 
 
-def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> dict | None:
+def taken_out(p, root: Path, runs, at: str | None = "HEAD", *, some: bool = False) -> dict | None:
     """The commit with which `ccx undo` took the work of one of these runs out of the project ({commit, merge, into, run}), while
-    that still holds in `at`: the commit is there and nothing of what it took out was put back (`some`: not all of it). By merge.json, written before the
+    that still holds in `at` (None: the branch it was taken out of): the commit is there and nothing of what it took out was put back (`some`: not all of it). By merge.json, written before the
     commit is on, and by what happened, which each run that went out with it has."""
     for run in dict.fromkeys(x for x in runs if x):
         d = Path(p.runs) / run
@@ -93,8 +93,9 @@ def taken_out(p, root: Path, runs, at: str = "HEAD", *, some: bool = False) -> d
                 found.pop(out, None)
                 found[out] = x
         for out, x in reversed(found.items()):
-            if gone or autonomy._git(root, "merge-base", "--is-ancestor", out, at)[0] == 0 and (
-                    _back(root, out, at) in ((None, "some") if some else (None,))):
+            tip = at or tip_of(root, x["into"])
+            if gone or autonomy._git(root, "merge-base", "--is-ancestor", out, tip)[0] == 0 and (
+                    _back(root, out, tip) in ((None, "some") if some else (None,))):
                 return {"commit": out, "merge": x.get("merge"), "into": x.get("into"), "run": run}
     return None
 
@@ -104,17 +105,18 @@ def own_runs(it: dict) -> list[str]:
     return [run for run in (it.get("run"), it.get("latest_run"), it.get("verdict_run")) if run]
 
 
-def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True, *, earlier=(), some: bool = False) -> str | None:
+def not_wanted_back(p, root: Path, runs: list[str], drop: str, before: bool = True, *, earlier=(), some: bool = False,
+                    at: str | None = "HEAD") -> str | None:
     """Why this work is not put in: `ccx undo` took it, or a run that it goes on from, out of the project; and what to do.
     `drop`: the command for when it is not wanted. `before`: also for a run that it goes on from.
-    `earlier`: such runs that the caller knows of. `some`: see `taken_out`."""
+    `earlier`: such runs that the caller knows of. `at`, `some`: see `taken_out`."""
     chain = [*earlier]
     for run in runs if before else ():
         for i in autonomy.run_chain(p, record(p, run) or {}, run):
             chain.append(i)
             if (record(p, i) or {}).get("continued"):                   # before it is other work in the same copy
                 break
-    if not (out := taken_out(p, root, (*runs, *chain), some=some)):
+    if not (out := taken_out(p, root, (*runs, *chain), at, some=some)):
         return None
     into = autonomy.shown(str(out["into"] or "the project"))
     what = "it was" if out["run"] in runs else (f"run {out['run']}, which it goes on from, was")

@@ -9,7 +9,7 @@ import os
 import time
 from pathlib import Path
 
-from . import accept, autonomy, events, folderhold, happened, lead, ledger, queue as wq, unfinished, waitlist
+from . import accept, autonomy, events, folderhold, happened, lead, ledger, queue as wq, standby, unfinished, waitlist
 from .config import load_config
 from .gitpaths import canonical
 from .jsonfile import read_json
@@ -176,14 +176,15 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
 
 
 def _waited(p, runs: list[str]) -> list[str]:
-    """The later runs in the same copy that wait for a usage limit. They would do more of what was just taken out, with nobody
-    there: when their time comes, standby._not_any_more sees that and leaves them."""
-    def copy(rid):
-        rec = ledger.look_record(p.runs / rid / "run.json")[0] or {}
-        return canonical(rec["cwd"]) if rec.get("cwd") else None
-    here = {copy(i) for i in runs} - {None}
+    """The later runs that wait for a usage limit and would do more of what was just taken out, with nobody there: when their
+    time comes, standby sees that and leaves them."""
+    def would(rid: str) -> bool:
+        with contextlib.suppress(OSError):
+            rec = ledger.look_record(p.runs / rid / "run.json")[0] or {}
+            return bool({*runs} & {*autonomy.run_chain(p, rec, rid)} and standby.taken_out(p, rec))
+        return False
     with contextlib.suppress(OSError):
-        return [i for i, e in waitlist.listed(p).items() if e.get("at") and copy(i) in here]
+        return [i for i, e in waitlist.listed(p).items() if e.get("at") and would(i)]
     return []
 
 
