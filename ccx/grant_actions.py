@@ -6,8 +6,8 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
-               queuerules, unfinished, verdicts, workspace)
+from . import (accept, autonomy, grant_dispatch, grants, keptgit, ledger, oslock, plan_check, project, queue as wq,
+               queuerules, unfinished, untracked, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
 from .grantcheck import _items, _metadata, _record, _source, _tree
@@ -78,12 +78,23 @@ def _undo_contents(root):
     return {"tree": _tree(root, include_ccx=True), "index": index}
 
 
+def _undo_now(p, rid, root):
+    """How the files are that an undo would change."""
+    if not (snap := _snapshot(p, rid)).get("store"):
+        return _undo_contents(root)
+    with keptgit.kept(snap):            # not in git: a tree of all files would take in those that are never copied
+        now = workspace.tree_state(root)
+        if not now or not now["tree"]:
+            raise ValueError(f"cannot read the files at {root}")
+        return {"tree": grants.content_hash(now, untracked.untracked_marks(root, now["untracked"]))}
+
+
 def _prepare(p, op, queue=None):
     """All git work and previews run before taking the short-lived queue and ledger locks."""
     kind, root, args = op["kind"], Path(op["project"]), op["payload"]
     if kind == "undo":
         preview = workspace._undo(p, grant_preview=True, **args)
-        return {"preview": preview, **_undo_contents(root)}
+        return {"preview": preview, **_undo_now(p, args["run_id"], root)}
     if kind not in ("accept", "merge"):
         return {}
     merge = kind == "merge"
@@ -191,6 +202,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
         if args.get("max_usd") is not None:
             parts.append(f"--max-usd {args['max_usd']}")
+        if args.get("no_copy"):
+            parts.append("--no-copy: cannot be undone")
         if args.get("max_tokens") is not None:
             parts.append(f"--max-tokens {args['max_tokens']}")
         if args.get("budget") is not None:
@@ -202,7 +215,7 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
                      + (", mark the run wrong" if args.get("wrong") else ""))
     # Skip only structural fields and values already shown. New options count even if they do not fit.
     shown = {"cmd", "q_cmd", "cwd", "explicit", "run_id", "ok", "ids", "into_protected", "usd", "wrong",
-             "piece", "mode", "effective_mode", "to", "budget", "max_usd", "max_tokens", "brief", "brief_file"}
+             "piece", "mode", "effective_mode", "no_copy", "to", "budget", "max_usd", "max_tokens", "brief", "brief_file"}
     priority = ("model", "effort", "tier", "review", "role", "reason", "note", "notes", "check", "effective_defaults")
     # The page says why a check does not run. Here the fact alone must fit.
     options = [f"{i} check NOT run" for i, it in pieces.items() if it.get("check_says") and not it.get("check")]
@@ -366,7 +379,7 @@ def _undo(p, gid, op):
                 keys = ("restore", "move_aside", "unstage", "aliases", "also_undone")
                 try:
                     if (any(plan.get(k) != live["preview"].get(k) for k in keys)
-                            or not _undo_contents(repo).items() <= live.items()):
+                            or not _undo_now(p, args["run_id"], repo).items() <= live.items()):
                         raise grants.Refused("changed", detail="undo file list or contents changed")
                 except (ValueError, OSError) as exc:
                     raise grants.Refused("invalid", detail=str(exc)) from exc

@@ -1042,8 +1042,8 @@ class Jobs:
     # ---- reading ----
 
     def _sweep(self) -> None:
-        from . import recover
-        recover.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
+        from . import snapshots
+        snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""

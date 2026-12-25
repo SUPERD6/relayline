@@ -490,7 +490,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
     pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
     (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
     ccx runs it now."""
-    from .recover import sweep
+    from .snapshots import sweep
     from .workspace import full_tree, run_check
     folder = _folder(p, wid)
     began = time.time()

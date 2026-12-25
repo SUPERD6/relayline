@@ -280,10 +280,10 @@ def main(argv: list[str] | None = None) -> int:
         _out(out)
         return 3
     except OSError as e:
-        if not diskroom.is_full(e):
+        if not isinstance(e, diskroom.NotStarted) and not diskroom.is_full(e):
             raise
         from .commands.common import _out
         # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
-        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.NotStarted) else
               f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

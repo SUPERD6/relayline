@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import sys
 
+PAGE = "CCX_FROM_PAGE"               # set for a command that a button of the page started
+_from_page = bool(os.environ.pop(PAGE, None))          # taken out: what this command starts was not clicked by anybody
+
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
     """The [providers] entry this Claude Code / Codex lead is pointed at, so a DeepSeek model behind Claude Code
@@ -65,6 +68,13 @@ def a_person() -> bool:
     return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
             and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
             and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+
+
+def caused_by() -> str:
+    """Whoever is behind this command, in the words of events.jsonl (events.WHO)."""
+    if _from_page:
+        return "page"
+    return "line" if a_person() else "ai" if lead_identity() != "user" else "unknown"
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

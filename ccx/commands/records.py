@@ -1,10 +1,11 @@
 """Looking at what happened: show, stats, report, config, repair, archive, undo."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
-from .. import daymoney, hooktimeout, leadview, ledger, ledger_repair, recover, report
+from .. import daymoney, hooktimeout, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -150,7 +151,7 @@ def _wait_any(p, waiters: list, seconds: float) -> tuple[list[tuple[str, dict, s
     swept = 0.0
     while True:
         if time.time() - swept >= 20:                # a run whose ccx process died: interrupted, not running forever
-            recover.sweep(p)
+            snapshots.sweep(p)
             swept = time.time()
         done, running = [], []
         for w in waiters:
@@ -225,6 +226,11 @@ def cmd_show(a) -> int:
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
     run_id = ids[0]
+    if a.wait is None and whochanged.is_file(p, run_id):
+        snapshots.sweep(p)
+        out = whochanged.history(p, run_id)
+        _out(out)
+        return 0 if out["jobs"] or os.path.lexists(os.path.expanduser(run_id)) else 1        # a name that is nothing here, and what may explain it
     if a.wait is not None:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
@@ -238,7 +244,7 @@ def cmd_show(a) -> int:
         else:
             lead_out(_result(rec, run_id, rid, False))     # one line when nothing needs a look (ccx/leadview.py)
         return 0
-    recover.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
+    snapshots.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
     rec, rid = follow_chain(p, ledger.load_run(p, run_id))
     if a.full:
         _out(leadview.with_headline(rec))
@@ -274,7 +280,7 @@ def cmd_show(a) -> int:
 
 
 def cmd_stats(a) -> int:
-    recover.sweep(paths())              # count runs whose ccx process died, with what they spent
+    snapshots.sweep(paths())              # count runs whose ccx process died, with what they spent
     if a.summary:
         p = paths()
         s = report.stats_summary(p, a.days)
@@ -556,8 +562,10 @@ def register(sub) -> None:
                     "declared (its `paths` in the plan); no verdict is recorded for a piece")
     ud.set_defaults(fn=cmd_undo)
     sh = sub.add_parser("show", help="show a run (compact by default); --wait blocks until it is finished; "
-                                     "several ids with --any: every one that has finished")
-    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any")
+                                     "several ids with --any: every one that has finished; a file instead of an id: "
+                                     "which jobs changed it")
+    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any. Or a file (`ccx show "
+                    "src/app.py`): the jobs that changed it, newest first, 'maybe' where somebody else can have done it")
     sh.add_argument("--full", action="store_true")
     sh.add_argument("--wait", nargs="?", type=float, const=540.0, default=None, metavar="SECONDS",
                     help="block until the run (and a review fix round it started) is finished, then print the "

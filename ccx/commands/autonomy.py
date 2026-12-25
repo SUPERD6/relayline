@@ -26,7 +26,7 @@ def cmd_autonomy(a) -> int:
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
         at = Path(load_run(p, a.run_id).get("cwd") or ".")
-        repo = autonomy._repo_of(at) if at.is_dir() else None               # gone: the merge says so
+        repo = autonomy.repo_of(at) if at.is_dir() else None               # gone: the merge says so
         if not e:                               # the project whose worktree this run used
             cat = projects.load(p)
             for top in [repo, *autonomy.git_tops(repo)] if cat and repo else []:    # a linked worktree: its main checkout too

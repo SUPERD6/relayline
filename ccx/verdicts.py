@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import learn, ledger, oslock
+from . import learn, ledger, notin, oslock
 from .assessment import assess, check_status, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -42,6 +42,36 @@ def evidence(record: dict) -> str | None:
 def unverified_write(record: dict) -> bool:
     """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
     return record.get("mode") == "write" and evidence(record) is None
+
+
+PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
+
+
+def no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def how_it_ended(rec: dict) -> tuple[str, str | None]:
+    """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
+    status = (rec.get("result") or {}).get("status")
+    if rec.get("kind") == "needs_write":
+        return "needs_write", None
+    if rec.get("kind") == "check_baseline_failed" or no_result(rec):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
+                           "no_changes", "no_answer") or not rec["ok"] or status == "failed":
+        return "failed", None
+    if status == "blocked":
+        return "blocked", None
+    if status == PARTIAL:
+        return "blocked", PARTIAL       # not done: nothing that waits on it may start
+    said = assess(rec)
+    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+        return "failed", None
+    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
+        return "unverified", None
+    return "done", None
 
 
 def check_not_counted(record: dict | None) -> str:
@@ -357,6 +387,11 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
+        record["left_out"] = {"note": note, "ts": time.time()}
+        _write_record(p.runs / run_id, record)
+        return {"run_id": run_id, "left_out": True, "note": "the verdict stays; its change is not put into the project and "
+                f"no longer waits for you. It is still in {record['cwd']}: `ccx q accept {run_id}` puts it in after all"}
     if _hard_verdict(record):
         raise ValueError(f"run {run_id} already has a verdict ({'ok' if record['verdict'].get('ok') else 'not ok'}); "
                          "`ccx verify RUN --ok 0|1` changes it")

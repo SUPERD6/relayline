@@ -219,22 +219,22 @@ def test_an_old_record_that_cannot_be_read_is_still_refused(tmp_path):
     'say"hi', "back\\slash", '"quoted"', '"', '""', 'a"', '"a', '\\"', "x\\303\\251y", "\\", "tail\\", "bell\a", "\x7f",
 ])
 def test_a_recorded_name_reads_back_as_the_real_name(name):
-    assert _unquote(workspace._record_name(name.encode("utf-8"))) == name
+    assert _unquote(workspace.record_name(name.encode("utf-8"))) == name
 
 
 def test_a_name_that_is_not_utf8_is_recorded_the_way_that_stays_unreadable():
     """#982: it cannot be restored, so a record holding it is refused with a reason, as before this change."""
-    got = workspace._record_name(b"\xff.txt")
+    got = workspace.record_name(b"\xff.txt")
     assert got == '"\\377.txt"'                           # exactly what git (and the old snapshot) wrote
     assert not workspace._readable(got)
-    got = workspace._record_name(b"caf\xc3\xa9\xff\n")
+    got = workspace.record_name(b"caf\xc3\xa9\xff\n")
     assert got == '"caf\\303\\251\\377\\n"'
     assert not workspace._readable(got)
 
 
 def test_a_plain_name_is_recorded_as_it_is():
-    assert workspace._record_name("é.txt".encode("utf-8")) == "é.txt"
-    assert workspace._record_name(b" lead.txt") == " lead.txt"
+    assert workspace.record_name("é.txt".encode("utf-8")) == "é.txt"
+    assert workspace.record_name(b" lead.txt") == " lead.txt"
 
 
 @POSIX_ONLY
