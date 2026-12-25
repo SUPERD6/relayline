@@ -12,7 +12,8 @@ LOOK = ("permissions", "providers", "pay_per_token", "presets", "subagents")    
 WHERE = ("name", "base_url", "env_key", "wire_api")             # of a model provider of Codex
 
 VALUE = (str, int, float)
-_PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {"*": VALUE}}}}
+_PAID = {"*": {"args": list, "agent": str, "account": str, "vendor": str, "env": {"*": VALUE}, "prices": {"*": {}},
+               "daily_usd": (int, float), "unknown_run_usd": (int, float)}}
 SHAPE = {"permissions": {"*": {"*": list}}, "providers": _PAID, "pay_per_token": _PAID, "presets": {"*": {}}, "subagents": {},
          "roles": {"defaults": {"*": {"*": VALUE}}}, "defaults": {}, **{k: {} for k in BY_HAND}}
 

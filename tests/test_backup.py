@@ -837,12 +837,12 @@ def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):
 
 
 def test_folders_that_are_no_list_do_not_end_the_list(hub, capsys):
-    for said in ("projects = 3", "[projects]\nroots = 3", "[projects]\nroots = [3, '/not/here']"):
+    for said in ("projects = 3", "[projects]\nroots = 3", "[projects]\nroots = [3, '/not/here', '~nobody-of-that-name/x']"):
         hub.settings.write_text(said, encoding="utf-8")
         pack = backup.make(hub, "test")["pack"]
         assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
         out = capsys.readouterr().out
-        assert "ccx sync --apply" in out and ("/not/here is in your settings" in out) == ("/not/here" in said)
+        assert "ccx sync --apply" in out and all((f"{x} is in your settings" in out) == (x in said) for x in ("/not/here", "~nobody-of-that-name/x"))
 
 
 @pytest.mark.parametrize("bad", ["tiers.toml", "settings.toml"])
@@ -870,7 +870,7 @@ def test_a_pack_with_one_settings_file_does_not_loosen_the_other(hub):
 
 @pytest.mark.parametrize("said", ["permissions = 3", "[permissions]\nclaude = 'x'", "[roles]\ndefaults = 'x'", "[roles.defaults]\nbuild = 'x'",
                                   "[providers]\ndeepseek = false", "[providers.kimi.args]\nx = 1", "[providers.kimi.account]\nx = 1",
-                                  "[providers.kimi]\nenv = 'x'", "[pay_per_token]\ndsh = false"])
+                                  "[providers.kimi]\nenv = 'x'", "[providers.kimi.daily_usd]\nx = 1", "[pay_per_token]\ndsh = false"])
 @pytest.mark.parametrize("of_the_pack", [True, False])
 def test_a_value_where_a_table_belongs_changes_nothing(hub, said, of_the_pack, capsys):
     fine = "[roles.defaults.build]\ncheck = 'x'\n"

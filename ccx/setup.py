@@ -530,8 +530,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
     roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
     roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
-    todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
-             roots if not Path(r).expanduser().exists()]
+    todo += [f"{_plain(r)} is in your settings (projects.roots) and not on this computer" for r in roots if not _there(r)]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
     def said(was) -> str:
         return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
@@ -559,6 +558,13 @@ _NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": 
            "twice": "another file has the same name in other capitals; copy it yourself",
            "unread": "it could not be read; copy it yourself",
            "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
+
+
+def _there(folder: str) -> bool:
+    try:
+        return Path(folder).expanduser().exists()
+    except (OSError, ValueError, RuntimeError):         # closed to this user, no path here, or the home of somebody unknown
+        return False
 
 
 def _plain(text: str) -> str:
