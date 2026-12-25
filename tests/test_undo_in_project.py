@@ -218,7 +218,7 @@ def test_one_job_of_several_runs_goes_out_as_one(proj):  # noqa: F811
     two = put(proj, "open('b.txt','w').write('b')", "and b", after=one)
     three = proj.give("open('c.txt','w').write('c')", "and c", after=two)
     out = taken(proj, one)
-    assert out["with"] == [two] and files(proj)["a.txt"] == b"one\n" and not (proj.work / "b.txt").exists()
+    assert out["with"] == [two] and (proj.work / "a.txt").read_text() == "one\n" and not (proj.work / "b.txt").exists()
     assert (Path(three["cwd"]) / "c.txt").exists()
     assert "taken out again" in refused(proj, two)["in_project"]
     assert undo(proj, three["run_id"], "--apply")[1]["applied"] and not (Path(three["cwd"]) / "c.txt").exists()

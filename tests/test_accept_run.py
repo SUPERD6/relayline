@@ -160,7 +160,7 @@ def test_the_project_it_was_given_from(proj):
     run = proj.give("open('a.txt','w').write('two\\n')", "change a", "--cwd", str(other))["run_id"]
     before = proj.state()
     why = proj.accept(run, code=2)["refused"][0]["why"]
-    assert str(other) in why and proj.state() == before
+    assert os.path.realpath(other) in why and proj.state() == before
     out = proj.accept(run, "--cwd", str(other))
     assert out["into"] == "side" and (other / "a.txt").read_text() == "two\n" and proj.state() == before
 
