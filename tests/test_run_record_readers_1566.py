@@ -670,7 +670,8 @@ def _parsers_in(tree: ast.AST) -> set[str]:
 def file_parsers(source: str) -> set[str]:
     """The functions of a module that parse the file they are given: whoever hands them a run.json parses it."""
     tree = ast.parse(source)
-    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, _parsers_in(tree))
+    parsers = _parsers_in(tree)                                 # once: it reads the whole module
+    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, parsers)
             and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open") for n in ast.walk(f))}
 
 
