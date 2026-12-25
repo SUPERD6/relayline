@@ -587,7 +587,7 @@ def register(sub) -> None:
     ar.add_argument("--apply", action="store_true")
     ar.add_argument("--restore", metavar="RUN_ID", help="bring a run's archived sessions back")
     ar.set_defaults(fn=cmd_archive)
-    ud = sub.add_parser("undo", help="put back the files a write run changed (dry run unless --apply)")
+    ud = sub.add_parser("undo", help="put back the files a write run changed, or take its accepted work out of the project (dry run unless --apply)")
     ud.add_argument("run_id")
     ud.add_argument("--grant", metavar="ID", help="one-use verified grant for undo RUN --apply")
     ud.add_argument("--apply", action="store_true",

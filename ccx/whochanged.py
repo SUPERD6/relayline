@@ -19,6 +19,7 @@ from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
 from .printed import one_line
 from .runners import git_exe, real_objects
+from .stillthere import taken_out, tip_of
 
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 BAD = (OSError, ValueError, TypeError, KeyError, AttributeError)         # what a damaged record of one run may raise
@@ -292,7 +293,10 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
     for r in runs:
         _, put, later = landed.recorded(p, r.id, where)                          # itself, or a later run took its work along
         if put:
-            return f"was put into {one_line(put[0].get('into') or 'the project', 80)} (收下了)"
+            into, project = put[0].get("into"), notin.project_of(r.rec)
+            gone = taken_out(p, project, [put[0]["run"]], tip_of(project, into)) if into and project else None
+            return (f"was put into {one_line(into or 'the project', 80)}"
+                    + (f" and taken out again with commit {gone['commit'][:12]} (收下以后又撤掉了)" if gone else " (收下了)"))
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
         on_page = notin.taken_in(p.runs / r.id)
         if on_page == "in":                                # also after `ccx undo`: that one works in the copy

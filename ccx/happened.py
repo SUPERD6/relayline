@@ -222,7 +222,7 @@ def _words(kind: str, who, d: dict) -> str:
                 else f"{'probably ' if d.get('soft') else ''}judged {'right' if d.get('ok') else 'wrong'}")
         return f"{said} by {by}"
     if kind == "undo":
-        return (f"taken back by {by}" + (f": only the piece {d['piece']}" if d.get("piece") else "")
+        return (f"{'taken out of ' + d['into'] if d.get('into') else 'taken back'} by {by}" + (f": only the piece {d['piece']}" if d.get("piece") else "")
                 + (f", together with {d['with']}" if d.get("with") else "") + (f"; {d['left']} file(s) were left as they are" if d.get("left") else ""))
     if kind == "accept":
         into = f" into {d['into']}" if d.get("into") else ""

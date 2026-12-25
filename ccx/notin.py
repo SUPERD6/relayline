@@ -43,6 +43,13 @@ def merged_with(runs: Path, rid: str, of: str) -> None:
         atomic_json(runs / rid / "merge.json", {**said, "with": of})
 
 
+def noted_merge(run_dir: Path, read) -> dict:
+    """What is written down of its merge into the project ({} for nothing), with `taken_out` when `ccx undo` took that out again.
+    `read`: gives what is in a JSON file. Whether that still holds: `stillthere.taken_out`."""
+    said = read(run_dir / "merge.json")
+    return said if isinstance(said, dict) else {}
+
+
 CUT_OFF = "ccx was cut off while it moved these files into or out of the project folder: ask for it again on the chat page"
 
 
@@ -55,6 +62,8 @@ def taken_in(run_dir: Path) -> str | None:
         state, why = read_json(at / "taken.json")
         if state is not None or why:
             known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool)
+            if known and not state["in"] and any(merged(run_dir.parent / x) for x in (at.name, *(state.get("with") or []))):
+                return None                                # git merged the copy after that
             return "unclear" if not known else "in" if state["in"] else "out"
     return None
 

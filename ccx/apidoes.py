@@ -15,7 +15,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, landed, ledger, nod, notin, oslock, stop, viewdata, waitlist, workspace
+from . import agents, decisions, filemoves, handoff_store, landed, ledger, nod, notin, oslock, stillthere, stop, viewdata, waitlist, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -342,7 +342,7 @@ class Does:
         self._over(f, a)
         rec, key, words = f.rec, "turned_down", {}
         if ok and f.taken_out:
-            raise Refused("cannot", self._say("is_undone", a))
+            raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not ok:
             self._whole(f, a)
         if not begun:
@@ -389,6 +389,9 @@ class Does:
         rid, merged = f.work["run_id"], set()
         if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
             return None
+        earlier = [r["run_id"] for r in f.job.runs[:f.job.runs.index(f.work)] if r.get("cwd") == f.work["cwd"]]
+        if why := stillthere.not_wanted_back(self.p, notin.project_of(f.work), [rid], f"ccx verify {rid} --ok 0", earlier=earlier, some=True):
+            raise Refused("cannot", clean(why))            # only what came after it would come in, and it would say all of it did
         for root, q in self.reads.queues.items():
             rows = [it for it in q["items"].values() if it.get("run") in f.job.ids and it.get("worktree")]
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
@@ -453,8 +456,10 @@ class Does:
 
     def _undo_shown(self, f: Facts, a: dict) -> dict:
         """What an undo would do now; Refused when it is not to be had here."""
+        if f.by_git and not f.can_undo:                     # that takes a commit, which this page does not make
+            raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
         if f.taken_out:
-            raise Refused("cannot", self._say("is_undone", a))
+            raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not f.can_undo:
             raise Refused("cannot", self._say("no_undo", a))
         if f.copy:
@@ -556,6 +561,8 @@ class Does:
                     self._note(a, caller, job=f.job.id)
                     return self._done(f.job.id, caller, a, "back_before")
                 raise Refused("cannot", self._say("not_undone", a))
+            if f.taken_from:
+                raise Refused("cannot", self._say("back_by_line", a), f.revert)
             if row["rev"] != a["seen"] and not goes_on:
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             self._note(a, caller, kept={"run": f.work["run_id"]})

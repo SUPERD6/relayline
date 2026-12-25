@@ -2445,10 +2445,21 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
   alone what *you* changed after the run.
 - `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
-  project (`ccx q accept`, by itself or along with a later run of the same copy), it changes nothing and records nothing: the answer says
-  where the work is (`in_project`), and `take_out` has the git commands that take it out again when ccx can tell which merge
-  it was: they take out all that this merge brought, and the answer names the other runs in it. `--apply` ends with exit
-  code 2 then; so do a grant and `--wrong`, and the page's Undo says the same. What was merged or copied by hand ccx has no
+  project (`ccx q accept` or `ccx autonomy merge`, by itself or along with a later run of the same copy), `ccx undo RUN --apply`
+  takes it out of the project instead: one new commit on the branch it was put into takes back all that this merge brought,
+  other runs of the same job in it too (`with`), and nothing else. Work that came in before and after stays, the history stays as it
+  is, nothing is pushed, and the copy stays. Without `--apply` the answer lists the `files`. No check is run on the project after it; `built_on_it`
+  names the pieces of the queue that went on from it. In the queue the piece is not accepted any more, what waits on it
+  waits again, and `ccx q accept` says how to have it back (`git revert` of the new commit, `commit` in the answer). `--wrong`
+  records the verdict once it is out. `left_on_disk` names files that git could not delete or change, because another program has them open, say:
+  the branch does not have them any more, the folder does.
+- It takes nothing out, and `in_project` says why, when the project has changes that are not committed;
+  when the same places were changed since; when the project is on another branch, or in the middle of a merge, a rebase or
+  an accept that was cut off; when a run is writing in the project's folder; when the branch is protected (`main` and the like); when only an earlier run that this one went on from was put there (the answer names it); when the merge brought
+  another job or a submodule too; when a file of it that was changed since has a `merge=` way of its own in `.gitattributes`; when the work was put in more than once; with `--piece`; and with git before 2.40. When git itself stops half way (a full disk, a file that cannot be written), the answer names the
+  files that are changed already and how to put them back, and so does the next `ccx undo`. `take_out` has the git
+  commands that do it by hand when ccx can tell which merge it was. `--apply` ends with exit code 2 then. A grant and the page's Undo never take work out of
+  the project: they say that `ccx undo` in a terminal does it. What was merged or copied by hand ccx has no
   record of (until a `ccx verify RUN --ok 1` after a merge finds it): the copy is put back, and `still_in_project` names the
   files that the project's folder has as the run left them.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as

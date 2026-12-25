@@ -72,6 +72,14 @@ def when(value) -> int | None:
     return round(value) if ledger.is_finite_num(value) and 0 < value < 1e12 else None
 
 
+def worked_until(rec: dict) -> int | None:
+    """When the last AI of this round, or its check, was done; no review counts."""
+    times = [when(at + a[took]) for a in ledger.attempts_of(rec)
+             for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds"))
+             if (at := when(a.get(began))) and ledger.is_finite_num(a.get(took))]
+    return max((t for t in times if t), default=None)
+
+
 def worker(rung) -> dict | None:
     """{agent, model, effort} of a rung ccx recorded."""
     if not rung or not isinstance(rung, str):
@@ -186,7 +194,7 @@ def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
 class Facts:
     """What the records say about one job, before anybody asks for it."""
 
-    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None):
+    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
@@ -196,8 +204,14 @@ class Facts:
         self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
+        self.merges = self._merges(landed, {} if tips is None else tips) if self.apart else []
+        merged = {rid: out for rid, _, out in self.merges}
+        if self.copy and not self.copy.get("in") and "to" not in self.copy and self.work["run_id"] in merged:
+            self.copy = {}                                 # taken out here, and then git merged it: that is what counts
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
-        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.apart and notin.merged(self.p.runs / self.work["run_id"])
+        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
+        self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
+        self.landed = self.landed and not self.taken_from
         self.running = self._running()
         self.state = "blocked" if self.asks() and not self.running else state_word(Jobs._state(rec, self.running))
         self.check = self._check()
@@ -209,8 +223,49 @@ class Facts:
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
             self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None}) if out else {}
+            if self.taken_from:
+                self.undo = {"undone": self.taken_from["ts"]}
         if self.state == "done" and self.proof != "checked":
             self.state = "said_done"
+
+    def _merges(self, landed: set, tips: dict) -> list[tuple[str, str, dict | None]]:
+        """[(run, the run whose merge that was, None | {commit, ts})] of the rounds that git merged into the project, the newest first; with
+        the commit with which `ccx undo` on the command line took that merge out again, while that holds. `landed`: runs a queue
+        says so of. `tips`: what one reading of all jobs asked git for, {(project, branch): commit}."""
+        said, out, root = [], {}, worktree_repo(self.work["cwd"])
+        for r in reversed(self.job.runs):
+            rid = r["run_id"]
+            if rid in landed or notin.merged(self.p.runs / rid):         # a note that cannot be read still says that it was merged
+                said.append((rid, rid, notin.noted_merge(self.p.runs / rid, self.rd.json_file)))
+        rid, since = self.work["run_id"], self.copy.get("moved") or worked_until(self.work)
+        timed = when((ledger.attempts_of(self.work) or [{}])[-1].get("started_at"))          # not one that was closed for a ccx that died
+        if (rid not in [x[0] for x in said] and since and timed and self.work.get("state") != "running"
+                and not (self.p.runs / rid / filemoves.UNDONE).exists()):
+            # ccx merges all that is in the copy by then: a round that had ended a second before too. What a person merged is noted later
+            said[:0] = [(rid, of, row) for _, of, row in said
+                        if row.get("result") != "by_hand" and ledger.is_finite_num(row.get("ts")) and row["ts"] > since + 1][:1]
+        for of, noted in {of: x for _, of, row in said if (x := _dict(row.get("taken_out"))).get("commit")}.items():       # by either name of one merge
+            if root:
+                from . import stillthere
+                at = (root, noted.get("into"))
+                tip = tips[at] = tips.get(at) or stillthere.tip_of(*at)
+                known = self.rd.every(f"out {of} {noted['commit']}", 1e9, dict)
+                if tip not in known:
+                    known.clear()
+                    known[tip] = stillthere.taken_out(self.p, root, [of], tip)
+                if known[tip]:
+                    out[noted.get("merge")] = {k: noted.get(k) for k in ("commit", "ts")}
+        return [(rid, of, out.get(row.get("head") or 0)) for rid, of, row in said]
+
+    @property
+    def by_git(self) -> str | None:
+        """The newest merge by git of what this job made that is in the project: the run it was made for."""
+        return next((of for _, of, out in self.merges if not out), None)
+
+    @property
+    def revert(self) -> str | None:
+        """The command that has it back, for what `ccx undo` took out of the project."""
+        return f"git revert {self.taken_from['commit'][:12]}" if self.taken_from else None
 
     def say(self, key: str, **params) -> str:
         return say("api_" + key, self.p, lang=self.lang, **params)
@@ -315,8 +370,8 @@ class Facts:
     @property
     def stays(self) -> bool:
         """Do changes of earlier rounds, of another AI for one, stay in the folder when the last round is undone?"""
-        return not self.apart and any(r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists()
-                                      for r in self.parts[:-1])
+        return bool(self.by_git) if self.apart else any(
+            r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists() for r in self.parts[:-1])
 
     @property
     def undone(self) -> bool:
@@ -348,7 +403,8 @@ class Facts:
 
     def rev(self) -> str:
         rec = self.rec
-        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to")]
+        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to"),
+                self.undone, self.in_folder(), self.by_git]
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
@@ -425,12 +481,7 @@ class Facts:
     def ended_at(self) -> int | None:
         if self.running or self.state in NOT_BEGUN:
             return None
-        times = [when(_dict(self.rec.get("review")).get("ended_at"))]
-        for a in ledger.attempts_of(self.rec):
-            for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds")):
-                if (at := when(a.get(began))) and ledger.is_finite_num(a.get(took)):
-                    times.append(when(at + a[took]))
-        if known := [t for t in times if t]:
+        if known := [t for t in (when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)) if t]:
             return max(known)
         try:                                               # who wrote its end claimed that first
             return when((self.p.runs / self.rec["run_id"] / "final.lock").stat().st_mtime)
@@ -556,12 +607,20 @@ class Facts:
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):
                 add("stopped", self.who("stop", self.ended_at()) if rec.get("kind") == "user_stopped" else "ccx", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
                                         "ev_broke_off" if rec.get("kind") == "interrupted" else "ev_cap"))
+        by_git = self.say("ev_by_git", run=self.by_git) if self.by_git and not self.can_undo else None
         if self.verdict:
             ok = self.verdict["ok"]
             add("taken" if ok else "turned_down", self.who("accept", self.verdict.get("ts")), " ".join(filter(None, (self.say("ev_taken" if ok else "ev_turned_down"),
-                                                                         line(self.verdict.get("note"), 300)))), at=when(self.verdict.get("ts")))
+                                                                         line(self.verdict.get("note"), 300), by_git if ok else None))), at=when(self.verdict.get("ts")))
+        if by_git and not (self.verdict and self.verdict["ok"]):
+            add("taken", "ccx", by_git)
+        for gone in {x["commit"]: x for _, _, x in self.merges if x and x is not self.taken_from}.values():      # of an earlier round
+            add("undone", "line", self.say("ev_undone_by_line", commit=gone["commit"][:12]), at=when(gone["ts"]), ok=False)
         if "undone" in self.undo:
             left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]
+            if self.taken_from:
+                add("undone", "line", self.say("ev_undone_by_line", commit=self.taken_from["commit"][:12]), at=when(self.undo["undone"]), ok=not self.stays)
+                return out
             add("undone", self.who("undo", self.undo["undone"]), self.say("ev_undone_part", files=line(", ".join(left), 300)) if left else self.say("ev_undone"),
                 at=when(self.undo["undone"]), ok=not left)
         return out
