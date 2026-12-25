@@ -1,5 +1,6 @@
 """[review] late: work nobody from another company can review now is "not reviewed yet", and reviewed later (ccx/owed.py,
 ccx/latereview.py). Fake CLIs only."""
+import contextlib
 import json
 import os
 import shutil
@@ -13,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota,
-                 review, stop, ui, verdicts, workbench)
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
+                 queuecopy, quota, review, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -789,6 +790,26 @@ class TestOneCompanyWroteIt(Late):
             latereview._fix(self.p, load_config(self.p), done, note)           # and so does the round of fixes
         self.assertEqual(asked[1:], [(0.04, spent)])
 
+    def test_the_fix_of_work_that_went_on_by_itself_has_the_task_as_given(self):
+        _, rec = self.one_vendor()
+        heard, note = [], {**owed.read(self.p, rec["run_id"]), "again": {}}
+        for on in (None, {"why": "quota"}):
+            done = {**self.rec(rec["run_id"]), "kind": "review_issues", "went_on": on}
+            with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_why_no_fix", return_value=None), \
+                    mock.patch.object(latereview, "_capped", side_effect=lambda req, r, _: heard.append(req.whole_task)
+                                      or r.update(max_usd={"cap": 1}) or True):
+                latereview._fix(self.p, load_config(self.p), done, note)
+        self.assertEqual(heard, [None, delegate.all_asked(self.p, rec)])
+        self.assertTrue(heard[1] and "cannot be read" not in heard[1])
+
+    def test_of_two_that_went_on_in_one_second_the_last_counts(self):
+        at = "20260101-000000-"
+        for name, after in (("bbbb", None), ("ffff", "bbbb"), ("aaaa", "ffff")):
+            (self.p.runs / (at + name)).mkdir(parents=True)
+            ledger.write_record(self.p.runs / (at + name), {"run_id": at + name, "mode": "write", "state": "done",
+                                                            "resumed_from": after and at + after})
+        self.assertEqual(latereview._went_on(self.p, at + "bbbb")["run_id"], at + "aaaa")
+
     def test_no_fix_when_the_settings_of_the_repository_were_not_compared(self):
         got, _ = self.problems(repo_settings_not_compared=["x"])
         self.assertIn("not known whether the run changed settings", got["fix"])
@@ -1036,6 +1057,161 @@ class TestOneCompanyWroteIt(Late):
         fix = self.rec(it()["run"])
         self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
         return i, it, fix
+
+    def test_one_yes_to_a_list_is_no_review(self):
+        """`ccx q nod`: a piece nobody has reviewed yet is not done, and what waits on it does not start."""
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        q = ("q", "--cwd", str(self.repo))
+        one = self.j(*q, "add", "one", "--brief", "write one.py and two.py", "--mode", "write", "--to", "codex", "--check", "python -c 1")["id"]
+        two = self.j(*q, "add", "two", "--brief", "look", "--mode", "read", "--to", "claude", "--dep", one)["id"]
+        self.ccx(*q, "nod")
+
+        def look():
+            items = wq.load(self.repo)["items"]
+            return items[one]["status"], items[two]["status"], nod.due(self.p, self.repo, load_config(self.p))
+        self.ccx(*q, "run")
+        self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertTrue(owed.is_owed(self.rec(wq.load(self.repo)["items"][one]["run"])))
+        self.assertNotEqual(look()[2]["next"], "now")
+        self.ccx(*q, "nod")                                   # said once more: still no review
+        self.ccx(*q, "run")
+        self.assertEqual(look()[:2], ("unverified", "todo"))
+        self.assertIn(one, look()[2]["ids"])                  # it is not in the second yes, and still named
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
+
+    def ask_a_runner_to_stop(self, root):
+        """It has not ended by then, nor noted it. The command waits for no lock of the list."""
+        self.busy = stop.queue_runner(self.p, "q-" + "a" * 32, root)
+        self.busy.__enter__()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.queue._lock", side_effect=AssertionError):
+            self.assertEqual(stop.stop_for_cli(self.p, "q-" + "a" * 32, 0.1)["status"], "stop_unknown")
+
+    def test_a_stop_is_noted_however_the_runner_ends(self):
+        self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "look", "--mode", "read")
+        self.j("q", "--cwd", str(self.repo), "nod")
+        files = lambda: len(list((self.p.state / "queue-runs").iterdir()))
+        away = self.repo.with_name("away")
+        for held, left in (("lock", 2), ("folder", 2), (None, 0)):       # its list cannot be written then: the request stays
+            self.ask_a_runner_to_stop(self.repo)
+            if held == "folder":
+                self.repo.rename(away)
+                self.addCleanup(lambda: away.exists() and away.rename(self.repo))
+            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held == "lock" else contextlib.nullcontext():
+                self.assertFalse(self.busy.__exit__(KeyboardInterrupt, KeyboardInterrupt(), None))
+            if held == "folder":
+                self.assertFalse(self.repo.exists())
+                away.rename(self.repo)
+            self.assertEqual((files(), bool(wq.load(self.repo)["meta"].get("stopped"))), (left, not held))
+
+    def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):
+        self.steps("claude", {"files": {"one.py": ONE}})
+        i = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py", "--mode", "write", "--to", "claude")["id"]
+        self.j("q", "--cwd", str(self.repo), "nod")
+        self.ask_a_runner_to_stop(self.repo)                             # and never comes to note it
+        known = self.p.state / "queue-runs" / ("q-" + "a" * 32 + ".json")
+        status = lambda: wq.load(self.repo)["items"][i]["status"]
+        for alive in (True, False):                                      # through with the list, but its process is still there
+            if not alive:
+                self.j("q", "--cwd", str(self.repo), "nod")
+                self.ask_a_runner_to_stop(self.repo)
+                gone = subprocess.Popen([sys.executable, "-c", ""])
+                gone.wait()
+                known.write_text(json.dumps({**json.loads(known.read_text(encoding="utf-8")), "pid": gone.pid}), encoding="utf-8")
+            self.ccx("q", "--cwd", str(self.repo), "run")
+            self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"], known.exists()), ("todo", "look", False), alive)
+        self.j("q", "--cwd", str(self.repo), "nod")                      # the old request does not stop the new yes
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertNotEqual(status(), "todo")
+
+    def test_no_fix_where_the_person_said_no_more(self):
+        """Its list was stopped, or a budget is used up: the problems go to the person."""
+        def stopped(root):
+            self.j("q", "--cwd", str(root), "add", "later", "--brief", "look", "--mode", "read")
+            self.j("q", "--cwd", str(root), "nod")
+            nod.stopped(root)
+        def asked(root):
+            """A list without a yes, and its runner is still busy when the late review comes."""
+            self.ask_a_runner_to_stop(root)
+
+        def lost(root):
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                queuecopy.file_for(self.p, root).unlink()
+        for say, now, more in (("list was stopped", stopped, ()), ("list was stopped", asked, ()), ("does not show the piece", lost, ()), ("budget of its piece", lambda root: None, ("--budget", "0.0001")),
+                               ("budget of its list", lambda root: self.ccx("q", "--cwd", str(root), "budget", "0.000001"), ())):
+            with self.subTest(say=say):
+                self.tearDown()
+                self.setUp()
+                self.steps("codex", {"quota": True})
+                self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": "fixed = 1\n"}})
+                _, it = self.queued(*more)
+                first = it()["run"]
+                now(self.repo)
+                self.quota("codex", 0.1)
+                self.says("codex", "issues", "pass")
+                self.assertIn(say, self.pay()[0]["fix"])
+                if now is stopped:
+                    self.assertEqual(nod.due(self.p, self.repo, load_config(self.p))["why"], "look")       # not "done": one piece is not
+                self.assertEqual((self.repo / "two.py").read_text(encoding="utf-8"), TWO)
+                if now is not lost:
+                    self.assertEqual((it()["run"], it()["status"]), (first, "unverified"))
+
+    def test_a_stop_counts_until_the_list_is_given_out_again(self):
+        self.steps("claude", {"files": {"one.py": ONE}})
+        self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py", "--mode", "write", "--to", "claude")
+        is_stopped = lambda: wq.load(self.repo)["meta"].get("stopped")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            nod.stopped(self.repo)
+            self.assertTrue(is_stopped())
+            nod.give(self.repo)
+            self.assertFalse(is_stopped())
+            nod.stopped(self.repo)
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertTrue(is_stopped())                                    # its yes was stopped: that waits for a new one
+        self.j("q", "--cwd", str(self.repo), "nod", "--off")
+        self.ccx("stop", "--all")
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertTrue(is_stopped())                                    # nothing may start: it was not given out
+        self.ccx("stop", "--lift", "--yes")
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertFalse(is_stopped())
+
+    def test_no_fix_after_a_stop_for_a_piece_that_was_gone_on_with(self):
+        """`ccx resume` of its run: the item still names the first run."""
+        self.steps("codex", *[{"quota": True}] * 2)
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": TWO + "# more\n"}}, {"files": {"two.py": "fixed = 1\n"}})
+        _, it = self.queued()
+        self.ccx("resume", it()["run"], "go on")
+        second = next(d.name for d in self.p.runs.iterdir() if self.rec(d.name).get("resumed_from") == it()["run"])
+        nod.stopped(self.repo)
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.assertIn("list was stopped", self.pay(second)[0]["fix"])
+        self.assertEqual((self.repo / "two.py").read_text(encoding="utf-8"), TWO + "# more\n")
+
+    def test_no_fix_after_a_stop_of_a_list_in_a_subfolder(self):
+        """Two writers at once: each has a worktree of the whole repository, which does not say where the list is."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "x.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        self.steps("codex", *[{"quota": True}] * 3)
+        self.steps("claude", *[{"files": {"one.py": ONE, "two.py": TWO}}] * 2, *[{"files": {"two.py": "fixed = 1\n"}}] * 2)
+        for name in ("one", "other"):
+            self.j("q", "--cwd", str(sub), "add", name, "--brief", f"write one.py and two.py {name}", "--minutes", "5",
+                   "--mode", "write", "--to", "codex", "--check", "python -c 1")
+        self.ccx("q", "--cwd", str(sub), "run")
+        run = wq.load(sub)["items"]["q1"]["run"]
+        self.assertNotEqual(self.rec(run)["cwd"], str(sub))
+        nod.stopped(sub)
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.assertIn("list was stopped", self.pay(run)[0]["fix"])
 
     def two_places(self):
         """With two pieces at once each has its worktree."""

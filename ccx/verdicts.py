@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import lead, learn, ledger, notin, oslock
+from . import lead, learn, ledger, notin, oslock, waitlist
 from .assessment import assess, check_status, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -360,6 +360,7 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
             learn.checkpoint(p, cwd, "fail", record["task"], str(record["step"]), "--reason", "error",
                              "--note", note or f"ccx run {run_id} failed verification")
     _write_record(p.runs / run_id, record)
+    waitlist.settled(p, run_id, judging=True)
     ledger.append_event(p, {"type": "verify", "run_id": run_id, "ok": ok, "reason": reason, "ts": time.time(),
                             **({"run_status": "partial"} if partial else {})})
     if pending or learn_skipped:
@@ -397,6 +398,7 @@ def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
                          "`ccx verify RUN --ok 0|1` changes it")
     record["dismissed"] = {"note": note, "ts": time.time(), **lead.behind()}
     _write_record(p.runs / run_id, record)
+    waitlist.settled(p, run_id, judging=True)
     ledger.append_event(p, {"type": "dismiss", "run_id": run_id, "note": note, "ts": time.time()})
     return {"run_id": run_id, "dismissed": True, "learned": [],
             **({"note": f"its provisional record ({record['learned']}) already in routing stays"}

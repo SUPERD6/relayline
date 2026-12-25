@@ -66,7 +66,8 @@ def check_later(p, cfg: dict) -> bool:
     from .winproc import BACKGROUND
     p.state.mkdir(parents=True, exist_ok=True)
     stamp.write_text(str(int(now)), encoding="utf-8")
-    subprocess.Popen([*ccx_argv(), "doctor", "--self-check", "due"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([*ccx_argv(), "doctor", "--self-check", "due"], env={**os.environ, "CCX_UNHEARD": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **BACKGROUND)
     return True
 

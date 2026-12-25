@@ -7,10 +7,12 @@ there by the adapters), or where the tool's own settings say it (an adapter's `p
 what the person said in quota.paid_overflow, and until they have looked it counts as on."""
 from __future__ import annotations
 
+import os
 import re
 import time
 
 KEY = "quota.paid_overflow"
+ALONE = "CCX_ALONE"             # set for what ccx's alarm starts with nobody there (ccx/commands/go_on.py)
 WORDS = ("on", "off", "ok")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -33,6 +35,13 @@ def said(cfg: dict) -> dict[str, str]:
         if fits(word.strip()):
             out[agent.strip()] = word.strip()
     return out
+
+
+def both(here: dict, there: dict) -> list[str]:
+    """What holds after settings from elsewhere came in: a yes to go on only where both say it; of the rest, this computer's
+    word, else an "on" from there. `here`, `there`: {"quota.paid_overflow": ...}."""
+    a, b = (said({"quota": {"paid_overflow": x.get(KEY)}}) for x in (here, there))
+    return [f"{k}={v}" for k, v in {**b, **a}.items() if v == "on" or k in a and (v == "off" or b.get(k) == v)]
 
 
 def subscription(cfg: dict, agent: str) -> bool:
@@ -69,8 +78,9 @@ def state(cfg: dict, agent: str, readings: list[dict]) -> dict:
 
 
 def held(st: dict) -> bool:
-    """No new work for it once little of its quota is left."""
-    return st["on"] and not st["agreed"]
+    """No new work for it once little of its quota is left. A yes is for work the person starts: with nobody there ccx waits
+    for the reset instead."""
+    return st["on"] and not (st["agreed"] and not os.environ.get(ALONE))
 
 
 def command(cfg: dict, agent: str, word: str) -> str:

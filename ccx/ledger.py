@@ -96,6 +96,10 @@ def _are_tokens(use, unknown: bool = False) -> bool:
     return isinstance(use, dict) and all(isinstance(v, (int, float)) or unknown and v is None for v in use.values())
 
 
+# how the labels of runs begin that ccx starts for itself: not work somebody gave it
+OWN_LABELS = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+
+
 def _run_id(in_order: bool = True) -> str:
     """YYYYMMDD-HHMMSS-xxxx: the last four are the part of the second in 1/256 and two drawn ones, so that of two runs of a
     job that begin in the same second the later one has the larger id (#1975), 4 ms apart (16 on Windows before Python 3.13)."""
@@ -727,9 +731,10 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def midnight() -> float:
-    t = time.localtime()
-    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+def midnight(ahead: int = 0) -> float:
+    """When today began; `ahead`: so many days later."""
+    t = time.localtime(time.time())
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + ahead, 0, 0, 0, 0, 0, -1))
 
 
 def day_of(row: dict) -> float:

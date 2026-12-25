@@ -1,6 +1,6 @@
 """#1034: the page's undo preview must not decode names from `workspace.undo` a second time.
 
-`undo` returns real names (git `-z` output). `_unquote` would strip the quotes of a real name that starts and ends
+`undo` returns real names (git `-z` output). `unquoted` would strip the quotes of a real name that starts and ends
 with a double quote (a legal file name on Linux and macOS, not on Windows). So the fake `undo` / `judge` here hand
 over such names directly: nothing touches the file system, so the tests run the same on every system."""
 import json

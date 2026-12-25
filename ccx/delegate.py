@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, stayin, subagents, walk)
+               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1096,6 +1096,8 @@ def _with_beat(fn):
         beat = _Beat()
         try:
             with beat.after:
+                if standby.HERE:
+                    beat.after.callback(standby.Watch(p, beat).end)
                 try:
                     return fn(req, p, beat)
                 except OSError as e:
@@ -1264,7 +1266,7 @@ RESTART_NOTE = ("(An earlier run of this task, {run_id}, ended before its sub-ag
 
 
 FRESH_NOTE = ("run {run_id} had no session to continue (it ended before its sub-agent had one: cut off, or failed before "
-              "that): this run started a new session and sent it the task as first given, with these words")
+              "that): this run started a new session and sent it the task as first given, what was asked since, and these words")
 SESSION_NOT_HELD = ("ccx could not hold this session for the run ({why}): another ccx starting a run in it at the same "
                     "moment would not have been turned away")
 BRANCH_NOTE = ("the run being continued worked on branch `{was}`; `{now}` is checked out now and the work went on there "
@@ -1276,23 +1278,34 @@ class NothingToResume(ValueError):
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
 
 
+def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: dict) -> None:
+    """An attempt is about to start: what the record says of it while it runs."""
+    from . import takeover_run
+    from .credential_guard import record_guard
+    record["current"] = current
+    record_guard(record, current, guard)
+    if record.get("as_able_as"):
+        takeover_run.held_to(record, spec, first)           # now, not when it stops: the run after this one goes by it too
+
+
 FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
 
 
-def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -> str:
+def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "") -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md; `fixes`: also what a review found, given to a fix round) and (`report`) what the last run
-    reported. "" when there is nothing."""
+    asked (follow-up.md; `fixes`: also what a review found, given to a fix round; not one that says what `words`, sent as
+    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
-            if fixes or not rec.get("review_round"):
-                asked.append((f.read_text(encoding="utf-8").strip(), f, rec.get("review_round")))
+            said = f.read_text(encoding="utf-8").strip()
+            if said != words and (fixes or not rec.get("review_round")) and not rec.get("went_on"):     # there ccx itself said it
+                asked.append((said, f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
-        if rec.get("went_on_from"):
+        if rec.get("went_on_from") or rec.get("fresh_session"):
             break                           # its brief.md holds all that was asked before it
         try:
             rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
@@ -1301,7 +1314,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) ->
     said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
     for x, where, found in asked:
-        take = min(room, 4000)
+        take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
         parts.append(f"\n\n{FOUND if found else 'Asked after that:'}\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
@@ -1382,11 +1395,24 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
+def all_asked(p: Paths, rec: dict) -> str:
+    """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
+    task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
+    return task + since_then(p, rec, report=False, fixes=False)
+
+
+def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
+    """The task as first given with what was asked since; None when its text cannot be read."""
+    task = task_text(p, prev)
+    return task and task + since_then(p, prev, report=False, words=words)
+
+
 def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
-    """#1215: what a new session is sent in place of a run that never had one: the task as first given, a note that the
-    earlier run ended before it had a session, and the words of this resume (left out when they already hold the task,
-    as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
-    started it anew (that one is named: continue it) or when the task text cannot be read."""
+    """#1215: what a new session is sent in place of a run that never had one: the task as first given with what was asked
+    since (nobody may be there to say it again, ccx/standby.py), a note that the earlier run ended before it had a session,
+    and the words of this resume (which go first when they already hold the task, as a queue's resume brief does). `task`:
+    `task_so_far` as it was approved (ccx/grant_dispatch.py). Raises NothingToResume, before anything is prepared, when another
+    run already started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
     if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
         raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
@@ -1396,19 +1422,21 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
         raise NothingToResume(
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
-    if task is None:
-        task = task_text(p, prev)
-    if task is None:
+    words = (words or "").strip()
+    task, first = task or task_so_far(p, prev, words), task_text(p, prev) or ""
+    if not (task or "").startswith(first):
+        first = ""                              # the file changed since that was approved: what was approved is sent
+    if not task:
         raise NothingToResume(
             f"run {rid} ended before its sub-agent had a session (it was cut off, or it failed before that), so there "
             f"is no conversation to continue, and its task text ({p.runs / str(rid) / 'brief.md'}) cannot be read to "
             f"start one anew. Send the task again as a new run: `ccx run --to {prev.get('to') or 'AGENT'} --mode "
             f"{prev.get('mode') or 'write'} --brief-file FILE` (look at `git status` first for anything it already changed)")
-    words = (words or "").strip()
     note = RESTART_NOTE.format(run_id=rid)
-    if words and task in words:
-        return f"{words}\n\n{note}"
-    return f"{task}\n\n{note}" + (f"\n\n{words}" if words else "")
+    if first and first in words:
+        return f"{words.replace(first, task, 1)}\n\n{note}"
+    more = f"\n\n{words}" if words else ""
+    return f"{first.removesuffix(more)}{task.removeprefix(first)}\n\n{note}{more}"            # said at an earlier start: once will do
 
 
 def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
@@ -1427,8 +1455,8 @@ def _agent_is_there(prev: dict, cfg: dict) -> None:
 def _branch(cwd: Path) -> str | None:
     """#1217: the branch checked out in cwd, "(detached HEAD)" when none is, None outside git or when git cannot say."""
     try:
-        from .gitstate import _git
-        r = _git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
+        from .gitstate import git
+        r = git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode == 0 and r.stdout.strip():
@@ -1481,7 +1509,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
                    allow_subagents=req.allow_subagents, subagents=req.subagents,
                    budget_usd=req.budget_usd, mcp=req.mcp,
-                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
+                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
                    queue_run=req.queue_run,
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
@@ -1842,7 +1870,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
-        "requested_agent": requested["agent"], "requested_model": requested["model"],
+        "requested_agent": requested["agent"], "requested_model": requested["model"], **unattended.came(), **unattended.limits(req),
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
@@ -1915,15 +1943,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
                        "clock": max(CLOCK_BASE_AT_START, clock_base()), **_asked(req)},
     }
-    if req.review_round and prev:
-        first = (prev.get("attempts") or [{}])[0]
-        record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
-        record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
-        if prev.get("quota_fallback"):
-            record["quota_fallback"] = takeover.without_prompt(prev["quota_fallback"])
-        if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = takeover.without_prompt(prev["takeover"])
-        record["hands_before"] = takeover.hands(prev)
+    if prev:
+        takeover.take_along(record, prev, req.review_round)
+        if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
+            req.whole_task = all_asked(p, prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -2068,10 +2091,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
         with no model fit for it and why). Nobody who had the job gets it again. wide: "crash" = the agents
         defaults.crash_fallback names, "quota" = those and the ones a quota stop may always switch between, "" = only the latter."""
-        fb, unfit, had = None, {}, takeover.tried(record)
+        fb, unfit, had, stopped_one = None, {}, takeover.tried(record), takeover.held_to(record, spec, first=i == 0)
         for exclude in ([had + spared] if spared else []) + [had]:
             unfit = {}
-            fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+            fb = fb or _fallback_plan(req, p, cfg, stopped_one, exclude=exclude, takeover=wide, why=unfit)
         record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
@@ -2386,7 +2409,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
-        from .credential_guard import protect, record_guard
+        from .credential_guard import protect
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env, p.state)
         except ValueError as e:
@@ -2432,11 +2455,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.update(to=to, session_id=session)
         agents.note_proof(record, to)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
-        record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
-                             "tier": spec.get("tier"),
-                             "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
-                             "before": seen.get(resume_id) if cli == "codex" else None, **env_report}
-        record_guard(record, record["current"], guard)
+        _starts(record, spec, i == 0, guard, {
+            "n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli, "tier": spec.get("tier"),
+            "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
+            "before": seen.get(resume_id) if cli == "codex" else None, **env_report})
         if vendor_change:
             _write_record(run_dir, record)      # persist the incoming vendor even if ccx dies as it starts
             if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
@@ -2852,7 +2874,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
-                       **({"tier": spec["tier"]} if spec.get("tier") else {})}
+                       **{k: spec[k] for k in ("tier", "instead_of") if spec.get(k)}}
             if new:
                 swaps += 1
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]

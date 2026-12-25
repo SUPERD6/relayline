@@ -187,7 +187,7 @@ def receipt_notes(res: dict) -> list[str]:
     """Facts that must survive a compact receipt; no claim that an unstarted fallback ran."""
     notes = []
     if res.get("fresh_session"):                    # #1215: a resume that could only start the task anew
-        notes.append("new session: the run it continued never had one, so it was sent the task as first given")
+        notes.append("new session: the run it continued never had one, so it was sent the task as first given and what was asked since")
     if res.get("branch_note"):                      # #1217
         notes.append("branch: " + res["branch_note"])
     if res.get("session_not_held"):                 # #1216: no lock on this file system
@@ -213,6 +213,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"{x['from']} {'was logged out' if x.get('logged_out') else 'stopped midway'}; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    if res.get("went_on"):
+        notes.append(res["went_on"])
     notes += res.get("needs_login") or []
     if res.get("review_void"):
         notes.append(res["review_void"])

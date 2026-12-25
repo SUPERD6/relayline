@@ -95,7 +95,7 @@ def _load(p, rid) -> dict | None:
     return {**rec, "run_id": rid} if isinstance(rec, dict) else None
 
 
-def _when(r: dict) -> tuple:
+def when(r: dict) -> tuple:
     """Which of a job's runs began first: an id of an older ccx says it only to the second."""
     ts = r.get("ts")
     return r["run_id"][:15], ts if ledger.is_finite_num(ts) else 0, r["run_id"]
@@ -109,8 +109,8 @@ def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
 
 def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
     rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
-            and (until is None or _when(r) < _when(until))] if session else []
-    return max(rows, key=_when)["run_id"] if rows else None
+            and (until is None or when(r) < when(until))] if session else []
+    return max(rows, key=when)["run_id"] if rows else None
 
 
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
@@ -138,7 +138,7 @@ def root(p, rec: dict) -> str | None:
     while rec and rec.get("run_id") and rec["run_id"] not in seen:
         seen[rec["run_id"]] = rec
         up, rec = _before(p, rec)
-    return min(seen.values(), key=_when)["run_id"] if seen else None
+    return min(seen.values(), key=when)["run_id"] if seen else None
 
 
 def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
@@ -234,7 +234,7 @@ def before(p, prev: dict, job=None) -> dict:
 
 def named_last(found: dict[str, dict], cap: str) -> dict | None:
     """The run of the job on whose command this cap was named last (0 = no limit counts, too)."""
-    return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=_when, default=None)
+    return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
 def look(p, prev: dict, caps: dict) -> None:

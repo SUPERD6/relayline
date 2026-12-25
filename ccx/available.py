@@ -689,6 +689,9 @@ def why_not_paid(p, cfg: dict, agent: str, model: str | None = None) -> str:
     if not (held := paid_hold(p, cfg, agent, model)):
         return ""
     paid, _, w = held
+    if paid["agreed"]:
+        return (f"{agent}: not started, because it could cost real money ({paid_why(held)}) and nobody is there: ccx goes on by "
+                f"itself after the reset ({_clock(w['resets_at']) if w['resets_at'] else 'time not known'}), or start it yourself")
     day = time.strftime("%Y-%m-%d", time.localtime(max(w["resets_at"] or 0, time.time())))
     other = pick(p, cfg, exclude=(agent,))["agent"]
     return (f"{agent}: not started, because it could cost real money: {paid_why(held)} ({agents.get(agent).paid_where}). "

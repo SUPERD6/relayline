@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -166,11 +167,33 @@ def test_a_line_that_names_no_folder_settles_it_from_anywhere(repo, inside, monk
 def test_a_path_from_here_gives_no_line_where_the_line_names_no_folder(repo, inside, capsys):
     ask(capsys, "setup", "--yes", "--hub", "../b")
     ask(capsys, "setup", "--yes", "--hub=b")
+    ask(capsys, "setup", "--restore", "pack.zip", "--yes")
+    ask(capsys, "setup", "--restore", "/srv/pack.zip", "--ye")
     ask(capsys, "config", "set", "report.publish_dir", "./b")
     ask(capsys, "setup", "--yes", "--hub", "/srv/b")
     ask(capsys, "config", "set", "board.github", "me/tasks")
     assert sorted(str(x["cmd"]) for x in waiting.asks(paths())[0]) == [
-        "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --yes --hub /srv/b"]
+        "None", "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --restore /srv/pack.zip",
+        "ccx setup --yes --hub /srv/b"]
+    assert onlyperson.asked(cli.parse(["setup", "--restore", "/srv/pack.zip", "--yes"])) == ("settings", True)
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_a_look_into_a_pack_is_no_restore(terminal, repo, inside, monkeypatch, tmp_path, capsys):
+    from ccx import backup
+    paths().memory.mkdir(parents=True, exist_ok=True)
+    (paths().memory / "journal.jsonl").write_text("{}\n", encoding="utf-8")
+    pack = backup.make(paths(), "test")["pack"]
+    assert ask(capsys, "setup", "--restore", pack, "--yes")[0] == 2 and len(waiting.asks(paths())[0]) == 1
+    monkeypatch.delenv("CCX_DEPTH")
+    monkeypatch.delenv("CCX_PARENT_RUN")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: terminal, readline=lambda: "", fileno=lambda: 0))
+    monkeypatch.setattr("builtins.input", mock.Mock(side_effect=EOFError))      # NUL looks like a terminal on Windows
+    monkeypatch.setattr("ccx.lead.lead_identity", lambda *a: "claude")
+    assert cli.main(["setup", "--restore", pack]) == 0
+    assert len(waiting.asks(paths())[0]) == 1 and not onlyperson.to_tell(paths())
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    assert waiting.asks(paths()) == ([], 0) and onlyperson.to_tell(paths())
 
 
 def test_another_hub_is_another_set_of_limits(repo, inside, tmp_path, capsys):

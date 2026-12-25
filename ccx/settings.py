@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 import tomllib
@@ -368,6 +369,11 @@ SETTINGS = {
                                 "the same way (default true)"),
     "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
                                "the project or the temp folder (default 100; 0 = do not look)"),
+    "run.go_on": (_bool, "true | false: experimental, Windows only: work that a usage limit stopped goes on by itself when the "
+                         "limit is back, and work that a restart or a power cut ended goes on when you sign in; plugged in, "
+                         "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
+    "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
+                              "go to sleep by itself (Windows, macOS; default false)"),
     "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "
                                   "rounds, whoever goes on with it) once its tokens come to this many $ at API prices, which a "
                                   "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
@@ -435,6 +441,8 @@ SETTINGS = {
     "hooks.antigravity_start": (_bool, "true | false: `ccx sync` puts ccx's SessionStart group into Antigravity's "
                                        "~/.gemini/config/hooks.json, so Antigravity is told where another tool "
                                        "stopped mid-task (experimental, default false; false takes it out again)"),
+    "backup.before_upgrade": (_bool, "true | false: the first command of another ccx version packs ccx's own data before "
+                                     "it does anything (default true; docs/backup.md)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
     "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
@@ -448,7 +456,13 @@ def toml_value(v) -> str:
         return repr(v)
     if isinstance(v, list):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {toml_value(x)}" for k, x in v.items()) + "}"
     return json.dumps(str(v), ensure_ascii=False)
+
+
+def _toml_key(k: str) -> str:
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
 
 
 def _write_settings(path: Path, text: str) -> None:
@@ -509,14 +523,24 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
         before = list(modules_on(p)) if key == "modules.on" else []
-        cur = {}
-        if p.settings.exists():
-            cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
-        sec, name = key.split(".", 1)
-        cur.setdefault(sec, {})[name] = val
-        lines = ["# written by `ccx config set`; edit with that command"]
-        for s, vals in cur.items():
-            lines.append(f"\n[{s}]")
-            lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
-        _write_settings(p.settings, "\n".join(lines) + "\n")
+        write_value(p.settings, key, val)
         return {key: val, **(_turn_on_modules(p, val, before) if key == "modules.on" else {})}
+
+
+def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
+    """One value in a settings file, the rest as it is. The caller holds its lock and has looked at the value. `key`:
+    "section.name", or its parts where it lies deeper."""
+    cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    *at, name = key.split(".", 1) if isinstance(key, str) else key
+    into = cur
+    for part in at:
+        into = into.setdefault(part, {})
+    into[name] = val
+    lines = ["# written by `ccx config set`; edit with that command"]
+    lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in cur.items() if not isinstance(v, dict)]     # in no section
+    for s, vals in cur.items():
+        if not isinstance(vals, dict):
+            continue
+        lines.append(f"\n[{_toml_key(s)}]")
+        lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in vals.items()]
+    _write_settings(path, "\n".join(lines) + "\n")
