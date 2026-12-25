@@ -8,7 +8,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, queue as wq, takeout, untracked, workspace
+from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
@@ -288,6 +288,7 @@ def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | Non
     out, go = look(p, run_id)
     if not out:
         return None
+    from . import takeout                                   # here: it loads all that `ccx q accept` needs
     if go and go.get("new"):
         if apply and not here:                              # a cut-off may have come before this was written down
             out |= takeout.write_down(p, go["root"], run_id, go["runs"], go["x"], go["new"])
