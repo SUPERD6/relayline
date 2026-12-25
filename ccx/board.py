@@ -19,9 +19,9 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, hooktimeout, memory, oslock, printed
+from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
 from .metering import cost_unknown, cost_words
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, atomic_text
 
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
 
@@ -113,9 +113,15 @@ journal = _file             # its public name, for who reads it a few new lines 
 
 def _json(f: Path) -> dict:
     try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _cursors(f: Path) -> dict:
+    """Up to which message each reader has read. What is not a number (a damaged file) counts as nothing read."""
+    return {who: n for who, n in _json(f).items() if type(n) is int}
 
 
 def _save(f: Path, data: dict) -> None:
@@ -325,8 +331,9 @@ def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
     return e
 
 
-def read(root: Path, reader: str, advance: bool = True) -> list[dict]:
-    """Unread messages for `reader`; a session seen for the first time starts where its vendor last read."""
+def read(root: Path, reader: str, advance: bool = True, later: list | None = None) -> list[dict]:
+    """Unread messages for `reader`; a session seen for the first time starts where its vendor last read. `later`: as in
+    `memory.delta`, the step that marks them as read is added to it (the per-turn hook, #2018)."""
     reader = norm(reader)
     v = vendor_of(reader)
     cf = _dir(root) / "board.cursors.json"
@@ -334,27 +341,44 @@ def read(root: Path, reader: str, advance: bool = True) -> list[dict]:
         return []                       # no board here: nothing to read, and no lock file made in this project
     with _lock(root):
         es = entries(root)
-        cur = _json(cf)
+        cur = _cursors(cf)
         start = int(cur.get(reader, cur.get(v, 0)))
         own = int(cur.get(reader, 0))          # messages to this very session: from its own cursor, never skipped
         new = [e for e in es if e["id"] > start or (e["id"] > own and e.get("to") == reader)]
+        out, bad = [], []
+        for e in new:           # the cursor moves past all of them: a damaged record must not take the batch (#972)
+            frm = e.get("from")
+            # another reader's message is not this one's to report; without a recipient nobody can tell whose it is
+            if isinstance(e.get("to"), str) and not for_me({**e, "from": frm if isinstance(frm, str) else "?"}, reader):
+                continue
+            try:
+                out.append(_shown(e))
+            except (KeyError, TypeError) as err:
+                bad.append(type(err).__name__)
         if advance and es and (new or reader not in cur):
             last = es[-1]["id"]
-            cur[reader] = last
-            cur[v] = max(int(cur.get(v, 0)), last)
-            _save(cf, cur)
-    out, bad = [], []
-    for e in new:               # the cursor has moved: one damaged record must not take the batch with it (#972)
-        frm = e.get("from")
-        # another reader's message is not this one's to report; without a recipient nobody can tell whose it is
-        if isinstance(e.get("to"), str) and not for_me({**e, "from": frm if isinstance(frm, str) else "?"}, reader):
-            continue
-        try:
-            out.append(_shown(e))
-        except (KeyError, TypeError) as err:
-            bad.append(type(err).__name__)
+            if later is None:
+                _move(cf, cur, reader, last)
+            elif not out:           # nothing to say, so nothing to lose: at once, and a failure is not worth a line
+                try:
+                    _move(cf, cur, reader, last)
+                except OSError as e:
+                    hooktimeout.note(e, "board cursor")
+            else:
+                later.append(lambda: _read_up_to(root, cf, reader, last))
     memory.say_skipped("board message", bad)
     return out
+
+
+def _move(cf: Path, cur: dict, reader: str, last: int) -> None:
+    for who in (reader, vendor_of(reader)):
+        cur[who] = max(int(cur.get(who, 0)), last)
+    _save(cf, cur)
+
+
+def _read_up_to(root: Path, cf: Path, reader: str, last: int) -> None:
+    with _lock(root):
+        _move(cf, _cursors(cf), reader, last)
 
 
 def thread(root: Path, name: str) -> list[dict]:
@@ -425,9 +449,9 @@ def line(e: dict, whole: bool = True) -> str:
 
 
 # ------------------------------------------------------------------ the shared document: what changed
-def context_changes(root: Path, reader: str, advance: bool = True) -> str:
+def context_changes(root: Path, reader: str, advance: bool = True, later: list | None = None) -> str:
     """Lines of .ccx/context.md that changed since this vendor last looked (never the whole file; nothing the
-    first time, when the vendor simply has the file now)."""
+    first time, when the vendor simply has the file now). `later`: as in `read`."""
     ctx = _dir(root) / "context.md"
     if not ctx.exists():
         return ""
@@ -435,13 +459,19 @@ def context_changes(root: Path, reader: str, advance: bool = True) -> str:
     seen = _dir(root) / "seen" / f"context.{v}.md"
     now = ctx.read_text(encoding="utf-8", errors="replace")
     old = seen.read_text(encoding="utf-8", errors="replace") if seen.exists() else None
-    if advance and old != now:
-        _seen_dir(root)
-        seen.write_text(now, encoding="utf-8")
-    if old is None or old == now:
+    if old == now:
         return ""
-    diff = [d for d in difflib.unified_diff(old.splitlines(), now.splitlines(), lineterm="", n=0)
-            if d[:1] in "+-" and not d.startswith(("+++", "---")) and d[1:].strip()]
+    diff = [] if old is None else [
+        d for d in difflib.unified_diff(old.splitlines(), now.splitlines(), lineterm="", n=0)
+        if d[:1] in "+-" and not d.startswith(("+++", "---")) and d[1:].strip()]
+
+    def looked():
+        _seen_dir(root)
+        atomic_text(seen, now, cache=True)      # in one step: half a copy would show the whole document as new
+    if advance and (later is None or not diff):
+        looked()
+    elif advance:
+        later.append(looked)
     if not diff:
         return ""
     shown = [d[:160] for d in diff[:DIFF_LINES]]
@@ -450,47 +480,70 @@ def context_changes(root: Path, reader: str, advance: bool = True) -> str:
         "\n".join(shown) + more
 
 
-def turn_text(root: Path, reader: str, budget: int = TURN_CHARS) -> str:
+def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> str:
     """What one turn sees: new board messages for this reader, the shared document's changed lines and the
-    project journal lines the others added, within ~300 tokens. '' when nothing is new."""
+    project journal lines the others added, within ~300 tokens. '' when nothing is new.
+
+    `save(text, then)` (the hook) keeps the text so far as the output of a turn that is cut off, then runs `then`, which
+    marks its last piece as seen: a cut costs a repeat at the next turn, never the piece (#2018). A piece that cannot be
+    marked is taken out again, or every turn would say it."""
     from . import project
     parts, used = [], 0
+    keep = save or (lambda text, then: then())
+
+    def say(name: str, piece: str, later: list) -> None:
+        parts.append(piece)
+        try:
+            keep("\n\n".join(parts), lambda: [mark() for mark in later])
+        except Exception:
+            parts.pop()
+            hookbudget.take_back(name)
+            keep("\n\n".join(parts), lambda: None)      # a cut from here on does not print it either
+            raise
+    hookbudget.part("board messages")
     try:
-        msgs = read(root, reader)
-    except Busy as e:           # #1526: not read, so the cursor did not move: they show at a later turn
+        later: list = []
+        if msgs := read(root, reader, later=later):
+            out, n = [HEADER], 0
+            for i, e in enumerate(msgs):
+                ln = line(e, whole=True)
+                if n + len(ln) > budget * 0.7:
+                    out.append(f"… {len(msgs) - i} more unread: `ccx board`")
+                    break
+                out.append(ln)
+                n += len(ln)
+            say("board messages", "\n".join(out), later)
+            used = n
+    except Busy as e:           # #1526: the cursor did not move: they show at a later turn
         hooktimeout.busy("board messages", e)
-        msgs = []
         parts.append(BUSY_LINE)
         used += len(BUSY_LINE)
-    if msgs:
-        out = [HEADER]
-        for i, e in enumerate(msgs):
-            ln = line(e, whole=True)
-            if used + len(ln) > budget * 0.7:
-                out.append(f"… {len(msgs) - i} more unread: `ccx board`")
-                break
-            out.append(ln)
-            used += len(ln)
-        parts.append("\n".join(out))
+    except Exception as e:  # noqa: BLE001 — e.g. a cursor file nobody can write: the rest of the turn still comes
+        print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
+        hooktimeout.note(e, "board messages")
+        parts.append(f"[ccx board: unread messages could not be shown ({type(e).__name__}): `ccx board --peek`]")
+        used += len(parts[-1])
+        keep("\n\n".join(parts), lambda: None)
     # the notes first: a handoff is named in them, and what comes last is cut
-    for name, step in (("project notes", lambda: project.delta_text(root, vendor_of(reader), in_a_turn=True)),
-                       ("shared document", lambda: context_changes(root, reader))):
+    for name, step in (("project notes",
+                        lambda later: project.delta_text(root, vendor_of(reader), in_a_turn=True, later=later)),
+                       ("shared document", lambda later: context_changes(root, reader, later=later))):
+        later = []
+        hookbudget.part(name)
         try:
-            extra = step()
+            extra = step(later)
+            if not extra:
+                continue
+            if used + len(extra) > budget:
+                extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md, `ccx board`)"
+            say(name, extra, later)
         except Busy as e:       # #1526: the project journal was busy: its lines come at a later turn (cursor kept)
             hooktimeout.busy(name, e)
             continue
         except Exception as e:  # noqa: BLE001 — the messages above are marked read: losing them here is for good (#889)
-            if not parts:
-                raise
             print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
             hooktimeout.note(e, name)
             continue
-        if not extra:
-            continue
-        if used + len(extra) > budget:
-            extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md, `ccx board`)"
-        parts.append(extra)
         used += len(extra)
     return "\n\n".join(p for p in parts if p.strip())
 # ------------------------------------------------------------------ GitHub fallback (a private repository only)

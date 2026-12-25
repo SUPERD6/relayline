@@ -309,14 +309,16 @@ def after_bg(p, run_id: str):
             pass
 
 
-def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[str]:
+def take(p, agent: str, session: str | None, cwd: Path | None = None, save=None) -> list[str]:
     """For the per-turn hook: the pending notices for this lead, removed as they are shown (once). A notice for
     another session is left alone; one without a session goes to the first lead of its vendor in its folder. A file
-    that cannot be read is removed, so it never costs a turn its other lines."""
+    that cannot be read is removed, so it never costs a turn its other lines. `save(lines, then)` (the hook) keeps the
+    lines as the output of a turn that is cut off, then runs `then`, which removes the notices: a cut costs a repeat at
+    the next turn, never a notice (#2018)."""
     d = _dir(p)
     if not d.is_dir():
         return []
-    out = []
+    found, out = [], []
     now = time.time()
     from .board import vendor_of
     me = vendor_of(agent)
@@ -356,9 +358,15 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
                 if _rm(f):
                     hooktimeout.note(e, "damaged run notice")
                 continue
-        if _rm(f):                            # shown only when it could be taken away (else it would show every turn)
-            out.append(str(n.get("line") or ""))
-    return [x for x in out if x]
+        found.append((f, str(n.get("line") or "")))
+
+    def remove():       # said only when it could be taken away (else it would show every turn)
+        out.extend(line for f, line in found if _rm(f) and line)
+    if save and found:
+        save([line for _, line in found if line], remove)
+    else:
+        remove()
+    return out
 
 
 def _rm(f: Path) -> bool:

@@ -385,8 +385,10 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
         return {**e, "not_replaced": not_replaced} if not_replaced else e
 
 
-def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
-    """Entries the other side wrote that `me` has not seen yet."""
+def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) -> list[dict]:
+    """Entries the other side wrote that `me` has not seen yet. With `later` (the session hooks) they are not marked as
+    seen here: the step that does it is added to `later`, to run once the text is in the hook's saved output
+    (`mark_seen` at a start). A hook cut off before that says the notes next time instead of never (#2016, #2018)."""
     if not p.memory.exists():
         return []
     with locked(p):
@@ -402,10 +404,40 @@ def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
             except (KeyError, TypeError) as err:
                 bad.append(type(err).__name__)
         if advance and es:
-            c[me] = max(e["seq"] for e in es)
-            _save_cursors(p, c)
+            last = max(e["seq"] for e in es)
+            if later is None or not new:        # nothing to say: nothing that could get lost
+                c[me] = last
+                try:
+                    _save_cursors(p, c)
+                except OSError as e:            # a full disk: not worth a start or a turn
+                    if later is None:
+                        raise
+                    hooktimeout.note(e, "memory cursor")
+            else:
+                later.append(lambda: _seen_up_to(p, me, last))
     say_skipped("memory note", bad)         # outside the lock: recording it may wait for another one
     return new
+
+
+def _seen_up_to(p: Paths, me: str, seq: int) -> None:
+    """OSError when it cannot be written: a turn then takes the notes back, or every turn would say them (#2018)."""
+    with locked(p):
+        c = load_cursors(p)
+        if c.get(me, 0) < seq:              # another start of the same tool may have read further meanwhile
+            c[me] = seq
+            tailread.save_json(_cursors(p), c)
+
+
+def mark_seen(later: list) -> None:
+    """Run the steps `delta(..., later=later)` left, each once. One that fails costs a repeat at the next start, never
+    this start."""
+    while later:
+        try:
+            later.pop(0)()
+        except Busy as e:
+            hooktimeout.busy("marking notes as seen", e)
+        except Exception as e:  # noqa: BLE001 — marking as seen is best effort; never break session start
+            hooktimeout.note(e, "marking notes as seen")
 
 
 def relevant(e: dict, project: str | None) -> bool:

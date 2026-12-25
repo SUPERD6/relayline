@@ -271,21 +271,27 @@ def cmd_board(a) -> int:
     return 0
 
 
+TURN_PARTS = ("finished runs", "board messages", "project notes", "shared document", "the other tools' work",
+              "long-conversation hint", "ccx now card")     # what a turn says, in order (hookbudget.plan)
+
+
 def turn_output(agent: str, data: dict, threshold: int) -> str:
     """Everything one turn of a lead sees from ccx: board messages for it, the shared document's changed lines,
     the others' journal lines, and the H10 hint. '' when nothing is new (a hook that costs nothing)."""
     from ..lead_slim import minimal_context_on
     minimal = minimal_context_on(paths())
     from .. import context, context_share, learn, project
-    from ..hookbudget import check, hints
+    from ..hookbudget import check, hints, part, take_back
     check()
     parts = []
     lead = not int(os.environ.get("CCX_DEPTH", "0") or 0)       # a ccx sub-agent's turn is not the lead's
     late: list[str] = []                                         # background runs that finished (ccx/wake.py)
     shown = False
     if lead:                                                     # taken first: a small folder, cheap, and what a slow
+        part("finished runs")
         from .. import wake                                      # step below must not make this turn lose; shown
-        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()))   # where it was
+        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()),   # where it was
+                         save=lambda lines, then: hints(lines, agent, then))
         hints(late, agent)
     try:
         if lead:
@@ -302,19 +308,29 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                         .startswith(board.MARK):
                     try:
                         board.human_turn(root, reader)               # a person typed this turn
-                    except board.Busy as e:     # #1526: the count of machine messages starts again next time
+                    except (board.Busy, OSError) as e:  # #1526: the count of machine messages starts again next time
                         hooktimeout.busy("person's turn mark", e)
-                if not minimal:
-                    parts.append(board.turn_text(root, reader))
+                if not minimal:                                  # board messages, project notes, shared document
+                    parts.append(board.turn_text(
+                        root, reader, save=lambda text, then: hints([*parts, text, *late], agent, then)))
                     hints(parts + late, agent)
+                part("the other tools' work")
                 if not minimal and context_share.setting(load_config(paths()), "turn", True):
-                    parts.append(context_share.turn_delta(paths(), root, reader))   # what the other tools just did
-                    hints(parts + late, agent)
+                    seen: list = []
+                    did = context_share.turn_delta(paths(), root, reader, later=seen)   # what they just did
+                    try:
+                        hints([*parts, did, *late], agent, lambda: [mark() for mark in seen])
+                        parts.append(did)
+                    except OSError as e:        # cannot be marked: not said, or every turn would say it (#2018)
+                        hooktimeout.note(e, "the other tools' work")
+                        take_back("the other tools' work")
+                        hints(parts + late, agent)
                 sync_in_background(root)                             # the private GitHub copy, when configured
                 check()
         parts.extend(late)
         shown = True
         hints(parts, agent)
+        part("long-conversation hint")
         if lead and not minimal:                                     # advice, not a completion notification
             asked = False
             try:
@@ -338,6 +354,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         p = paths()
         if now_hook.enabled(p):
             hints(parts, agent)
+            part("ccx now card")
             now_hook.append(parts, p, agent, data)
     return "\n\n".join(x for x in parts if x)
 
@@ -345,6 +362,8 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
 def cmd_turn(a) -> int:
     """For a per-turn hook (UserPromptSubmit in Claude Code and Codex): reads the hook's JSON on stdin."""
     import json
+    from ..hookbudget import plan
+    plan(*TURN_PARTS)
     try:
         # the hook's JSON as UTF-8 bytes (a BOM dropped): on Windows sys.stdin decodes with the console code page
         # (GBK etc.), which garbles or rejects a Chinese prompt. Read here, not in a helper: the hook-timeout log

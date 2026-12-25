@@ -1335,7 +1335,8 @@ def test_now_hook_maintenance_before_slow_card(hook, tmp_path, slim):
         f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
         "from ccx import now\n"
         "now.collect = lambda *a, **kw: time.sleep(60)\n", encoding="utf-8", newline="")
-    hook("mem", "delta", PYTHONPATH=str(tmp_path), CCX_HOOK_TIMEOUT_S="1")
+    # room for a slow machine to reach the upkeep and then the card, which stands still here (#1923)
+    hook("mem", "delta", PYTHONPATH=str(tmp_path), CCX_HOOK_TIMEOUT_S="4")
     assert startup_maintenance.stamp_file(p).exists()
     assert "now_hook" in hooktimeout.recent(p)[0]["step"]
 
@@ -1584,14 +1585,16 @@ def test_now_hook_failure_keeps_existing_output(project, hook, tmp_path, slow):
         f"    if {slow}: time.sleep(60)\n"
         "    raise RuntimeError('private detail')\n"
         "now.collect = fail\n", encoding="utf-8", newline="")
-    # the error has to come before the limit on a slow machine too (#1995)
-    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "1" if slow else "30"}
+    # slow: room for a slow machine to reach the card, the step that stands still here (#1967); else the error has to
+    # come before the limit on a slow machine too (#1995)
+    env = {"PYTHONPATH": str(tmp_path), "CCX_HOOK_TIMEOUT_S": "4" if slow else "30"}
     assert "Keep this note" in hook("mem", "delta", **env)
     assert "Keep this message" in hook("turn", **env)
     records = hooktimeout.recent(p) if slow else hooktimeout.recent_errors(p)
     assert [r["cmd"] for r in records] == ["mem delta", "turn"]
     if slow:
-        assert all(r["limit_s"] == 1 and r["elapsed_s"] < 2 and "now_hook" in r["step"] for r in records)
+        assert all(r["limit_s"] == 4 and r["elapsed_s"] < 5 and "now_hook" in r["step"] for r in records)
+        assert all(r["as"] == "codex" and r["left_out"] == ["ccx now card"] for r in records)
     else:
         assert all(r["step"] == "now card" and r["type"] == "RuntimeError" for r in records)
         assert "private detail" not in hooktimeout.error_log(p).read_text(encoding="utf-8")

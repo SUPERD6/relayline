@@ -450,6 +450,14 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
     return f"{rec['to']}:{last.get('model')}:{last.get('effort')} (run {rec['run_id']})", text
 
 
+# What a session start says, in order: `ccx/hook-timeouts.jsonl` names the ones a start that ran out of time left out
+SLIM_PARTS = ("what only the person decides", "handoffs", "relay packet", "another conversation's stop", "ccx now card")
+START_PARTS = ("shared memory notes", "what only the person decides", "this project's block", "old notes to check",
+               "memory suggestions", "handoffs", "project notes", "relay packet", "another conversation's stop",
+               "unfinished tasks", "work queue", "waiting items", "project catalog", "presets", "new models",
+               "self-check of the AI tools", "start summary", "ccx now card")
+
+
 def cmd_mem(a) -> int:
     p = paths()
     if a.mem_cmd == "add":
@@ -482,13 +490,14 @@ def cmd_mem(a) -> int:
                       f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
                       "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
     elif a.mem_cmd == "delta":
-        from ..hookbudget import check, hints, saved
+        from ..hookbudget import check, hints, part, plan, saved
         from ..lang import say
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
         if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
             from .. import start_notice, takeover
+            plan(*start_notice.PARTS)
             try:                                  # stdin read as for the other hooks: a tool may keep it open
                 data = start_notice.hook_input(takeover._hook_input())
                 out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
@@ -498,6 +507,9 @@ def cmd_mem(a) -> int:
             if out:
                 print(out)
             return 0
+        from ..lead_slim import minimal_context_on
+        slim_start = not getattr(a, "full", False) and minimal_context_on(p)
+        plan(*SLIM_PARTS if slim_start else START_PARTS)
         from .. import now_hook
         from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
         summary = ss.load(p)
@@ -517,8 +529,7 @@ def cmd_mem(a) -> int:
             here = not started or here
             # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
             counting = started and late is None and not ss.recent(summary)
-        from ..lead_slim import minimal_context_on
-        if not getattr(a, "full", False) and minimal_context_on(p):
+        if slim_start:
             from ..relay_hint import pending_line
             from ..start_notice import carry_on
             from ..sync import minimal_memory_block
@@ -541,6 +552,7 @@ def cmd_mem(a) -> int:
             if not a.peek:
                 from ..startup_maintenance import maintain
                 maintain(p, upkeep_here=here)
+            part("ccx now card")
             if hook is not None:
                 now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
             if any(slim):
@@ -552,8 +564,10 @@ def cmd_mem(a) -> int:
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
+        later: list = []                        # marks notes as seen, run only once their text is saved (#2016)
+        part("shared memory notes")
         try:
-            new = memory.delta(p, me, advance=not a.peek)
+            new = memory.delta(p, me, advance=not a.peek, later=later)
         except memory.Busy as e:        # #1526: cursor not moved, so these notes come at a later start
             hooktimeout.busy("shared memory notes", e)
             new, skipped = [], say("hint_mem_busy", p)
@@ -561,8 +575,9 @@ def cmd_mem(a) -> int:
             skipped = ""
         parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
                                            kinds=memory.START_KINDS if by_kind else None)]
-        hints(parts, a.as_)
+        hints(parts, a.as_, on_saved=lambda: memory.mark_seen(later))
         _done_for_the_person(p, a, parts, hints)      # early: a start that runs out of time has said it
+        part("this project's block")
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
             parts.append(memory.scene_block(p, (root or Path.cwd()).name))
             hints(parts, a.as_)
@@ -571,12 +586,14 @@ def cmd_mem(a) -> int:
                 memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
             except memory.Busy as e:    # #1526: the notes were shown; only their use count is missing
                 hooktimeout.busy("memory use marks", e)
+        part("old notes to check")
         check()
         old = memory.stale(p)
         if old:
             from ..lang import say
             parts.append(say("hint_mem_stale", p, n=len(old), days=memory.STALE_DAYS))
         hints(parts, a.as_)
+        part("memory suggestions")
         try:                           # H5: suggested notes wait for the person's yes or no
             from .. import memsuggest
             from ..lang import say
@@ -602,7 +619,7 @@ def cmd_mem(a) -> int:
 
         def project_notes() -> str:
             try:
-                return project.delta_text(root, a.as_, advance=not a.peek)
+                return project.delta_text(root, a.as_, advance=not a.peek, later=later)
             except memory.Busy as e:    # #1526: cursor not moved, so these lines come at a later start
                 hooktimeout.busy("project notes", e)
                 return say("hint_project_busy", p)
@@ -612,9 +629,11 @@ def cmd_mem(a) -> int:
                  root=lambda: root, hook=hook_input, relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git),
                  handoff=lambda at, me, mark: project.pending_handoff(at, me, advance=mark, defer=True,
                                                                       own=new_conversation),
-                 then=project_notes if root else None)
+                 then=project_notes if root else None, then_saved=lambda: memory.mark_seen(later))
+        part("unfinished tasks")
         parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
+        part("work queue")
         if root:
             try:
                 from .. import queue as wq
@@ -624,6 +643,7 @@ def cmd_mem(a) -> int:
         counted_here: list[str] = []   # #1689: the numbers this start counted itself (said below, when it matters)
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
+            part("waiting items")
             from ..lang import say
             from ..waitcount import START_SHARE_S, waiting_count
             t0 = time.time()
@@ -638,6 +658,7 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "waiting items")
         try:                           # the project catalog: a project named without a path -> `ccx where`
             hints(parts, a.as_)
+            part("project catalog")
             from ..lang import say
             t0 = time.time()
             n, at = ss.projects_count(p, summary)
@@ -650,6 +671,7 @@ def cmd_mem(a) -> int:
         cfg = None
         try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
             hints(parts, a.as_)
+            part("presets")
             from .. import pipeline
             from ..config import load_config
             from ..lang import say
@@ -665,6 +687,7 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "presets")
         try:                           # routing.find_models: a model that turned up in a tool's own list, said once
             hints(parts, a.as_)
+            part("new models")
             from .. import newmodels
             from ..config import load_config
             from ..lang import say
@@ -679,6 +702,7 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "new models")
         try:                           # routing.self_check: a tool that ccx can no longer work with, said once
             hints(parts, a.as_)
+            part("self-check of the AI tools")
             from .. import agents
             from ..config import load_config
             from ..lang import say
@@ -694,6 +718,7 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "self-check of the AI tools")
         hints(parts, a.as_)
+        part("start summary")
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say
             why = None
@@ -714,6 +739,7 @@ def cmd_mem(a) -> int:
         if not a.peek:
             from ..startup_maintenance import maintain
             maintain(p, upkeep_here=here)
+        part("ccx now card")
         if hook is not None:
             now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
@@ -803,8 +829,9 @@ def cmd_mem(a) -> int:
 
 def _done_for_the_person(p, a, parts: list, hints) -> None:
     """One line when a leading AI typed what only the person decides (ccx/onlyperson.py) since the last start."""
-    from .. import onlyperson
+    from .. import hookbudget, onlyperson
     from ..lang import say
+    hookbudget.part("what only the person decides")
     try:
         if rows := onlyperson.to_tell(p):
             how = {True: "", False: say("hint_only_person_part", p), None: say("hint_only_person_open", p)}
