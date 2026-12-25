@@ -60,6 +60,8 @@ class Nod:
 
     def __init__(self, q: dict, left_alone=lambda: False):
         self.left_alone = left_alone                            # is the project at L0?
+        self.capped = None                                      # {id: what it says} where a person agreed to the cap in the
+                                                                # Windows Hello window; None: nobody has to
         self.shut, self.stops, self.dated = set(), [], True     # tools at a limit; do all of them say until when?
         self._see(q)
 
@@ -76,6 +78,10 @@ class Nod:
             agreed = rec["pieces"][i] == now if i in rec["pieces"] else whole and (whole[1] or not writes)
             if agreed and i not in (rec.get("not") or ()):
                 self.covered[i] = now, writes
+
+    def raises(self, it: dict) -> bool:
+        """May the cap of this `ccx q run` be more than the piece has?"""
+        return self.capped is None or self.capped.get(it["id"]) == _hash(it)
 
     def allows(self, it: dict) -> bool:
         was, writes = self.covered.get(it["id"], (None, False))

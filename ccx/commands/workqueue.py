@@ -13,7 +13,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
+    own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
 from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -81,9 +81,8 @@ def _cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
-        on = listwake.now(paths(), root)
-        goes = [f"goes on {on}" if on.startswith("by itself") else on] if on else []
-        strange = [*_strange(root), *(yes.line(q) if yes else []), *goes]
+        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}))
+        strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -229,6 +228,7 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
         i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
     again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
              "agreed": agreed}
+    yes.capped = agreed if personcheck.asks() else None
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
@@ -862,6 +862,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
+        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cap_since):
+            max_usd = None                                   # it keeps the cap it has
         named = wq.named_cap(it, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
@@ -1607,8 +1609,7 @@ def _background(a, root: Path) -> int:
         _out(_busy(held))
         return 2
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
-    from ..personcheck import hand_on
-    detach(sys.argv[1:], log, {BG: hand_on(paths(), sys.argv[1:])})
+    detach(sys.argv[1:], log, {BG: personcheck.hand_on(paths(), sys.argv[1:])})
     _out({"state": "started", "log": str(log),
           "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
                   "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "

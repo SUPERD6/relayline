@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import nod, onlyperson, oslock, personcheck, queue as wq, standby, waitlist
+from . import nod, oslock, queue as wq, standby, waitlist
 from .config import load_config
 from .gitpaths import canonical
 from .modes import resolve_mode
@@ -72,7 +72,7 @@ class Watch:
                 waitlist.clear(self.p, why="it was switched off")
                 return None
             if not self.once:
-                at, why = _when(self.root, cfg, due, self.entry)
+                at, why = _when(self.root, cfg, due)
             if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
                 if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
                     at = None
@@ -102,16 +102,6 @@ def key(root: Path) -> str:
 
 def words(e: dict) -> str | None:
     return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
-
-
-def now(p, root: Path) -> str | None:
-    """How the list of this folder stands, for `ccx q ls`; None: it does not go on by itself."""
-    e = waitlist.lists(p).get(key(root), {})
-    no = None
-    if e.get("at"):
-        with contextlib.suppress(OSError, ValueError):
-            no = _asks(root, e)
-    return f"not by itself: {no}" if no else words(e)
 
 
 def agreed(p, root: Path, args: list[str]) -> dict:
@@ -185,7 +175,7 @@ def _beat(p, k: str) -> None:
     f.touch()
 
 
-def _when(root: Path, cfg: dict, due: dict, e: dict) -> tuple[dict | None, str | None]:
+def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
     """(when that list goes on by itself, for its entry, why not although it could). The computer is woken only for the end of a
     limit that a tool named; before that the list is tried now and then while the computer is on. One that got further and then
     could not go on (a full disk, say) is tried again as one that got nowhere is for the first time."""
@@ -193,28 +183,14 @@ def _when(root: Path, cfg: dict, due: dict, e: dict) -> tuple[dict | None, str |
         due = {"at": time.time() + nod.WAIT_S, "why": "held up"}
     elif due["next"] != "at":
         return None, None
-    if no := _paid(root, cfg) or _asks(root, e):
-        return None, no
+    if who := _paid(root, cfg):
+        return None, who
     back, at = due["named"] + standby.MARGIN_S if due.get("named") else None, due["at"]
     sure = back and at >= due["named"]                  # it is not tried before that end
     at = max(at, back) if sure else at
     if at > time.time() + standby.ALARM_DAYS * 86400:
         return None, "its limit is back only in more than a week"
     return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
-
-
-def _asks(root: Path, e: dict) -> str | None:
-    """The person would have to agree to its cap in the Windows Hello window (ccx/personcheck.py), where nobody is then: for
-    pieces that were not there, or said something else, when they last did."""
-    args, q = e.get("args") or [], wq.load(root)
-    if "--max-usd" not in args or not (yes := nod.standing(q)) or not personcheck.asks():
-        return None
-    agreed = e["agreed"] if isinstance(e.get("agreed"), dict) else {}       # the parts of one have a share of its cap
-    usd = float(args[args.index("--max-usd") + 1])
-    ids = [i for i in q["order"] if (it := q["items"][i])["status"] in nod.OPEN and yes.allows(it)
-           and agreed.get(i) != yes.covered[i][0] and onlyperson.lifts([it], usd, e.get("said"))]
-    return (f"nobody agreed to its --max-usd in the Windows Hello window for {', '.join(ids)}: run the same command again and "
-            "agree there") if ids else None
 
 
 def _paid(root: Path, cfg: dict) -> str | None:
@@ -271,10 +247,10 @@ def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone) -> dict | None:
     if not root.is_dir():                               # a drive may not be there yet after a restart: go_on.py waits
         return None if os.path.exists(root.anchor) else one
     said = nod.due(p, root, cfg, left_alone(root))
-    if said["next"] == "no" or _paid(root, cfg) or _asks(root, e):
+    if said["next"] == "no" or _paid(root, cfg):
         return None
     if said["next"] == "at" and said["at"] > now:
-        later = _when(root, cfg, said, e)[0]
+        later = _when(root, cfg, said)[0]
         _put(p, k, later and {**e, **later, "cut": None, "since": since}, e)
         return {}
     items = wq.load(root)["items"]
@@ -288,7 +264,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         got = waitlist.read(p)
         e = got["lists"].get(one["key"])
         if (e != one["seen"] or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
-                or not _agreed(one["root"]) or _asks(one["root"], e)):
+                or not _agreed(one["root"])):
             return None
         _beat(p, one["key"])
         n = (e.get("n") or 0) + 1

@@ -194,7 +194,8 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
     if tell:                                                # off unless the person has switched it on
-        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"])
+        later = a.cmd == "q" and a.q_cmd in ("run", "resume") and a.retry is None and not a.approved
+        answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
