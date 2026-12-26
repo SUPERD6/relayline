@@ -93,7 +93,7 @@ class TestFixRound(AdapterEnv):
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
-        out, rec = self.go(DS_FIX="blocked", PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
+        out, rec = self.go(DS_FIX="blocked", PYTHONPATH=os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])]))
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"})
         self.assertIn("it is not known who reviewed this job", " ".join(out["rung_why"]["changes"]))
 
@@ -135,7 +135,7 @@ class TestFixRound(AdapterEnv):
             "import ccx.delegate as d\nreal = d.not_installed\n"
             "d.not_installed = lambda cfg, a: 'no program' if a == 'claude' else real(cfg, a)\n", encoding="utf-8")
         out, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues", DS_OTHER_JOB=self.ledger(),
-                           PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
+                           PYTHONPATH=os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])]))
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("is not installed: no program", out["fix_round_not_started"])
         self.assertEqual(self.wrote(), ["deepseek"])

@@ -147,7 +147,7 @@ def settle(cwd: Path | str) -> None:
     for h in holds.holds(KIND):         # also what waited for a folder below it, or for a copy of it
         if h["kind"] == KIND and h["cwd"] and not needed(h["cwd"]):
             with suppress(ValueError):
-                holds.let_go(h)
+                holds.drop(h)
 
 
 def old(h: dict) -> bool:

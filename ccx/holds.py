@@ -343,6 +343,12 @@ def let_go(h: dict, shown: str | None = None) -> bool:
         return False
     if shown is not None:
         _write(_looked(h["kind"], h["cwd"], shown), {k: h[k] for k in ("kind", "cwd", "look_at", "names")})
+    drop(h)
+    return True
+
+
+def drop(h: dict) -> None:
+    """It waits for nobody any more."""
     for i in range(60):
         try:
             h["file"].unlink(missing_ok=True)
@@ -353,7 +359,6 @@ def let_go(h: dict, shown: str | None = None) -> bool:
             time.sleep(0.05)
         except OSError as e:
             raise ValueError(f"cannot remove {h['file']}: remove it by hand ({e})") from e
-    return True
 
 
 def _looked(kind: str, cwd: Path | str, fingerprint: str) -> Path:
