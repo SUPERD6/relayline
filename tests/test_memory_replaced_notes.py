@@ -98,6 +98,35 @@ class TestMemoryCommands(Env):
         assert r.returncode == 0, (r.stdout, r.stderr)
         return r.stdout
 
+    def test_show_only_lists_current_notes(self):
+        self.mem("add", "prefer alpha", "--by", "claude")
+        self.mem("add", "prefer beta", "--by", "codex", "--supersedes", "1")
+        text = self.mem("show")
+        assert "prefer alpha" not in text and text.count("prefer beta") == 1
+
+    def test_setup_continues_after_busy_suggestions(self):
+        # Drive the interactive path with fake sessions and decline plugins, wiring and selftest.
+        entry = self.ccx_entrypoint
+        self.ccx_entrypoint = self.work / "busy_setup.py"
+        for stage in ("add", "decide"):
+            self.ccx_entrypoint.write_text(
+                "import sys, runpy\nfrom unittest.mock import patch\n"
+                f"sys.path.insert(0, {str(entry.parents[2])!r})\n"
+                "from ccx import memory, memsuggest, setup, sessions\n"
+                "sys.stdin.isatty = lambda: True\n"
+                "setup.Wizard.ask = lambda w, q, **kw: q.startswith(('Create/update', 'Look through'))\n"
+                "setup.recent_sessions = lambda: [('codex', 'fake')]\n"
+                "sessions.read = lambda *a: {}\n"
+                "memsuggest.gather = lambda *a: [dict(text='example', kind='preference')]\n"
+                f"with patch.object(memsuggest, {stage!r}, side_effect=memory.Busy('locked')):\n"
+                f"    runpy.run_path({str(entry)!r}, run_name='__main__')\n",
+                encoding="utf-8", newline="")
+            r = self.ccx("setup", "--advanced", "--hub", str(self.hub), stdin="")
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            assert "memory is busy" in r.stdout.lower() and "ccx mem suggestions --all" in r.stdout
+            assert "Try it" in r.stdout
+        assert [s["text"] for s in memsuggest.pending(paths())] == ["example"]
+
     def test_delta_hides_replaced_note_from_its_replacer(self):
         self.mem("add", "prefer alpha", "--by", "claude")
         self.mem("add", "prefer beta", "--by", "codex", "--supersedes", "1")
@@ -219,3 +248,24 @@ class TestReplacingTouchesOnlyConnectedTools(Env):
         copy.write_text("my own rules\n", encoding="utf-8")      # as after `ccx uninstall`
         mem("add", "prefer beta", "--by", "claude", "--supersedes", "1")
         assert copy.read_text(encoding="utf-8") == "my own rules\n"
+
+
+@pytest.mark.parametrize("fold", [False, True])
+@pytest.mark.parametrize("number", [1, 3])
+def test_reassertion_is_visible_once_and_either_number_can_retire_it(fold, number, monkeypatch):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    if fold:
+        memory.compact(p)
+    memory.add(p, "prefer beta", by="claude")
+    assert memory.add(p, "prefer alpha", by="codex", supersedes=2)["seq"] == 3
+    assert [e["seq"] for e in memory.search(p, ["alpha", "beta"])] == [3]
+    assert memory.delta(p, "codex") == []
+    assert [e["seq"] for e in memory.delta(p, "claude")] == [3]
+    memory.add(p, "prefer gamma", by="claude", supersedes=number)
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "archived_entries", lambda p: pytest.fail("turn read the archive"))
+        assert [e["seq"] for e in memory.delta(p, "codex")] == [4]
+        assert [e["seq"] for e in memory.search(p, ["alpha", "beta", "gamma"])] == [4]
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta", "gamma"])] == ["- prefer gamma"]

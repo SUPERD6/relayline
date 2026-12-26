@@ -265,7 +265,15 @@ def cold_start(w: Wizard, p) -> None:
                  f"{COLD_DAYS} days for preferences and pitfalls worth keeping? (read only; rules, no model)",
                  default=True):
         return
-    from . import memsuggest
+    from . import memory
+    try:
+        _offer_suggestions(w, p)
+    except memory.Busy:
+        w.say("  Memory is busy. Saved suggestions wait in `ccx mem suggestions --all`.")
+
+
+def _offer_suggestions(w: Wizard, p) -> None:
+    from . import memsuggest, sessions
     added: list[dict] = []
     for agent, f in recent_sessions():
         try:

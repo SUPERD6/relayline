@@ -458,10 +458,10 @@ START_PARTS = ("shared memory notes", "what only the person decides", "this proj
                "self-check of the AI tools", "start summary", "ccx now card")
 
 
-def _refresh_memory(p) -> list[str]:
+def _refresh_memory(p, *, existing_only: bool = False) -> list[str]:
     from ..sync import Plan, sync_memory
     plan = Plan(apply=True)
-    sync_memory(p, plan)
+    sync_memory(p, plan, existing_only=existing_only)
     return plan.actions
 
 
@@ -480,7 +480,7 @@ def cmd_mem(a) -> int:
                            supersedes=a.supersedes, kind=a.kind)
             if e.get("snapshot_changed"):
                 try:
-                    e["synced"] = _refresh_memory(p)
+                    e["synced"] = _refresh_memory(p, existing_only=True)
                 except Exception as err:  # noqa: BLE001 — the journal write already succeeded
                     e["sync_warning"] = (f"The note is saved. A managed copy was not refreshed: {err}. "
                                          "Run `ccx mem compact` to refresh it.")
@@ -760,8 +760,8 @@ def cmd_mem(a) -> int:
         if out:
             print(hook_text(out, a.as_))
     elif a.mem_cmd == "show":
-        print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
-        es = memory.readable(memory.entries(p))
+        es = memory.live_entries(p, report_bad=True)
+        print(memory.snapshot_for_display(p, es) if p.memory_index.exists() else "(empty)")
         if es:
             print("\n# journal (not yet compacted)")
             for e in es:
