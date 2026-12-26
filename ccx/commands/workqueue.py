@@ -28,7 +28,7 @@ from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, refuse_at_work, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
@@ -1232,13 +1232,13 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             row["run"] = live
         try:
             tried = {**ran, **(rec if isinstance(rec, dict) else {})}
-            fields = None if isinstance(rec, dict) else nod.not_begun(standing, it, tried, cfg, why)
-            if fields and "resume" in fields:             # its session is that of the run before
+            fields = nod.not_begun(standing, it, tried, cfg, why) if no_record(p, live) else None
+            if fields:                                    # its session is that of the run before
                 ran = earlier
             fields = {"resume": False, **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why))}
             # Reserving a run folder does not make it the queue's live dispatch if publication failed.
             if not _write_back(p, root, it["id"], live if published else None,
-                               **fields, summary=why, live=None, **ran):
+                               **{**ran, **fields}, summary=why, live=None):
                 return stale()
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again))

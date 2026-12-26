@@ -3,15 +3,16 @@ import contextlib
 import subprocess
 import sys
 import threading
-import time
+from unittest import mock
 
 from _own_procs import end_own
 from test_ccx import ROOT
 from test_nod import DONE, NodEnv
 from test_stop import wait_for
 
-from ccx import ledger, nod, oslock
-from ccx.config import paths
+from ccx import ledger, nod, oslock, queue as wq
+from ccx.commands import workqueue
+from ccx.config import load_config, paths
 
 
 class TestAStartThatFailed(NodEnv):
@@ -35,15 +36,13 @@ class TestAStartThatFailed(NodEnv):
         return slow, paths().runs / rec["run_id"] / "verdict.lock"
 
     @contextlib.contextmanager
-    def held(self, file, seconds=None):
-        """By somebody else; for so long after the next start began, or all the time."""
-        f, over, before = oslock.take(file, 5, lambda: AssertionError("not free")), threading.Event(), set(paths().runs.iterdir())
+    def held(self, file, piece=None):
+        """By somebody else, until a start of `piece` failed; without one all the time."""
+        f, over = oslock.take(file, 5, lambda: AssertionError("not free")), threading.Event()
 
         def let_go():
-            if seconds is not None and wait_for(lambda: over.is_set() or set(paths().runs.iterdir()) - before, 60):
-                over.wait(seconds)
-            else:
-                over.wait()
+            while not over.wait(0.05) and not (piece and self.item(piece).get("tries")):
+                pass
             oslock.let_go(f)
         t = threading.Thread(target=let_go)
         t.start()
@@ -61,7 +60,7 @@ class TestAStartThatFailed(NodEnv):
 
     def test_it_goes_on_in_its_conversation(self):
         slow, file = self.cut_off()
-        with self.held(file, 3):
+        with self.held(file, slow):
             self.run_list()
         self.ends(slow, [False, True], 1)
         self.assertEqual(len({x["sid"] for x in self.asked("slow")}), 1)
@@ -71,6 +70,16 @@ class TestAStartThatFailed(NodEnv):
         with self.held(file):
             self.run_list()
         self.ends(slow, [False, False], 2)
+
+    def test_named_again_after_it_was_given_up_and_nothing_begins(self):
+        """#2146: it is given up again, not left as at work."""
+        self.answers(one=[DONE])
+        one = self.add("one")
+        wq.update(self.work, one, status="failed", failures=3)
+        it = {**self.item(one), "_retry_reason": "again"}
+        with mock.patch.object(workqueue, "run", side_effect=OSError("refused")):
+            workqueue._one(it, self.work, "claude", paths(), load_config(paths()))
+        self.assertEqual((self.item(one)["status"], self.item(one)["live"]), ("failed", None))
 
     def test_without_a_yes_too(self):
         slow, file = self.cut_off(yes=False)
@@ -82,11 +91,26 @@ class TestAStartThatFailed(NodEnv):
         self.ends(slow, [False, True], 1)
 
 
-def test_only_once_in_a_row_and_never_beyond_the_last_try():
+    def test_a_record_that_cannot_be_read_is_no_sign_that_nobody_was_asked(self):
+        """Then the piece names that run, and nobody is asked twice in one conversation."""
+        slow, _ = self.cut_off()
+        wq.update(self.work, slow, status="todo", live=None, run=self.item(slow)["live"], resume=True)
+
+        def broke(req, p):
+            (p.runs / req.run_id / "run.json").write_text("{ half", encoding="utf-8")
+            raise OSError("refused")
+        with mock.patch.object(workqueue, "run", broke):
+            it = self.item(slow)
+            workqueue._one(it, self.work, "claude", paths(), load_config(paths()))
+        now = self.item(slow)
+        self.assertEqual((now["resume"], now["run"] != it["run"], now["failures"]), (False, True, 1), now)
+
+
+def test_only_the_first_failure_and_while_a_try_is_left_to_begin_anew():
     it, cfg = {"id": "q1", "run": "r1", "resume": "answer"}, {}
     first = nod.not_begun(None, it, {}, cfg, "ValueError: x")
     assert (first["resume"], first["status"], first["failures"]) == ("answer", "todo", 1)
     assert nod.not_begun(None, {**it, **first}, {}, cfg, "ValueError: x") is None
     assert nod.not_begun(None, {**it, **first, "failures": 0}, {}, cfg, "ValueError: x")["resume"]      # it worked in between
-    assert "resume" not in nod.not_begun(None, {**it, "failures": 2, "tries": [{}]}, {}, cfg, "ValueError: x")
+    assert nod.not_begun(None, it, {}, {"defaults": {"queue_failure_limit": 2}}, "x") is None
     assert nod.not_begun(None, {"id": "q1", "run": "r1"}, {}, cfg, "x") is None                         # it had none

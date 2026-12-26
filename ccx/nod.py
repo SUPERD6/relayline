@@ -321,13 +321,12 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
 
 def not_begun(nod: Nod | None, it: dict, rec: dict, cfg: dict, error: str) -> dict | None:
     """The fields of a piece that was to go on in its conversation when its start failed before an AI was asked (#2145).
-    It is a try, but the conversation is as good as it was: the next one goes on in it. Once: where it is the conversation
-    that cannot go on, the one after that begins anew, so `kept` is said and this error is not the same as the next."""
-    if not (it.get("resume") and it.get("run")) or it.get("failures") and (it.get("tries") or [{}])[-1].get("kept"):
+    It is a try, but the conversation is as good as it was: the next one goes on in it. Only for the first failure, and
+    while a try is left after that one: where it is the conversation that cannot go on, the piece still begins anew. So
+    this error is not the same as the next."""
+    if it.get("failures") or wq.failure_limit(cfg) < 3 or not (it.get("resume") and it.get("run")):
         return None
-    fields = after(nod, it, rec, "failed", None, cfg, error=f"{error} (no AI was asked)")
-    fields["tries"][-1]["kept"] = True
-    return fields | ({"resume": it["resume"]} if fields["status"] == "todo" else {})
+    return after(nod, it, rec, "failed", None, cfg, error=f"{error} (no AI was asked)") | {"resume": it["resume"]}
 
 
 def _count(nod: Nod | None, it: dict, new: list[dict], cfg: dict) -> dict:

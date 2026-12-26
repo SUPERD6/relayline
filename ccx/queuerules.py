@@ -148,6 +148,11 @@ def _run_record(p, run_id: str) -> dict | None:
         return None
 
 
+def no_record(p, run_id: str | None) -> bool:
+    """That run never wrote one. One that is there and cannot be read is no such sign: an AI may have worked."""
+    return not run_id or ledger.look_record(Path(p.runs) / run_id / "run.json")[1] == ledger.MISSING
+
+
 def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[str, str]:
     """{id: the note kept with its verdict}. One id: every --note, joined (as before). Several ids accepted at
     once: each needs evidence of its own, its run's passed check or review, or a `--note "<id>: why"` naming it;
