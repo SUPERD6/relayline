@@ -10,11 +10,12 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, waitcount, waitlist
+    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, waitcount, waitlist
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
@@ -852,7 +853,12 @@ def _none_here(a, p, root: Path) -> dict | None:
     return {"refused": refused, "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
-def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
+def _one(*a, **k) -> dict:
+    with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
+        return _one_held(held, *a, **k)
+
+
+def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
          cap_since: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
@@ -917,12 +923,21 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
+        kw = nod.last_start(standing, it, kw, cfg)
         if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
             warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
+        from .delegation import Doing, done_before
+        name = same_task.key_of({**it, "mode": m["mode"], "mode_source": m["source"]}, root)
+        before = None if it.get("run") or it.get("tries") else done_before(p, same_task.last(p, name))
+        try:
+            held.enter_context(same_task.hold_here(p, name, live))
+        except same_task.Going as e:
+            _dropped_empty_run(p, live)
+            return {"id": it["id"], "status": it["status"], **{k: v for k, v in Doing(e).row.items() if k != "ok"}}
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
@@ -1055,6 +1070,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
+               **({"done_before": before} if before else {}),
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])

@@ -912,9 +912,12 @@ text, names of the files with the person's words, agent, provider, model, effort
 with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
 `"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
 same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
-again without it; within an hour of that end a line on stderr says that this task already ran, as which run and how it
+again without it; within an hour of that end a line on stderr (and `done_before` in the answer of `--bg`, `ccx batch`, `ccx q run` and the MCP tools) says that this task already ran, as which run and how it
 ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that); it is not held back for that. The first is known by a file lock that ends with
-its ccx process; where the file system cannot lock, both run as before.
+its ccx process; where the file system cannot lock, both run as before. `ccx batch` and `ccx q run` ask in the same way: a piece that
+somebody else is doing right now is not started, its row has `skipped` and `same_task`, and a piece of a list stays open
+for the next `ccx q run`. The same task twice in one plan is meant, and both run. `ccx task resume` starts nothing while that
+step is being done.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the

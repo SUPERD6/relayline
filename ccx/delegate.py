@@ -343,6 +343,8 @@ def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
     check_started_at (wall clock) and check_seconds (the check's own measure; None when no command ran)."""
     attempt["check_started_at"] = started_at
     attempt["check_seconds"] = chk.get("seconds")
+    if not chk.get("passed"):                           # why this one did not do, also when a stronger model goes on (nod.py)
+        attempt["check_said"] = {k: chk[k] for k in ("tail", "exit", "tail_cut") if chk.get(k) is not None}
 
 
 def stall_seconds(cfg: dict) -> float:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +33,17 @@ def tree(cwd: Path) -> tuple[Path, bool]:
         if os.path.lexists(d / ".git"):
             return d, True
     return here, False
+
+
+class Turns:
+    """For the tasks of one command that run side by side: those that change files in the same folder take turns."""
+
+    def __init__(self):
+        self.locks, self.new = {}, threading.Lock()
+
+    def of(self, cwd: Path) -> threading.Lock:
+        with self.new:
+            return self.locks.setdefault(os.path.normcase(tree(cwd)[0]), threading.Lock())
 
 
 def shared(one: tuple[Path, bool], two: tuple[Path, bool]) -> bool:

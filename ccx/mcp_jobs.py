@@ -410,7 +410,8 @@ class Jobs:
                 refused = {"state": "not started", "why": "another job is doing this same task now", "same_as": same,
                            "next": "ccx_show with that id"}
             return self._put_off(a, mode, refused, last) if asks else {"id": rid} | refused
-        out = self._started(rid, mode, why, _alone(a, last))
+        before = out.get("done_before")
+        out = self._started(rid, mode, why, _alone(a, last)) | ({"done_before": _cut(before, 400)} if before else {})
         if cancel.is_set():
             self.unheard(rid)
             raise Rejected("cancelled")

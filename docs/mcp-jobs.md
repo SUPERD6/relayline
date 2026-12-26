@@ -82,7 +82,8 @@ AI is gone the entry stays until then: ccx cannot see from outside that you did 
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
 or whose start you cancelled and whose AI has stopped, is started anew. When another job is doing the same task in the same folder at that moment,
 nothing is started and `same_as` names that job: wait for it with `ccx_show`
-(when both came at the same moment, `why` names it). A different task that changes files gets a
+(when both came at the same moment, `why` names it). When the same task ended within the last hour, it runs, and
+`done_before` in the answer names the run that did it. A different task that changes files gets a
 copy of the project of its own meanwhile (`own_copy`).
 
 A `ccx_run` that ends in an error says in `started` whether a job may be running: `no`, or `unknown` when ccx cannot tell

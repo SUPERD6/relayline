@@ -25,7 +25,7 @@ from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
                         require_installed, require_space, run)
 from ..gitpaths import worktree_repo
-from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
+from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..runners import proc_start
@@ -173,7 +173,7 @@ def _look_at_words(a) -> None:
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
-                   base: dict | None = None, piped: str | None = None) -> int:
+                   base: dict | None = None, piped: str | None = None, before: str | None = None) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
@@ -184,6 +184,8 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     bg = _background(argv, p, procs, piped)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
+    if before:
+        bg["done_before"] = before
     if base:
         bg["base_preview"] = base                # what the worktree starts from, said before the sub-agent starts
     if wait is None:
@@ -689,11 +691,11 @@ def _background_ended(p, a, rid: str):
 DONE_BEFORE_S = 3600                             # a task given again within this time after it ended is remarked on
 
 
-def _done_before(p, before: tuple[str, float | None] | None) -> None:
-    """One line when the same task was given a moment ago (#1836), by what that run's record says now. It runs all the
+def done_before(p, before: tuple[str, float | None] | None) -> str | None:
+    """One line, also given back, when the same task was given a moment ago (#1836), by what that run's record says now. It runs all the
     same: to do it again may be what is wanted."""
     if not before:
-        return
+        return None
     from ..fixrounds import follow_chain
     from ..leadview import record_headline
     from ..recover import left_running
@@ -701,27 +703,28 @@ def _done_before(p, before: tuple[str, float | None] | None) -> None:
     first, ended = before
     rec, _ = ledger.look_record(p.runs / first / "run.json")
     if not rec or not rec.get("state"):
-        return                                   # nothing came of it
+        return None                              # nothing came of it
     try:
         rec, rid = follow_chain(p, rec)          # a fix round's end is its end
         at = ended or max(f.stat().st_mtime for f in (p.runs / rid).iterdir())
         left, said = left_running(rec, p.runs / rid), record_headline(rec)
         busy = rec.get("state") == "running" and ccx_alive(rec)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):     # a damaged record: a remark costs no run
-        return
+        return None
     look = f"`ccx show {rid}`"
     if left:                                     # however long ago it was given
         how = (f"was given as run {rid}, whose ccx is gone while its AI {'still runs' if left[1] else 'may still run'} "
                f"(process {left[0]}; {look}" + (f"; `ccx stop {rid}` ends it)" if left[1] else ")"))
     elif time.time() - at > DONE_BEFORE_S or busy:
-        return
+        return None
     elif rec["state"] == "running" or rec.get("kind") == "interrupted":         # the second: a look at it closed it since
         how = f"was cut off, as run {rid} (`ccx resume {rid}` goes on with it; {look})"
     else:
         how = f"already ran and ended {max(0, int((time.time() - at) // 60))} min ago as run {rid} ({said}; {look})"
     # said before the grant, the caps and the rest are looked at: it must not claim that this one starts
-    print(f"ccx: note: this same task {how}. ccx does not hold this one back for that; if it was not meant, use that run",
-          file=sys.stderr, flush=True)
+    said = f"this same task {how}. ccx does not hold this one back for that; if it was not meant, use that run"
+    print(f"ccx: note: {said}", file=sys.stderr, flush=True)
+    return said
 
 
 def _still_going(p, a, held) -> tuple[bool, str | None]:
@@ -737,14 +740,14 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
             if not a.again:
                 with same_task.hold(p, name):
                     pass
-            _done_before(p, before)
+            a.done_before = done_before(p, before)
             return False, None
         note = held.enter_context(same_task.hold(p, name))
         rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
         if not child:
             held.push(lambda _type, error, _tb: _nothing_came(p, a, rid, error))
         note(rid)
-        _done_before(p, before)
+        done_before(p, before)
         return False, None if child else rid
     except same_task.Going as e:
         first = e.run_id
@@ -897,7 +900,8 @@ def _run_task(a, admission, held) -> int:
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a), piped=text if piped else None)
+                              base=_bg_base_preview(a), piped=text if piped else None,
+                              before=getattr(a, "done_before", None))
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
@@ -1032,7 +1036,8 @@ def _run_task(a, admission, held) -> int:
     if a.bg:
         _look_at_words(a)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a), piped=text if piped else None)
+                              base=_bg_base_preview(a), piped=text if piped else None,
+                              before=getattr(a, "done_before", None))
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1419,6 +1424,11 @@ def _of_project(root: Path, task: str, session: str | None = None):
 
 def cmd_task(a) -> int:
     """Long tasks (task-checkpoint): status, or continue an interrupted one with a single command."""
+    with ExitStack() as held:                    # the step, until it has ended
+        return _cmd_task(a, held)
+
+
+def _cmd_task(a, held) -> int:
     p = paths()
     cp = learn.module(p, "checkpoint")
     root = learn.cp_root(Path(a.cwd or os.getcwd()))
@@ -1438,6 +1448,15 @@ def cmd_task(a) -> int:
         found = [r for r in rows if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
         elsewhere.update({r.get("run_id"): r.get("cwd") for r in found if not here(r)})
         return [r for r in found if here(r)]
+    from .. import nested, same_task
+    from ..delegate import refuse_if_busy
+    try:
+        held.enter_context(same_task.hold(p, same_task.key_of({"brief": f"step {nxt['n']} of {a.task}"}, canonical(root))))
+    except same_task.Going:
+        raise ValueError(f"another `ccx task resume` is going on with step {nxt['n']} of {a.task} right now: "
+                         "`ccx now` lists its run") from None
+    for rec in its(nested.look(p)[0]):           # one that has just started has no session yet, and is no less at work
+        refuse_if_busy(p, rec, then=f"ccx task resume {a.task}")
     runs = its(ledger.rows(p))
     unread: list[str] = []
     if not runs:
@@ -1907,7 +1926,7 @@ def cmd_batch(a) -> int:
     def isolate(i: int, t: dict) -> bool:
         """Parallel writers in one repo must not trample each other: each gets a worktree. Outside git there is
         none, and with uncommitted changes a worktree (made from the last commit) would miss them: then they share
-        the folder, as `ccx q run` does (listed under shared_folder), so keep pieces disjoint."""
+        the folder and take turns (`given`; the latter are listed under shared_folder)."""
         if "worktree" in t:                      # an explicit choice stands; say when it misses uncommitted work
             if t["worktree"] and state(t) == (True, False):
                 stale.append(t.get("id") or f"#{i}")
@@ -1918,6 +1937,28 @@ def cmd_batch(a) -> int:
         if git and not tidy:
             shared.append(t.get("id") or f"#{i}")
         return git and tidy
+    from .. import folderhold, same_task
+    turns, names, before, mine = folderhold.Turns(), {}, {}, set()
+
+    def given(r, of=None) -> dict:
+        """Run it, unless the same task is being done already; a writer without a folder of its own waits for its turn. `of`: the
+        requests it was merged from."""
+        r.run_id = ledger.new_run_id(p)
+        mine.add(r.run_id)
+        try:
+            with ExitStack() as held:
+                for name, shown in (names[id(x)] for x in of or [r]):
+                    if (last := same_task.last(p, name)) and last[0] not in mine and (said := done_before(p, last)):
+                        before[shown] = said
+                    held.enter_context(same_task.hold_here(p, name, r.run_id))
+                if r.mode == "write" and not r.worktree:
+                    held.enter_context(turns.of(r.cwd))
+                return run(r, p)
+        except same_task.Going as e:
+            raise Doing(e) from None
+        finally:
+            with suppress(OSError):
+                (p.runs / r.run_id).rmdir()      # nothing came of it: an empty one only
     reqs, skipped, req_tasks, older = [], [], [], []
     for i, t in enumerate(tasks):
         try:
@@ -1960,10 +2001,11 @@ def cmd_batch(a) -> int:
                 skipped.append({"id": t.get("id"), "advice": str(e), "refused": "reviewer"})
                 continue
         r.worktree = isolate(i, t)
+        names[id(r)] = same_task.key_of(t, r.cwd), t.get("id") or f"#{i}"
         req_tasks.append(t)
         reqs.append(r)
     absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
-    extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
+    extra = {"done_before": before, **({"shared_folder": {"ids": shared, "why": TURNS_WHY}} if shared else {})}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
@@ -1983,7 +2025,7 @@ def cmd_batch(a) -> int:
         return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
                 "was started; run these pieces again once it is back"}
     if use_merge:
-        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started)
+        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started, given)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
         lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
@@ -2005,7 +2047,10 @@ def cmd_batch(a) -> int:
                     warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation)
                 if warm:
                     r.resume_run, r.continued = warm, True
-                rec = run(r, p)
+                rec = given(r)
+            except Doing as e:
+                bad.append(True)
+                return {"label": r.label, **e.row}, None
             except Exception as e:  # noqa: BLE001 — one piece's error must not stop its lane
                 bad.append(True)
                 return {"label": r.label, "ok": False, "error": _why(e), **own}, None
@@ -2014,17 +2059,19 @@ def cmd_batch(a) -> int:
                 env_hit.append(rec["run_id"])
             return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
-        _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
+        _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **_said(extra)})
         return 0 if not any(bad) and not absent else 2
 
     def one(r) -> dict:
         if no_net:
             return not_started(r)
         try:
-            rec = run(r, p)
+            rec = given(r)
             if rec.get("offline"):
                 no_net.append(rec["run_id"])
             return rec
+        except Doing as e:
+            return {"label": r.label, **e.row}
         except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
             # no copy, no budget or quota left for it: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
@@ -2038,8 +2085,22 @@ def cmd_batch(a) -> int:
     unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
-    _out({"results": results, "do_yourself": skipped, **extra})
+    _out({"results": results, "do_yourself": skipped, **_said(extra)})
     return 0 if all(exit_ok(rec) for rec in recs) and not unrun and not absent else 2
+
+
+def _said(extra: dict) -> dict:
+    return {k: v for k, v in extra.items() if v}
+
+
+class Doing(Exception):
+    """The same task is being done already (same_task.Going); `row`: what to say of it."""
+
+    def __init__(self, e):
+        self.row = {"ok": False, "skipped": f"{e}; it was not given out a second time: `" +
+                    (f"ccx show {e.run_id} --wait`" if e.run_id else "ccx now` lists it"),
+                    **({"same_task": e.run_id} if e.run_id else {})}
+        super().__init__(self.row["skipped"])
 
 
 def _absent(skipped: list[dict]) -> bool:
@@ -2054,13 +2115,13 @@ def _why(e: Exception) -> str:
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
-                  no_net: list[str], not_started) -> int:
+                  no_net: list[str], not_started, given) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
     per piece, in plan order; `merged` lists the merged runs."""
     groups = merge.groups(list(zip(reqs, tasks)), cfg)
 
-    def ran(r) -> dict:
-        rec = run(r, p)
+    def ran(r, of=None) -> dict:
+        rec = given(r, of)
         if rec.get("offline"):
             no_net.append(rec["run_id"])
         return rec
@@ -2073,12 +2134,14 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
                 rec = ran(reqs[idx[0]])
                 return [(idx[0], compact(rec, cfg), exit_ok(rec))]
             rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
-            rec = ran(merge.merged_request(rs, ts))
+            rec = ran(merge.merged_request(rs, ts), rs)
             got = merge.finish(rec, rs, ts, p, cfg)
             jobs_merged.append(got["merged"])
             if got["offline"]:
                 no_net.append(got["offline"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
+        except Doing as e:
+            return [(i, {"label": reqs[i].label, **e.row}, False) for i in idx]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
             why = _why(e)
             return [(i, {"label": reqs[i].label, "ok": False, "error": why}, False) for i in idx]
@@ -2089,7 +2152,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
     done.sort(key=lambda x: x[0])
     merged_runs = sorted(jobs_merged, key=lambda m: m["run_id"])
     _out({"results": [r for _, r, _ in done], "do_yourself": skipped,
-          **({"merged": merged_runs} if merged_runs else {}), **extra})
+          **({"merged": merged_runs} if merged_runs else {}), **_said(extra)})
     return 0 if all(ok for _, _, ok in done) and not _absent(skipped) else 2
 
 

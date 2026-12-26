@@ -185,7 +185,10 @@ class Outcome:
 
     def how_it_went(self) -> dict:
         """Of the program itself, for the attempt's row in the record; only what there is to say."""
+        r = self.result if isinstance(self.result, dict) else {}
         return {**({"stalled": True} if self.stalled else {}),
+                **({"said": {"status": r["status"], "summary": str(r.get("summary") or "")[:400]}}
+                   if r.get("status") in ("blocked", "failed") else {}),
                 **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
                 **({"left_running": left_rows(self.left_running)} if self.left_running else {}),
                 **({"slept": self.slept_s} if self.slept_s else {}),            # part of `seconds`, not of the time limit

@@ -50,14 +50,16 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
             continue
         try:
             rec = ledger.read_record(d / "run.json")
+            if not isinstance(rec, dict):
+                raise ValueError("no record")
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
-        except PermissionError:
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):                      # refused, or damaged: whose it is and how it ended is not known
             if unread is not None:
                 unread.append(d.name)
-        except (OSError, ValueError):
-            continue
     return _by_start(out)
 
 
