@@ -1199,8 +1199,8 @@
   function undoNote(p) {
     if (p.undo_unreadable) return `<p class="warn">${t("j_undo_unreadable", {r: p.run_id})}</p>`;
     if (!p.undone) return "";
-    const left = p.undo_left;
-    if (!left) return `<p class="good-note">${t("j_undone", {at: clock(p.undone)})}</p>`;
+    const left = p.undo_left, bare = p.undo_no_copy ? `<div class="k">${t("j_undo_no_copy")}</div>` + fileList(p.undo_no_copy) : "";
+    if (!left) return `<p class="${bare ? "warn" : "good-note"}">${t(bare ? "j_undone_part" : "j_undone", {at: clock(p.undone)})}</p>` + bare;
     let h = `<p class="warn">${t("j_undone_part", {at: clock(p.undone)})}</p>` + (left.group ? `<p class="cost">${t("j_undo_group")}</p>` : "");
     for (const [k, word] of [["not_undone", "j_undo_left"], ["not_restored", "j_undo_unrestored"],
                              ["new_left", "j_undo_new_left"], ["not_moved", "j_undo_unmoved"],
@@ -1209,7 +1209,7 @@
       const total = left[k + "_n"], more = total - left[k].length;       // the server sends only the first names
       h += `<div class="k">${t(word, {n: total})}</div>` + fileList(left[k]) + (more > 0 ? `<p class="cost">${t("j_more", {n: more})}</p>` : "");
     }
-    return h + `<p class="cost">${t("j_undo_check", {r: p.run_id})}</p>`;
+    return h + bare + `<p class="cost">${t("j_undo_check", {r: p.run_id})}</p>`;
   }
   function judgeHTML(p, key) {
     const j = JUDGE[judgeKey(p)] || null, c = p.check;

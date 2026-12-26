@@ -2,7 +2,6 @@
 it tracks; of those it does not track, the copy from before the run (ccx/snapshots.py) has the text."""
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 import stat
@@ -14,7 +13,7 @@ from . import notkept, swap
 from .gitpaths import _readable, remove_tree, unquoted
 from .osproc import git_exe
 from .runners import real_objects
-from .untracked import behind_link, blobs, marks_of, undo_path
+from .untracked import blobs, marks_of, undo_path
 
 NO_FILTER = (b"unspecified", b"unset")
 _UNKNOWN = object()
@@ -103,32 +102,6 @@ def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tupl
             sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n)))
 
 
-def mark_rest(repo: Path, run_dir: Path, snap: dict) -> None:
-    """Of the files past the number that are marked one by one when a run starts (ccx/untracked.py), those that are not as they were get
-    their mark into `snap` now, from the copy that was made then. `rest`: those that it does not have, whose names alone are known."""
-    marks, taken = snap.get("untracked_marks"), snap.get("taken")
-    if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
-        return
-    names = {n: raw for raw in snap.get("untracked") or [] if raw not in marks and _readable(raw)
-             and not (n := unquoted(raw)).startswith(".ccx/") and not n.endswith("/")}
-    outside, changed = behind_link(repo, list(names)), {}
-    for n in names:
-        try:
-            st = None if n in outside else os.lstat(undo_path(repo / n))
-        except (OSError, ValueError):
-            st = None
-        if not st or not stat.S_ISREG(st.st_mode) or max(st.st_mtime, st.st_ctime) > taken:
-            changed[n] = (run_dir, None)
-    known = {}
-    if changed:
-        with contextlib.suppress(OSError):          # of a name that git writes in quotes the copy may have other line ends (ccx/snapshots.py)
-            known = fetch(repo, {n: x for n, x in changed.items() if not n.startswith('"') and "\n" not in n and "\r" not in n})[0]
-    for n, text in known.items():
-        to = text.removeprefix("link ")
-        marks[names[n]] = "sha256 " + text.removesuffix("+x") if to == text else "link " + hashlib.sha256(os.fsencode(to)).hexdigest()
-    snap["rest"] = [names[n] for n in changed if n not in known]
-
-
 def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, bytes]]:
     """{name: (its mode, git's id of its text)} in this tree."""
     out = {}
@@ -163,7 +136,7 @@ def _where(repo: Path, ours: dict[str, tuple[Path, str | list]]) -> dict[str, tu
 
 def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None = None) -> tuple[dict[str, str], list[str]]:
     """({name: what ccx/swap.py calls its text}, those that cannot be had) of these files as they were; put into the folder `to`
-    under their number in `ours`. None that has a mark from the start is said to be had before its text was compared with that."""
+    under their number in `ours`. None is said to be had before its text was compared with the mark from the start."""
     where, got, buf = _where(repo, ours), {}, 1 << 20
     order = [n for n in ours if n in where]
     if not order:
@@ -191,7 +164,7 @@ def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None 
                         link += part if mode == b"120000" else b""
                 git.stdout.read(1)
                 said = f"{'link' if mode == b'120000' else 'sha256'} {sha.hexdigest()}"
-                if mark is not None and mark != said and not (isinstance(mark, list) and mode != b"120000" and mark[0] == size):
+                if mark != said and not (isinstance(mark, list) and mode != b"120000" and mark[0] == size):
                     continue
                 if mode == b"120000":
                     got[n] = "link " + os.fsdecode(link)

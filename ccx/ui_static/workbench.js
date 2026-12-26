@@ -723,6 +723,7 @@
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }
+    if (r.undo?.undo_no_copy) b.append(line(t("没有副本，放不回去","No copy, so not put back"),r.undo.undo_no_copy.join("\n"),true));
     if (r.files.length) b.append(reveal(t("助手列出的文件","Reported files"),r.files.join("\n")));
     if (r.checked_tree || r.end_tree || r.tracked_tree) b.append(line(t("交付指纹","Recorded tree"),r.checked_tree || r.end_tree || r.tracked_tree,true));
     if (r.run_id && r.mode==="write") {

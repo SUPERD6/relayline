@@ -368,7 +368,7 @@ class Facts:
 
     @property
     def can_back(self) -> bool:
-        return self.taken_out and bool(self.copy or filemoves.can_bring_back(self.p, self.work["run_id"]))
+        return self.taken_out if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
 
     @property
     def stays(self) -> bool:
@@ -629,7 +629,7 @@ class Facts:
         for gone in {x["commit"]: x for _, _, x in self.merges if x and x is not self.taken_from}.values():      # of an earlier round
             add("undone", "line", self.say("ev_undone_by_line", commit=gone["commit"][:12]), at=when(gone["ts"]), ok=False)
         if "undone" in self.undo:
-            left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]
+            left = [n for v in (*_dict(self.undo.get("undo_left")).values(), self.undo.get("undo_no_copy")) if isinstance(v, list) for n in v]
             unsure = self.undo.get("undo_unsure")
             if self.taken_from:
                 add("undone", "line", self.say("ev_undone_by_line", commit=self.taken_from["commit"][:12]), at=when(self.undo["undone"]), ok=not self.stays)

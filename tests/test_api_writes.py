@@ -867,6 +867,16 @@ class TestUndo(Writes):
         self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
 
+    def test_what_could_only_be_undone_in_part_can_be_brought_back(self):
+        (self.work / ".env").write_text("KEY=1\n", encoding="utf-8")                      # may hold a key: no copy is kept
+        ask, yes = self.undone(self.made("a.py=x = 1;.env=KEY=2"))
+        done = yes()
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "undone" in done["job"]), (True, "x = 0\n", False))
+        self.assertIn(".env", done["say"])
+        self.assertIn("bring_back", done["job"]["can"])
+        self.ask("undo", job=done["job"]["id"], seen=done["job"]["rev"], back=True, request_id="b")
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / ".env").read_text()), ("x = 1", "KEY=2"))
+
     def test_killed_between_the_undo_and_its_note(self):
         row = self.made("a.py=x = 1")
         ask, yes = self.undone(row)

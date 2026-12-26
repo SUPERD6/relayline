@@ -1396,7 +1396,6 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 # to tell a staged-then-deleted entry of the run from one made after it ended
                 snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
                 if isinstance(snap.get("untracked_marks"), dict):
-                    undoback.mark_rest(Path(str(snap["repo"])), run_dir, snap)
                     snap["end_marks"] = marks_of(Path(str(snap["repo"])), snap["untracked_marks"])
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
@@ -1551,7 +1550,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "rest", "end_ts", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_ts", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
@@ -3209,11 +3208,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # git does not track these: they were there before, and the run changed or deleted them
     loose, mixed, no_way_back = {}, [], []
     if not git_failed and not keptgit.active():
-        for x, s in snaps.items():
-            if "rest" not in s:                   # it was cut off, or is of an older ccx
-                undoback.mark_rest(repo, p.runs / x, s)
         loose, mixed = undoback.touched(repo, [(p.runs / x, s) for x, s in snaps.items()])
-        no_way_back = sorted({unquoted(n) for s in of_group for n in s.get("rest") or []})
+        # an older ccx did not mark every file (untracked.MARKS_MAX): those that were written since are only named
+        no_way_back = sorted({n for s in of_group if (late := untracked_changed(s)) for n in {*late} - {unquoted(x) for x in s["untracked_marks"] if _readable(x)}})
     if declared is not None:
         loose, mixed = {n: loose[n] for n in restrict(list(loose), declared)}, restrict(mixed, declared)
         no_way_back = restrict(no_way_back, declared)
@@ -3723,7 +3720,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # #969: only recorded, no file decision hangs on it
         done = {"ts": time.time(), "wrong": wrong, "not_compared": not_compared, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
-        done.update({k: v for k, v in (("not_restored", [*hidden, *(n for n in stay if n not in kept_as_is)]), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
+        done.update({k: v for k, v in (("not_restored", [*hidden, *(n for n in stay if n in lost and n not in kept_as_is)]),
+                                         ("no_copy", [n for n in stay if n not in lost and n not in kept_as_is]), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
         done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
                                               or left_ends) and all(
@@ -3738,7 +3736,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             # from this run's own record, so the file stays true about it. The page reads these lists to say "partly
             # undone"; a later undo does not read them, so no file decision hangs on them (#943, #969). They are the
             # whole group's lists, not this run's alone: `lists_scope` says so (written only when there is a list)
-            kept = {k: v for k, v in done.items() if k in happened.UNDO_LISTS}
+            kept = {k: v for k, v in done.items() if k in (*happened.UNDO_LISTS, "no_copy")}
             atomic_json(p.runs / other / "undone.json",
                         {"ts": time.time(), "wrong": False, "undone_with": run_id, "as_before": done["as_before"], **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
