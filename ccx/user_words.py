@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from .transcript import _ADDED_BLOCKS, redact
+from .transcript import _ADDED_BLOCKS, redact_words
 
 
 HEADER = "## User's original words / 用户原话"
@@ -23,7 +23,7 @@ NOTICE = (
 
 def sanitize(text: str) -> str:
     """Do not summarize or strip arbitrary markup from the person's words."""
-    return redact(_ADDED_BLOCKS.sub("", text))
+    return redact_words(_ADDED_BLOCKS.sub("", text))
 
 
 def _read(path: Path) -> str:

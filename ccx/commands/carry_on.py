@@ -19,7 +19,7 @@ from ..changed import is_test_file
 from ..config import paths
 from ..review_task import first_commit
 from ..testrules import edited_before, is_test_settings
-from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
+from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redact_words, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -473,10 +473,10 @@ def _task(tool: str, session: str, page: str, said: dict, words: str, sure: bool
 def _asked(tool: str, session: str, said: dict, words: str) -> tuple[str, bool]:
     """(the person's messages there, the first and then as many of the last as fit; whether any was cut or left out)"""
     from ..transcript import goal_of
-    users = [redact(u).strip() for u in said.get("users") or []]
+    users = [redact_words(u).strip() for u in said.get("users") or []]
     before = said.get("continued_from")
     if before and before[2]:
-        users.insert(0, f"(from the conversation before it, {before[0]} {before[1]})\n{redact(before[2]).strip()}")
+        users.insert(0, f"(from the conversation before it, {before[0]} {before[1]})\n{redact_words(before[2]).strip()}")
     elif goal_of(users) is None and not words:
         raise ValueError(f"{tool}'s conversation {session} does not say what the work is. Nothing was started: add it, "
                          "as the text of this command")

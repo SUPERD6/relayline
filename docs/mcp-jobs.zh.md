@@ -22,7 +22,7 @@ python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../pr
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
+`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份，`ccx sync` 也不会把它抄给另一家。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
 
 | 选项 | 意思 |
 |---|---|
