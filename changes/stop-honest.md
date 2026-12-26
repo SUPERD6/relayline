@@ -5,3 +5,5 @@
   receipt of a run that was stopped have them too, also when it is asked about later, and its worktree is not cleared
   while they run. `ccx stop --all` stops up to 8 runs side
   by side, so that these seconds do not add up. Windows is unchanged. Not tried with a real CLI (#2037).
+- "Stop everything" on the page no longer says of a run that was still getting ready that it could not be stopped: its own
+  ccx had been told and it ended (#2055).

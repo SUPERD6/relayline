@@ -133,6 +133,7 @@ def claude_request_usages(lines) -> list[dict]:
 
 def _usages_by_id(lines) -> dict:
     """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
+    from .agents.claude import said_usage
     from .cliparts import usage_dict
     by_id: dict = {}
     order: list = []
@@ -146,16 +147,13 @@ def _usages_by_id(lines) -> dict:
         if e.get("type") != "assistant" or e.get("isSidechain") or e.get("parent_tool_use_id"):
             continue
         m = e.get("message") or {}
-        u = m.get("usage")
+        u = m.get("usage") if isinstance(m, dict) else None
         if not u or m.get("model") == "<synthetic>":
             continue
-        cc = u.get("cache_creation") or {}
-        key = m.get("id") if m.get("id") is not None else len(order)
+        key = str(m.get("id")) if m.get("id") is not None else len(order)
         if key not in by_id:
             order.append(key)
-        by_id[key] = usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                                write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
-                                cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)
+        by_id[key] = usage_dict(*said_usage(u)[0])
     return {k: by_id[k] for k in order}
 
 

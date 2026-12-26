@@ -1063,7 +1063,7 @@ def _only(rec: dict) -> str:
 
 def waits_for(rec: dict) -> str:
     """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
-    without one), "env" (something on this computer to be put right), "limit" (quota, a model that is full or not there, a
+    without one), "env" (something on this computer to be put right, or a tool too new for this ccx), "limit" (quota, a model that is full or not there, a
     login, budget, time, a crash); "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
     piece of a queue: the queue says what becomes of that."""
     if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)

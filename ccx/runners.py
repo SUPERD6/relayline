@@ -16,7 +16,7 @@ from typing import NamedTuple
 from . import keptgit
 from .agents import all_adapters
 from .awake import STEP, Awake
-from .cliparts import Invocation, Outcome, decode_output, quota_hint
+from .cliparts import Invocation, Outcome, decode_output, quota_hint, read_back
 from .config import loads_deep_safe
 from .osproc import exe_path, git_exe, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
 
@@ -69,11 +69,11 @@ def _first_session_id(agent: str, line: str) -> str | None:
         return None
     if not isinstance(ev, dict):        # valid JSON but not an event (`[]`, `3`, `null`, ...): no session id (#1099)
         return None
-    if agent == "codex" and ev.get("type") == "thread.started":
-        return ev.get("thread_id")
-    if agent != "codex":
-        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
-    return None
+    if agent == "codex":
+        sid = ev.get("thread_id") if ev.get("type") == "thread.started" else None
+    else:
+        sid = ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
+    return sid if isinstance(sid, str) else None
 
 
 # #911: a Windows Job Object around the process tree of a check, and of a sub-agent (_AgentJob, #1885), so a timeout or
@@ -1292,7 +1292,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:
-                    seen = True
+                    seen = sid
                     try:
                         on_session(sid)
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
@@ -1311,7 +1311,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
-    oc = PARSERS[agent](so, se, rc or (-15 if cut else 0), inv.last_message_file)
+    oc = read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None)
     if inv.receipt and oc.result is not None:
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}

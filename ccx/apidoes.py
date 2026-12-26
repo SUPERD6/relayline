@@ -279,13 +279,19 @@ class Does:
                     "yourself": clean(said[f.rec["run_id"]]["hint"])})
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
-            elif f and said.get(f.rec["run_id"], {}).get("status") != "stop_unknown" and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
+            elif f and self._will_stop(said.get(f.rec["run_id"], {})) and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
                 out["stopping"].append(jid)
             else:
                 got = said.get(f.rec["run_id"], {}) if f else {}
                 out["failed"].append({"job": jid, "why": clean(got.get("why")) or self._say("not_stopped", a),
                                       **({"yourself": clean(got["hint"])} if got.get("hint") else {})})
         return out
+
+    @staticmethod
+    def _will_stop(said: dict) -> bool:
+        """Its own ccx is there, on this computer, and has been told: it is still getting ready, say. A stop of everything
+        calls that `stop_unknown` too, as it is not over yet."""
+        return said.get("status") != "stop_unknown" or bool(said.get("process_exited") or said.get("requested") and "host" not in said)
 
     def _stop_all(self) -> dict:
         got = stop.stop_all(self.p, STOP_WAIT)
