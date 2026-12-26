@@ -1276,6 +1276,12 @@ def _writes_here(it: dict) -> bool:
     return _writer(it) and not (it.get("resume") and it.get("worktree"))
 
 
+def _copy_of(rec: dict, root: Path) -> dict:
+    """Where a run worked, for its piece, when that was a copy of its own; {} when it was the project folder."""
+    cwd = canonical(rec.get("cwd") or root)
+    return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
+
+
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
     unless the new one gets a copy of its own; and no writer starts beside a piece that reads and is checked, or the reverse."""
@@ -1453,7 +1459,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         here = bool(inside) or any(_writes_here(it) and not _own_copy(it, tree) for it in batch)
 
         def step(it, warm):
-            if warm and _own_copy(it, tree) and worktree_repo(str((_run_record(p, warm) or {}).get("cwd") or root)) is None:
+            if warm and _own_copy(it, tree) and not _copy_of(_run_record(p, warm) or {}, root):
                 warm = None                # that session works in the project folder, where this piece is not to write
             if not standing or not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
@@ -1970,14 +1976,15 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                    **lanes.commit_said(last))
                     done.append(row)
                     continue
+                copy = _copy_of(last, root)                # nobody had written it down yet
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
+                    if copy:                # what `ccx q done` then says is not in the project yet
+                        _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
-                if worktree_repo(str(last.get("cwd") or root)) is not None:          # its copy, which nobody had written down yet
-                    progress.update(worktree=str(canonical(last["cwd"])), branch=last.get("branch"))
+                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED)
                 else:
@@ -1985,7 +1992,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
                     batch.recovered(it, progress)
     left = {it["id"]: rec for it in wq.load(root)["items"].values() if it["status"] == "doing" and _writer(it)
-            and (rec := _run_record(p, it.get("live"))) and worktree_repo(str(rec.get("cwd") or root)) is None}     # see _left_inside
+            and (rec := _run_record(p, it.get("live"))) and not _copy_of(rec, root)}        # see _left_inside
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True

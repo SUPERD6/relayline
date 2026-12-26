@@ -287,16 +287,37 @@ class TestStillAtWork(ListEnv):
     @pytest.mark.skipif(os.name == "nt", reason="a process group is how what it left is found here")
     def test_what_only_a_program_it_left_behind_keeps_can_be_finished_as_the_answer_says(self):
         slow, rec = self.cut_off(leave=120)
+        self.finished_as_told(slow, rec)
+        self.assertEqual(self.state(slow), ["done"])
+        self.assertEqual(len(self.asked("slow")), 2)
+
+    def finished_as_told(self, piece, rec):
         self.addCleanup(end_group, rec["pid"])
         os.kill(rec["pid"], signal.SIGKILL)
         wait_for(lambda: not pid_alive(rec["pid"]), 30)
-        said = self.run_list()["results"][0]["skipped"]
-        self.assertEqual(self.state(slow), ["doing"])
+        said = next(r for r in self.run_list()["results"] if r["id"] == piece)["skipped"]
+        self.assertEqual(self.state(piece), ["doing"])
         go_on, done = re.search(r"`ccx (resume .+? --not-agent \d+)`.* `ccx (q .*?done .+?)`", said).groups()
         self.j(*go_on.split(), "go on")
-        self.j(*done.split())
-        self.assertEqual(self.state(slow), ["done"])
-        self.assertEqual(len(self.asked("slow")), 2)
+        return self.j(*done.split())
+
+    @pytest.mark.skipif(os.name == "nt", reason="a process group is how what it left is found here")
+    def test_and_in_a_copy_of_its_own_the_work_is_still_to_be_landed(self):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(one=[wrote(hang=120, leave=120), wrote(write={"one.py": "1\n"})], two=[wrote(write={"two.py": "1\n"}, hang=20)],
+                     after=[wrote(write={"after.py": "1\n"})])
+        one, two = self.writes("one"), self.writes("two")
+        after = self.writes("after", "--dep", one)
+        self.q("nod")
+        rec = self.killed(one, two)[0]
+        said = self.finished_as_told(one, rec)
+        self.assertIn(f"ccx q accept {one}", json.dumps(said))
+        self.run_list()
+        self.assertEqual((self.state(after), self.asked("after")), (["todo"], []))
+        self.q("accept", one, "--into-protected")
+        self.assertTrue((self.work / "one.py").exists())
+        self.run_list()
+        self.assertEqual(self.state(one, after), ["done"] * 2)
 
     def test_in_a_clean_project_the_other_one_gets_its_own_copy(self):
         for lanes in ((), ("--lanes", "2")):
