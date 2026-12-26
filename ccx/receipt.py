@@ -13,7 +13,7 @@ from .cliparts import left_of
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
-from .metering import cost_words
+from .metering import cost_words, own_usd
 from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before
@@ -51,10 +51,7 @@ UNREAD_NOTE = ("the usage of {n} attempt(s) could not be read (all of it, or a p
 
 
 def _spent(record: dict) -> float:
-    """This run's own $: its attempts, its review and those it dropped because a check failed (no fix round). An `attempts`
-    of another shape is no attempts (#1140, #1153)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + sum(
-        (record.get(k) or {}).get("usd") or 0 for k in ("review", "review_dropped"))
+    return own_usd(record)
 
 
 def _capped(req: Request, record: dict, before: str) -> bool:

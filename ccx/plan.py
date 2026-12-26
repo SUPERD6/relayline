@@ -166,7 +166,7 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif used_up := daymoney.left(p, cfg, ag)[1]:
             today = True
-            why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
+            why = why or used_up + ("" if daymoney.TILL_READ in used_up else "; raise it, wait until tomorrow, or pick another agent")
         else:
             keep.append(spec)
     if not keep:

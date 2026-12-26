@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage, wholejob
+from .. import allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage, wholejob
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -1158,7 +1158,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     why = rung_why(req, plan, requested, cheap, before_budget)
     minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
     unpriced = livecap.unpriced(p, req.max_usd, plan, minutes, req.max_tokens)
-    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens)
+    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens, daymoney.held(cfg, plan))
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,

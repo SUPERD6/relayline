@@ -154,6 +154,26 @@ class TestNoLimitWritten(Day):
     def test_a_subscription_has_none(self):
         self.assertEqual([daymoney.limits(self.cfg(), who) for who in ("claude", "codex")], [[], []])
 
+    def test_what_is_no_table_is_refused_in_words(self):
+        f = self.hub / "ccx" / "tiers.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        for who in ("dsh", "codex"):
+            f.write_text(f"[pay_per_token]\n{who} = false\n", encoding="utf-8")
+            r = self.ccx(*self.argv(who))
+            self.assertIn(f"[pay_per_token] {who} = False is not a table", r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr + self.ccx("agents").stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_one_that_reports_only_at_its_end_says_so(self):
+        self.env["MINE_KEY"] = KEY
+        f = self.hub / "ccx" / "tiers.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('[providers.mine]\nagent = "gemini"\nenv = { GEMINI_API_KEY = "$MINE_KEY" }\n'
+                     'prices.flash = { input = 1, cached = 1, output = 1 }\n', encoding="utf-8")
+        r = self.ccx(*self.argv("gemini", "--provider", "mine", "--model", "flash", "--dry-run"))
+        self.assertEqual(json.loads(r.stdout)["max_usd_late"]["agents"], ["mine"], r.stdout)
+        self.assertIn("daily_usd cannot stop mine while it works", json.loads(r.stdout)["max_usd_late"]["note"])
+
 
 class TestTogether(Day):
     def test_what_one_spent_is_gone_for_the_others(self):
@@ -369,8 +389,13 @@ class TestHeld(Day):
             _, no = daymoney.take(self.p, self.cfg(), "dsh", {"run_id": "x", "attempts": []}, lambda: self.fail("it took a part"))
             self.assertEqual((no["cap"], no["spent"]), (no["day"]["daily_usd"], round(no["day"]["daily_usd"], 4)))
             self.assertEqual(self.left("claude"), (None, ""))
-            with mock.patch("ccx.recover.seen_last", side_effect=PermissionError):
+            self.assertEqual(no["day"]["unreadable"], [rid])
+            with mock.patch("ccx.recover.seen_last", side_effect=PermissionError):        # its folder is closed: the folder's own time tells
                 self.assertEqual(self.left("dsh")[0], 0)
+                was = f.parent.stat().st_mtime
+                os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)
+                self.assertAlmostEqual(self.left("dsh")[0], 1)
+                os.utime(f.parent, (was, was))
         self.assertAlmostEqual(self.left("dsh")[0], 0.5)                             # it can be read again
         self.ccx("stop", rid)
         self.p.ledger.unlink(missing_ok=True)
@@ -378,6 +403,7 @@ class TestHeld(Day):
         self.assertEqual(self.left()[0], 0)
         r = self.ccx(*self.argv("dsh"))
         self.assertIn(f"the record of run {rid} cannot be read", r.stdout + r.stderr)
+        self.assertNotIn("raise it", r.stdout + r.stderr)                            # a higher cap would not help
         for x in f.parent.iterdir():
             os.utime(x, (time.time() - 86400 * 1.5,) * 2)
         self.assertEqual(self.left(), (1, ""))                                       # not today's money

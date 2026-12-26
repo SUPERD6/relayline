@@ -331,7 +331,8 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
     if rv.get("usd") or rv.get("used"):              # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
-                                    "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0)}
+                                    "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0),
+                                    **({"by": by} if (by := rv.get("by") or was.get("by")) else {})}
 
 
 def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
@@ -1916,7 +1917,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     _keep_brief(req, run_dir, not prev or restart or cont or next_leg, req.brief if next_leg else restart_brief or req.brief)
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
-    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
+    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens, daymoney.held(cfg, plan))
     no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
@@ -2536,7 +2537,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
                 cli, livecap.session_now(record, _s, _f), t0, own_home), day=day)
-        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60)
+        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60, daymoney.held(cfg, [spec]))
         kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
             cap, kids_watch,

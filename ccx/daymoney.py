@@ -19,6 +19,7 @@ from .runners import ccx_alive
 LOCK = "day-money.lock"
 TOTAL = "run.paid_daily_usd"
 SPARE = 0.25            # of a cap: kept for the requests already on their way when the rest is used up. What one costs is known when it is over
+TILL_READ = "until it can be read or, for a damaged one, until midnight"
 WAIT = 30.0             # the lock is held for a look at the ledger and one record written
 CLOSING = 10.0          # reading an ended run's files back takes a moment
 SIGN_IN = (*CLAUDE_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN)       # what the CLIs a provider can run on sign in with
@@ -73,6 +74,11 @@ def limits(cfg: dict, agent: str) -> list[tuple[float, list[str], str]]:
     if total and agent in (everyone := paid(cfg)):
         out.append((float(total), sorted(everyone), TOTAL))
     return out
+
+
+def held(cfg: dict, plan: list[dict]) -> set[str]:
+    """The agents of a plan that an amount a day holds."""
+    return {x["agent"] for x in plan if limits(cfg, x["agent"])}
 
 
 def _died(rec: dict, run_dir) -> bool:
@@ -147,7 +153,10 @@ def _count(p, cfg: dict, names: list[str], total: bool, mine: dict | None) -> tu
             try:
                 today = seen_last(f.parent) >= midnight
             except OSError:                       # its folder is closed to this user
-                today = True
+                try:                              # a record is replaced whole, which its folder shows
+                    today = f.parent.stat().st_mtime >= midnight
+                except OSError:
+                    today = True
             if today:
                 dark.append(rid)
             else:
@@ -175,22 +184,23 @@ def _count(p, cfg: dict, names: list[str], total: bool, mine: dict | None) -> tu
     return spent, held, unknown, dead, dark
 
 
-def _least(p, cfg: dict, held_to: list[tuple], agent: str, mine: dict | None) -> tuple[float, str, list, tuple, float]:
-    """(USD the tightest of `held_to` leaves, why there is nothing, dead runs not closed, that limit, what of it is taken)."""
+def _least(p, cfg: dict, held_to: list[tuple], agent: str, mine: dict | None) -> tuple[float, str, list, tuple, float, list[str]]:
+    """(USD the tightest of `held_to` leaves, why there is nothing, dead runs not closed, that limit, what of it is taken, runs
+    whose record cannot be read)."""
     found = [(*_rest(p, cfg, *x, agent, mine), x) for x in held_to]
-    rest, why, _, taken, tightest = min(found, key=lambda x: x[0])
-    return rest, why, [d for x in found for d in x[2]], tightest, taken
+    rest, why, _, taken, dark, tightest = min(found, key=lambda x: x[0])
+    return rest, why, [d for x in found for d in x[2]], tightest, taken, dark
 
 
-def _rest(p, cfg: dict, cap: float, names: list[str], key: str, agent: str, mine: dict | None) -> tuple[float, str, list, float]:
+def _rest(p, cfg: dict, cap: float, names: list[str], key: str, agent: str, mine: dict | None) -> tuple[float, str, list, float, list[str]]:
     spent, held, unknown, dead, dark = _count(p, cfg, names, key == TOTAL, mine)
     taken = spent + sum(held.values())
     rest = cap * (1 - SPARE) - taken
     if dark:
         return min(rest, 0.0), (f"{agent}: {'; '.join(map(ledger.cannot_read, dark))}. What it holds or has cost is not known, so all of "
-                                f"today's budget counts as taken ({key} = {cap:g}). Try again once it can be read"), dead, max(taken, cap)
+                                f"today's budget counts as taken ({key} = {cap:g}), {TILL_READ}; or pick another agent"), dead, max(taken, cap), dark
     if rest > 0:
-        return rest, "", dead, taken
+        return rest, "", dead, taken, dark
     others = f", shared by {', '.join(names)}" if len(names) > 1 else ""
     why = f"{agent}: today's budget is used up ({key} = {cap:g}{others}, {SPARE:.0%} of it kept for a request on its way; ${spent:.4f} spent"
     if held:
@@ -200,7 +210,7 @@ def _rest(p, cfg: dict, cap: float, names: list[str], key: str, agent: str, mine
     for a in names if unknown or held else ():
         if a in MODULES:
             why += f"; a run of {a} that does not say what it used counts as {unknown_run_usd(cfg, a):g} ([pay_per_token.{a}] unknown_run_usd)"
-    return rest, why + ")", dead, taken
+    return rest, why + ")", dead, taken, dark
 
 
 def left(p, cfg: dict, agent: str, mine: dict | None = None) -> tuple[float | None, str]:
@@ -234,10 +244,10 @@ def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = Non
     left(p, cfg, agent, record)                   # closes what died, which can take a while: not under the lock
     try:
         with oslock.hold(p.state / LOCK, WAIT, "today's spending"):
-            rest, why, _, (cap, whose, key), taken = _least(p, cfg, held_to, agent, record)
+            rest, why, _, (cap, whose, key), taken, dark = _least(p, cfg, held_to, agent, record)
             if rest <= 0:
                 return None, {"cap": cap, "spent": round(taken, 4),
-                              "day": {"with": whose, "daily_usd": cap, "setting": key, "why": why}}
+                              "day": {"with": whose, "daily_usd": cap, "setting": key, "why": why, **({"unreadable": dark} if dark else {})}}
             part, known = day_part(record), day_known(record, names)
             if part.get("over") or not _shares(part, names):
                 usd = min(rest if named else rest / 2, most if most and most > 0 else rest)

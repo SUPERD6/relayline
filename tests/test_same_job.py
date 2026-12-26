@@ -10,9 +10,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import delegate, jobcost, ledger, needsyou, receipt  # noqa: E402
-from ccx.commands import after  # noqa: E402
+from ccx import delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.mcp_jobs import Jobs  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -353,6 +354,8 @@ class TestCap(Job):
         self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # and the ledger, too
         self.assertAlmostEqual(receipt._spent(dropped) - receipt._spent(self.rec(one)), 0.5)               # within the run itself
         self.assertEqual(receipt._tokens(dropped)["tokens"] - receipt._tokens(self.rec(one))["tokens"], 16)
+        for of in (workqueue._item_cost, ui._usd, Jobs._usd):                        # a queue's budgets, the page, a tool's answer
+            self.assertAlmostEqual(of(dropped) - of(self.rec(one)), 0.5, msg=of)
 
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",

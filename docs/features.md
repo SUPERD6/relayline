@@ -1615,10 +1615,15 @@ kept for the request a run is in when the rest is used up, whose cost is known o
 begins at 1.50. A request that costs more than that quarter by itself, or several runs in their last request at once, can still
 go over. `ccx ask` and other one-off questions to such an agent keep their session file, which is where ccx reads what they use;
 `sessions.archive` treats it like any other. While the record of a run that was at work today cannot be read (locked or damaged),
-all of the day's money counts as taken and nothing billed per token begins; the message names the run. About `--max-usd`: a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
+all of the day's money counts as taken and nothing billed per token begins (a damaged one: until midnight); the message names the run.
+A cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). 
+Not held while it works, only counted when it ends, so that one attempt can pass the cap: an agent that reports its usage only at its end
+(Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
+usage in a form ccx does not know, and one that works on after its ccx is gone. The next run is held to what it came to. Not counted at
+all: what is spent with that key outside ccx.
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A

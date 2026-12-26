@@ -225,10 +225,12 @@ def together(cap: Cap | None, other, every: float):
     return both, min(EVERY, every)
 
 
-def late(cap: float | None, plan: list[dict], clis: dict, minutes: float, tokens: int | None = None) -> dict | None:
-    """The agents of a plan the caps cannot stop while they work, for the receipt, the dry run and stderr."""
-    given = flags(cap, tokens)
-    who = sorted({x["agent"] for x in plan if not readable(clis.get(x["agent"], x["agent"]))}) if given else []
+def late(cap: float | None, plan: list[dict], clis: dict, minutes: float, tokens: int | None = None, daily=()) -> dict | None:
+    """The agents of a plan the caps cannot stop while they work, for the receipt, the dry run and stderr. `daily`: those that
+    the day's money holds (daymoney.held)."""
+    who = sorted({x["agent"] for x in plan if (cap is not None or tokens is not None or x["agent"] in daily)
+                  and not readable(clis.get(x["agent"], x["agent"]))})
+    given = " / ".join(filter(None, (flags(cap, tokens), "daily_usd" if set(who) & set(daily) else "")))
     return {"cap": cap, **({"max_tokens": tokens} if tokens is not None else {}), "agents": who,
             "note": LATE_NOTE.format(flag=given, who=", ".join(who), minutes=minutes)} if who else None
 
@@ -249,10 +251,10 @@ def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int
                      f"走到这些型号时费用可能未知，上限可能只按已知部分计算；{zh}")}
 
 
-def say_on_the_way(p, req, record: dict, spec: dict, cli: str, minutes: float) -> None:
+def say_on_the_way(p, req, record: dict, spec: dict, cli: str, minutes: float, daily=()) -> None:
     """`late` and `unpriced` for the attempt that starts now, when the run moved to an agent or a model it did not say it of
     at the start."""
-    now = late(req.max_usd, [spec], {spec["agent"]: cli}, minutes, req.max_tokens)
+    now = late(req.max_usd, [spec], {spec["agent"]: cli}, minutes, req.max_tokens, daily)
     if now and spec["agent"] not in (record.get("max_usd_late") or {}).get("agents", ()):
         print(f"ccx: {now['note']}", file=sys.stderr, flush=True)
         record["max_usd_late"] = now

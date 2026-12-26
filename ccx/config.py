@@ -522,7 +522,10 @@ def provider_of(cfg: dict, agent: str) -> dict | None:
 
 def _billing(cfg: dict, agent: str) -> dict | None:
     pv = provider_of(cfg, agent)
-    return (cfg.get("pay_per_token") or {}).get(agent) if pv is None else pv
+    own, table = ((cfg.get("pay_per_token") or {}).get(agent), "pay_per_token") if pv is None else (pv, "providers")
+    if own is not None and not isinstance(own, dict):
+        raise ValueError(f"[{table}] {agent} = {own!r} is not a table: write [{table}.{agent}] with daily_usd = <USD> under it, or take the line out")
+    return own
 
 
 def daily_cap(cfg: dict, agent: str) -> float | None:
@@ -530,7 +533,7 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
     (subscription agents)."""
     own = _billing(cfg, agent)
-    return None if own is None else float((own or {}).get("daily_usd", DAILY_USD))
+    return None if own is None else float(own.get("daily_usd", DAILY_USD))
 
 
 def daily_cap_written(cfg: dict, agent: str) -> bool:

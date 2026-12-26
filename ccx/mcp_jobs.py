@@ -20,13 +20,14 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
+from .metering import own_usd
 from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
@@ -940,7 +941,7 @@ class Jobs:
         rung, cfg = [{"agent": agent, "model": model}], config.load_config(self.p)
         via = (cfg.get("providers") or {}).get(agent)              # a provider runs on another agent's CLI
         runs_on = via.get("agent", "claude") if via else agent
-        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0),
+        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0, daily=daymoney.held(cfg, rung)),
                      "max_usd_unpriced": livecap.unpriced(self.p, self.max_usd, rung, 0)})
 
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
@@ -1382,8 +1383,7 @@ class Jobs:
     @staticmethod
     def _usd(rec: dict) -> float:
         chain = (rec.get("cost_chain") or {}).get("ae_usd")
-        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + sum(
-            (rec.get(k) or {}).get("usd") or 0 for k in ("review", "review_dropped"))
+        return chain if chain is not None else own_usd(rec)
 
     def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown

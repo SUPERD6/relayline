@@ -23,6 +23,7 @@ from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
+from ..metering import own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
@@ -654,8 +655,7 @@ def _go_on(it: dict) -> str:
 
 
 def _cost(rec: dict) -> float:
-    """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + ((rec.get("review") or {}).get("usd") or 0)
+    return own_usd(rec)
 
 
 def _item_cost(rec: dict) -> float:
