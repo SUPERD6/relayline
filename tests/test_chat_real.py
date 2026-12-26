@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apiread, ledger, ui
+from ccx import apiread, ledger, projects, ui
 from ccx.commands.ui import _chat
 from test_chat_page import KEY
 from test_api_writes import HANGS, Writes, writes
@@ -131,6 +131,45 @@ class TestFromASentenceToAResult(Writes):
             b.wait_for(there % "accept")
         self.assertEqual(((self.work / "c.py").read_text(), self.ask("look")["jobs"][0]["by"]["agent"]), ("z = 3", "claude"))
         self.shot(b, "handed-over")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_first_job_on_a_computer_where_ccx_knows_no_project(self):
+        """#1913: the folder the page was opened in is there to work in; opened elsewhere, the page says what to do."""
+        projects.save(self.p, {"projects": []})
+        here = [None]
+        self.srv.httpd.shutdown()
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None, here[0]))
+        threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.httpd.server_close)
+        b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], Path(self.tmp.name) / "browser")
+        self.pages.append(b)
+        b.call("Page.navigate", {"url": self.srv.url})
+        b.wait_for("!!document.querySelector('#agents li')")
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里加上 x")
+        b.wait_for("document.querySelector('#reply code')?.innerText.startsWith('ccx ui --chat --project ')")
+        self.assertFalse(b.evaluate("!!document.querySelector('[data-f=start]')"))
+        here[0] = self.work
+        self.srv.httpd.shutdown()
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None, here[0]))
+        threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.httpd.server_close)
+        b.call("Page.navigate", {"url": self.srv.url})
+        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里加上 x")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=accept]')")
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+        # a project made since, named once: the box shows it when the list has it, and the next sentence goes there too
+        new = self.work.parent / "newproj"
+        new.mkdir()
+        (new / "AGENTS.md").write_text("x", encoding="utf-8")
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        for text in ("Codex 写，不用审。把 newproj 的标题改掉", "Codex 写，不用审。再把页脚也改了"):
+            b.evaluate(SAY % text)
+            b.wait_for("document.querySelector('[data-f=start]') && document.querySelector('#reply .line b')?.innerText==='newproj'")
+            b.wait_for("document.getElementById('project').selectedOptions[0]?.innerText==='newproj'")
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_a_pasted_screenshot_and_a_dropped_file_reach_the_ai(self):

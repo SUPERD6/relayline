@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, delegate, jobcost, lead, nested, onlyperson, runners, ui, workspace
+from ccx import cli, delegate, jobcost, lead, nested, onlyperson, runners, ui, viewdata, workspace
 from ccx.commands import common
 from ccx.config import load_config, paths
 from ccx.request import Request
@@ -77,20 +77,22 @@ def test_a_page_of_the_person_is_as_before(served):
 
 @pytest.mark.parametrize("flag", [[], ["--workbench"], ["--chat"]])
 @pytest.mark.parametrize("by", ["", "1"])
-def test_who_opened_a_page_is_asked_once_when_it_opens(hub, monkeypatch, flag, by):
+def test_who_opened_a_page_is_asked_once_when_it_opens(hub, tmp_path, monkeypatch, flag, by):
+    """And the chat page still knows the project it was opened for, whoever opened it."""
     seen = []
 
     def serve(self):
         self.httpd.server_close()
         monkeypatch.delenv("CCX_DEPTH", raising=False)
         api = self.api.api if self.chat else self.api
-        seen.append((self.inside, api.caller.kind))
+        seen.append((self.inside, api.caller.kind, api.api.shared.here))
         return "stopped"
     monkeypatch.setattr(ui.UI, "serve", serve)
     if by:
         monkeypatch.setenv("CCX_DEPTH", by)
-    assert cli.main(["ui", "--no-open", *flag]) == 0
-    assert seen == [(WHY if by else None, "ai" if by else "person")]
+    assert cli.main(["ui", "--no-open", "--project", str(tmp_path), *flag]) == 0
+    here = viewdata.shown_root(str(tmp_path)) if "--chat" in flag else None
+    assert seen == [(WHY if by else None, "ai" if by else "person", here)]
 
 
 def job(p, **more):
