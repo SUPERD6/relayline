@@ -306,6 +306,8 @@
     const m = Math.floor((clock() - ts) / 60);
     return m < 1 ? t("now") : m < 60 ? t("ago_m", {n: m}) : m < 1440 ? t("ago_h", {n: Math.floor(m / 60)}) : t("ago_d", {n: Math.floor(m / 1440)});
   }
+  /* When it ended; of one at work, when it last moved; else since when it waits, or when it began. `changed_at` alone will not do: a new version of ccx may notice a change in every job. */
+  const age = (j, at = j.ended_at || j.state === "running" && j.changed_at || data.needs.find(n => n.id === j.need)?.since || j.started_at) => at && ago(at);
   const LANES = [["needs_you", "needs"], ["doing", "doing"], ["reviewing", "reviewing"], ["ended", "done"]];
   const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "unreadable"];        // it ended, and not with a result to accept as it is
   const lane = j => LANES.find(l => l[0] === j.lane)?.[1] || "unsure";      // a lane this page does not know is not "finished"
@@ -320,7 +322,7 @@
     const sub = g === "needs" ? need?.ask : j.stopping ? t("stopping") : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
       : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
-      h("span.side", [j.by && name(j.by.agent), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · ")), h("span.sub", sub)));
+      h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
   /* What can be answered here is, with one of its options or in words; for the rest `yourself` says what to do, a line to type in backticks. */
   const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), !can && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
@@ -442,7 +444,7 @@
   function jobTop() {
     const j = job.job, need = j.need && data.needs.find(n => n.id === j.need), over = !j.need && !["running", "stopped", "needs_the_person"].includes(j.state), acts = buttons(j);
     return [jobHead(j.title, hide),
-      h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
+      h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over && result(job),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
