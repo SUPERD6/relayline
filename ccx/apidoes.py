@@ -510,6 +510,7 @@ class Does:
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
+                onlyperson.settled(self.p, set(earlier))
                 return None
         with self._moving(a, "not_taken"):
             got = filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)

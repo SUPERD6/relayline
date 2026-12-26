@@ -382,6 +382,10 @@ class TestAccept(Writes):
         rid = self.rounds()[-1]
         self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", rid, "--into-protected"], [rid], []))
         self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", "r-other", "--into-protected"], ["r-other"], []))
+        (self.work / "b.py").write_text("mine\n")
+        self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="n")
+        self.assertEqual(len(onlyperson.waiting(self.p)[0]), 2)
+        (self.work / "b.py").unlink()
         self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="a")
         self.assertEqual([r["about"] for r in onlyperson.waiting(self.p)[0]], [["r-other"]])
 
