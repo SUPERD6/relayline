@@ -304,11 +304,15 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertIn("unfinished_cleared", out)
 
     def test_given_another_name_by_hand_it_is_still_there(self):
-        _, q2, _ = self.killed(files={"a.txt": "what nobody checked\n"})
+        text = "".join(f"line {n} that nobody checked\n" for n in range(20))
+        _, q2, _ = self.killed(files={"a.txt": text})
         git(self.work, "mv", "a.txt", "c.txt")
-        git(self.work, "commit", "-qm", "by hand")
-        out = self.accept(q2, "--check", PASS, code=2)
-        self.assertIn("c.txt", out["unfinished"]["why"])
+        for more in ("", "and one more\n"):                                     # edited there as well
+            (self.work / "c.txt").write_text(text + more, encoding="utf-8", newline="")
+            git(self.work, "add", "c.txt")
+            git(self.work, "commit", "-qm", "by hand")
+            out = self.accept(q2, "--check", PASS, code=2)
+            self.assertIn("c.txt", out["unfinished"]["why"])
         git(self.work, "rm", "-q", "c.txt")
         git(self.work, "commit", "-qm", "by hand")
         self.assertIn("unfinished_cleared", self.accept(q2, "--check", PASS))
