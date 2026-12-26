@@ -49,9 +49,9 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
-_APART = re.compile(r"""[\s"',;|&]""")
+_APART, _MORE_TO_RUN = re.compile(r"""[\s"',]"""), re.compile(r"[;|&<>`\n\r]|\$\(")
 # an option whose value is a key: not `--token-file`, nor `--password-command`, whose value is a program
-_KEY_OPTION = re.compile(r"--(?!no-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
+_KEY_OPTION = re.compile(r"--(?!no-|ask-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
 _KEY_HEADER = re.compile(r"""[\s"']{0,9}(?:[\w-]{0,40}(?:token|key|secret|password|credentials?)|(?:proxy-)?authorization):""", re.I)
 _USER = re.compile(r"[^\s:]{1,200}:")
 _LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
@@ -195,7 +195,7 @@ def _plain(key) -> str:
 
 def _stays(before: str, w: str, program: str) -> int | None:
     """How many characters of the word `w`, which has spaces or the like in it, come before the key it holds; None: by where it
-    stands it is none. Only what cannot be something to run counts: the rest is for a person to see."""
+    stands it is none, and a person is to see it."""
     option, given, value = w.partition("=")
     if given and _KEY_OPTION.fullmatch(option):
         return len(option) + 1
@@ -205,7 +205,7 @@ def _stays(before: str, w: str, program: str) -> int | None:
     else:
         begins = 0
     if _KEY_OPTION.fullmatch(before):
-        return begins
+        return None if w.startswith("-") else begins           # another option
     m = (_KEY_HEADER.match(w) if before == "--header" or before == "-H" and program == "curl" else
          _USER.match(w) if program == "curl" and before in ("-u", "--user", "-U", "--proxy-user") else None)
     return begins + m.end() if m else None
@@ -213,13 +213,14 @@ def _stays(before: str, w: str, program: str) -> int | None:
 
 def _keyless(words: list[str]) -> list[str]:
     """The words of a command that a settings file lists one by one. Here it is known where a value ends that has spaces, quotes
-    or the like in it, and `shown` would take its first part only."""
+    or the like in it, and `shown` would take its first part only. The first word may be a whole line, and a word that a shell
+    would read as more than one command is left to `shown` too."""
     program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""
     password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
     at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
     out = []
     for i, (before, w) in enumerate(zip(["", *words], words)):
-        n = None if not _APART.search(w) else 0 if i == at else _stays(before, w, program)
+        n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
         out.append(w if n is None else f'"{w[:n]}[redacted]"' if n else "[redacted]")
     return out
 

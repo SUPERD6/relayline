@@ -411,7 +411,7 @@ def starts(folder, program, words):
 
 @pytest.mark.parametrize("program, words", [
     ("srv", ["--key", "hunter2x and more9z"]), ("srv", ["--key=hunter2x and more9z"]), ("srv", ["--api-key", " hunter2x more9z"]),
-    ("srv", ["--token", "a;hunter2x more9z"]), ("srv", ["--token", "hunter2x;more9z"]), ("srv", ["--key", 'say "hunter2x" more9z']),
+    ("srv", ["--token", "a,hunter2x more9z"]), ("srv", ["--token", "hunter2x,more9z"]), ("srv", ["--key", 'say "hunter2x" more9z']),
     ("srv", ["--token", "a" * 100, "--key", "hunter2x more9z"]), ("srv", ["--sql", "a\nb", "--key", "hunter2x more9z"]), ("srv", ["--credentials=hunter2x more9z"]),
     ("srv", ["--pass", "hunter2x more9z"]), ("curl", ["-H", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header=Authorization: Digest hunter2x b more9z"]),
     ("srv", ["--header", " 'Authorization: Digest hunter2x more9z'"]), ("srv", ["--header", "X-Api-Key: hunter2x more9z"]),
@@ -438,16 +438,25 @@ def test_a_key_with_spaces_among_the_words_of_a_command(tmp_path, program, words
     ("srv", ["--note", "A=[redacted] b c"]), ("restic", ["--password-command", "./tools/get.sh --all", "snapshots"]),
     ("restic", ["--password-command=./tools/get.sh --all"]), ("srv", ["--token-file", "/my dir/x"]), ("sudo", ["--askpass", "./my tools/run.sh"]),
     ("bash", ["-cpass", "true; rm -rf b"]), ("bash", ["-c", "-pass", "true; rm -rf b"]), ("bash", ["-c", "-H", "token: ; rm -rf b"]),
-    ("srv", ["--no-token", "rm -rf b"])])
+    ("srv", ["--no-token", "rm -rf b"]), ("ansible", ["all", "--ask-pass", "my play.yml"]), ("mysql", ["--password", "--execute=drop table t"]),
+    ("srv", ["--key", "; rm -rf b"]), ("srv", ["--key=; rm -rf b"]), ("srv", ["--header", "Token: ; rm -rf b"]), ("srv", ["--key", "a && rm -rf b"]),
+    ("srv", ["--key", "a $(rm -rf b)"]), ("srv", ["--key", "a\nrm -rf b"]), ("sshpass", ["-p", "a | rm -rf b"])])
 def test_what_a_command_starts_stays_to_be_seen(tmp_path, program, words):
     for said in starts(tmp_path, program, words):
         assert said == repofiles.shown(" ".join([program, *words]), 200) and said.split()[-1] == words[-1].split()[-1]
 
 
+@pytest.mark.parametrize("line", ["--token=x rm -rf b", "--token=x; rm -rf b", "--header=Token: x rm -rf b", "sshpass -p x rm -rf b"])
+def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
+    put(tmp_path, ".mcp.json", json.dumps({"hooks": [{"type": "command", "command": line}]}))
+    said, = repofiles.commands(tmp_path / ".mcp.json")
+    assert said == line and repofiles.shown(said).endswith("rm -rf b")
+
+
 def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):
-    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "srv --key a; ./b.sh"}, "y": {"command": "srv", "args": ["--key", "a; ./b.sh"]}}}))
-    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key a; ./b.sh", "srv --key [redacted]"]
-    assert repofiles.commands(tmp_path / ".mcp.json", written=True) == ["srv --key a; ./b.sh"]
+    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "srv --key a ./b.sh"}, "y": {"command": "srv", "args": ["--key", "a ./b.sh"]}}}))
+    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key a ./b.sh", "srv --key [redacted]"]
+    assert repofiles.commands(tmp_path / ".mcp.json", written=True) == ["srv --key a ./b.sh"]
 
 
 def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
