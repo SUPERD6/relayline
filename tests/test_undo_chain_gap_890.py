@@ -41,6 +41,8 @@ def env(tmp_path, monkeypatch):
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "t@example.invalid")
     _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "maintenance.auto", "false")    # left running after a commit it makes and removes files in .git while
+    _git(repo, "config", "gc.auto", "0")                 # test_undo_posix_1491.py lists the whole folder (git 2.56, #2032)
     for n in ("mine.py", "helpers.py", "other.txt"):
         put(repo / n, "orig\n")
     _git(repo, "add", "-A")

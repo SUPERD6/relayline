@@ -766,7 +766,16 @@ class TestAccept(Writes):
         row = self.goes_on(got["job"], "b.py=y = 4", "4", mode="write")                      # only what is new since
         self.assertEqual((row["in_folder"], (self.work / "b.py").read_text()), ("no", "y = 2"))
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="5")["done"]
-        self.assertEqual(((self.work / "b.py").read_text(), "undo" in got["job"]["can"]), ("y = 4", False))
+        self.assertEqual(((self.work / "b.py").read_text(), "undo" in got["job"]["can"]), ("y = 4", True))
+        # and both go out together, from the last one back, and come in again together
+        ask = self.ask("undo", job=row["id"], seen=got["job"]["rev"], request_id="6")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["in_folder"], done["undone"], done["as_before"]),
+                         (False, False, "no", True, True))
+        done = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="7")["done"]
+        self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 4", "z = 3", "yes"))
+        self.assertIn(": 2.", done["say"])
 
     def test_only_what_was_seen_is_taken(self):
         row = self.copied("b.py=y = 2")

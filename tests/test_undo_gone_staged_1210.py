@@ -250,8 +250,8 @@ def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monke
     dry = undo(p, RID, piece=piece)
     out = undo(p, RID, apply=True, piece=piece)
     assert "d" in index(repo) and git(repo, "ls-files", "-s", "--", "d") == entry
-    assert out["not_restored"] == ["d/a"] and not (repo / "d").exists()
-    assert read(repo / "mine.py") == read(trash(repo) / "mine.py") == "independent" and "refused" in out
+    assert out["not_restored"] == ["d/a"] and not (repo / "d").exists() and "d/a" in out["refused"]
+    assert not out["applied"] and read(repo / "mine.py") == "independent"            # all of it or nothing
     assert "d/a" in dry["warning"] and "--apply restores them: d/a" not in dry["warning"]
 
 
