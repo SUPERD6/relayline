@@ -1,10 +1,12 @@
 """What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_LIST names a JSON file {word: [answer, ...]}. A
 prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
-An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "quota" (the limit is back
-in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
+A message without a word belongs to the piece its conversation began with.
+An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "leave" (a program
+it starts and leaves behind, for so many seconds), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,16 +16,23 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
     plan = os.environ.get("FAKE_LIST")
     if not plan or "[ccx review" in prompt:
         return None
-    for word, answers in json.loads(Path(plan).read_text(encoding="utf-8")).items():
-        if word not in prompt:
+    every = json.loads(Path(plan).read_text(encoding="utf-8"))
+    for word, answers in every.items():
+        calls = Path(f"{plan}.{re.sub('[^A-Za-z0-9]', '', word)}")
+        if word not in prompt and not (resuming and not any(w in prompt for w in every) and calls.exists() and sid in calls.read_text(encoding="utf-8")):
             continue
-        with open(f"{plan}.{re.sub('[^A-Za-z0-9]', '', word)}", "a", encoding="utf-8") as f:
+        with open(calls, "a", encoding="utf-8") as f:
             f.write(json.dumps({"sid": sid, "resuming": resuming, "prompt": prompt}) + "\n")
         n = len(Path(f.name).read_text(encoding="utf-8").splitlines()) - 1
         got = dict(answers[min(n, len(answers) - 1)])
         for path, text in got.pop("write", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")
+        if "leave" in got:
+            subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({got.pop('leave')})"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(got.pop("hang", 0))
+        for path, text in got.pop("then", {}).items():
+            Path(path).write_text(text, encoding="utf-8", newline="")
         if got.pop("vanish", False):
             sys.exit(1)
         if "quota" in got:
