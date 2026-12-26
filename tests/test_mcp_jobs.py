@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
+from ccx import firstchange, holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
 from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -86,6 +86,8 @@ class Client:
 
 
 class JobsEnv(AdapterEnv):
+    agreed = True          # that AIs change its project: the server starts with -S and loads no tests/agreed
+
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -97,6 +99,8 @@ class JobsEnv(AdapterEnv):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(self.repo), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
+        if self.agreed:
+            firstchange.agree(self.repo, hub=Path(self.hub))
         self.env["FAKE_WRITE"] = "half.py=x = 1"
         self.clients = []
 
