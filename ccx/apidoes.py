@@ -156,7 +156,9 @@ class Does:
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
-            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or f.work.get("mode") or "read"}
+            # no words: what broke off is taken up as it was, a question too. With words, or after its answer: the work goes on
+            as_was = rec if not a.get("say") and "work_run" not in rec else f.work
+            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
             elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it

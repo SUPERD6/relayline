@@ -93,10 +93,10 @@ class TestAQuestionAfterTheReview(Whole):
     def test_why_it_was_reviewed_is_still_said_and_the_question_is_the_last_that_happened(self):
         first = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "auto", "make x", write="a.py=x = 1", review="pass")
         jobs = [self.ask("job", id=self.ask("look")["jobs"][0]["id"])]
-        self.ask_about(first["run_id"])
+        asked = self.ask_about(first["run_id"])
         jobs.append(self.ask("job", id=self.ask("look")["jobs"][0]["id"]))
         self.assertEqual([j["why_review"] for j in jobs], ["no_check"] * 2)
-        self.assertGreater(jobs[1]["job"]["ended_at"], jobs[0]["job"]["ended_at"])
+        self.assertEqual(jobs[1]["job"]["ended_at"], max(jobs[0]["job"]["ended_at"], apijobs.worked_until(self.rec(asked["run_id"]))))
 
     def test_a_word_on_the_question_is_one_on_the_work(self):
         """The page's button and `ccx verify` settle the job, once."""
@@ -140,6 +140,17 @@ class TestAQuestionAfterTheReview(Whole):
             self.ask("go_on", job=page["id"], seen=page["rev"], say="start at 2", request_id="2")
             self.ended(page["id"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 2")
+
+    def test_a_question_that_broke_off_goes_on_as_a_question(self):
+        """One press, no words: nobody asked for a change. With words it is a correction, as after any question."""
+        first = self.work_with_problems(review="pass")["run_id"]
+        with mock.patch.dict(self.env, {"FAKE_STATUS": "quota"}):
+            self.assertFalse(self.ask_about(first)["ok"])
+        page, = self.ask("look")["jobs"]
+        with mock.patch.dict(os.environ, {"FAKE_STATUS": "done"}):
+            self.ask("go_on", job=page["id"], seen=page["rev"], request_id="1")
+            self.ended(page["id"])
+        self.assertEqual(max(map(self.rec, self.rounds()), key=lambda r: r["ts"])["mode"], "read")
 
     def test_the_cards_ask_once(self):
         first = self.work_with_problems()["run_id"]
