@@ -1,0 +1,27 @@
+# Not for main: the stop tests on three systems for a branch that has no pull request yet.
+name: try-keep-waiting
+on:
+  push:
+    branches: ["try/keep-waiting*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest tests/test_adapters.py tests/test_api_reads.py tests/test_api_writes.py tests/test_attempts_shape_1140.py tests/test_autonomy.py tests/test_backup.py tests/test_caps_everywhere.py tests/test_carry_on.py tests/test_ccx.py tests/test_chat_page.py tests/test_check_closing_keywords.py tests/test_cli_help.py tests/test_eval_preflight.py tests/test_guardrails_1500.py tests/test_handdown_1834.py tests/test_happened.py tests/test_late_review.py tests/test_mcp_jobs.py tests/test_namecheck.py tests/test_nod.py tests/test_one_account_day.py tests/test_onlyperson.py tests/test_pipeline_run_917.py tests/test_preflight_e2e.py tests/test_project_close.py tests/test_read_run_git_766.py tests/test_recover_final_lock_1132.py tests/test_recover_incomplete_1482.py tests/test_review_md.py tests/test_runs_on.py tests/test_same_job.py tests/test_same_job_mcp.py tests/test_stop.py tests/test_stop_live_holder_1136.py tests/test_stop_preparing_1046.py tests/test_take_over_final_lock_1132.py tests/test_takeover_run.py tests/test_tidy.py tests/test_tidy_auto.py tests/test_truncated_utf8_tail_997.py tests/test_unfinished_folders_stay.py tests/test_workbench.py tests/test_workbench_stream.py tests/test_zstd_rollouts_904.py -n auto -q -rfE
+        env:
+          PYTHONUTF8: "1"
