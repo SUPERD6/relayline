@@ -82,6 +82,16 @@ class TestStopsOnTheKilledAcceptsMerge(AutoEnv):
         self.assertFalse((Paths(self.hub).runs / run_id / "merge.json").exists())
         self.assertEqual([str(r) for r in self.records()], [left["record"]])       # the record stays
 
+    def test_a_part_taken_out_by_hand_still_stops_it(self):
+        q1, q2, prev = self.killed(files={"a.txt": "a\n", "a2.txt": "a2\n"})
+        run_id, records = self.auto_run(q2), self.records()
+        (self.work / "a.txt").unlink()
+        git(self.work, "commit", "-qam", "by hand")
+        out = self.merge(run_id)
+        self.assertFalse(out["merged"], out)
+        self.assertEqual((out["unfinished"]["id"], self.records()), (q1, records))
+        self.assertFalse((self.work / "b.txt").exists())
+
     def test_the_command_prints_it_and_exits_2(self):
         q1, q2, prev = self.killed()
         run_id = self.auto_run(q2)

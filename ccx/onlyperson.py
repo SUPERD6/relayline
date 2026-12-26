@@ -4,7 +4,8 @@ project's files, and clearing files or records away.
 A sub-agent ccx started can type any ccx command. The ones in TABLE are not done for it: what it asked for is kept in
 `<hub>/ccx/only-person/<id>.json`, and ccx/waiting.py shows it to the person with the line to type if they agree. A leading
 AI at the person's own terminal cannot be told from the person for certain, so it is not stopped: what it did is written to
-`done.jsonl` there, and the next session's start tells the person (`to_tell`). None of this holds a program that sets out
+`done.jsonl` there, and the next session's start tells the person (`to_tell`). What it asks for and ccx never does for it, a merge
+into a protected branch by `ccx autonomy merge`, waits on the same list (`leave`). None of this holds a program that sets out
 to pass ccx by (docs/threat-model.md).
 
 "yes" is a word said for the person or for the lead who judges the work: it is not kept, and only a sub-agent that is
@@ -125,9 +126,9 @@ def _lifts(a) -> bool:
     from . import queue, queuerules
     from .config import load_config, paths
     try:
-        items = queue.load(queuerules.root_of(a))["items"]
+        items = (q := queue.load(queuerules.root_of(a)))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        return lifts([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
+        return lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
                      a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
@@ -160,11 +161,17 @@ def _later(a) -> bool:
     return False
 
 
-def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
-    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
+def lifts(q: dict, items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
+    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces of `q` has?"""
     from . import queue
     usual = (cfg.get("run") or {}).get("max_usd")
-    have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)) for it in items]
+
+    def caps(it: dict) -> tuple:
+        if it.get("part"):                                  # typed for the list: for all that use the same cap
+            return (queue.may_cost(q, it, usual), usd) if alone else (
+                queue.shared_cap(q, it, usual), queue.shared_cap(q, it, usual, usd, since))
+        return usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, since)
+    have = [caps(it) for it in items]
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
 
@@ -328,6 +335,27 @@ def _through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
+def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
+    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
+    with what speaks `against` it. False: it could not be."""
+    from types import SimpleNamespace
+
+    from .transcript import redact_agreed
+    row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
+    said = [printed.one_line(redact_agreed(x), 160) for x in against[:5]]
+    said += [f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else []
+    return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
+
+
+def settled(p, runs: set[str]) -> None:
+    """These were taken in, whatever line did it: nothing about them waits any more (`leave`). A run that went on
+    from one after it was asked for is not known here: that request goes by itself after DAYS."""
+    for row in waiting(p)[0]:
+        if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
+            with contextlib.suppress(OSError):
+                _file(p, row["id"]).unlink(missing_ok=True)
+
+
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
@@ -431,7 +459,8 @@ def waiting(p) -> tuple[list[dict], int]:
             row = json.loads(f.read_text(encoding="utf-8"))
             if not (row["what"] in WORDS and row["id"] == f.stem and isinstance(row["line"], str | None)
                     and (row["line"] is None or _whole(row["line"]))
-                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))):
+                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))
+                    and isinstance(row.get("against", ""), str)):
                 raise ValueError("not a request")
             if time.time() - _then(row["at"]) < DAYS * 86400:
                 out.append(row)

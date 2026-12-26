@@ -534,7 +534,7 @@ def test_the_same_error_and_another_one(output):
 
 def test_output_cut_off_in_a_line_is_still_the_same_error():
     long = "x" * 900 + "\n" + GO.format("got 1", 1)
-    one, two = (nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": t[-800:]}})
+    one, two = (nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": t[-800:], "tail_cut": True}})
                 for t in (long, long.replace("0.01s", "0.013s")))
     assert one["same"] == two["same"]
 

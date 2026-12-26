@@ -404,6 +404,13 @@ class TestReads(AdapterEnv):
         self.assertIn("ccx q confirm", by["look"]["yourself"])
         self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
 
+    def test_what_speaks_against_what_only_the_person_may_do_is_said(self):
+        from ccx import onlyperson
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", "r1", "--into-protected"], ["r1"], ["a stop was requested"]))
+        need, = self.ask("look")["needs"]
+        self.assertIn("speaks against it: a stop was requested", need["why"])
+
     def test_the_line_to_type_keeps_the_commit_and_shows_no_key(self):
         key, commit = "sk-" + "a1b2" * 8, "ab12" * 10
         for word in (key, commit, "PASSWORD_PROD: hunter2", "PASSWORD_PROD=hunter2 {\"password\":\"hunter22\"}"):

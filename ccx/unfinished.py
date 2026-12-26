@@ -187,7 +187,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
            own: Path | None = None) -> tuple[dict | None, str]:
     """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
     project is on, which a renamed branch's record speaks for when that branch has the merge."""
-    from .stillthere import came_in, not_all_there
+    from .stillthere import came_in, few, not_all_there, out_again
     who = "a piece"
 
     def gone(why: str) -> tuple[None, str]:
@@ -219,8 +219,11 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     if not head or autonomy._git(root, "merge-base", "--is-ancestor", str(head), tip)[0] != 0:
         return gone("its merge is not in the branch (taken back, or never made)")
     head = str(head)
-    if not_all_there(p, root, it, sha, tip):
-        return gone("its changes are not all in the branch now (reverted, maybe)")
+    partly = not_all_there(p, root, it, sha, tip)
+    if partly:
+        out, files = out_again(root, prev, head, tip)
+        if out:
+            return gone("its changes are not in the branch now (reverted, maybe)")
     name = autonomy.shown(branch)
     since = rec.get("since")
     when = time.strftime(" at %H:%M:%S on %Y-%m-%d", time.localtime(float(since))) if isinstance(
@@ -247,6 +250,14 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
              "that revert is reverted; 用第一行 revert 撤回后，要先撤销那次 revert 才能再验收这一块). If the merge is to stay as it is without a check, delete the record "
              f"{f} instead; the next accept into {name} then goes on on top of it (要原样保留、不检查，就删掉这个记录"
              "文件，下一次验收会接着往上合)")
+    if partly:                                 # somebody took a part of it out, or changed the same places since
+        why += (". Since then " + ("a part of it was taken out by hand, and the rest is still there" if out is False else
+                "its files were changed, and git cannot tell whether all of it is out") + f": look at {few(files)} "
+                + ("(后来只撤掉了一部分，剩下的还在)" if out is False else "(后来又改过，git 分不清撤干净没有)"))
+        nxt = (f"choose one (三选一，由你决定), {switch}: 1) take the rest out too (`{g} diff {prev} HEAD -- FILE` shows what is not as it was), "
+               f"commit that, and accept again (把剩下的也撤掉、提交，再验收). 2) to have {i} after all, put back what was taken out, for "
+               f"example by reverting that commit, and then {again} (想要它：先把撤掉的放回来，再验收它). 3) when what is there now is right as it is, "
+               f"delete the record {f}; the next accept into {name} then goes on on top of it (现在这样就对的话，删掉这个记录文件)")
     other = (f"{name} has a merge of {i} ({head[:12]}) from an accept that was cut off, not checked and not recorded: "
              f"an accept into {name} stops until it is settled, and says how (那个分支上有一次没检查完的合并；"
              f"往 {name} 验收时会停下并说明怎么处理). Record: {f}")

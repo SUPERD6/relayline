@@ -123,12 +123,16 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
     return left
 
 
+def _for_the_person(req: Request, oc) -> bool:
+    return req.asks_person and bool(still_asked(oc.result))
+
+
 def _stuck(req: Request, oc, status: str | None, cheap: bool) -> bool:
     """Is a stronger model the way on? Not for a question to the person: one that is told to finish would guess."""
     if cheap:
         return dispatch.retry_cli(oc.ok, oc.kind)
     if status == "blocked":
-        return not (req.asks_person and still_asked(oc.result))
+        return not _for_the_person(req, oc)
     return status == "failed" or not oc.ok and oc.kind == "error"
 
 
@@ -2997,7 +3001,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _write_record(run_dir, record)
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))
-                and i + 1 < len(plan) and not oc.auth_problem):
+                and i + 1 < len(plan) and not oc.auth_problem and not _for_the_person(req, oc)):
             # "done" but ccx's own run of the check fails: that is a failure too, so climb while a rung is left.
             # Before, only blocked/failed escalated, and a cheap model that wrongly said done stopped there
             # (needed once tradeoff = save picks cheap models first, 2026-10-25)
@@ -3074,9 +3078,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = anew(oc), None
-                    if chk.get("new_failures"):
-                        prompt += "\n" + retry_tail
+                    prompt, session = anew(oc) + ("\n" + retry_tail if chk.get("new_failures") else ""), None
+                prompt += still_asked(oc.result)
                 dispatch_phase = "escalation"
                 i += 1
                 continue

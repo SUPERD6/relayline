@@ -5,20 +5,19 @@ goes on when it is asked for again. Nothing is committed, and no edit made since
 from __future__ import annotations
 
 import contextlib
-import json
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from . import holds, landing, ledger, nested, without
+from . import holds, landing, ledger, nested, undoback, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
+from .logfile import replace
 from .runners import git_exe, real_objects
-from .swap import Cannot, Halfway, copy_file, few, print_of, swap
+from .swap import Cannot, Halfway, copy_file, few, print_of, recover, swap
 from .untracked import untracked_by_run
 from .workspace import _names_of, full_tree, git_base, run_snapshot
 
@@ -27,6 +26,7 @@ WAS, NOW = "taken-was", "taken-now"        # folders in the run's own: what the 
 MOVING = "taken-moving"                    # the same for a move that is not just one of the two for the other
 NAMES = 200                                # names kept for the page
 COPY_GONE = "the copy it worked in is not there any more"
+NO_FILE = "no such file"
 INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
 
 
@@ -35,11 +35,7 @@ class Busy(Cannot):
 
 
 def _json(f: Path) -> dict:
-    try:
-        got = json.loads(f.read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
+    return read_json(f)[0] or {}
 
 
 def _git(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
@@ -83,9 +79,28 @@ def _within(cwd: str, top: Path, copy: Path | None) -> bool:
 def taken(p, rec: dict) -> dict:
     """{ts, files, names, tree, in, to} of what a job's round left in its copy and was brought into the project. `in`: it is
     there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again;
-    `left`: files the person had saved meanwhile, which stayed as they were; `joined`: files that others had changed too, so that
-    only this job's part of them went; `rounds`: the earlier rounds that were moved with it."""
+    `left`: files the person had saved meanwhile, which stayed as they were as the rest went out; `joined`: files that others had changed too, so that
+    only this job's part of them went; `rounds`: the earlier rounds that were moved with it; `again`: the earlier round that was
+    in already, True when git had merged that one."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
+
+
+def unread(p, runs: list[dict]) -> Path | None:
+    """The note of one of these rounds that does not say whether its files are in the project: damaged, or gone while that of a
+    later round tells that there was one."""
+    for r in runs:
+        said, why = read_json(at := p.runs / str(r["run_id"]) / TAKEN)
+        if why or said is not None and not (isinstance(said.get("in"), bool) and isinstance(said.get("items"), list)):
+            return at
+        for rid in (*(said.get("rounds") or []), said.get("again")) if said else ():
+            if isinstance(rid, str) and not (gone := p.runs / rid / TAKEN).exists():
+                return gone
+    return None
+
+
+def _sure(p, runs: list[dict]) -> None:
+    if at := unread(p, runs):
+        raise Cannot(f"whether an earlier round is in the project cannot be told, because this note is damaged or gone: {at}", "unread", file=at)
 
 
 def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
@@ -100,6 +115,15 @@ def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
     return out
 
 
+def _all_of_it(p, rounds: list[dict]) -> None:
+    """Cannot when one more round is under these in the project: the record of it cannot be read, so the job does not know of it."""
+    going = [r["run_id"] for r in rounds]
+    for was in (taken(p, r).get("again") for r in rounds):
+        if isinstance(was, str) and was not in going and taken(p, {"run_id": was}).get("in"):
+            raise Cannot(f"an earlier round of it is in the project too and would stay, because its record cannot be read: {p.runs / was / 'run.json'}: "
+                         "put that file back from a backup, or take the changes out yourself", "round_lost", at=p.runs / was / "run.json")
+
+
 def names_in(p, rounds: list[dict]) -> list[str]:
     return sorted({n for r in rounds for n, *_ in taken(p, r).get("items") or []})
 
@@ -110,6 +134,7 @@ def also_changed(p, rec: dict, older: list[dict]) -> list[str]:
     state, d = taken(p, rec), p.runs / rec["run_id"]
     if "to" in state:                                      # cut off: that is finished
         return state.get("moving_joined") or []
+    _all_of_it(p, [rec, *older])
     rounds = [(d, state.get("items") or []), *((p.runs / r["run_id"], taken(p, r).get("items") or []) for r in older)]
     with tempfile.TemporaryDirectory(prefix="ccx-look-") as work:
         return sorted(_planned(Path(work), _top(Path(worktree_repo(rec["cwd"]) or "")), rounds, False, set(state.get("left") or []), False)[1])
@@ -157,15 +182,33 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     with_it = [r["run_id"] for r in older] if older is not None and not cut else state.get("rounds") or []
     others = [(p.runs / r, _json(p.runs / r / TAKEN)) for r in with_it]
     joined = set(state.get("moving_joined") or [])
+    known = {}                                             # before anybody looks: a file may be beside its place
+    for n, was, to in [*((n, was, to) for note in (state, *(x for _, x in others)) for n, was, to in note.get("items") or []),
+                       *((n, was, to) for n, was, _, to, _ in state.get("moves") or [])]:
+        known[n] = (*known.get(n, ()), was, to)
+    try:
+        recover(top, known)
+    except OSError as exc:
+        raise Cannot(f"{exc.strerror or type(exc).__name__}: {exc.filename}") from exc
     if "moves" in state:                                   # it was cut off before, and these say how far it may have come
         moves = [(n, *a, *b) for n, a, b in ((n, *((was, p.runs / old), (to, p.runs / new))[::1 if state["to"] is into else -1])
                                              for n, was, old, to, new in state["moves"])]
+        every = moves
         stay = {n for n, was, _, to, _ in moves if (print_of(top / n) or None) not in (was, to)} | set(state.get("left") or [])
         moves, joined = [m for m in moves if m[0] not in stay], joined - stay
     else:
         rounds = [(d, state["items"]), *((at, note["items"]) for at, note in others)]
         remove_tree(d / MOVING)
-        moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set(state.get("left") or []), cut)
+        moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set() if into else set(state.get("left") or []), cut)
+        every = [(n, was, d / WAS / str(i), now, d / NOW / str(i)) for i, (n, was, now) in enumerate(state["items"])]      # cut off without moves: one round
+    if into and stay:                                      # on its way out it leaves what is the person's by now; in comes all of it or nothing
+        if "moves" in state and state.get("left"):
+            raise Cannot("these were left as you have them the last time; undo the job first: " + few(sorted(stay)), "left_out", files=few(sorted(stay)))
+        n, was, old, to, new = next(m for m in every if m[0] in stay)
+        old, new = old if was else NO_FILE, new if to else NO_FILE
+        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now. Keep your version somewhere else, make that file one of these two "
+                     "again, and ask again. "
+                     f"{n} without the job: {old}; with it: {new}", "saved_since", files=few(sorted(stay)), file=n, old=old, new=new)
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],
@@ -215,6 +258,7 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
+    edited += undoback.written_since(copy, [n for n in new if n in there and n not in texts and n not in edited], [snap])   # too big to read then
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     if edited:
@@ -233,9 +277,9 @@ def _in_already(p, rec: dict, landed) -> bool:
     return bool(taken(p, rec).get("in")) or rec["run_id"] in landed or (p.runs / rec["run_id"] / "merge.json").exists()
 
 
-def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]:
+def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, str | bool]:
     """(the tree before the rounds in this copy that are not in the project yet, the tree with what they changed, all that is
-    there now, whether an earlier round is in already)"""
+    there now, the earlier round that is in already: True for one that git merged, False for none)"""
     known = [r for r in runs if (p.runs / r["run_id"] / "undo.json").exists()]
     i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i], landed)), -1)
     merged = i >= 0 and not taken(p, known[i]).get("in")
@@ -273,7 +317,7 @@ def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]
             made = _git(copy, "write-tree", index=index).decode("ascii").strip()
         finally:
             index.unlink(missing_ok=True)
-    return base, made, tree, i >= 0
+    return base, made, tree, merged or i >= 0 and known[i]["run_id"]
 
 
 def take(p, runs: list[dict], landed=()) -> int:
@@ -286,6 +330,7 @@ def take(p, runs: list[dict], landed=()) -> int:
         raise Cannot(COPY_GONE, "no_folder")
     top = _top(repo)
     with _alone(p, top, f"taking what {rec['run_id']} made", copy):
+        _sure(p, runs)
         state = taken(p, rec)
         if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
             if not copy:
@@ -307,7 +352,7 @@ def take(p, runs: list[dict], landed=()) -> int:
                      "again": again, "with": along, "items": items}
         if not state["in"] or "to" in state:
             _move(p, rec, top, state, True)
-        return state["files"] - len(taken(p, rec).get("left") or [])
+        return state["files"]
 
 
 def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
@@ -316,17 +361,17 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     changes = _changes(copy, base, made)
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
-    names, work = sorted(changes), d / "taken-work"
-    for folder in (d / WAS, d / NOW, work):
-        shutil.rmtree(folder, ignore_errors=True)
+    names, work, new = sorted(changes), d / "taken-work", d / "taken-new"      # those of an earlier time stay until these are whole
+    for folder in (work, new, new / WAS, new / NOW):
+        remove_tree(folder)
         folder.mkdir()
     try:
         was = []
         for i, name in enumerate(names):
             if there := print_of(top / name):
-                copy_file(top / name, d / WAS / str(i))
-                there = print_of(d / WAS / str(i))
-                copy_file(d / WAS / str(i), work / name)
+                copy_file(top / name, new / WAS / str(i))
+                there = print_of(new / WAS / str(i))
+                copy_file(new / WAS / str(i), work / name)
             was.append(there or None)
         for folder in {up for n in names for up in Path(n).parents}:        # how git reads line ends there
             rules = folder / ".gitattributes"
@@ -345,14 +390,18 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
         items = []
         for i, name in enumerate(names):
             if now := print_of(work / name) or None:
-                copy_file(work / name, d / NOW / str(i))
+                copy_file(work / name, new / NOW / str(i))
                 if was[i] and not was[i].startswith("link ") and not now.startswith("link "):       # its mode stays the person's
-                    mode = stat.S_IMODE(os.lstat(d / WAS / str(i)).st_mode) & ~0o111
-                    os.chmod(d / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
+                    mode = stat.S_IMODE(os.lstat(new / WAS / str(i)).st_mode) & ~0o111
+                    os.chmod(new / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
             items.append([name, was[i], now])
+        for kept in (WAS, NOW):
+            remove_tree(d / kept)
+            replace(new / kept, d / kept)
         return items
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        for folder in (work, new):
+            remove_tree(folder)
 
 
 def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int:
@@ -361,8 +410,11 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
     top = _top(Path(worktree_repo(rec["cwd"]) or ""))
     with _alone(p, top, f"moving what {rec['run_id']} made"):
         state = taken(p, rec)
+        _sure(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if older and not into and state.get("to") is True:
             raise Cannot("bringing in its last round was cut off; finish that first")
+        if not into and state["in"] and "to" not in state:
+            _all_of_it(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if state["in"] is not into or "to" in state:
             _move(p, rec, top, state, into, older)
             state = taken(p, rec)
@@ -372,12 +424,20 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
 # ---- after `ccx undo` ----
 
 def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
-    """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`."""
-    kept, left = set(out.get("backed_up") or []), set(out.get("not_restored") or [])
-    atomic_json(p.runs / run_id / "back.json", {
+    """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`. How the copies are comes last: they are read
+    for it, and one that cannot be read, or a ccx that ends meanwhile, leaves a note as good as an older one's."""
+    kept, left, copies = set(out.get("backed_up") or []), set(out.get("not_restored") or []), Path(out.get("moved_to") or "")
+    f, note = p.runs / run_id / "back.json", {
         "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
-        "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}})
+        "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}}
+    atomic_json(f, note)
+    are = {}
+    for n in (*(n for n, (have, _) in note["put_back"].items() if have), *out["move_aside"]):
+        with contextlib.suppress(OSError):
+            are[n] = print_of(copies / n)
+    with contextlib.suppress(OSError):
+        atomic_json(f, {**note, "copies_are": are})
 
 
 def _undo_note(p, run_id: str) -> dict:
@@ -412,6 +472,9 @@ def bring_back(p, run_id: str) -> int:
                 moves.append((name, was, old, to, copies / name))
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
+        if edited := [n for n, _, _, to, _ in moves if n in kept and to != (note.get("copies_are") or {}).get(n, to)]:      # no word of it: an older ccx
+            raise Cannot(f"these copies were changed after the undo, so nothing was brought back: {few(edited)}. All copies are in {copies}: copy what "
+                         "you want into the project yourself", "undo_copy_edited", files=few(edited), at=copies)
         swap(repo, moves)
         with _afterwards():
             for rid in (*note["with"], run_id):

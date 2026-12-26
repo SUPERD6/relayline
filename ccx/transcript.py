@@ -43,8 +43,15 @@ _PLAIN = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 _KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
 KEYS = re.compile(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
-# KEYS for what a program printed: a private key that is only begun takes what can belong to it, not all that follows
-_PRINTED_KEYS = re.compile(_PLAIN + "|" + _PEM + r"(?:[\s\S]{0,10000}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\\[nr]|[\w+/=:,\s-])*)")
+# For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
+_PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+_ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
+_ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,39}={1,2}(?![\w=+/])|[A-Za-z0-9+/]{1,39}$"
+                         r"|(?=[A-Za-z+/]*[0-9])(?=[a-z0-9+/]*[A-Z])[A-Za-z0-9+/]{4,39}(?![\w.:=+/-])))?")
+_END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
+_WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
+_HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
+_KEYS_OF_ONE_LINE = re.compile(_PLAIN)
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
@@ -123,10 +130,10 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
 
 
-_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
-_WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
+_WORD_SECRETS = (_secret(_ANY_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
-_BUT_COMMITS = (_secret(_WORD, _LONGER), *_WORD_SECRETS[1:])
+_BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
 _AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
@@ -161,6 +168,52 @@ def redact_words(text: str, commits: bool = False) -> str:
     return redacted(text or "", *(_BUT_COMMITS if commits else _WORD_SECRETS))
 
 
+def _begun_key(text: str, at: int) -> int:
+    """Where what may belong to a private key ends, one whose first line ends at `at` and whose last line is not there (or
+    far away). Its lines are long and random. Before each may stand what the program that printed it puts there: a line's
+    number, a time, a name; then a blank line is none to look at either. Of the words after it nothing is taken."""
+    def words(s: str) -> str:
+        return re.sub(r"[\W\d_]+", " ", s).strip()
+    end, begun, put, short, other = at, False, "", "", 0            # put: the words that stood before its lines; other: rows since the last
+    stop = following.start() if (following := _PEM_FIRST.search(text, at)) else len(text)
+    while at < stop and other <= 4:                     # a header and a blank line may come first
+        m = _ROW.match(text, at, stop)
+        row, at = m[1], m.end()
+        if heads := [*_HEAD_OF_KEY.finditer(row)]:       # of a key on one line the key itself comes after them
+            row = " " * heads[-1].end() + row[heads[-1].end():]
+            if m.start(1) > m.start() or not _ROW_OF_KEY.search(row):
+                continue
+        first, last_word = w.start() if (w := _WORD.search(row)) else len(row), len(row) - (x.start() if (x := re.search(r"\w", row[::-1])) else 0)
+
+        def its(r: re.Match) -> bool:
+            before = r.start() <= first or begun and r.start() < 400 and words(row[:r.start()]) == put
+            return bool(_RANDOM.search(r[0])) and (before or len(r[0]) >= 40 or r[0][0] != "/" and r.end() >= last_word)
+        runs = [r for r in _ROW_OF_KEY.finditer(row) if its(r)]
+        if runs:
+            end, begun, put, other = m.start(1) + runs[-1].end(), True, words(row[:runs[0].start()]), 0
+            continue
+        last = _END_OF_KEY.fullmatch(row)
+        if last and begun and words(last["before"]) == put:
+            return m.start(1) + last.end("v")
+        if (last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])
+                and row.startswith(short)):             # all of a key that is there, or what stands before each line of it
+            end, short = m.start(1) + last.end("v"), row.rstrip()
+        if begun and first < len(row) and words(row) != put:
+            break
+        other += 1
+    return end
+
+
+def _without_private_keys(text: str) -> str:
+    out, at = [], 0
+    for m in _PEM_FIRST.finditer(text):
+        if m.start() >= at:
+            last = _PEM_LAST.search(text, m.end(), m.end() + 10_000)
+            out += [text[at:m.start()], "[redacted]"]
+            at = last.end() if last else _begun_key(text, m.end())
+    return "".join(out) + text[at:]
+
+
 def redact_agreed(text: str) -> str:
     """What the person agrees to or types themselves, a command with a job's words in it: all that `redact`, COMMAND_SECRETS
     and `redact_words` find, but a commit's number stays."""
@@ -170,7 +223,7 @@ def redact_agreed(text: str) -> str:
 def without_keys(text: str) -> str:
     """What a program printed, for someone who has to work with it: only what looks like a key is taken out. A commit's
     number stays, and so does what is merely called a token (`assert token == 'abc'`), unlike with `redact`."""
-    return redacted(text, _PRINTED_KEYS, _AWS_SECRET)
+    return redacted(_without_private_keys(text), _KEYS_OF_ONE_LINE, _AWS_SECRET)
 
 
 # a mask that is there already: all of a value but for marks, up to where the next thing begins

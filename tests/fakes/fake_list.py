@@ -1,8 +1,8 @@
 """What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_LIST names a JSON file {word: [answer, ...]}. A
 prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
 A message without a word belongs to the piece its conversation began with.
-An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "leave" (a program
-it starts and leaves behind, for so many seconds), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
+An answer is the fields of the receipt it changes, or "late" (seconds before all else), "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "leave" (a program
+it starts and leaves behind, for so many seconds), "apart" ([file, path]: one in a session of its own that writes to path once the file is there), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
 import json
 import os
 import re
@@ -25,11 +25,17 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
             f.write(json.dumps({"sid": sid, "resuming": resuming, "prompt": prompt}) + "\n")
         n = len(Path(f.name).read_text(encoding="utf-8").splitlines()) - 1
         got = dict(answers[min(n, len(answers) - 1)])
+        time.sleep(got.pop("late", 0))
         for path, text in got.pop("write", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")
         if "leave" in got:
             subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({got.pop('leave')})"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if "apart" in got:
+            go, path = got.pop("apart")
+            subprocess.Popen([sys.executable, "-c", "import pathlib, sys, time\nfor _ in range(1500):\n if pathlib.Path(sys.argv[1]).exists() or not pathlib.Path(sys.argv[1]).parent.exists(): break\n"
+                              " time.sleep(0.2)\npathlib.Path(sys.argv[2]).write_text('late = 1\\n')", go, path],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         time.sleep(got.pop("hang", 0))
         for path, text in got.pop("then", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")
