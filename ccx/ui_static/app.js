@@ -595,12 +595,12 @@
     }
   }
   async function prepare(key, btn, b, fill) {
-    ACT = {key, btn, b, label: b.label, stage: "busy"}; paintAct();
+    const a = ACT = {key, btn, b, label: b.label, stage: "busy"}; paintAct();      /* its answer is about this one, whichever box is open by then */
     try {
       const r = await post("/api/act/prepare", Object.assign(where(key), {btn, fill: fill || {}}));
-      Object.assign(ACT, {stage: r.demo ? "demo" : "confirm", cmd: r.cmd, nonce: r.nonce, spends: r.spends, undo: r.undo || null,
+      Object.assign(a, {stage: r.demo ? "demo" : "confirm", cmd: r.cmd, nonce: r.nonce, spends: r.spends, undo: r.undo || null,
         blank: "transcript" in r && !r.transcript});      /* U7: a handoff with no conversation file: a blank template */
-    } catch (e) { Object.assign(ACT, {stage: "err", msg: e.message}); }
+    } catch (e) { Object.assign(a, {stage: "err", msg: e.message}); }
     paintAct();
   }
   async function runAct() {
@@ -614,11 +614,14 @@
         : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
         : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
       if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
-      FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; ACT = null;
+      FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
       await refresh();
       if (r.ok && !a.spends) moveOn(where(a.key).piece);
       render();
-    } catch (e) { Object.assign(a, {stage: "err", msg: e.message}); paintAct(); }
+    } catch (e) {
+      Object.assign(a, {stage: "err", msg: e.message});
+      if (ACT === a) paintAct(); else { FLASH = {at: Date.now(), ok: false, html: t("act_failed", {e: e.message || ""})}; render(); }
+    }
   }
   /* the pieces of the list on screen that wait for the person, in the order the page lists them */
   function waitingIn(list) { return (list || []).filter(p => p.act).sort((a, b) => (a.act.kind === "review") - (b.act.kind === "review")); }
@@ -801,11 +804,11 @@
     const ta = $("saytext"); if (!ta || !CONV || SNAP) return;
     const key = ta.dataset.saykey, cut = key.indexOf("|"), pid = key.slice(0, cut), thread = key.slice(cut + 1);
     const x = CONV.threads.find(z => z.key === thread), text = ta.value;
-    SAY = {key, stage: "busy", text}; paintSay();
+    const s = SAY = {key, stage: "busy", text}; paintSay();
     try {
       const r = await post("/api/say/prepare", {project: pid, thread, reply_to: x ? x.reply.id : null, text});
-      if (SAY && SAY.key === key && SAY.text === text) Object.assign(SAY, {stage: "confirm", nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
-    } catch (e) { if (SAY && SAY.key === key) Object.assign(SAY, {stage: "err", msg: e.message}); }
+      Object.assign(s, {stage: "confirm", nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
+    } catch (e) { Object.assign(s, {stage: "err", msg: e.message}); }
     paintSay();
   }
   async function runSay() {
@@ -814,8 +817,11 @@
     try {
       const r = await post("/api/say/run", {nonce: s.nonce});
       FLASH = {at: Date.now(), ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
-      delete DRAFT[s.key]; SAY = null;
-      const ta = $("saytext"); if (ta) ta.value = "";
+      if (SAY === s) SAY = null;
+      if (DRAFT[s.key] === s.text) {                           /* what was written while it was on its way is the next one */
+        delete DRAFT[s.key];
+        const ta = $("saytext"); if (ta && ta.dataset.saykey === s.key) ta.value = "";
+      }
       try { await refresh(); } catch (e) { /* the next poll */ }
       const rt = route().r; if (rt[0] === "conv") { try { await loadConv(rt[1]); } catch (e) { /* the next poll */ } }
       render();
