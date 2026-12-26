@@ -53,12 +53,13 @@ _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(
                      r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
 
-# in a command: NAME=VALUE, "NAME": "VALUE", `NAME: Bearer VALUE`; the login in an address; hex too long for anything but a
-# key, a commit's number or an image's digest
-_GIVEN = re.compile(r"""(?<![\w-])(?=([\w-]+)["']*[ \t]*[=:][ \t]*["']*(?:(?:bearer|basic|token|oauth)[ \t]+)?([^\s&"',;]+))""", re.I)
-_LOGIN = re.compile(r"(?<=://)[^\s/@:]*:(?P<v>[^\s/@]+)@|(?<!\S)[^\s/@:]+:(?P<w>[^\s/@]+)@(?=(?:tcp|unix)\()")
-_LOGIN_AFTER = ("-u", "--user", "--auth", "--basic-auth", "--proxy-user", "--login")
+# in a command: NAME=VALUE, "NAME": "VALUE", `NAME: Bearer VALUE`; the login in an address or after an option; hex too long
+# for anything but a key, a commit's number or an image's digest
+_GIVEN = re.compile(r"""(?<![\w-])(?=([\w-]+)["']*(?:[ \t]*:[ \t]*|=)["']*(?:(?:bearer|basic|token|oauth)[ \t]+)?([^\s&"',;]+))""", re.I)
+_LOGIN = re.compile(r"(?<=://)[^\s/@:]*:(?P<v>[^\s/@]+)@|(?<!\S)[^\s/@:]+:(?P<w>[^\s/@]+)@(?=(?:tcp|unix)\()|(?<=://)(?=[^\s/@:]*\d)(?P<x>[^\s/@:]{16,})@")
+_USER = re.compile(r"""(?<!\S)(?:-u[ =]*|--(?:user|auth|basic-auth|proxy-user|login)[ =]+)["']*(?P<name>[^\s:"']+):(?P<v>[^\s"']+)""")
 _LONG_HEX = re.compile(r"(?<![0-9a-f@#])(?<!sha256:)(?<!sha512:)[0-9a-f]{32,}(?![0-9a-z])", re.I)
+_COMMIT_URL = re.compile(r"(https?://[\w.-]*git[\w.-]*/\S*?/)[0-9a-f]{40}(?![0-9a-f])")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
@@ -321,21 +322,25 @@ def key_in_command(command: str, args: list) -> bool:
     """A key or a password in a command that another tool would be given: by its look, by the name before it, or the
     password of an address. A wrong yes costs a line to the person, not a file, so a short one counts, unlike for a pack."""
     from .transcript import KEYS
-    line = " ".join(str(x) for x in (command, *args)).replace("\\\"", '"')
+    line = _COMMIT_URL.sub(r"\1", " ".join(str(x) for x in (command, *args)).replace("\\\"", '"'))
     if KEYS.search(line) or _LONG_HEX.search(line):
         return True
     words = [w.strip("\"'") for w in line.split()]
-    named = _GIVEN.findall(line) + [(a, b) for a, b in zip(words, words[1:]) if a.startswith("-") and not b.startswith("-")]
-    if any(_names_a_key(name) and not _POINTS.match(v) for name, v in named):
+    named = _GIVEN.findall(line) + [(a, b) for a, b in zip(words, words[1:]) if a[:1] == "-" != b[:1] and "=" not in a]
+    given = [v for name, v in named if _names_a_key(name)] + [m["v"] or m["w"] or m["x"] for m in _LOGIN.finditer(line)]
+    given += [m["v"] for m in _USER.finditer(line) if not (m["name"] == m["v"] or m["v"].isdigit() and m["name"].isdigit() or m["v"][0] in "\\/")]
+    given = [re.sub(r"(?:^|:)(?:ro|rw|z)$", "", v, flags=re.I).strip("[]{}()") for v in given]          # a mounted folder's mode
+    if any(v and not _POINTS.match(v) for v in given):
         return True
-    logins = [m["v"] or m["w"] for m in _LOGIN.finditer(line)] + [b.partition(":")[2] for a, b in zip(words, words[1:]) if a in _LOGIN_AFTER]
-    return any(v and not v.isdigit() and v[0] not in "\\/" and not _POINTS.match(v) for v in logins) or any(
-        len(x) >= 20 and (_RUN.fullmatch(x) or _UUID.fullmatch(x)) for url in re.findall(r"https?://\S+", line) for x in re.split(r"[/?&=#\"']", url))
+    parts = [x for url in re.findall(r"\w+://\S+", line) for x in re.split(r"[/?&=#\"']", url)]                      # of an address
+    return any(_UUID.fullmatch(x) or re.fullmatch(r"(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w-]{20,}", x, re.A) for x in parts) or any(
+        len(w) >= 20 and re.fullmatch(r"[\w+=-]+", w, re.A) and any(_RUN.fullmatch(r) for r in re.split("[-_]", w)) for w in words)
 
 
 def _names_a_key(name: str) -> bool:
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", "_", name)                   # apiKey -> api_Key
-    return bool(_NAMED.search(words)) and not _ABOUT.search(words) and not re.match(r"-*(?:no|without)-", words)
+    return bool(_NAMED.search(words) or re.search(r"(?:key|secret|password|cookie)s$", words, re.I)) and not (
+        _ABOUT.search(words) or re.match(r"-*(?:no|without)-", words))
 
 
 def _said_in(text: str) -> bool:

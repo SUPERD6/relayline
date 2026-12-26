@@ -20,7 +20,10 @@ UUID = "0a1b2c3d-1111-2222-3333-0a1b2c3d4e5f"
     ["--config", '{"apiKey":"abcdef1"}'], ["--config", '"{\\"exaApiKey\\":\\"' + UUID + '\\"}"'], ["--config", '{"key":"abc1"}'],
     [f"https://mcp.example.com/fc-{HEX}/v2/mcp"], [f"https://mcp.example.com/api/{UUID}/mcp"], [f"sbp_{HEX}"], ["--auth", "me:hunter2"],
     ["me:hunter2@tcp(localhost:3306)/db"], ["-e", "PGPASSWORD=1234"],
-    ["https://mcp.example.com/s/" + "aB3" * 9 + "/mcp"], ["--connection-string", "Server=x;Password=ab1;"]])
+    ["https://mcp.example.com/s/" + "aB3" * 9 + "/mcp"], ["postgresql://postgres:123456@localhost/db"], ["https://me:1234@h/x"],
+    ["--auth=me:hunter2"], ["--user=me:hunter2"], ["-ume:hunter2"], ["-u", "me:1234"], ["--from", "git+https://abcd1234efgh5678@dev.example.com/o/r"],
+    ["-e", "API_KEYS=abc123,def456"], ["--api-keys", "abc123"], ["--cookies", "session=abc"], ["aB3" * 9],
+    ["https://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["wss://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["--connection-string", "Server=x;Password=ab1;"]])
 def test_a_command_with_a_key(args):
     assert key_in_command("npx", args)
 
@@ -35,7 +38,10 @@ def test_a_command_with_a_key(args):
     ["-e", "MAX_TOKENS=4096"], ["--proxy-bypass", "localhost"], ["--from", f"git+https://github.com/o/r@{HEX}01234567", "r"],
     ["run", f"ghcr.io/o/img@sha256:{HEX}{HEX}"], ["run", f"ghcr.io/o/img:1.2@sha256:{HEX}{HEX}"], ["--no-token", "--port", "8080"],
     ["postgresql://me:$PGPASSWORD@localhost/db"], ["git@github.com:o/r.git"], ["https://github.com/o/r#" + HEX + "01234567"],
-    ["C:\\Users\\Me\\MyServer2024Build\\run.js"], ["-v", "/srv/data:/data"], ["--key-env", "MY_KEY"]])
+    ["C:\\Users\\Me\\MyServer2024Build\\run.js"], ["-v", "/srv/data:/data"], ["--key-env", "MY_KEY"], ["--api-key=${API_KEY}", "stdio"],
+    ["--token-file=/home/x/t", "serve"], ["-v", "/home/me/.aws/credentials:/root/.aws/credentials:ro"], ["--user", "node:node"],
+    ["--config", '{"apiKey":""}'], ["-e", "TOKEN=", "img"], [f"https://raw.githubusercontent.com/o/r/{HEX}01234567/s.py"],
+    ["ssh://git@github.com/o/r"], ["postgresql://postgres@localhost/db"]])
 def test_a_command_without_one(args):
     assert not key_in_command("npx", args)
 
@@ -84,10 +90,10 @@ def test_what_ccx_cannot_add_does_not_stop_the_rest(tools, monkeypatch):
     p, ran, run = tools
     p.mcp_registry.parent.mkdir(parents=True)
     p.mcp_registry.write_text(json.dumps({"mcpServers": {
-        "web": {"type": "http", "url": "https://h/mcp"}, "odd": {"command": "x", "args": 5}, "docs": {"command": "node"}}}), encoding="utf-8")
+        "web": {"type": "http", "url": "https://h/mcp"}, "odd": {"command": "x", "args": 5}, "none": {"command": "x", "args": None}, "docs": {"command": "node"}}}), encoding="utf-8")
     plan, said = run({})
     assert {a[5] if a[0] == "claude" else a[3] for a in ran} == {"docs"} and "'web' not added to Codex" in said and "'web' not added to Claude" in said
-    assert "'odd' in " in said and "not a list" in said
+    assert "'odd' in " in said and "'none' in " in said and "not a list" in said
     monkeypatch.setattr(sync, "_claude_has", lambda name: True)
     ran.clear()
     plan, said = run({"web": ("x", []), "docs": ("node", [])})
@@ -103,3 +109,6 @@ def test_a_connection_to_ccx_stays_with_its_tool(tools):
     p.mcp_registry.write_text(json.dumps({"servers": {"mine": {"command": "python", "args": serve, "targets": ["claude"]}}}), encoding="utf-8")
     run({})
     assert [a[5] for a in ran] == ["mine"]
+    for targets, may in (("claude,codex", False), ("claude", True), ([], True)):
+        p.mcp_registry.write_text(json.dumps({"servers": {"mine": {"command": "python", "args": serve, "targets": targets}}}), encoding="utf-8")
+        assert ("made for one tool" not in run({})[1]) is may
