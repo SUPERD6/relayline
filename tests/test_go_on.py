@@ -287,6 +287,14 @@ class GoesOn(Alarmed):
         self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
         self.assertIn("mine.txt was changed", self.rec(rid)["go_on"]["why"])
 
+    def test_another_branch_checked_out_at_the_same_commit_keeps_it_from_going_on(self):
+        rid, _ = self.stopped()
+        self.git("checkout", "-q", "-b", "mine")
+        self.old(self.p.runs / rid / "final.lock", self.p.runs / rid / "run.json", ago=HOUR)
+        self.rings()
+        self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
+        self.assertIn("branch mine is checked out", self.rec(rid)["go_on"]["why"])
+
     def test_the_cap_of_the_job_holds_with_nobody_there(self):
         rid, _ = self.stopped("--max-usd", "0.01")
         rec = self.rec(rid)

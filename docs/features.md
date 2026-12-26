@@ -1901,7 +1901,7 @@ Defaults in `<hub>/ccx/tiers.toml` (or the user config):
 [quota]
 auto_refresh_min = 60  # 0 or false disables automatic refresh; --refresh still works
 probe_timeout = 15    # seconds per probe
-avoid_above = 0.8
+avoid_above = 0.8     # a share, 0 to 1
 routing = "on"        # "off" disables the new quota ordering
 ```
 

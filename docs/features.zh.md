@@ -1090,7 +1090,7 @@ Claude 报告的 `cost_usd`、token 用量及 API 等价估算 `ae_usd` 只写�
 [quota]
 auto_refresh_min = 60  # 0 或 false 关闭自动刷新；显式 --refresh 仍可用
 probe_timeout = 15    # 每家探针超时秒数
-avoid_above = 0.8
+avoid_above = 0.8     # 0 到 1 的比例
 routing = "on"        # "off" 关闭新增的配额排序
 ```
 

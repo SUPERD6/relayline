@@ -162,6 +162,12 @@ def _tradeoff(key: str, raw: str) -> str:
     return raw
 
 
+def _share(key: str, raw: str) -> str:
+    if not 0 <= float(raw) <= 1:
+        raise ValueError(f"{key} must be a share from 0 to 1 (0.8 = 80%)")
+    return raw
+
+
 def _picked(key: str, raw: str) -> str:
     """A tier name; "none" and "off" are stored as "" (nothing picked)."""
     if raw not in ("save", "balanced", "fast", "cheapest", "none", "off", ""):
@@ -249,7 +255,8 @@ SETTINGS = {
     # (ccx roles set/unset), outside this scalar-key allowlist. Default role table: {}.
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
-    "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
+    "quota.avoid_above": Setting(float, "used share above which quota routing prefers another subscription, 0 to 1 (default 0.8)",
+                                 before=_share),
     "quota.paid_overflow": (_paid_overflow, "agent=word separated by ';', what YOU say of a subscription's paid use past the "
                             "plan (extra usage, credits): off or on = you looked at the switch (off holds unless ccx "
                             "reads that it is on; not known counts as on); ok, or a day as YYYY-MM-DD = it may go on for real money, "

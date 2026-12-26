@@ -361,14 +361,14 @@ class TestAWholeReview(Base):
         self.assertIn("off by one", json.dumps(rv))
 
     def test_it_may_cost_what_is_left_of_the_day(self):
-        spent(0.75, self.hub)
+        spent(0.5, self.hub)                                    # of $1, a quarter of which is kept
         self.of(f'by = {{ claude = "{FLASH}" }}')
         [rec] = [r for r in (json.loads(f.read_text(encoding="utf-8")) for f in (self.hub / "ccx" / "runs").glob("*/run.json"))
                  if r["to"] == "deepseek"]
         self.assertAlmostEqual(rec["max_usd_cap"], 0.25, places=3)
 
     def test_a_review_over_it_is_stopped_while_it_works_and_the_next_one_reviews(self):
-        spent(0.9999, self.hub)
+        spent(0.7499, self.hub)
         rv = self.of(f'by = {{ codex = "{FLASH}" }}', "--to", "codex", "--tier", "T2", FAKE_STATUS_CLAUDE="hang",
                      FAKE_HANG_S="8", FAKE_TRANSCRIPT_OUT="900")             # left alone it would end well after that
         self.assertEqual((rv["verdict"], rv["by"].split(":")[0]), ("pass", "claude"))
@@ -384,7 +384,7 @@ class TestAWholeReview(Base):
 
     def test_the_second_model_is_not_started_on_an_empty_budget_and_what_the_first_cost_stays(self):
         """Both of the one company: the first review uses the day up while it works (#1791 review)."""
-        spent(0.9999, self.hub)
+        spent(0.7499, self.hub)
         for name in ("CCX_GEMINI_BIN", "CCX_CODEX_BIN"):
             self.env.pop(name, None)
         rv = self.of(f'by = {{ claude = "{FLASH}" }}\nalso = ["deepseek:deepseek-v4-pro:high"]', code=None,
@@ -405,7 +405,7 @@ class TestAWholeReview(Base):
             return within.get("max_usd"), why
         with mock.patch.dict(os.environ, KEY):
             self.assertAlmostEqual(left("deepseek", 0.3, 0.02)[0], 0.11)
-            self.assertAlmostEqual(left("deepseek", None)[0], 0.98)              # what this run gave it is counted too
+            self.assertAlmostEqual(left("deepseek", None)[0], 0.73)              # what this run gave it is counted too
             self.assertEqual(left("deepseek", 0.1)[0], None)
             self.assertIn("nothing is left of --max-usd 0.1", left("deepseek", 0.1)[1])
             self.assertEqual(left("claude", 0.1), (None, ""))                      # a subscription: as before

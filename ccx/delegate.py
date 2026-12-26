@@ -927,8 +927,6 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         kept = [x for x in plan if x["agent"] == req.session_of]
         if not kept:
             raise NoRungLeft(req.only_there)
-        if len(kept) < len(plan):
-            print(f"ccx: {req.only_there}", file=sys.stderr, flush=True)
         plan = kept
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
@@ -1162,14 +1160,15 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
 
 
 def _asked_before(req: Request, p: Paths, prev: dict) -> tuple[bool, str | None]:
-    """(True, the task as first given) for a follow-up. Notes on `req` whose session it goes on in, and, when that text cannot
-    be read any more, why no other agent can take it: it could not be told."""
-    task, own = task_text(p, prev), prev.get("session_id")
+    """(True, the task as first given) for a follow-up, (False, None) for a new task in its session. Notes on `req` whose session
+    it goes on in, and, when that text cannot be read any more, why no other agent can take it: it could not be told."""
+    own, task = prev.get("session_id"), None if req.continued else task_text(p, prev)
     req.session_of = next((a.get("agent") for a in reversed(prev.get("attempts") or []) if a.get("session_id") == own), prev.get("to"))
     req.only_there = ""
-    if req.session_of and not task:
+    if not req.continued and not task:
         req.only_there = f"the task as first given to run {prev.get('run_id')} could not be read, so only {req.session_of} can go on with it"
-    return True, task
+        print(f"ccx: {req.only_there}", file=sys.stderr, flush=True)
+    return not req.continued, task
 
 
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
@@ -1697,7 +1696,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
     restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
-    follow_up, first_task = _asked_before(req, p, prev) if prev and not (cont or next_leg or restart) else (False, None)   # its agent knows the task
+    follow_up, first_task = _asked_before(req, p, prev) if prev and not (next_leg or restart) else (False, None)   # its agent knows the task
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
     told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run or prev and not cont and str(req.label).startswith("q:"))
     if cont:
@@ -1938,6 +1937,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     _keep_brief(req, run_dir, not prev or restart or cont or next_leg, req.brief if next_leg else restart_brief or req.brief)
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
+    moved = req.session_of not in (None, plan[0]["agent"])      # the one whose session it is may not start now: another begins its own
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens, daymoney.held(cfg, plan))
     no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
@@ -1958,7 +1958,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
-        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
+        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg and not moved else None,
         **_given_out_in(p, req, cwd, prev),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
         **({"branch": branch} if branch else {}),
@@ -2180,9 +2180,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     first_task = first_task if follow_up else (restart_brief or req.brief).strip()
 
     def takeover_prompt(oc: Outcome | None) -> str | None:
-        """What another vendor's agent is sent when it goes on with this job: the task as first given plus the relay
-        packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
-        which nobody else can go on with. No outcome: nobody worked in this run yet, so it is about the run before."""
+        """What an agent that does not know this job is sent: the task as first given plus the relay packet (what changed so far, the last
+        check and words; with no outcome, of the run before). None: a follow-up whose first task text is gone; nobody else can go on with it."""
         from . import relaypack
         if not first_task:
             return None
@@ -2195,14 +2194,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 body += "\n\n" + relaypack.render(pack, with_task=False)
         if follow_up:
             body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
-                     "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip()
+                     "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip().replace(first_task, "(the task above)")
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
 
     def anew(oc: Outcome | None) -> str:
         """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task."""
         return (takeover_prompt(oc) if follow_up else None) or first_prompt
-    if follow_up and plan[0]["agent"] != (req.session_of or plan[0]["agent"]):       # the one whose session it is may not start now
-        first_prompt, session, record["session_id"] = anew(None), None, None
+    if moved:
+        first_prompt = anew(None) if follow_up else walking.asked(user_words.attach(make_fresh_prompt(), words))
         (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
     prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and

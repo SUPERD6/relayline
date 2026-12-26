@@ -1,7 +1,11 @@
 """A follow-up that climbs to another agent's model: that one starts a session of its own and has to be told the job."""
 import json
+import os
+from pathlib import Path
 
 from test_deepseek import DeepSeekEnv
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestFollowUpOnAnotherAgent(DeepSeekEnv):
@@ -77,6 +81,42 @@ class TestFollowUpOnAnotherAgent(DeepSeekEnv):
         self.assertIn("Done by: deepseek", calls[0]["prompt"])
         run = self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"]
         self.assertIn("FIRST TASK", (run / "prompt.md").read_text(encoding="utf-8"))
+
+    def test_one_cut_off_while_it_got_ready_leaves_no_session_of_another(self):
+        self.no_money_left()
+        site = self.hub.parent / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text("import os, ccx.archive as a\nreal = a.start_resumed\n"
+                                               "a.start_resumed = lambda *x: (real(*x), os._exit(9))\n", encoding="utf-8")
+        self.ccx("resume", self.first, "SECOND WISH", env={"PYTHONPATH": os.pathsep.join([str(site), str(ROOT)])})
+        [cut] = [d.name for d in (self.hub / "ccx" / "runs").iterdir() if d.name != self.first]
+        _, calls = self.again(cut, FAKE_STATUS="done")
+        self.assertEqual(len(calls), 1)
+        self.told(calls[0])
+
+    def test_a_new_task_in_that_session_starts_one_of_its_own_too(self):
+        seat = ("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "--effort", "low", "--seat", "s", "--mode", "write", "--review", "off")
+        self.j(*seat, "FIRST TASK: write a")
+        self.assertIn("--resume", self.again_seat(seat)["argv"])
+        self.no_money_left()
+        call = self.again_seat(seat)
+        self.assertNotIn("--resume", call["argv"])
+        self.assertFalse(call["base_url"])
+        self.assertIn("ANOTHER TASK", call["prompt"])
+
+    def again_seat(self, seat):
+        n = len(self.calls())
+        self.ccx(*seat, "ANOTHER TASK")
+        [call] = [c for c in self.calls()[n:] if c["prompt"]]
+        return call
+
+    def test_words_that_hold_the_task_do_not_say_it_twice(self):
+        self.no_money_left()
+        n = len(self.calls())
+        self.ccx("resume", self.first, "FIRST TASK: write a\n\nand b")
+        [call] = [c for c in self.calls()[n:] if c["prompt"]]
+        self.assertEqual(call["prompt"].count("FIRST TASK: write a"), 1)
+        self.assertIn("(the task above)\n\nand b", call["prompt"])
 
     def test_it_does_not_start_when_nobody_could_be_told(self):
         self.no_money_left()

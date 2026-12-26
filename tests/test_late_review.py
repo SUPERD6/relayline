@@ -419,13 +419,13 @@ class TestOneCompanyWroteIt(Late):
             with mock.patch.object(paidreview, "not_payable", return_value=""):
                 got, why = paidreview.limits(self.p, cfg, "deepseek", "m", req, rec, 0.0)
                 return round(got.get("max_usd", 0), 4), why
-        self.assertEqual(left(), (0.3, ""))                               # just made: its row is not written yet
+        self.assertEqual(left(), (0.05, ""))                               # of $1, a quarter of it kept; just made: its row is not written yet
         led = self.hub / "ccx" / "ledger.jsonl"
         row = {"run_id": rec["run_id"], "ts": time.time(), "to": "deepseek", "ae_by_agent": {"deepseek": 0.7}}
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (0.3, ""))                               # once, not twice
+        self.assertEqual(left(), (0.05, ""))                               # once, not twice
         led.write_text(json.dumps({**row, "ts": row["ts"] - 86400}) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (1.0, ""))
+        self.assertEqual(left(), (0.75, ""))
         req.max_usd = 0.9                                                 # the run's own cap holds on any day
         self.assertEqual(left(), (0.2, ""))
 
