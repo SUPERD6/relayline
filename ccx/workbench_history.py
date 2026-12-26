@@ -68,12 +68,12 @@ def _line(rid: str, observed) -> list[dict]:
     return [observed[i][1] for i in reversed(line)]
 
 
-def same_work(observed):
+def same_work(observed, dropped=frozenset()):
     """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
     checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
     included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group (not a run that only
-    looked at the work after it: wholejob.speaks), None when that cannot be told. The workbench and the session-start
-    count (needsyou.waiting) both use it. Reads `.git` files only."""
+    looked at the work after it: wholejob.speaks; nor one of `dropped`, questions that wait for nobody any more), None when that
+    cannot be told. The workbench and the session-start count (needsyou.waiting) both use it. Reads `.git` files only."""
     leaders = {}
 
     def find(node):
@@ -121,9 +121,9 @@ def same_work(observed):
         since = {}
         for n, tip in enumerate(tips):   # a question asked after the work does not speak for it
             line = _line(tip, observed)
-            work = speaks(line)
+            work = asked_about(line) if tip in dropped else speaks(line)
             tips[n] = work["run_id"] if work else tip
-            since[tips[n]] = asked_of(line).get("ts")
+            since[tips[n]] = (work if work and tip in dropped else asked_of(line)).get("ts")
         tips = list(dict.fromkeys(tips))
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
@@ -139,7 +139,7 @@ def protect(rows, observed, runs):
     filter cannot bring an obsolete verdict button back to life. One judged right that is not in the project yet stays
     too, unless a later one speaks for it (notin.kept). `runs`: the folder of the run records."""
     rows = list(rows)
-    derived, groups = same_work(observed)
+    derived, groups = same_work(observed, {e.row["run_id"] for e in rows if e.dropped})
     for entry in rows:
         if entry.row.get("run_id") in derived:
             entry.row["side_step"] = True
@@ -157,9 +157,6 @@ def protect(rows, observed, runs):
         if len(group) < 2:
             continue
         target = next((e for e in entries if e.row["run_id"] == latest), None)
-        if target is not None and target.dropped and (work := asked_about(_line(latest, observed))):          # that stands for the group
-            latest = work["run_id"]
-            target = next((e for e in entries if e.row["run_id"] == latest), None)
         running = sorted(i for i in group if observed[i][1].get("state") == "running")
         for entry in entries:
             row = entry.row

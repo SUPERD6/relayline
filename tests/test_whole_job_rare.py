@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import delegate, handdown, happened, jobcost, ledger, pipeline, wholejob, workbench_history
+from ccx import delegate, handdown, happened, jobcost, ledger, pipeline, wholejob, workbench, workbench_history
 from ccx.config import Paths
 from test_pipeline_resume_917 import PY_OK, StopResume, preset
 from test_whole_job import BAD, FOUND, Whole, _rec
@@ -251,6 +251,23 @@ def test_a_question_about_one_of_two_attempts_makes_no_older_one_the_newest(tmp_
     runs = [_rec("r1", ts=1.0, **step, **yes.get("r1", {})), _rec("r2", ts=2.0, **step, **yes.get("r2", {})), _rec("r3", ts=3.0, mode="read", resumed_from=about, **step)]
     (group, latest), = workbench_history.same_work({r["run_id"]: (tmp_path, r) for r in runs})[1]
     assert (sorted(group), latest) == (["r1", "r2", "r3"], stands)
+
+
+@pytest.mark.parametrize("ok", [True, False])
+@pytest.mark.parametrize("running", [False, True])
+def test_a_question_that_nobody_waits_for_hides_no_newer_attempt(tmp_path, ok, running):
+    """It broke off, and then the attempt that it was about was judged: that one is still older than the next attempt."""
+    p, root, t = Paths(tmp_path / "hub"), tmp_path / "work", time.time() - 100
+    (root / ".git").mkdir(parents=True)
+    step = {"task": "t", "step": 1, "cwd": str(root), "to": "codex", "kind": "ok", "ok": True, "state": "finished", "attempts": [],
+            "result": {"status": "done", "summary": "x"}}
+    for more in ({"run_id": "r1", "ts": t, "mode": "write", "verdict": {"ok": ok, "ts": t + 50}},
+                 {"run_id": "r2", "ts": t + 1, "mode": "write", **({"state": "running", "ccx_pid": os.getpid()} if running else {})},
+                 {"run_id": "r3", "ts": t + 2, "mode": "read", "resumed_from": "r1", "ok": False, "result": {"status": "blocked", "open_questions": ["Which?"]}}):
+        (p.runs / more["run_id"]).mkdir(parents=True)
+        ledger.write_record(p.runs / more["run_id"], {**step, **more})
+    rows = {r["run_id"]: r["status"] for r in workbench.Desk(p, root, 7).snapshot()["tasks"]}
+    assert (rows["r1"], rows["r3"]) == ("history", "history") and rows["r2"] == ("running" if running else "unverified"), rows
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="no way to set the time zone of this process")
