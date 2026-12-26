@@ -298,9 +298,19 @@ class TestCommands(AdapterEnv):
         self.assertEqual(json.loads(r.stdout)["status"], "done", r.stdout + r.stderr)
         self.assertIn("第二行 \"quoted\" $HOME", self.calls()[-1]["prompt"])
 
+    def test_nobody_is_asked_for_a_follow_up_that_is_not_there(self):
+        self.agreed()
+        first = json.loads(self.ccx(*WRITE).stdout)["run_id"]
+        with mock.patch.object(onlyperson, "first_change", side_effect=AssertionError("asked")), mock.patch.dict(os.environ, self.env), \
+                mock.patch("sys.stdin") as sits, contextlib.chdir(self.work), mock.patch.object(sys, "argv", ["ccx"]):
+            sits.isatty.return_value = True
+            with self.assertRaises((ValueError, SystemExit)) as e:
+                raise SystemExit(cli.main(["resume", "--bg", first, "-"]))
+        self.assertNotIn(e.exception.args, ((0,), (None,)))
+
     def test_nobody_is_asked_for_a_check_that_cannot_run(self):
         for argv in (("way", "--preset", "code", "--yes"), ("way", "--yes")):
-            r = self.ccx(*argv, "--from", "claude", "--check", "echo a\nif", "add a line to it")
+            r = self.ccx(*argv, "--from", "claude", "--check", "echo 'a\necho b", "add a line to it")
             self.assertNotEqual(r.returncode, 0, r.stdout)
             self.assertIn("cannot run every line", r.stdout + r.stderr)
             self.assertNotIn("--kind first", r.stdout + r.stderr)
