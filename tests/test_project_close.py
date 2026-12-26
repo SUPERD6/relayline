@@ -296,6 +296,98 @@ def test_a_cut_off_run_keeps_what_it_needs_until_someone_says_it_is_over(proj, h
     assert out["mode"] == "applied" and out["worktrees_cleared"] == 1 and not talk.exists()
 
 
+STOPPED = {"asks": {"kind": "ok", "ok": True, "result": {"status": "blocked", "open_questions": ["blue or red?"]}},
+           "login": {"kind": "error", "auth_problem": True}, "midway": {"kind": "error", "stopped_midway": {"why": "it went away"}},
+           **{k: {"kind": k} for k in ("quota", "capacity", "max_usd", "over_budget", "timeout", "env", "model", "auth")}}
+
+
+def stopped(p, wt, rid: str, how: str, **more):
+    return record(p, wt, rid, **{"state": "finished", "ok": False, "mode": "write", **STOPPED[how], **more})
+
+
+def held(root, p) -> tuple[list, list]:
+    """(what a closing calls unfinished, why `ccx project prune` keeps worktrees)"""
+    kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
+    return [u["id"] for u in closing.preview(root, p)["unfinished"]], [w["reason"] for w in kept]
+
+
+@pytest.mark.parametrize("how", STOPPED)
+def test_a_run_that_waits_keeps_its_worktree(proj, how):
+    root, p = proj
+    wt = worktree(root, "r-1")
+    stopped(p, wt, "r-1", how)
+    said, = closing.preview(root, p)["unfinished"]
+    assert said["kind"] == "run" and ("answer" if how == "asks" else "before it was done") in said["text"]
+    words = {"asks": '"YOUR ANSWER"', "env": '--env-fixed "go on"'}.get(how, '"go on"')
+    assert f"then ccx resume r-1 {words}; or" in said["next"]
+    assert held(root, p) == (["r-1"], ["unfinished"])
+
+
+def test_until_someone_goes_on_with_it_or_settles_it(proj):
+    root, p = proj
+    wt = worktree(root, "r-1")
+    stopped(p, wt, "r-1", "quota")
+    out = closing.close(root, p, anyway=True)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists()
+    for more, still in [({"kind": "ok", "ok": True}, []), ({"kind": "ok", "ok": True, "mode": "read"}, ["r-1"]),     # that one only looked
+                        ({"kind": "refused"}, ["r-1"]), ({"kind": "never_began"}, ["r-1"]),            # its AI never began
+                        ({"kind": "user_stopped"}, ["r-1"]), ({"kind": "user_stopped", "attempts": [{"agent": "codex"}]}, []),
+                        ({"kind": "timeout"}, ["r-2"])]:                # and that one waits now
+        record(p, wt, "r-2", **{"state": "finished", "mode": "write", "resumed_from": "r-1", **more})
+        assert held(root, p) == (still, ["unfinished"] * bool(still)), more
+        if more["kind"] in ("refused", "never_began", "user_stopped", "timeout"):          # what goes on from that one goes on from r-1 too
+            record(p, wt, "r-3", state="finished", kind="ok", ok=True, mode="write", resumed_from="r-2")
+            assert held(root, p) == ([], []), more
+            shutil.rmtree(p.runs / "r-3")
+    record(p, wt, "r-2", state="finished", kind="ok", ok=True, mode="read", resumed_from="r-1")
+    record(p, wt, "r-3", state="finished", kind="ok", ok=True, mode="write", resumed_from="r-2")          # by way of the look
+    assert held(root, p) == ([], [])
+    shutil.rmtree(p.runs / "r-3")
+    assert held(root, p) == (["r-1"], ["unfinished"])
+    assert cli(p, "verify", "r-1", "--dismiss").returncode == 0         # as it says
+    assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists()
+
+
+@pytest.mark.parametrize("more", [{"label": "review:r-0"}, {"label": "q:q1"}, {"label": "ask", "ephemeral": True}, {"verdict": {"ok": False}},
+                                  {"dismissed": {"note": "x"}}, {"kind": "needs_write", "mode": "read"}, {"kind": "user_stopped"},
+                                  {"resumed_from": "r-0", "resume_chain": 0}], ids=str)
+def test_what_nobody_goes_on_with_keeps_nothing(proj, more):
+    """A review another one did, a piece (its queue speaks for it), a question asked once, one that is settled or was stopped."""
+    root, p = proj
+    stopped(p, worktree(root, "r-1"), "r-1", "quota", **more)
+    assert closing.preview(root, p)["unfinished"] == []
+
+
+@pytest.mark.parametrize("mode, still", [("read", []), ("write", ["r-1"])])
+def test_a_look_goes_on_with_a_look_that_never_began(proj, mode, still):
+    root, p = proj
+    stopped(p, worktree(root, "r-1"), "r-1", "env", mode=mode)
+    record(p, root, "r-2", state="finished", kind="ok", ok=True, mode="read", resumed_from="r-1")
+    assert held(root, p)[0] == still
+
+
+def test_another_ai_that_carried_its_conversation_on_went_on_with_it(proj):
+    """`ccx run --carry-on`, the command `ccx show` gives after a crash: that run says only which conversation it took."""
+    root, p = proj
+    wt = worktree(root, "r-1")
+    stopped(p, wt, "r-1", "midway")
+    p.ledger.parent.mkdir(parents=True, exist_ok=True)
+    p.ledger.write_text(json.dumps({"run_id": "r-1", "ts": 1.0, "to": "codex", "usage4": {}, "sessions": ["s-1"]}) + "\n", encoding="utf-8")
+    record(p, wt, "r-2", state="finished", kind="ok", ok=True, mode="write", route={"carried_on": {"session": "s-1"}})
+    assert held(root, p) == ([], [])
+    p.ledger.unlink()
+    p.ledger.mkdir()                                                    # cannot be read: it still waits, and nothing breaks
+    assert {r.run_id: r.open for r in guardrails.runs_places(p)} == {"r-1": True, "r-2": False}
+
+
+def test_one_whose_folder_is_gone_already_cannot_be_gone_on_with(proj):
+    root, p = proj
+    wt = worktree(root, "r-1")
+    stopped(p, wt, "r-1", "quota")
+    git(root, "worktree", "remove", str(wt))
+    assert closing.preview(root, p)["unfinished"] == []
+
+
 def no_review_yet(p, cwd, rid: str, **more):
     """A finished run whose review waits until another company can work again (`review.late`)."""
     d = record(p, cwd, rid, state="finished", ok=True, kind="ok", review={"verdict": "not-run", "owed": True}, **more)
@@ -390,7 +482,7 @@ def test_problems_are_not_settled_by_a_run_that_went_on(proj, later):
     d, wt, _ = waiting(proj, verdict={"ok": True, "ts": 1})
     change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="accepted")
     record(p, wt, "r-2", state="finished", resumed_from="r-1", **later)
-    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["r-1"]
+    assert {u["id"] for u in closing.preview(root, p)["unfinished"]} == {"r-1", *(["r-2"] if later["kind"] == "quota" else [])}
     kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
     assert [w["reason"] for w in kept] == ["unfinished"]
 
