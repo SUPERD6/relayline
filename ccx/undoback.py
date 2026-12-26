@@ -161,18 +161,21 @@ def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, str]:
     `index(names)`: {name: its entries} now."""
     if not all(s.get("index_began") and s.get("end_index") for s in runs):         # then nobody can tell whose it is
         return {}
-    steps = []
-    for snap in reversed(runs):
-        said = _git(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--diff-filter=MT", snap["index_began"], snap["end_index"]).split(b"\0")
-        rows = ((os.fsdecode(name), row[1:].split()) for row, name in zip(said[::2], said[1::2]))
-        steps += [(n, _entry((x[0], x[2])), _entry((x[1], x[3]))) for n, x in rows if b"160000" not in x[:2]]
-    if not steps:
-        return {}
-    now, out = index(sorted({n for n, *_ in steps})) or {}, {}
-    for n, was, left in steps:
-        if left == (out[n] if n in out else "".join(now.get(n) or [])):
-            out[n] = was
-    return {n: was for n, was in out.items() if now[n] != [was]}
+    names = set()
+    for snap in runs:
+        names |= {os.fsdecode(n) for n in _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", snap["index_began"], snap["end_index"]).split(b"\0") if n}
+    now = {n: x[0] for n, x in (index(sorted(names)) or {}).items() if len(x) == 1 and not x[0].startswith("160000")} if names else {}
+    trees = [[_rows(repo, snap[k], sorted(now)) for k in ("index_began", "end_index")] for snap in reversed(runs)] if now else []
+    out = {}
+    for n, entry in now.items():
+        at = entry
+        for was, left in trees:
+            if at != (_entry(left[n]) if n in left else ""):                       # somebody's own from here on
+                break
+            at = _entry(was[n]) if n in was else ""
+        if at and at != entry:
+            out[n] = at
+    return out
 
 
 def as_left(rounds: list[dict], ours: dict[str, tuple]) -> dict[str, tuple]:

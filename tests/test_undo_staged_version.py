@@ -118,6 +118,49 @@ def test_staged_between_two_rounds_of_a_file_that_the_work_never_touches(proj, a
     assert staged(proj, "c.txt") == held and "mine" in held and (proj.work / "c.txt").read_bytes() == LINES, out
 
 
+ADDS = "import subprocess; subprocess.run(['git','add','-A'])"
+
+
+def go_on(proj, run, code):
+    write(proj, code, "resume", run, "--mode", "write", "--review", "off", "go on")
+
+
+def test_a_run_that_only_staged_what_was_there(proj):  # noqa: F811
+    """No file is the run's: nothing is touched, and it is said, before and with --apply."""
+    start(proj)
+    person(proj.work, "a.txt", 30, b"mine\n")
+    run = proj.run_it(ADDS)[0]["run_id"]                      # "no_changes": not a run that `write` takes
+    held = proj.git("ls-files", "-s")
+    for how in ([], ["--apply"]):
+        code, out = undo(proj, run, *how)
+        assert "stays staged" in out["nothing_to_undo"] and "a.txt" in out["nothing_to_undo"] and proj.git("ls-files", "-s") == held, out
+
+
+def test_what_somebody_staged_later_is_no_run_s_though_a_run_had_staged_the_same(proj):  # noqa: F811
+    start(proj)
+    person(proj.work, "a.txt", 30, b"mine\n")
+    run = write(proj, "open('b.txt','w').write('b'); " + ADDS)
+    proj.git("restore", "--staged", "a.txt")
+    go_on(proj, run, "open('c.txt','w').write('c')")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and staged(proj) == held and "mine" in held and not (proj.work / "b.txt").exists(), out
+
+
+def test_taken_out_of_the_index_by_one_round_and_put_in_by_another(proj):  # noqa: F811
+    start(proj)
+    person(proj.work, "a.txt", 30, b"staged\n")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    person(proj.work, "a.txt", 30, b"not staged\n")
+    run = write(proj, "open('b.txt','w').write('b'); import subprocess; subprocess.run(['git','rm','-q','--cached','-f','a.txt'])")
+    go_on(proj, run, "open('c.txt','w').write('c'); " + ADDS)
+    assert "not staged" in staged(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and staged(proj) == held and b"not staged" in (proj.work / "a.txt").read_bytes(), out
+
+
 def test_no_room_for_a_copy_of_the_index_costs_no_undo(proj, monkeypatch):  # noqa: F811
     def full(*a, **kw):
         raise OSError(28, "No space left on device")
