@@ -60,16 +60,17 @@ def _top(folder: Path) -> Path:
 def _alone(p, top: Path, what: str, copy: Path | None = None):
     """Nobody else merges, undoes or changes files here, or in the copy they come from, meanwhile."""
     if hold := holds.held(top, "git"):
-        raise Cannot(holds.said(hold, "git"))
+        cmd = holds.to_type(hold, "git")
+        raise Cannot(holds.said(hold, "git"), cmd and "held", look=holds.plain(hold["look_at"]), cmd=cmd)
     try:
         with landing.landing(p, top, what):
             jobs, unread = nested.look(p)
             here = [r["run_id"] for r in jobs if r.get("mode") == "write" and r.get("cwd") and _within(r["cwd"], top, copy)]
             if here or unread:
-                raise Busy(f"{(here or unread)[0]} is changing files in this folder, or may be; try again when it has ended")
+                raise Busy(f"{(here or unread)[0]} is changing files in this folder, or may be; try again when it has ended", "busy_files")
             yield
     except landing.Busy as exc:
-        raise Busy(str(exc)) from None
+        raise Busy(str(exc), "busy_landing") from None
 
 
 def _within(cwd: str, top: Path, copy: Path | None) -> bool:
@@ -137,7 +138,7 @@ def _planned(work: Path, top: Path, rounds: list[tuple], into: bool, leave: set[
                 elif cut or n in leave:
                     stay.add(n)
                 else:
-                    raise Cannot("changed since in the same place or in a way that ccx does not take apart (line ends, no text, rules of its own in .gitattributes), or in the way: " + n)
+                    raise Cannot("changed since in the same place or in a way that ccx does not take apart (line ends, no text, rules of its own in .gitattributes), or in the way: " + n, "clash", files=n)
     return [m for n, m in moves.items() if n not in stay], joined - stay, stay
 
 
@@ -193,7 +194,8 @@ def _afterwards():
     try:
         yield
     except OSError as exc:
-        raise Halfway(f"the files are in place, but ccx could not write that down ({exc.strerror or type(exc).__name__}); ask for it again") from exc
+        why = exc.strerror or type(exc).__name__
+        raise Halfway(f"the files are in place, but ccx could not write that down ({why}); ask for it again", "not_written_down", why=why) from exc
 
 
 def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
@@ -214,9 +216,9 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
-        raise Cannot(INNER + few(inner))
+        raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     if edited:
-        raise Cannot(f"changed in its copy after it ended: {few(sorted(edited))}")
+        raise Cannot(f"changed in its copy after it ended: {few(sorted(edited))}", "copy_edited", files=few(sorted(edited)))
     return late
 
 
@@ -281,13 +283,13 @@ def take(p, runs: list[dict], landed=()) -> int:
     copy, d = Path(rec["cwd"]), p.runs / rec["run_id"]
     repo, copy = worktree_repo(copy), _top(copy) if copy.is_dir() else None
     if not repo or not copy and not taken(p, rec):
-        raise Cannot(COPY_GONE)
+        raise Cannot(COPY_GONE, "no_folder")
     top = _top(repo)
     with _alone(p, top, f"taking what {rec['run_id']} made", copy):
         state = taken(p, rec)
         if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
             if not copy:
-                raise Cannot(COPY_GONE)
+                raise Cannot(COPY_GONE, "no_folder")
             here = [r for r in runs if r.get("mode") == "write" and r.get("cwd") and Path(r["cwd"]).resolve().is_relative_to(copy)]
             for r in here[:-1]:                            # an earlier round's files were cut off on their way: those first
                 if "to" in (cut := taken(p, r)):
@@ -313,7 +315,7 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     into copies of the files. [[name, its print in WAS, its print in NOW]]"""
     changes = _changes(copy, base, made)
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
-        raise Cannot(INNER + few(inner))
+        raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     names, work = sorted(changes), d / "taken-work"
     for folder in (d / WAS, d / NOW, work):
         shutil.rmtree(folder, ignore_errors=True)
@@ -334,7 +336,12 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
         patch = _git(copy, "diff", "--binary", "-U3", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
                      "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", base, made, "--")
         if patch:
-            _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
+            try:
+                _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
+            except Cannot as exc:                          # it names the places that are not as they were
+                if clash := [n for n in names if f"error: {n}: " in str(exc)]:
+                    raise Cannot(str(exc), "clash", files=few(clash)) from None
+                raise
         items = []
         for i, name in enumerate(names):
             if now := print_of(work / name) or None:

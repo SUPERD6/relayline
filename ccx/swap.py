@@ -13,15 +13,16 @@ import stat
 import threading
 from pathlib import Path
 
+from .lang import Keyed
 from .logfile import replace
 from .untracked import behind_link
 
 
-class Cannot(Exception):
+class Cannot(Keyed):
     """Nothing was changed; the words say why."""
 
 
-class Halfway(Exception):
+class Halfway(Keyed):
     """It stopped with some files changed, and they could not all be put back; the words say which."""
 
 

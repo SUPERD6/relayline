@@ -392,7 +392,7 @@ class Jobs:
             try:
                 out = self._ccx(*argv, "--bg", rid=rid, **self._private(last))
             except subprocess.TimeoutExpired:
-                raise Rejected("ccx did not answer in time; nothing was started") from None
+                raise Rejected("ccx did not answer in time; nothing was started", "no_answer") from None
         except BaseException as exc:
             if not self._detached(rid):
                 self._forget(seq, rid, why={"why": str(exc)} if isinstance(exc, Rejected) and not cancel.is_set() else None)
@@ -495,7 +495,7 @@ class Jobs:
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
-                                   + ", ".join(r["run_id"] for r in live))
+                                   + ", ".join(r["run_id"] for r in live), "too_many", n=LIVE)
                 if job := self._held_id(db, a, digest):    # it waited for the person: it starts under the ids it has
                     rid = db.execute("SELECT request_id FROM waiting WHERE run_id=?", (job,)).fetchone()["request_id"]
                     before = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
@@ -773,7 +773,7 @@ class Jobs:
             return rec.get("cwd") and Path(rec["cwd"]).resolve() == here
         jobs, unread = nested.look(self.p)
         if unread:
-            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment")
+            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment", "busy_unread")
         busy = next((r["run_id"] for r in jobs if r.get("mode") == "write" and same(r)), None)
         if not busy:
             db = self._db()
@@ -795,10 +795,10 @@ class Jobs:
             return False
         from .workspace import _git
         if going_on:
-            raise Rejected(f"{busy} is changing files in the folder this job would go on in; wait for it with ccx_show")
+            raise Rejected(f"{busy} is changing files in the folder this job would go on in; wait for it with ccx_show", "busy_folder")
         if _git(here, "rev-parse", "--verify", "HEAD")[0] != 0:
             raise Rejected(f"{busy} is changing files in this project, and without git commits there is no way to give "
-                           "this job a copy of its own; wait for it with ccx_show")
+                           "this job a copy of its own; wait for it with ccx_show", "busy_no_copy")
         return True
 
     def _argv(self, a: dict, mode: str, last: dict | None, *, apart: bool = False) -> list[str]:

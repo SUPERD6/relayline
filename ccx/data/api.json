@@ -50,7 +50,9 @@
     "no_undo": {"en": "it cannot be taken back afterwards", "zh": "做完撤不回"},
     "cost_unknown": {"en": "its cost cannot be told", "zh": "说不准要花多少"},
     "not_split": {"en": "you asked to divide it: ccx cannot do that yet, one AI does all of it", "zh": "你要拆开做：ccx 还不会拆，由一家全做"},
-    "says_first": {"en": "it only says what it means to do and changes nothing; when you agree, go on from there", "zh": "这次它只说打算，不动文件；你同意了再接着做"}
+    "says_first": {"en": "it only says what it means to do and changes nothing; when you agree, go on from there", "zh": "这次它只说打算，不动文件；你同意了再接着做"},
+    "same_running": {"en": "a job that was asked for in the same words is at work now: see `same_as`", "zh": "同一句话的一件活正在做，看 same_as"},
+    "same_done": {"en": "a job was asked for in the same words within a day: see `same_as`. Starting does it once more", "zh": "一天之内已经用同一句话派过一件，看 same_as。开工就是再做一遍"}
    }
   },
   "pace": {
@@ -506,6 +508,7 @@
     "cost_runs": {"type": "number", "optional": true, "en": "With `earlier`: how many runs, the latest ones; going on with a job is another run", "zh": "why_cost 是 earlier 时：看的是最近几次；同一件活接着做算另一次"},
     "can_undo": {"type": "word:yes_no", "en": "Can it be taken back afterwards", "zh": "做完能不能撤回"},
     "notes": {"type": "list:word:note", "en": "What you should know first", "zh": "开工前要知道的"},
+    "same_as": {"type": "id", "optional": true, "en": "With `same_running` or `same_done`: that job. Ask whether it is to be done once more", "zh": "notes 里有 same_running 或 same_done 时：那件活。先问一句要不要再做一遍"},
     "until": {"type": "time", "en": "Not valid after this", "zh": "过了这个时间要重新算"}
    }
   },

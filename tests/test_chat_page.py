@@ -676,6 +676,115 @@ def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
         b.close()
 
 
+def test_the_same_words_again_are_not_taken_for_a_new_job_without_a_word():
+    demo = Demo()
+    ask = {"text": "Codex writes, no review. Fix the footer", "open": "p-shop"}
+    first = demo("plan", **ask)["plan"]
+    assert "same_as" not in first
+    jid = demo("start", plan=first["id"])["done"]["job"]["id"]
+    again = demo("plan", **ask)["plan"]
+    assert (again["same_as"], again["notes"][0]) == (jid, "same_running")
+    demo("stop", job=jid)
+    assert "same_as" not in demo("plan", **ask)["plan"]                         # it came to nothing: to be done again
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_the_same_words_again_ask_first(served, tmp_path):
+    b, plan = _open(served, tmp_path, "zh"), "document.querySelector('#reply').innerText"
+    try:
+        for n in (1, 2):
+            b.evaluate(ASK % "'Codex 写，改一下页脚'")
+            b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+            if n == 1:
+                assert "再做一遍" not in b.evaluate(plan) and not b.evaluate("!!document.querySelector('[data-f=same]')")
+                b.evaluate("document.querySelector('[data-f=start]').click()")
+                b.wait_for("!!document.querySelector('#job .way')")
+                b.evaluate("document.querySelector('[data-f=close]').click()")
+        said = b.evaluate(plan)
+        assert "同一句话的那件活正在做" in said and "再做一遍" in said and "开工" not in said
+        assert b.evaluate("document.querySelector('#reply .primary').innerText") == "看那一件"
+        b.evaluate("document.querySelector('[data-f=same]').click()")
+        b.wait_for("document.querySelector('#job h2')?.innerText.includes('改一下页脚')")
+    finally:
+        b.close()
+
+
+RELOAD = "(()=>{window.old=1;location.reload()})()"
+FRESH = "window.old===undefined && !!document.querySelector('.item')"
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_was_not_sent_is_there_after_a_reload(served, tmp_path):
+    b, say = _open(served, tmp_path), "document.getElementById('say').value"
+    try:
+        # half a sentence, with who was picked and for which project
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='Fix the foo';s.dispatchEvent(new Event('input'));const p=document.getElementById('project');p.value='p-docs';"
+                   "p.dispatchEvent(new Event('change'));document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {say}!==''")
+        assert b.evaluate(f"[{say},document.getElementById('project').value]") == ["Fix the foo", "p-docs"]
+        assert "Codex" in b.evaluate("document.getElementById('who').innerText")
+        # a plan that was shown is shown again, as it was picked
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && !!document.querySelector('[data-f=start]') && {FREE}")
+        line = b.evaluate("document.querySelector('#reply .line').innerText")
+        assert line.startswith("Codex") and "docs-site" in line
+        # what was started is not
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for("!!document.querySelector('#job .way')")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate(say) == "" and not b.evaluate("!!document.querySelector('#reply .card')")
+        # what is being written about a job, open or closed
+        write = "(()=>{const w=document.getElementById('words');w.value='%s';w.dispatchEvent(new Event('input'))})()"
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate(write % "half a sen")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && document.getElementById('words')?.value==='half a sen'")
+        assert b.evaluate("document.activeElement.id") == "words"
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate("document.getElementById('job').hidden")
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        assert b.evaluate("document.getElementById('words').value") == "half a sen"
+        # a key that was turned down is not kept anywhere, in the box or about a job
+        b.evaluate(write % f"use {KEY}")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for(f"!!document.querySelector('#jobForm [data-f=notsecret]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for(f"!!document.querySelector('#reply [data-f=notsecret]') && {FREE}")
+        b.evaluate("(()=>{addEventListener('pagehide',()=>localStorage.setItem('seen',JSON.stringify({...sessionStorage})))})()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate("localStorage.getItem('seen').includes('ccx-chat-left')") and KEY not in b.evaluate("localStorage.getItem('seen')") and b.evaluate(say) == ""
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_reload_while_ccx_does_not_answer_loses_nothing(served, tmp_path, monkeypatch):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='Fix the foo';s.dispatchEvent(new Event('input'))})()")
+        call = served.api.api.call
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+        b.evaluate(RELOAD)
+        b.wait_for("window.old===undefined && document.getElementById('say')?.value==='Fix the foo' && !document.getElementById('offline').hidden")
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('offline').hidden && {FREE}")
+        assert b.evaluate("document.getElementById('say').value") == "Fix the foo"
+    finally:
+        b.close()
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
     b = _open(served, tmp_path)
