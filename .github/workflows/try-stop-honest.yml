@@ -1,0 +1,31 @@
+# Not for main: related tests on three systems for a branch that has no pull request yet.
+name: try-stop-honest
+on:
+  push:
+    branches: ["try/stop-honest*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, part: 1, files: "tests/test_stop_goes_on_2037.py tests/test_stop_all_1353.py"}
+          - {os: macos-latest, part: 1, files: "tests/test_stop_goes_on_2037.py tests/test_stop_all_1353.py"}
+          - {os: windows-latest, part: 1, files: "tests/test_stop_goes_on_2037.py tests/test_stop_all_1353.py"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest ${{ matrix.files }} -q -n auto --dist loadfile
+        env:
+          PYTHONUTF8: "1"
