@@ -68,8 +68,11 @@ def _about(path: Path, home: Path) -> bool:
 
 
 def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
-    row = {"id": rid, "title": printed.one_line(title, 300), "why": printed.one_line(why, 300), "do": do, "cmd": None,
-           "look_at": None, "of": None, "url": None, "who": None, "against": None, **more}
+    from .transcript import redact_words
+    title, why, against = (printed.one_line(redact_words(str(x or ""), commits=True), n)          # before the cut
+                           for x, n in ((title, 300), (why, 300), (more.get("against"), 900)))
+    row = {"id": rid, "title": title, "why": why, "do": do, "cmd": None,
+           "look_at": None, "of": None, "url": None, "who": None, **more, "against": against or None}
     return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
 
 
@@ -105,7 +108,7 @@ def _only(r):
         f"if you agree, do it yourself in {holds.plain(r['folder'])}: it cannot be shown as one line that is safe to copy; {leave}")
     return (_row("big", r["id"], r["said"], f"only you may {onlyperson.WORDS[r['what']]}", do,
                  f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None,
-                 against=printed.one_line(r.get("against"), 900) or None), r["folder"], None)
+                 against=r.get("against")), r["folder"], None)
 
 
 def _held(p):

@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, stop, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, onlyperson, owed, queue, stop, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -376,6 +376,14 @@ class TestAccept(Writes):
         got = self.ask("accept", LINE, job=other["id"], seen=other["rev"], ok=False, say="wrong file", request_id="4")["done"]
         self.assertEqual((got["job"]["taken"], (self.work / "c.py").exists()), ("no", True))
         self.assertIn(("turned_down", "line"), self.steps(other["id"]))
+
+    def test_a_request_to_merge_it_does_not_wait_after_that(self):
+        row = self.copied()
+        rid = self.rounds()[-1]
+        self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", rid, "--into-protected"], [rid], []))
+        self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", "r-other", "--into-protected"], ["r-other"], []))
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="a")
+        self.assertEqual([r["about"] for r in onlyperson.waiting(self.p)[0]], [["r-other"]])
 
     def test_an_ai_only_says_what_it_thinks(self):
         row = self.made()
