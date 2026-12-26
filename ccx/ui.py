@@ -42,7 +42,8 @@ queue (pieces = its items, split items drill down a level, at most 3), or the ru
 ui_static/strings.json; data (titles, summaries) is sent as plain text and the page escapes it.
 
 Server: standard-library HTTP on 127.0.0.1, a random port. The token rides after '#' in the URL (never sent to the
-server, never in a request line) and comes back in an X-CCX-Token header on every data request; Host must be
+server, never in a request line) and comes back in an X-CCX-Token header on every data request. The browser that ccx
+starts is given an address that works once and leads there (UI.once); Host must be
 127.0.0.1 or localhost with this port (DNS rebinding), there are no CORS headers, and the page loads only its own
 files (CSP). The page polls every 3 s and says 'still open' every 10 s (and when it is shown again or focused); 60 s
 without that and the server exits, 5 minutes when the page's last word was that its tab is hidden.
@@ -115,6 +116,9 @@ from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a se
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
+USED = ('<!doctype html><meta charset="utf-8"><title>ccx ui</title><p>This address opens the page once, and it was opened already. '
+        'Use the address <code>ccx ui</code> printed in the terminal, or start it again as you did before.</p>'
+        '<p lang="zh">这个地址只能打开一次，已经打开过了。请用 <code>ccx ui</code> 在终端里写出的那个地址，或照刚才的办法再开一次。</p>')
 SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
@@ -2409,6 +2413,7 @@ class UI:
             self.desk = Desk(p, project, days)
             self.clerk = Clerk(p, project, days)
         self.token = secrets.token_urlsafe(24)
+        self.unused: set[str] = set()             # of `once`: the addresses nobody has opened yet
         self.idle_s, self.first_beat_s, self.hidden_idle_s = idle_s, first_beat_s, hidden_idle_s
         self.started = time.time()
         self.last_beat: float | None = None
@@ -2471,6 +2476,8 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
+                if urlsplit(self.path).query.startswith("once="):
+                    return self._first(urlsplit(self.path).query.removeprefix("once="))
                 if ui.chat:
                     return self._chat_page(path)
                 if ui.workbench:
@@ -2601,6 +2608,21 @@ class UI:
                     return self._send(500, b'{"error":"the local server could not handle this request: '
                                            b'see the output of ccx ui"}')
                 return self._send(404, b'{"error":"not found"}')
+
+            def _first(self, word: str):
+                """The address of `once`: the page, one time."""
+                if self.command == "HEAD":
+                    return self._send(405, b"")
+                try:
+                    ui.unused.remove(word)
+                except KeyError:
+                    return self._send(410, USED.encode(), "text/html; charset=utf-8")
+                self.send_response(303)
+                self.send_header("Location", ui.url)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_POST(self):
                 if not self._host_ok():
@@ -3525,6 +3547,12 @@ class UI:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/{'workbench' if self.workbench else ''}#k={self.token}"
 
+    def once(self) -> str:
+        """The page's address for a program that ccx starts to show it: it opens the page one time."""
+        word = secrets.token_urlsafe(24)
+        self.unused.add(word)
+        return f"http://127.0.0.1:{self.port}/?once={word}"          # the same path as ever: a browser keeps a window's size by it
+
     def judge(self, run_id: str) -> dict:
         """judge(), kept while the run's record is unchanged (the page asks again on every redraw of the card)."""
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
@@ -3567,6 +3595,7 @@ class UI:
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""
         self.last_beat = now or time.time()
+        self.unused.clear()                       # the page is open
         self.hidden = bool(hidden)
 
     def woke(self, slept: float) -> None:

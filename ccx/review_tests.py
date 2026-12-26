@@ -21,6 +21,7 @@ from .paidreview import limits
 from .printed import file_name
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
+from .transcript import without_keys
 from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
 
 if TYPE_CHECKING:
@@ -130,6 +131,7 @@ expectedFailure, whether it failed or succeeded: unittest prints OK for one that
 Read checks/ and source. First check each failing test (including a test method that raised) against the quoted task words:
 only explicitly requested behaviour counts. Check the test itself is correct (imports,
 fixtures, expectations and assumptions). Environment errors are Unknown, not issues.
+`[redacted]` in the output stands for text that looks like a key; two of them may have been different.
 Do not edit anything. For a genuine implementation failure, put one item in
 open_questions as a JSON object encoded as a string:
 {{"file":"test_name.py","task_quote":"exact task words","test_correct":true}}.
@@ -239,7 +241,7 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
             proc = subprocess.run([sys.executable, "-I", str(controller), str(source), str(counts)],
                                   cwd=tree, env=env, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", timeout=timeout)
-            output.write_text(proc.stdout + proc.stderr, encoding="utf-8", newline="")
+            output.write_text(without_keys(proc.stdout + proc.stderr), encoding="utf-8", newline="")
             n = json.loads(counts.read_text(encoding="utf-8"))
             if not all(type(n.get(k)) is int and n[k] >= 0 for k in ("run", "failed", "errors", "load_errors", "skipped")):
                 raise ValueError("invalid execution counts")
@@ -252,7 +254,7 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
             if proc.returncode or n["load_errors"] or n["skipped"] or not n["run"]:
                 out["unknown_reasons"].append(f"{name}: test error, skip, or no tests collected")
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-            output.write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8", newline="")
+            output.write_text(without_keys(f"{type(exc).__name__}: {exc}"), encoding="utf-8", newline="")
             out["unknown_reasons"].append(f"{name}: execution unavailable ({type(exc).__name__})")
             # A timeout/lost result may have executed part of the suite. Zero
             # would assert that no tests ran; the counts are genuinely unknown.

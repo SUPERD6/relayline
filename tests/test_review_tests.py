@@ -121,6 +121,15 @@ class TestTestReview(Env):
         self.assertIn("4 != 2", Path(ev["output"]).read_text(encoding="utf-8"))
         self.assertIn(ev["output"], out["review"]["issues"][0])
 
+    def test_what_a_test_prints_is_kept_and_handed_on_without_a_key(self):
+        out, rec, _ = self.go("prints", x=4)
+        self.assertEqual(out["review"]["verdict"], "issues", out)
+        kept = Path(rec["review"]["evidence"][0]["output"]).read_text(encoding="utf-8")
+        for said in (kept, self.asked()[-1]):
+            self.assertIn("key [redacted]", said)
+            self.assertIn("4 != 2", said)
+            self.assertNotIn("Ab3dEf6hIj9k", said)
+
     def test_environment_error_is_unknown_without_blocking(self):
         out, rec, code = self.go("error")
         self.assertEqual((code, out["review"]["verdict"]), (0, "unknown"), out)
