@@ -4,8 +4,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .. import autonomy, ledger, onlyperson, project, projects
+from .. import autonomy, ledger, onlyperson, project, projects, queue
 from ..config import load_config, paths
+from ..gitpaths import canonical
 from .common import _out
 from .delegation import merge_asking
 
@@ -33,20 +34,36 @@ def _which(a) -> None:
 def _for_the_person(p, cfg: dict, run_id: str, out: dict) -> dict:
     """A merge into a protected branch goes to the person: when `ccx q accept` would do it with their yes, its line is put on their
     list (an AI in the lead typed this) or said; else what it says is in the way."""
+    from .. import automerge
     from ..accept import accept
     repo, into = out.get("repo"), out.get("into")
     if not repo or not into or not autonomy.protected(Path(repo), into, autonomy.settings(cfg)["protected"]):
         return {}
     given = Path(ledger.load_run(p, run_id).get("asked_in") or repo)
-    root = project.find_root(given if given.is_dir() else Path(repo)) or Path(repo)
-    seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
-    if not seen.get("plan"):
-        said = "; ".join(str(x.get("why")) for x in seen.get("refused") or []) or str(seen.get("error") or "it does not say why")
-        return {"next": f"the person can not take it in yet either: {said}"}
-    line, kept = onlyperson.leave(p, "merge", root, ["q", "accept", run_id, "--into-protected"])
-    how = f"`{line}`" if line else f"`ccx q accept {run_id} --into-protected`, typed in the project"
-    return {"kept_for_the_person": True, "next": "do not try another way: say in your answer that this waits for the person; `ccx now` "
-            f"shows it to them, and {how} does it once they agree"} if kept else {"next": f"when you agree: {how}"}
+    given = given if given.is_dir() else Path(repo)
+    root = project.find_root(given) or (given if queue.journal(given).is_file() else Path(repo))        # as `ccx q` finds it (root_of)
+    try:
+        if canonical(next(iter(autonomy.git_tops(root)), root)) != canonical(repo):
+            return {"next": f"`ccx q accept` cannot do this one: the queue is in {root}, and the run goes into another checkout, {repo}. "
+                            f"The person merges {out.get('branch') or 'its branch'} there by hand"}
+        seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:      # a queue that cannot be read; the refusal stands
+        return {"next": f"ccx cannot tell now whether the person could take it in: {type(e).__name__}: {e}"}
+    if not (plan := seen.get("plan")):
+        said = "; ".join(str(x.get("why")) for x in seen.get("refused") or []) or "it does not say why"
+        done = said.startswith("already accepted") and ", but " not in said
+        return {"next": "nothing is left to do: it is in the project already" if done else f"`ccx q accept` would not take it in now either: {said}"}
+    # what ccx goes by when it merges by itself and `ccx q accept` does not ask about; as if it had leave to merge: that is theirs to give
+    against = [x for x in automerge.merge(p, run_id, {"level": "L2", "auto_merge": True}, cfg).get("why_not") or [] if " is protected: " not in x]
+    against += [str(x) for s in plan for x in (s.get("check_not_run"), s.get("not_with_it") and "later changes in the same copy stay out") if x]
+    argv = ["q", "accept", run_id, "--into-protected"]
+    if onlyperson.who_types() == "user":                   # no `--cwd`: a path inside JSON cannot be copied as it stands
+        return {"next": f"when you agree, type in {root}: `ccx {' '.join(argv)}`"}
+    if not onlyperson.leave(p, "merge", root, argv, run_id, "; ".join(against)):
+        return {"kept_for_the_person": False, "next": "do not try another way: say in your answer what you asked for and why; "
+                                                      "ccx could not put it on the person's list"}
+    return {"kept_for_the_person": True, "next": "do not try another way: say in your answer that this waits for the person"
+            + (", and what speaks against it (`why_not`)" if against else "") + "; `ccx now` shows it to them, with the line that does it"}
 
 
 def cmd_autonomy(a) -> int:
