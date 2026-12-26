@@ -823,11 +823,18 @@ def _unmerged(it: dict) -> bool:
     return bool(wt) and not it.get("merged") and Path(wt).exists()
 
 
+def _run_of(it: dict, recs: dict) -> str | None:
+    """The run a queue piece is at: while it is worked on the one that was named for it (`run` is written when that is over)."""
+    live = it.get("live") if it.get("status") == "doing" else None
+    return live if live in recs else it.get("run")
+
+
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items = q["items"]
 
     def one(it: dict) -> dict:
-        rec = recs.get(it.get("run")) if it.get("run") else None
+        rid = _run_of(it, recs)
+        rec = recs.get(rid) if rid else None
         title = it.get("title") or _short(it.get("brief") or "")
         if rec:
             pc = piece_of_run(rd, rec, verdicts.get(rec["run_id"]), now, title)
@@ -1210,14 +1217,14 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                      if x not in recs or not notin.kept(p.runs, recs, x, (x, it["run"]), it["run"])}
         in_queue |= {rid for rid, r in shown.items() if str(r.get("label") or "").startswith("q:") and root_of(r) == root}
         pieces = _queue_pieces(rd, root, q, recs, verdicts, now)
-        q_runs = [recs[it["run"]] for it in q["items"].values() if it.get("run") in recs]
+        q_runs = [recs[rid] for it in q["items"].values() if (rid := _run_of(it, recs)) in recs]
         lead_sid = next((r.get("lead_session") for r in q_runs if r.get("lead_session")), None)
         lead = _lead_of_session(rd, lead_sid, q_runs[0].get("caller")) if lead_sid else \
             {"agent": (q_runs[0].get("caller") if q_runs else None), "model": "", "title": ""}
         roots_items = [q["items"][i] for i in q["order"] if not q["items"][i].get("parent")]
         hist = []
         for r in sorted(q_runs, key=lambda r: r.get("ts") or 0):
-            it = next((x for x in q["items"].values() if x.get("run") == r["run_id"]), {})
+            it = next((x for x in q["items"].values() if _run_of(x, recs) == r["run_id"]), {})
             hist += hist_of_run(r, it.get("title") or "")
         aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
         tasks_by_root[root].append({
@@ -1238,16 +1245,16 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             continue
         base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
         chains[rid] = chains.get(base, base) if base and base in shown else rid
-    groups: dict[str, list[str]] = {}
+    groups: dict[tuple[Path, str], list[str]] = {}         # one conversation may lead work in several projects
     for rid, head in chains.items():
         r = shown[head]
-        key = r.get("lead_session") or f"run-{head}"
+        key = top_of(root_of(r)), r.get("lead_session") or f"run-{head}"
         if proj and top_of(root_of(r)) != top_of(proj):
             continue
         groups.setdefault(key, [])
         if head not in groups[key]:
             groups[key].append(head)
-    for key, heads in groups.items():
+    for (_, key), heads in groups.items():
         first = shown[heads[0]]
         root = root_of(first)
         lead = _lead_of_session(rd, first["lead_session"], first.get("caller")) if first.get("lead_session") else \
@@ -1599,7 +1606,9 @@ def _cached_run_row(rd: Reader, f: Path) -> dict:
     hit = rd._run_rows.get(f)
     if hit is None or hit[0] != key:
         _, rec = _run_record(rd, f.parent.name)
-        hit = rd._run_rows[f] = key, _run_row(rd, rec)
+        hit = key, _run_row(rd, rec)
+        if rd.current(f):                         # else it is of an earlier copy: read again next time
+            rd._run_rows[f] = hit
     row = dict(hit[1])
     if row["running"] and row["ts"]:
         row["seconds"] = max(row["seconds"], time.time() - row["ts"])
@@ -2393,7 +2402,8 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None,
+                 made_up: bool = False):
         self.p, self.project, self.days = p, project, days
         self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
@@ -2429,6 +2439,7 @@ class UI:
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
         self.flow_lock = threading.Lock()
+        self.made_up = made_up                    # its data is made up, whatever hub `p` is (`ccx ui --chat --demo`)
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)
@@ -3606,7 +3617,8 @@ class UI:
                     pass
                 observed = time.time()
             if time.time() - looked >= 30:             # a review that is owed (`ccx owed`), made in the background
-                kick(self.p)
+                if not (self.made_up or self.demo):
+                    kick(self.p)
                 looked = time.time()
             if self.should_stop():
                 self.why_stopped = "page closed" if self.last_beat else "page never opened"

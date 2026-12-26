@@ -1407,6 +1407,38 @@ class TestOneCompanyWroteIt(Late):
             self.assertTrue(latereview.agent_around(self.p))
 
 
+def test_no_demo_starts_a_real_review(tmp_path, monkeypatch):
+    """A demo promises that nothing real is touched: a review that is owed waits for the next ordinary command."""
+    from ccx import cli, demo, ui
+    from ccx.config import Paths
+    kicked = []
+    monkeypatch.setattr("ccx.latereview.kick", lambda p: kicked.append(p))
+    monkeypatch.setattr("ccx.owed.ids", lambda p: ["r1"])
+    for args in (["demo"], ["ui", "--demo"], ["ui", "--chat", "--demo"]):
+        assert cli._with_late_reviews(cli.parse(args), lambda: 0) == 0 and kicked == [], args
+    assert cli._with_late_reviews(cli.parse(["ui", "--chat"]), lambda: 0) == 0 and len(kicked) == 2
+    kicked.clear()
+    # the page looks again every half a minute while it is open
+    clock = [1_000_000.0]
+    monkeypatch.setattr("ccx.ui.time.time", lambda: clock[0])
+
+    def watched(p, **kw):
+        srv, turns = ui.UI(p, idle_s=30, **kw), iter([5] * 9)
+        srv.httpd.server_close()
+        srv.beat(clock[0])
+
+        def wait(_):
+            clock[0] += next(turns, 15)                         # then nobody looks at it any more
+            srv.beat(clock[0]) if turns.__length_hint__() else None
+            return False
+        srv._done, srv.httpd.shutdown = mock.Mock(wait=wait), lambda: None
+        srv._watch()
+        return len(kicked)
+    p = Paths(tmp_path / "hub")
+    assert watched(p, chat=True, made_up=True) == 0 and watched(demo.build(tmp_path / "demo")) == 0
+    assert watched(p, chat=True) >= 1
+
+
 class TestTwoCompaniesWroteIt(Late):
     def bring_back(self, *agents):
         time.sleep(0.01)

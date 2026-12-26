@@ -90,6 +90,14 @@ class Reader:
         self._json[f] = (key, val)
         return val
 
+    def current(self, f: Path) -> bool:
+        """What `json_file` last gave of this file is what it holds now, not the last good copy of one that was locked or half-written."""
+        try:
+            st = f.stat()
+        except OSError:
+            return False
+        return self._json.get(f, (None,))[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+
     def lines(self, f: Path, fold, start, *, strict=False):
         """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
         try:

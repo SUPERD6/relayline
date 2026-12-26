@@ -369,6 +369,24 @@ class TestRunningNow(Env):
         b = srv.find_button({"project": run["project"], "task": run["task"], "piece": run["piece"], "btn": run["btn"]})
         self.assertEqual((b["label"], b["argv"], b["spends"]), ("b_stop", ["ccx", "stop", "r-run"], False))
 
+    def test_a_piece_of_the_queue_is_listed_while_it_runs_and_can_be_stopped(self):
+        now = time.time()
+        wq.add(self.work, "slow piece", "q")
+        put_run(self.hub, "r-old", self.work, label="q:q1", ts=now - 900, ok=False, result={"status": "failed", "summary": "x"})
+        put_run(self.hub, "r-new", self.work, label="q:q1", state="running", result=None, ok=False, attempts=[], ts=now - 90)
+        for before in (None, "r-old"):                                   # its first run, and one begun anew
+            wq.update(self.work, "q1", status="doing", run=before, live="r-new")
+            d = ui.collect(self.p, quota_wait=False)
+            self.assertEqual([r["run_id"] for r in d["running"]], ["r-new"])
+            run = d["running"][0]
+            self.assertEqual((run["title"], run["cmd"]), ("slow piece", "ccx stop r-new"))
+            srv = ui.UI(self.p, idle_s=30)
+            self.addCleanup(srv.httpd.server_close)
+            b = srv.find_button({k: run[k] for k in ("project", "task", "piece", "btn")})
+            self.assertEqual(b["argv"], ["ccx", "stop", "r-new"])
+            task = d["projects"][0]["tasks"][0]
+            self.assertEqual([len(d["projects"][0]["tasks"]), len(task["pieces"]), task["pieces"][0]["qid"]], [1, 1, "q1"])
+
     def test_tokens_when_the_session_file_says(self):
         sid = "019a0000-0000-7000-8000-0000000000aa"
         put_run(self.hub, "r-live", self.work, state="running", result=None, ok=False, attempts=[], session_id=sid)

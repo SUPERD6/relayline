@@ -87,7 +87,7 @@ def _serve(p, project, days: float, a) -> int:
         except OSError:
             pass
     inside = None if chat and made_up else inside_job(p, sure=True)         # asked now: later whoever opened it may be gone
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None), inside=inside,
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None), inside=inside, made_up=made_up,
                 api=lambda: _chat(p, made_up, inside, here) if chat else _interface(p, inside))
     at = srv.url.partition("#")[0] if quiet else srv.url      # a file that stays gets the bare address: the page is opened from here
     print(f"ccx ui: {at}", flush=True)

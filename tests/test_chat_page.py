@@ -176,6 +176,18 @@ def test_a_made_up_job_goes_through_its_life():
     assert demo("stop") == "bad_request"                                              # nothing named is not everything
 
 
+def test_another_ai_goes_on_with_a_made_up_job():
+    demo = Demo()
+    row = next(r for r in demo("look")["jobs"] if "go_on" in r["can"] and r["by"]["agent"] != "claude")
+    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, say="补一个测试")["ok"]         # as the page sends it: no model
+    new = demo.row(row["id"])
+    assert new["state"] == "running" and new["by"]["agent"] == "claude" and new["by"]["model"]
+    assert (new["moved"]["from"]["agent"], new["moved"]["to"]["agent"]) == (row["by"]["agent"], "claude")
+    demo.now += 60
+    row = demo.row(row["id"])
+    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "kimi"}) == "bad_request"                 # it has none of that name
+
+
 def test_a_question_is_answered_with_what_came_back():
     demo = Demo()
     text = "Codex 或者 Claude 都行，修导出按钮"
@@ -321,6 +333,24 @@ def test_a_deleted_page_is_not_found_and_not_a_crash(served, monkeypatch, tmp_pa
     monkeypatch.setattr(ui, "STATIC", tmp_path)
     assert get(served, "/panels")[0] == 404
     assert get(served, "/chat.js")[0] == 404 and post(served, API + "look", {})[0] == 200
+
+
+def test_the_demo_page_is_known_as_made_up(monkeypatch):
+    from ccx import cli, ui
+    made = []
+
+    class Page:
+        url = "http://127.0.0.1:1/#k=x"
+
+        def __init__(self, *_, **kw):
+            made.append(bool(kw.get("made_up")))
+
+        def serve(self):
+            return "test"
+    monkeypatch.setattr(ui, "UI", Page)
+    for more in ([], ["--demo"]):
+        assert cli.main(["ui", "--chat", "--no-open", *more]) == 0
+    assert made == [False, True]
 
 
 def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
