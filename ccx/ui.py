@@ -87,9 +87,9 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
-from . import sessions, ui_grants, uiactions
+from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, receipt_ok, review_shown
+from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown
@@ -465,14 +465,14 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    act = _act(rec, verdict, now, lv["beat"], rd.p.runs)
+    act = None if wholejob.about_open_work(rd.p, rec) else _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
     if not rec.get("check"):
         skip.append(STEP["check"])
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
-    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual"):
+    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual", "part"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -984,7 +984,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     atts = rec.get("attempts") or []
     c = rec.get("check") or {}
     cov = c.get("covers") or {}
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     check = None
     if c:
         check = {"passed": None if c.get("stopped") else bool(c.get("passed")),
@@ -1645,7 +1645,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
     from .reqstats import run_fields
     d, rec = _run_record(rd, rid)
     check = rec.get("check") or {}
-    review = rec.get("review") or {}
+    review = review_of(rec)
     fixes = []
     try:
         history = json.loads(_run_text(d, "repair-rounds.json")["text"] or "[]")

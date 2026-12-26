@@ -24,8 +24,8 @@ import time
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, lead, ledger, notin, own_files, plan_check,
-               queue as wq, staging, stillthere, unfinished)
-from .assessment import assess, late_problems
+               queue as wq, staging, stillthere, unfinished, wholejob)
+from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
@@ -134,6 +134,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     now = _rec(p, said_run) if said_run else rec
     if not now or now.get("run_id") != (said_run or it["run"]):
         return f"cannot confirm run {said_run or it['run']}, check its record and retry"
+    now = wholejob.whole(p, now)             # a question asked after the work is not the work
     v = now.get("verdict") or {}
     if v.get("ok") is False and not v.get("soft"):
         return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
@@ -150,7 +151,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
         # these were read, or edited): only your verdict lands it, a --check given here does not
         return (f"its run's check {said['check']}" if said["check"] in ("failed", "broken") else
-                "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
+                f"the review of run {left.get('run')}, which it goes on from, found issues and none has seen that work since"
+                if (left := open_issues(now)) else "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
                                                     f"first (`ccx verify {now['run_id']} --ok 1`)")
     if not it.get("worktree"):
         return None  # explicitly named unverified piece, already in the project
@@ -1200,7 +1202,7 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     verdict = rec.get("verdict") or {}
     if verdict.get("ok") is False and not verdict.get("soft"):
         return f"you rejected run {rid} during acceptance", False
-    said = assess(rec)                       # why_not looked at it before the check, which takes its time
+    said = assess(wholejob.whole(p, rec))    # why_not looked at it before the check, which takes its time
     if late_problems(rec) or said["review"] == "issues" and said["decision"] != "accepted":
         return f"a review of run {rid} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):

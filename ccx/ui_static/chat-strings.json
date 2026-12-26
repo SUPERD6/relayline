@@ -68,7 +68,7 @@
     "e_unreadable": "The records cannot be read.", "e_unsure": "It cannot be told whether that went through. Look at the job before you click again.",
     "e_not_built": "That is not there yet.", "e_changed": "It has changed in the meantime. Look again.", "e_cannot": "That cannot be done.",
     "moved_named": "You named {a}; it stopped half way and {b} did the rest", "review_passed": "Reviewed, no problem found.",
-    "review_issues": "It found problems.",
+    "review_issues": "It found problems.", "review_part": "Reviewed, no problem found, but only in the last part of the change.",
     "review_not_independent": "Not reviewed by another company, so it does not count.",
     "unread": "Some records could not be read, so this may not be everything.", "raw": "The texts themselves", "raw_diff": "What changed", "raw_answer": "Its answer",
     "raw_check": "The check", "raw_review": "The review", "raw_more": "Show more", "raw_none": "Nothing is recorded."
@@ -114,7 +114,7 @@
     "step_undone": "撤回", "by_ai": "AI", "by_ccx": "ccx", "by_page": "网页上点的", "by_line": "命令行", "by_unknown": "没记从哪来",
     "e_bad_request": "没成功。刷新一下网页再试。", "e_ended": "这个网页地址已经失效，请重新运行 ccx ui --chat。", "e_net": "没等到回应，不知道成没成。再点一次不会重复做。", "e_not_allowed": "在这里不能做这件事。",
     "e_busy": "正有别的改动，过一会儿再点。", "e_unreadable": "记录读不出来。", "e_unsure": "说不准办没办成。先看一眼那件活，再决定要不要重点。", "e_not_built": "这个还没做好。", "e_changed": "它刚才有了变化，请再看一眼。",
-    "e_cannot": "这个办不了。", "moved_named": "你点的是 {a}，它做到一半停了，后面是 {b} 做的", "review_passed": "审过了，没查出问题。", "review_issues": "查出了问题。",
+    "e_cannot": "这个办不了。", "moved_named": "你点的是 {a}，它做到一半停了，后面是 {b} 做的", "review_passed": "审过了，没查出问题。", "review_issues": "查出了问题。", "review_part": "审过了，没查出问题，但只看了最后那段改动。",
     "review_not_independent": "审的不是别家，不算审过。",
     "unread": "有些记录读不出来，这里可能不全。", "raw": "看原文", "raw_diff": "改了哪几行", "raw_answer": "它的回答", "raw_check": "检查的输出", "raw_review": "审查的原话", "raw_more": "再往下看", "raw_none": "没有记录。"
   }

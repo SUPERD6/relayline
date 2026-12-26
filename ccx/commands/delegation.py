@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage, wholejob
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -1095,7 +1095,8 @@ def _run_task(a, admission, held) -> int:
         with suppress(OSError):         # the full disk may be this one
             _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step="see the error; then run this task again")
         raise
-    res = compact(rec)
+    told = wholejob.whole(p, rec)
+    res = compact(told)
     role_line = roles.receipt(route) if role else None
     if role_line:
         res = {"role": role, "role_receipt": role_line, **res}
@@ -1115,11 +1116,11 @@ def _run_task(a, admission, held) -> int:
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
-    res["recap"] = recap(rec, res)              # last key: survives `| tail`
+    res["recap"] = recap(told, res)             # last key: survives `| tail`
     lead_out(res, {**cfg, "output": {**cfg.get("output", {}), "lead": "full"}} if role else cfg)
     from ..plan import reasons_text
     why_line = [f"Rung: {reasons_text(rec['rung_why'])}"] if rec.get("rung_why") else []
-    human_tail(([role_line] if role_line else []) + why_line + human_summary(rec, res))
+    human_tail(([role_line] if role_line else []) + why_line + human_summary(told, res))
     return 0 if exit_ok(rec) else 2
 
 
@@ -1447,7 +1448,7 @@ def cmd_task(a) -> int:
                       "Do not redo finished work.", resume_run=last["run_id"], caller=_caller(a.caller),
                       review=None)    # None: the run's own review setting (ccx/delegate.py run)
         rec = _run_step(req, p, last)
-        out = compact(rec) | {"resumed": last["run_id"]}
+        out = compact(wholejob.whole(p, rec)) | {"resumed": last["run_id"]}
     _out(out)
     return 0 if rec["ok"] else 2
 
@@ -1752,14 +1753,15 @@ def _cmd_resume(a, admission=None) -> int:
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=NOT_LISTED_NEXT)
         raise
-    res = compact(rec)
+    told = wholejob.whole(p, rec)
+    res = compact(told)
     if not res["ok"] and _session_gone(rec):     # after compact's hint (check failed, cap...), not instead of it
         gone = (f"the sub-session of {a.run_id} is gone (\"No conversation found\"), so it cannot be resumed: "
                 "send the task again as a fresh run with `ccx run --new ...`")
         res["hint"] = f"{res['hint']} Also: {gone}" if res.get("hint") else gone
-    res["recap"] = recap(rec, res)
+    res["recap"] = recap(told, res)
     lead_out(res)
-    human_tail(human_summary(rec, res))
+    human_tail(human_summary(told, res))
     return 0 if exit_ok(rec) else 2
 
 

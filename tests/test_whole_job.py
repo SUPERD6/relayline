@@ -1,0 +1,271 @@
+"""A job of several runs says of itself what its work came to (ccx/wholejob.py): a question asked after a review found problems
+does not make it look done, and work that a person edited in between is not reviewed as a whole because its last part was.
+Every place that shows or settles a job is asked: the receipt, `ccx show`, `ccx now`, what waits for the person, the MCP
+tools, the interface of the pages, `ccx q accept`. Real git and the real command line, fake AIs."""
+import json
+import os
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import assessment, handoff_store, needsyou, review_task, ui, wholejob
+from ccx.mcp_jobs import Jobs
+from test_api_writes import Writes
+
+FOUND = "[must] a.py:3 — off by one in the loop"             # what the fake reviewer says when it finds something
+CHECK = ("--check", "python -c pass")
+
+
+class Whole(Writes):
+    def setUp(self):
+        super().setUp()
+        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
+            f.write("[output]\nlead = \"full\"\n")
+        self.state = self.work.parent / "room"
+        handoff_store.init(self.state, "one", self.work, ["claude", "codex"])
+
+    def run_it(self, *args, write="", review=""):
+        """A `ccx run` or `resume` to its end: its receipt."""
+        (self.log.parent / "fake-review-count").unlink(missing_ok=True)
+        r = self.ccx(*args, env={"FAKE_WRITE": write, "FAKE_REVIEW": review})
+        return json.loads(r.stdout[r.stdout.index("{"):r.stdout.rindex("}") + 1])
+
+    def work_with_problems(self, *more, review="issues,issues"):
+        return self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, *more,
+                           "make x in a.py", write="a.py=x = 1", review=review)
+
+    def ask_about(self, rid):
+        got = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "read", "--review", "off", "--new", "--after", rid, "what did you change?")
+        self.assertEqual(self.rec(got["run_id"])["mode"], "read")
+        return got
+
+    def rec(self, rid):
+        return json.loads((self.p.runs / rid / "run.json").read_text(encoding="utf-8"))
+
+    def show(self, rid):
+        r = self.ccx("show", rid)
+        return json.loads(r.stdout)
+
+    def mcp(self, rid):
+        with mock.patch.dict(os.environ, self.env):
+            jobs = Jobs(self.state, "one", "claude", "write")
+            return jobs._short(rid, *jobs._follow(rid))
+
+    def told(self, rid):
+        """What every place says of the job whose last run is `rid`."""
+        show, mcp = self.show(rid), self.mcp(rid)
+        page, = self.ask("look")["jobs"]
+        now = self.ccx("now").stdout
+        return {"show": (show["headline"], show["ok"]), "assessment": show["assessment"]["review"],
+                "mcp": (mcp["state"], mcp["review"].split(" (")[0]), "page": (page["state"], page["proof"], page["review"], page["mode"]),
+                "now": "Stuck or failed" in now and "review issues" in now, "waits": len(needsyou.waiting_runs(self.p))}
+
+    # (two wait: ccx lists the run whose review found it, and the fix round that did not get past the review)
+    OPEN = {"show": ("REVIEW_ISSUES", False), "assessment": "issues", "mcp": ("review found problems", "issues"),
+            "page": ("review_found_problems", "failed", "issues", "write"), "now": True, "waits": 2}
+
+
+class TestAQuestionAfterTheReview(Whole):
+    def test_what_the_review_found_is_still_said(self):
+        first = self.work_with_problems("--worktree")
+        self.assertEqual(self.told(first["run_id"]), self.OPEN)                # before the question: the same words
+        asked = self.ask_about(first["run_id"])
+        self.assertEqual((asked["headline"], asked["ok"], asked["work_run"]["run"]), ("REVIEW_ISSUES", False, first["run_id"]))
+        self.assertIn("fake codex done", asked["summary"])                     # its own answer
+        self.assertEqual(self.told(asked["run_id"]), self.OPEN)
+        full = json.loads(self.ccx("show", asked["run_id"], "--full").stdout.split("\n\nlogs")[0])
+        self.assertEqual((full["ok"], full["headline"], full["work_run"]), (False, "REVIEW_ISSUES", first["run_id"]))
+        kept = self.rec(asked["run_id"])                                        # its record stays its own
+        self.assertEqual((kept["mode"], kept["ok"], "review" in kept, "work_run" in kept), ("read", True, False, False))
+
+        out = json.loads(self.ccx("q", "accept", asked["run_id"], "--into-protected").stdout)
+        self.assertEqual(([], False), (out["accepted"], (self.work / "a.py").exists()), out)
+
+    def test_a_job_that_passed_stays_reviewed(self):
+        first = self.work_with_problems(review="pass")
+        before = self.told(first["run_id"])
+        self.assertEqual((before["show"], before["page"]), (("DONE", True), ("done", "checked", "passed", "write")))
+        self.assertEqual(self.told(self.ask_about(first["run_id"])["run_id"]), before)
+
+    def test_a_word_on_the_question_is_one_on_the_work(self):
+        """The page's button and `ccx verify` settle the job, once."""
+        first = self.work_with_problems()
+        asked = self.ask_about(first["run_id"])
+        page, = self.ask("look")["jobs"]
+        self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="1")
+        self.assertIs(self.rec(first["run_id"])["verdict"]["ok"], True)
+        page, = self.ask("look")["jobs"]
+        self.assertEqual((page["taken"], needsyou.waiting_runs(self.p)), ("yes", {}))
+        again = self.ask_about(asked["run_id"])                                 # asked after it was settled: about nothing open
+        self.assertNotIn("work_run", again)
+        self.assertEqual(again["ok"], True)
+
+    def test_verify_of_the_question(self):
+        asked = self.ask_about(self.work_with_problems()["run_id"])
+        self.ccx("verify", asked["run_id"], "--ok", "1")
+        self.assertEqual(needsyou.waiting_runs(self.p), {})
+        self.assertNotIn("Stuck or failed", self.ccx("now").stdout)
+
+    def test_a_later_correction_may_write(self):
+        """"Change it again" after a question: the job is one that changes files, so what is sent is no question."""
+        asked = self.ask_about(self.work_with_problems()["run_id"])
+        page, = self.ask("look")["jobs"]
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "a.py=x = 2", "FAKE_REVIEW": "pass"}):
+            self.ask("go_on", job=page["id"], seen=page["rev"], say="start at 2", request_id="1")
+            row = self.ended(page["id"])
+        self.assertEqual((row["mode"], (self.work / "a.py").read_text()), ("write", "x = 2"))
+        self.assertEqual(max(map(self.rec, self.rounds()), key=lambda r: r["ts"])["mode"], "write")
+        with mock.patch.dict(os.environ, self.env):
+            jobs = Jobs(self.state, "one", "claude", "write")
+            self.assertEqual(wholejob.mode_of_job(jobs.p, self.rec(asked["run_id"])), "write")
+
+    def test_the_cards_ask_once(self):
+        first = self.work_with_problems()["run_id"]
+        asked = self.ask_about(first)["run_id"]
+        rd = ui.Reader(self.p)
+        acts = {rid: ui.piece_of_run(rd, self.rec(rid), None, 2.0, "t")["act"] for rid in (first, asked)}
+        self.assertEqual((acts[first]["what"], acts[asked]), ("a_review_failed", None))
+
+
+class TestEditedInBetween(Whole):
+    def setUp(self):
+        super().setUp()
+        self.commit(old_py="old = 1\n")
+
+    def edited(self, rid):
+        (Path(self.rec(rid)["cwd"]) / "old.py").write_text("old = 2\n", encoding="utf-8", newline="")
+
+    def test_problems_found_before_are_still_open(self):
+        first = self.work_with_problems("--worktree")["run_id"]
+        self.edited(first)
+        got = self.run_it("resume", first, "and y in b.py", write="b.py=y = 1", review="pass")
+        self.assertEqual((got["headline"], got["ok"], got["open_issues"]["run"], got["open_issues"]["issues"]), ("REVIEW_ISSUES", False, first, [FOUND]))
+        self.assertEqual(self.rec(got["run_id"])["review"]["verdict"], "pass")          # of its own part, as it is
+        self.assertEqual(self.told(got["run_id"]), {**self.OPEN, "waits": 3})
+        found = self.ask("job", id=self.ask("look")["jobs"][0]["id"])["findings"]
+        self.assertEqual({f["fixed"] for f in found}, {"unknown"})
+
+        out = json.loads(self.ccx("q", "accept", got["run_id"], "--into-protected").stdout)
+        self.assertEqual((out["accepted"], (self.work / "a.py").exists()), ([], False), out)
+        self.assertIn(first, out["refused"][0]["why"])
+        self.ccx("verify", got["run_id"], "--ok", "1")                          # the person's word lets it in
+        out = json.loads(self.ccx("q", "accept", got["run_id"], "--into-protected").stdout)
+        self.assertTrue((self.work / "a.py").exists(), out)
+
+    def test_it_stays_open_through_what_follows(self):
+        first = self.work_with_problems()["run_id"]
+        self.edited(first)
+        second = self.run_it("resume", first, "and y in b.py", write="b.py=y = 1", review="pass")["run_id"]
+        third = self.run_it("resume", second, "and z in c.py", write="c.py=z = 1", review="pass")
+        self.assertEqual((third["headline"], third["open_issues"]["run"]), ("REVIEW_ISSUES", first))      # its review began at the second
+        self.ccx("verify", third["run_id"], "--ok", "1")
+        fourth = self.run_it("resume", third["run_id"], "and w in d.py", write="d.py=w = 1", review="pass")
+        self.assertNotIn("open_issues", fourth)
+
+    def test_a_pass_of_the_last_part_only(self):
+        first = self.work_with_problems("--review", "off")["run_id"]
+        self.edited(first)
+        got = self.run_it("resume", first, "--review", "on", "and y in b.py", write="b.py=y = 1", review="pass")
+        self.assertEqual((got["ok"], got["assessment"]["review"]), (True, "part"))
+        self.assertIn("only what this run changed", got["recap"])
+        page, = self.ask("look")["jobs"]
+        self.assertEqual((page["state"], page["proof"], page["review"]), ("said_done", "not_reviewed", "part"))
+        self.assertIn("a.py", page["proof_why"])
+        self.assertIn("only what this run changed", self.mcp(got["run_id"])["review"])
+        act = needsyou._asks(self.rec(got["run_id"]), None, 2.0, None)
+        self.assertEqual((act["what"], act["why"][0], act["why"][1]["files"]), ("a_review", "w_part", "a.py"))
+        said = self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="1")["done"]["say"]
+        self.assertIn("only the last part", said)
+        self.assertEqual(self.ask("look")["jobs"][0]["taken"], "unreviewed")
+
+    def test_reviewed_before_and_after(self):
+        """Each part had its review: nothing was left out."""
+        first = self.work_with_problems(review="pass")["run_id"]
+        self.edited(first)
+        got = self.run_it("resume", first, "and y in b.py", write="b.py=y = 1", review="pass")
+        self.assertEqual((got["headline"], got["assessment"]["review"]), ("DONE", "passed"))
+
+    def test_a_review_of_the_whole_settles_it(self):
+        """Nobody edited: the next review sees the first change too, and its word counts."""
+        first = self.work_with_problems()["run_id"]
+        got = self.run_it("resume", first, "correct it", write="a.py=x = 2", review="pass")
+        self.assertNotIn("open_issues", got)
+        self.assertEqual((got["headline"], got["assessment"]["review"]), ("DONE", "passed"))
+        self.assertEqual(self.rec(got["run_id"])["open_before"]["joined"], True)
+        page, = self.ask("look")["jobs"]
+        self.assertEqual((page["proof"], {f["fixed"] for f in self.ask("job", id=page["id"])["findings"]}), ("checked", {"yes"}))
+
+    def test_no_review_of_the_correction_leaves_it_open(self):
+        first = self.work_with_problems()["run_id"]
+        got = self.run_it("resume", first, "--review", "off", "correct it", write="a.py=x = 2")
+        self.assertEqual((got["headline"], got["ok"]), ("REVIEW_ISSUES", False))
+
+
+class TestTheReviewerIsToldTheWholeTask(Whole):
+    def test_a_run_that_went_on(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        self.run_it("resume", first, "and y in b.py", write="b.py=y = 1", review="issues,pass")
+        reviews = [t for c in self.calls() if "[ccx review" in (t := str(c.get("prompt") or c.get("stdin") or ""))]
+        self.assertEqual(len(reviews), 3)
+        for prompt in reviews[1:]:                                              # also the one of the fix round
+            task = prompt.split("## The task it was given")[1].split("\n## ")[0]
+            self.assertIn("make x in a.py", task)
+            self.assertIn("Asked after that:\nand y in b.py", task)
+            self.assertNotIn("An independent review of your change", task)
+
+    def test_a_long_task_keeps_its_beginning_and_the_newest_words(self):
+        from ccx.review import _task_shown
+        task = "FIRST " + "a" * 5000 + review_task.ASKED_THEN + "MIDDLE " + "b" * 3000 + review_task.ASKED_THEN + "LAST words"
+        shown = _task_shown(task)
+        self.assertTrue("FIRST" in shown and "LAST words" in shown and len(shown) < 4600, len(shown))
+        self.assertEqual(shown.count("not shown from here on"), 2)
+        self.assertEqual(_task_shown("short" + review_task.ASKED_THEN + "more"), "short" + review_task.ASKED_THEN + "more")
+
+
+def _rec(rid="r1", **more):
+    return {"run_id": rid, "state": "finished", "ok": True, "kind": "ok", "mode": "write", "ts": 1.0,
+            "result": {"status": "done", "summary": "x"}, **more}
+
+
+BAD = {"verdict": "issues", "issues": [FOUND], "by": "claude:haiku:low"}
+LEFT = {"run": "r0", "by": "claude:haiku:low", "issues": [FOUND]}
+PASS = {"verdict": "pass", "by": "claude:haiku:low"}
+
+
+@pytest.mark.parametrize("review, joined, status, ok", [
+    (PASS, True, "passed", True), (PASS, False, "issues", False), (None, True, "issues", False),
+    ({"verdict": "not-run", "error": "no reviewer"}, True, "issues", False),
+    ({**PASS, "independent": False}, True, "not-independent", True), (BAD, True, "issues", True)])
+def test_what_an_earlier_review_found(review, joined, status, ok):
+    rec = _rec(open_before={**LEFT, "joined": joined}, **({"review": review} if review else {}))
+    assert (assessment.review_status(rec), assessment.receipt_ok(rec)) == (status, ok)
+    assert (assessment.open_issues(rec) is None) is ok
+
+
+@pytest.mark.parametrize("more", [{"files_before": {"run": "r0", "files": ["a.py"]}}, {"files_before_error": "x"}])
+def test_a_pass_of_one_part_is_no_review_of_the_whole(more):
+    rec = _rec(review=PASS, **more)
+    said = assessment.assess(rec)
+    assert (said["review"], assessment.why_stop(said, ok=True)) == ("part", None)
+    assert assessment.review_status(_rec(review=PASS, files_before={})) == "passed"
+
+
+def test_who_speaks_for_a_job():
+    work, ask = _rec("r1", review=BAD, kind="review_failed", ok=False), _rec("r2", mode="read", ts=2.0, resumed_from="r1")
+    assert wholejob.speaks([work, ask]) is work
+    assert wholejob.speaks([work]) is None and wholejob.speaks([ask]) is None
+    for own in ({"state": "running"}, {"ok": False, "kind": "error"}, {"result": {"status": "blocked"}}, {"verdict": {"ok": False}}):
+        assert wholejob.speaks([work, {**ask, **own}]) is None, own                     # there is something about the question itself
+    assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 1.5}}, ask]) is None
+    assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 2.5}}, ask]) is not None
+    assert wholejob.speaks([work, {**work, "run_id": "r3", "kind": "never_began"}, ask]) is work
+
+
+def test_the_newer_check_counts():
+    """A question that ran the check again says how the files are now; what the review found stays."""
+    failed = {"cmd": "t", "passed": False, "exit": 1}
+    work, ask = _rec("r1", check=failed, kind="check_failed", ok=False), _rec("r2", mode="read", ts=2.0, resumed_from="r1")
+    assert wholejob.carried(ask, work)["kind"] == "check_failed"
+    got = wholejob.carried({**ask, "check": {**failed, "passed": True, "exit": 0}}, work)
+    assert (got["ok"], got["kind"], got["check"]["passed"]) == (True, "ok", True)

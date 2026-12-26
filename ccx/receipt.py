@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
-from .assessment import assess, receipt_ok, review_word
+from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
@@ -15,7 +15,7 @@ from .envfail import env_cause, env_hint
 from .metering import cost_words
 from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
-from .testrules import edited_before, files_before
+from .testrules import edited_before
 from .workspace import worktree_repo
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ def stop_note(record: dict) -> str:
             or not (record.get("ok") or record.get("kind") == "review_issues")):
         return ""
     rid = record["run_id"]
-    verdict = review_word(record.get("review"))
+    verdict = review_word(review_of(record))
     if verdict in ("none", "not-run", "skipped"):
         skipped = "no independent review, no fix round"
     elif record.get("kind") == "review_issues":
@@ -409,6 +409,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
         out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
                              f"{record['fix_round_not_started']}. The person decides")[:300]
+    if left := open_issues(record):                # found in an earlier run of the same work (ccx/wholejob.py)
+        out["open_issues"] = {k: left.get(k) for k in ("run", "by", "issues")}
+        note = (f"open_issues: the review of run {left.get('run')}, which this one goes on from, found problems and no "
+                "review has seen that work since: check each against the diff, fix the real ones")
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+    if record.get("work_run"):                     # wholejob.carried
+        out["work_run"] = {"run": record["work_run"], "note": "this run only read: ok, check and review are those of that "
+                                                              "run, the last one to change files for this work"}
     if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
         out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:
@@ -644,7 +652,7 @@ def recap(record: dict, res: dict) -> str:
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
     if c and c.get("passed") and c.get("reached"):
         check += f" (did it test the change: {c['reached']})"
-    review = review_word(record.get("review"))
+    review = review_word(review_of(record))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
     notes = receipt_notes(res)

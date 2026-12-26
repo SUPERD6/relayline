@@ -8,18 +8,7 @@ from pathlib import Path
 
 from . import ledger, notin, workspace
 from .gitpaths import _owner
-
-
-def is_side(rec):
-    # A fresh job in a reused session has its own settings. A board follow-up can inherit
-    # the old task, step, and write access, but its answer is never the work product.
-    return bool(rec.get("resumed_from") and not rec.get("continued") and rec.get("resume_chain") == 0)
-
-
-def parent(rec):
-    if rec.get("continued") or is_side(rec):
-        return None
-    return rec.get("resumed_from") or rec.get("review_of")
+from .wholejob import is_side, parent, speaks
 
 
 def side_derived(rid, observed):
@@ -71,11 +60,16 @@ def checkpoint(rec):
         return ("", "unknown", "")
 
 
+def _began(rec):
+    return rec["ts"] if ledger.is_finite_num(rec.get("ts")) else 0.0
+
+
 def same_work(observed):
     """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
     checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
-    included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group, None when that
-    cannot be told. The workbench and the session-start count (needsyou.waiting) both use it. Reads `.git` files only."""
+    included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group (not a run that only
+    looked at the work after it: wholejob.speaks), None when that cannot be told. The workbench and the session-start
+    count (needsyou.waiting) both use it. Reads `.git` files only."""
     leaders = {}
 
     def find(node):
@@ -125,6 +119,10 @@ def same_work(observed):
             times = [observed[i][1].get("ts") for i in tips]
             if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
+        if latest:                       # a question asked after the work does not speak for it
+            before = [i for i in group if i not in active_side and _began(observed[i][1]) < _began(observed[latest][1])]
+            work = speaks([observed[i][1] for i in sorted(before, key=lambda i: _began(observed[i][1]))] + [observed[latest][1]])
+            latest = work["run_id"] if work else latest
         found.append((group, latest))
     return derived, found
 

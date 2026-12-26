@@ -159,7 +159,7 @@ class Does:
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or rec.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
-            elif args["mode"] != rec.get("mode"):          # another mode is a new session; the same one goes on in it
+            elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
             if rec.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
@@ -356,7 +356,7 @@ class Does:
             f, key, words = self._decide(a, caller, begun)
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
-            out["done"]["say"] += self._say("taken_unreviewed", a)
+            out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
         return self._stayed(out, f, a) if key == "taken_in" else out
 
     def _stayed(self, out: dict, f: Facts, a: dict) -> dict:
@@ -389,7 +389,7 @@ class Does:
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
-            got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
+            got = self._ccx(f, caller, "verify", f.judged, "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
             if got.get("error") or got.get("refused"):
                 raise Refused("cannot", clean(got.get("error") or got.get("why") or got["refused"]))
         except Refused as exc:

@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk)
+               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -58,7 +58,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, positive_self_report, review_status
+from .assessment import assess, files_before, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -1351,11 +1351,10 @@ def _settled(run: dict) -> bool:
 
 def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:
     """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
-    that its own review and undo do not have (testrules.files_before). One that joins their snapshot has what its chain
+    that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing."""
-    from .testrules import files_before
     from .timeouts import changed_by, left_as_found, left_by, told
     top, left, run, seen = str(snap["repo"]), [], prev, set()
     joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
@@ -2035,6 +2034,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
                 except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
                     record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                wholejob.note_before(p, record, prev, snap, run_snapshot)
                 try:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
@@ -3216,7 +3216,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent"))
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
                        "max_usd", "review_issues", "review_failed", "env", "stale_receipt") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):

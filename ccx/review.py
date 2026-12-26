@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn, ledger, owed
-from .assessment import task_program
+from .assessment import files_before, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
@@ -29,7 +29,7 @@ from .printed import file_name
 from .receipt import _capped
 from .request import Request
 from .review_task import ASKED_THEN, find_task, name_rules_edit, project_rules
-from .testrules import edited_before, edited_tests, files_before, is_test_settings
+from .testrules import edited_before, edited_tests, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 

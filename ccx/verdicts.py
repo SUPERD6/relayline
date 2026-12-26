@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import lead, learn, ledger, notin, oslock, waitlist
-from .assessment import assess, check_status, review_status, task_program
+from .assessment import assess, check_status, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -67,8 +67,10 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
     if status == PARTIAL:
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
     said = assess(rec)
-    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+    if said["check"] in ("failed", "broken") or said["review"] == "issues" and not open_issues(rec):
         return "failed", None
+    if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
+        return "unverified", None
     if unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
@@ -176,7 +178,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             continue
         check = record.get("check")
         rev = review_status(record)
-        if rev not in ("passed", "missing", "skipped", "not-independent"):     # the last: no review evidence (#1315)
+        if rev not in ("passed", "missing", "skipped", "not-independent", "part"):     # the last: no review evidence (#1315)
             continue
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
