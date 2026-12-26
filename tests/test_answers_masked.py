@@ -107,7 +107,7 @@ def test_masked_before_it_is_cut():
     assert leadview.render(done, {})[1]                                       # one line, with the summary cut
     assert some not in printed(lead_out, done)
     for review in (verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long]}), verdict({"summary": "REVIEW: pass", "open_questions": ["[note] " + long]}),
-                   downgrade({"verdict": "issues", "issues": ["[must] " + long]})):
+                   downgrade({"verdict": "issues", "issues": ["[must] " + long]}), downgrade({"verdict": "issues", "issues": ["[must] a repro: b", "[must] " + long]})):
         assert some not in json.dumps([review["issues"], review.get("notes")]) and "xxx" in json.dumps([review["issues"], review.get("notes")])
     assert KEY in verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long]})["issues_full"][0]
     rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": False, "state": "finished", "kind": "review_failed", "cwd": "", "attempts": [],
@@ -120,7 +120,16 @@ def test_masked_before_it_is_cut():
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
 
 
+def test_the_lines_for_a_terminal():
+    rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": True, "state": "finished", "cwd": "", "attempts": [], "result": {"status": "done", "summary": SAID}}
+    said = receipt.human_summary(rec, {**receipt.compact(rec), "for_the_person": "ccx held " + "a" * 64})
+    assert KEY[:8] not in "".join(said) and "It works" in said[0]
+    assert receipt.human_summary(rec, {**receipt.compact(rec), "for_the_person": "x\nccx held " + "a" * 64})[-1] == "ccx held " + "a" * 64
+
+
 def test_the_end_of_a_check_that_was_cut_in_a_key():
     assert transcript.check_tail({"tail": KEY[9:] + " and\nmore", "tail_cut": True}) == "and\nmore"
-    assert transcript.check_tail({"tail": "ccx: a note\n" + KEY[9:] + " more", "tail_cut": True}) == "ccx: a note\nmore"
+    for note in ("ccx: a note\n", "ccx's own files changed while it ran\n", "ccx's own files changed\nccx: a note\n"):
+        assert transcript.check_tail({"tail": note + KEY[9:] + " more", "tail_cut": True}) == note + "more"
+        assert transcript.check_tail({"tail": note + "\nmore", "tail_cut": True}).startswith(note)
     assert transcript.check_tail({"tail": "all of it"}) == "all of it"
