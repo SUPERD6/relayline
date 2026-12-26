@@ -439,11 +439,12 @@ def by_kind_on(p: Paths) -> bool:
 def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None = None,
         supersedes: int | None = None, kind: str | None = None) -> dict:
     with locked(p):
-        return _add_locked(p, text, by, topic, source, supersedes, kind)
+        return add_locked(p, text, by, topic, source, supersedes, kind)
 
 
-def _add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
-                supersedes: int | None = None, kind: str | None = None) -> dict:
+def add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
+               supersedes: int | None = None, kind: str | None = None) -> dict:
+    """`add` for a caller that already holds `locked(p)`: the lock cannot be taken twice."""
     text = " ".join(text.split())
     if not text:
         raise ValueError("empty memory text")
