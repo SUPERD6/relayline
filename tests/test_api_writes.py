@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, stop, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -126,6 +126,23 @@ class TestStop(Writes):
         self.ended(jid)
         self.assertEqual([x for x in self.steps(jid) if x[0] == "stopped"], [("stopped", "page")] * 2)
 
+    def test_what_goes_on_after_a_stop_is_told(self):
+        """#2037: the AI has ended, but not a command that it had put in a session of its own."""
+        real = stop.stop_for_cli
+
+        def some_go_on(*a):
+            return {**real(*a), "status": "stop_unknown", "stopped": False,
+                    "hint": "ps -p 7",
+                    "left_running": {"sub_agent_ended": True, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
+        with writes(**HANGS):
+            jid = self.begin()
+        with mock.patch.object(stop, "stop_for_cli", some_go_on):
+            got = self.ask("stop", job=jid, request_id="1")
+        self.assertEqual((got["stopped"], got["stopping"]), ([], []))
+        self.assertIn("bash (7)", got["failed"][0]["why"])
+        self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
+        self.assertEqual(self.ended(jid)["state"], "stopped")
+
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
         def told(jid):
@@ -176,6 +193,27 @@ class TestStop(Writes):
                 self.assertEqual((set(got["stopped"] + got["stopping"]), got["failed"]), (jids, []))
                 self.assertEqual({self.ended(j)["state"] for j in jids}, {"stopped"})
         self.made()                                        # new work is let in again
+
+    def test_one_that_was_still_getting_ready_when_all_were_stopped(self):
+        with writes(**HANGS):
+            jid = rid = self.begin()                       # (a job has the name of its first run)
+
+        def told(p, wait):
+            (p.runs / rid / "stop.request").touch()
+            return {"stopped": [], "stop_unknown": [{"run_id": rid, "stopped": False, "status": "stop_unknown", "state": "running",
+                                                     "requested": True, "why": "Stop requested.", "hint": "Look."}]}
+        with mock.patch.object(stop, "stop_all", told):
+            got = self.ask("stop", all=True, request_id="ready")
+        self.assertEqual((got["stopping"] + got["stopped"], got["failed"]), ([jid], []))       # (it may have ended by then)
+        self.assertEqual(self.ended(jid)["state"], "stopped")
+
+    def test_which_answers_of_a_stop_mean_that_it_will(self):
+        unknown = {"status": "stop_unknown", "stopped": False}
+        asked = {**unknown, "requested": True}
+        for said, will in (({}, True), (unknown, False), (asked, True), ({**asked, "host": "other"}, False),
+                           ({**asked, "children": [{"stopped": True}, asked]}, True), ({**asked, "children": [asked, unknown]}, False)):
+            with self.subTest(said):
+                self.assertIs(apidoes.Does._will_stop(said), will)
 
     def test_the_queue_of_a_project_stops_too(self):
         items = [{"id": f"q{n}", "title": f"piece {n}", "brief": f"add x{n} to a.py", "b": 1, "to": "codex"} for n in (1, 2)]

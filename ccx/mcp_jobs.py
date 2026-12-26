@@ -1280,7 +1280,7 @@ class Jobs:
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
         from .assessment import open_issues, review_of, review_word
-        from .receipt import compact
+        from .receipt import compact, left_behind
         state = self._state(rec, running)
         if running:
             first = self._rounds(rec)[0]
@@ -1336,6 +1336,7 @@ class Jobs:
             "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
+            "left_running": left_behind(rec) or None,            # when it was stopped; ccx does not end them
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),
@@ -1507,10 +1508,11 @@ class Jobs:
             work = rec.get("work_run") or rec["run_id"]
             if not running and owed.being_made(self.p, work):      # its late review, not the job
                 out = self._ccx("stop", work, "--wait", "10")
-                gone = out.get("stopped")
+                gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
                 what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
                 return self._short(a["id"], *self._record(a["id"])) | {
-                    "stop": what + (" is not known to have stopped" if out.get("status") == "stop_unknown" else
+                    "stop": what + (" was stopped, but not all it had started; files may be half changed" if on else
+                                    " is not known to have stopped" if out.get("status") == "stop_unknown" else
                                     " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
                                     " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
                                     " was stopped" if gone else " was told to stop")}
@@ -1521,10 +1523,16 @@ class Jobs:
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
                 now = self._short(a["id"], *self._record(a["id"]))         # `stopped` also when it ended by itself just then
+                now |= {"note": out["note"]} if out.get("note") else {}
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
             soon = "not running: nothing to stop yet" in str(out.get("why") or "")        # a fix round may start; not asked to stop
+            if unsure and (out.get("left_running") or {}).get("sub_agent_ended"):      # not the AI: what it had started
+                now = self._short(a["id"], *self._record(a["id"]))
+                if now["state"] != "running":
+                    return _kept(now | {"stop": "the AI has ended, but not all it started", "why": _cut(out["why"], 200),
+                                        "next": "stop it again in a moment" if soon else None})
             return _kept({"id": a["id"], "state": "running", "stop": "not known to have stopped" if unsure else
                           "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),
                           "next": "stop it again in a moment" if soon and not unsure else "ccx_show"})

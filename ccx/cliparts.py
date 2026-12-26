@@ -127,6 +127,14 @@ class Invocation:
     mcp_off: list[str] | None = None     # MCP servers of the user's own settings this launch turned off (the receipt names them)
 
 
+def left_of(attempts: list[dict]) -> list[tuple[int, str, str]]:
+    """What stops of these attempts did not reach (`Outcome.left_running`), as `how_it_went` wrote it into the record; what
+    has another shape is passed over."""
+    rows = [x for a in attempts if isinstance(a.get("left_running"), list) for x in a["left_running"] if isinstance(x, dict)]
+    return [(x["pid"], x["name"], x["started"]) for x in rows
+            if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)]
+
+
 @dataclass
 class Outcome:
     ok: bool
@@ -162,7 +170,8 @@ class Outcome:
     exit_code: int | None = None        # what the program ended with; None: it never started (in the record of a
                                         # failed attempt)
     slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
-    tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
+    tree_job: str = ""          # why a stop may have missed a program it started (Windows: runners._AgentJob); "" = none
+    left_running: list = field(default_factory=list)    # not Windows: what it started that a stop did not reach (runners.still_at_work)
 
     def logged_out(self) -> None:
         """The CLI's own error is a refused login (`login_refused` above). That is what this run ended with, whatever else is
@@ -173,6 +182,8 @@ class Outcome:
         """Of the program itself, for the attempt's row in the record; only what there is to say."""
         return {**({"stalled": True} if self.stalled else {}),
                 **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
+                **({"left_running": [{"pid": n, "name": name, "started": at} for n, name, at in self.left_running]}
+                   if self.left_running else {}),
                 **({"slept": self.slept_s} if self.slept_s else {}),            # part of `seconds`, not of the time limit
                 **({"exit_code": self.exit_code} if not self.ok else {}),
                 # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started

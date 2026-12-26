@@ -50,6 +50,9 @@ class TestStopAll(StopEnv):
         for row in out["stopped"]:
             self.assertTrue(row["stopped"] and row["closed_by"], row)
             self.assertFalse(runners.pid_alive(agents[row["run_id"]]))
+            self.assertNotIn("nothing to stop", row.get("why") or "")
+            self.assertEqual((row["kind"], row["killed"]), ("user_stopped", True), row)
+            self.assertIn(row["run_id"], row["resume"])
         rid = next(iter(agents))
         self.assertEqual(self.ccx("show", rid).returncode, 0)
         result = self.ccx("resume", rid, "continue")
@@ -74,7 +77,7 @@ class TestStopAll(StopEnv):
                 f"import sys, runpy\nsys.path.insert(0, {str(ROOT)!r})\nimport ccx.stop\nfrom ccx.config import paths\n"
                 "def fail(pid):\n"
                 "    assert ccx.stop.dispatch_mark(paths()).exists()\n    return True\n"
-                "ccx.stop.kill_tree = fail\n"
+                "ccx.stop.kill_tree = ccx.stop.end_tree = fail\n"
                 f"runpy.run_path({str(ROOT / 'ccx.py')!r}, run_name='__main__')\n", encoding="utf-8", newline="")
             result = self.ccx("stop", "--all", "--wait", "0.2")
             self.assertNotEqual(result.returncode, 0)

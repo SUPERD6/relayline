@@ -273,15 +273,27 @@ class Does:
                 out["stopped"].append(jid)
             elif rid is None:
                 out["failed"].append({"job": jid, "why": self._say("was_over", a)})
+            elif f and (on := said.get(f.rec["run_id"], {}).get("left_running", {})).get("sub_agent_ended"):
+                out["failed"].append({"job": jid, "why": self._say("goes_on", a, which=clean(", ".join(
+                    f"{x['name'] or '?'} ({x['pid']})" for x in on["others"][:3]) + (" ..." if on["others"][3:] else ""))),
+                    "yourself": clean(said[f.rec["run_id"]]["hint"])})
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
-            elif f and said.get(f.rec["run_id"], {}).get("status") != "stop_unknown" and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
+            elif f and self._will_stop(said.get(f.rec["run_id"], {})) and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
                 out["stopping"].append(jid)
             else:
                 got = said.get(f.rec["run_id"], {}) if f else {}
                 out["failed"].append({"job": jid, "why": clean(got.get("why")) or self._say("not_stopped", a),
                                       **({"yourself": clean(got["hint"])} if got.get("hint") else {})})
         return out
+
+    @staticmethod
+    def _will_stop(said: dict) -> bool:
+        """Has its own ccx been told, on this computer, as far as its record shows? It is still getting ready, say, or at its
+        check. A stop of everything calls that `stop_unknown` too, as it is not over yet. The runs it started have to end too
+        when it was named (`children`); in a stop of everything each has a row of its own, and the job it is says it."""
+        return said.get("status") != "stop_unknown" or bool(said.get("requested") and "host" not in said and all(
+            r.get("stopped") or Does._will_stop(r) for r in said.get("children") or ()))
 
     def _stop_all(self) -> dict:
         got = stop.stop_all(self.p, STOP_WAIT)

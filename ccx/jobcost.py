@@ -114,6 +114,11 @@ def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
     return max(rows, key=when)["run_id"] if rows else None
 
 
+def carried_from(p, rec: dict) -> str | None:
+    """The run in whose conversation this one began with `--carry-on`."""
+    return _last_id(p, _carried(rec), rec)
+
+
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
     up = _up(rec) or _last_id(p, _carried(rec), rec)
