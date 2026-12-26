@@ -88,7 +88,8 @@ def test_a_record_that_has_a_pid_but_no_ccx_pid_is_still_closed(hub):
     # #1233: its number is no longer ended. Nothing proves it is still the sub-agent (no ccx_pid, no host, no
     # pid_start; it may be anyone's by now), so it is at most named, never ended. No real process is touched
     put(hub, pid=424242, child="python")
-    with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt, \
+    kt = mock.Mock(return_value=True)
+    with mock.patch.multiple(stop_mod, kill_tree=kt, end_tree=kt), \
             mock.patch.object(recover, "_same_image", return_value=True):
         out = stop(hub, RID, wait=1)
     assert out["state"] == "stopped" and out["killed"] is False

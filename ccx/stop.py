@@ -299,14 +299,14 @@ def _unconfirmed(rec: dict, deadline: float) -> recover.Left | None:
 OWNER_SEC = runners.END_GRACE_SEC + 2       # until then the run's own ccx, which looks for the request every second, ends it
 
 
-def _end(rec: dict, wait: float) -> bool:
+def _end(rec: dict) -> bool:
     """End the sub-agent of a run whose own ccx is there. Not Windows: that ccx sees the request and asks it to end; a
     second signal from here would cut short what the agent's CLI does on the first."""
     pid, start = rec.get("pid"), rec.get("pid_start")
     if not pid or not same_process(pid, start):
         return False
     if os.name != "nt" and not _gone(pid, start):
-        late = time.monotonic() + min(OWNER_SEC, wait)
+        late = time.monotonic() + OWNER_SEC
         while time.monotonic() < late:
             time.sleep(0.05)
             if _gone(pid, start):
@@ -335,18 +335,25 @@ def _with_what_goes_on(p: Paths, out: dict, below: dict[int, tuple]) -> dict:
     any signal to the sub-agent's group. Then the run is not known to have stopped, and the answer names them. Not ended:
     they may be meant to stay (a server), and nobody can tell from here."""
     rid = out.get("run_id")
-    if out.get("status") == "stop_unknown" or not (out.get("stopped") or out.get("why") == NOT_RUNNING) or not rid:
+    if out.get("status") == "stop_unknown" or out.get("requested") and not out.get("stopped"):
         return out
-    with suppress(OSError, ValueError, RecursionError):
+    try:
         rec = ledger.read_record(p.runs / rid / "run.json")
-        if not isinstance(rec, dict) or rec.get("host") != socket.gethostname():
-            return out
-        left = runners.still_at_work(rid, below, wait=runners.LEFT_GRACE_SEC if out.get("stopped") else 0)
-        if left:
-            said = _unknown(rid, rec, going_on(left) + f" Then `{way_on(rec)}`.", recover.Left(left[0][0], False, left))
-            out = {k: v for k, v in out.items() if k != "resume"}
-            return {**out, **{k: said[k] for k in ("status", "stopped", "hint", "why")},
-                    "left_running": {"ended": False, "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
+        told = [(x["pid"], x["name"], x["started"]) for a in ledger.attempts_of(rec) for x in a.get("left_running") or ()]
+    except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError):
+        return out
+    if rec.get("host") != socket.gethostname():             # its own ccx looked, there
+        left, whole = told, True
+    else:
+        left, whole = runners.still_at_work(rid, below, told, wait=runners.LEFT_GRACE_SEC if out.get("stopped") else 0)
+    before = f"{out['why'].rstrip('.')}. " if out.get("why") else ""
+    if left:
+        return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left),
+                "hint": _unknown(rid, {}, left=recover.Left(0, False, left))["hint"],
+                "left_running": {"sub_agent_ended": True, "ended": False,
+                                 "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
+    if not whole and out.get("stopped"):
+        out["why"] = before + "ccx could not look at all programs it may have left running."
     return out
 
 
@@ -354,8 +361,8 @@ def going_on(left: list[tuple[int, str, str]]) -> str:
     shown = ", ".join(f"{n} ({name or '?'}{', started ' + at if at else ''})" for n, name, at in left[:recover.SHOWN_LEFT])
     more = f" (+{len(left) - recover.SHOWN_LEFT} more)" if len(left) > recover.SHOWN_LEFT else ""
     return (f"The sub-agent has ended, but {len(left)} program(s) it started still run: {shown}{more}. ccx does not end them, "
-            "and they may go on changing files. Look at them (`ps -p <number> -o pid,lstart,command`), and end the ones you "
-            "do not want (`kill <number>`).")
+            "and they may go on changing files. Look at them (`ps -p <number> -o pid,lstart,command`) and end the ones you do "
+            "not want (`kill <number>`) before the work goes on.")
 
 
 def _wait_record(p: Paths, run_id: str, deadline: float) -> dict:
@@ -631,7 +638,7 @@ def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     if unknown:
         out.setdefault("status", "stop_unknown")
         out.setdefault("hint", unknown["hint"])
-    return {**out, **({"children": rows} if rows else {})}
+    return {**_with_what_goes_on(p, out, {}), **({"children": rows} if rows else {})}
 
 
 def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
@@ -741,7 +748,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if parent:
         # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown
         # = ok, as its own ccx is there and holds the child)
-        killed = _end(rec, wait)
+        killed = _end(rec)
     else:
         # #1233: its ccx is gone, so nothing vouches for the number any more: #1213's two kinds (recover.left_running).
         # A start that matches is ended with what it started; a number that only looks like it is named, not ended

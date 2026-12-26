@@ -6,6 +6,8 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+from unittest import mock
 
 import pytest
 
@@ -14,7 +16,9 @@ from test_stop import StopEnv, wait_for
 from test_stop_kills_check import clean_up, recorded, still_alive
 
 from ccx import runners
+from ccx import ledger, stop as stop_mod
 from ccx.cliparts import Invocation
+from ccx.config import Paths
 from ccx.receipt import compact
 from ccx.runners import execute, pid_alive
 
@@ -33,6 +37,9 @@ import json, os, signal, subprocess, sys, time
 how, env = sys.argv[1], dict(os.environ)
 sys.stdin.read()
 print(json.dumps({"type": "thread.started", "thread_id": "t-2037"}), flush=True)
+said = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"status": "done", "summary": "ok"})}}
+if "early" in sys.argv:
+    print(json.dumps(said), flush=True)
 if "bare" in sys.argv:
     del env["CCX_PARENT_RUN"]
 kid = subprocess.Popen([sys.executable, "late.py"], start_new_session="group" not in sys.argv, env=env,
@@ -51,8 +58,7 @@ open("ready", "w").close()
 end = time.time() + (0 if "end" in sys.argv else 90)
 while time.time() < end:
     time.sleep(0.1)
-print(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
-                  "text": json.dumps({"status": "done", "summary": "ok"})}}), flush=True)
+print(json.dumps(said), flush=True)
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
 """
 
@@ -81,9 +87,10 @@ def go(work, *how, timeout=60, **kw):
 
 
 @posix
-def test_it_is_asked_first_and_can_end_its_own_commands(work):
-    oc = go(work, "tidies")
-    assert (oc.kind, oc.left_running) == ("user_stopped", [])
+@pytest.mark.parametrize("before", ["", "early"])        # early: it had said something that reads like a result
+def test_it_is_asked_first_and_can_end_its_own_commands(work, before):
+    oc = go(work, "tidies", *[before] * bool(before))
+    assert (oc.ok, oc.kind, oc.exit_code, oc.left_running, oc.tree_job) == (False, "user_stopped", 0, [], "")
     assert (work / "asked").exists() and still_alive(recorded(work / "late.pid")) == []
 
 
@@ -132,27 +139,73 @@ def test_a_wait_that_is_broken_off_kills_at_once(work):
 
 
 @posix
-def test_ccx_itself_is_not_one_of_them(work):
-    """Its background work ends by itself, and a delegation that it began has a run of its own."""
-    (work / "ccx.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8", newline="")
+def test_a_second_ctrl_c_while_it_looks_ends_it_all_the_same(work, monkeypatch):
+    def broken_off(*_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(runners, "under", broken_off)
+    started = []
+    with pytest.raises(KeyboardInterrupt):
+        go(work, "leaves", "end", on_start=started.append, on_line=broken_off)
+    assert not pid_alive(started[0]) or runners.unreaped(started[0])
+
+
+@posix
+def test_a_ccx_among_them_is_left_out_with_all_that_is_its(work):
+    """Its background work ends by itself, and a delegation that it began has a run of its own: it is stopped as that."""
+    (work / "ccx.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, 'late.py'], start_new_session=True)\n",
+                                 encoding="utf-8", newline="")
     env = {**os.environ, "CCX_PARENT_RUN": "x-3"}
-    ours, other = (subprocess.Popen([sys.executable, f], cwd=work, env=env, start_new_session=True) for f in ("ccx.py", "late.py"))
+    shell = subprocess.Popen(["/bin/sh", "-c", f"'{sys.executable}' ccx.py | cat; true"], cwd=work, env=env, start_new_session=True)
+    other = None
     try:
         assert wait_for((work / "late.pid").exists)
-        assert [n for n, _, _ in runners.still_at_work("x-3")] == [other.pid]
-        assert set(runners.under(os.getpid())) >= {other.pid} and ours.pid not in runners.under(os.getpid())
-        assert runners.still_at_work("x-") == [] == runners.still_at_work(None)
+        below, = recorded(work / "late.pid")                 # what its ccx started, as a check of a delegation
+        assert runners.still_at_work("x-3") == ([], True)
+        assert below not in runners.under(os.getpid()) and shell.pid in runners.under(os.getpid())
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env=env, start_new_session=True)
+        assert [n for n, _, _ in runners.still_at_work("x-3")[0]] == [other.pid]
+        assert runners.still_at_work("x-") == ([], True) == runners.still_at_work(None)
+        # a number that another program has now is not the one that was seen
+        assert runners.still_at_work(None, {other.pid: ("another start",)}, [(other.pid, "x", "1999-01-01T00:00:00Z")]) == ([], True)
     finally:
-        for p in (ours, other):
-            p.kill()
-            p.wait(10)
-    # a number that another program has now is not the one that was seen
-    assert runners.still_at_work(None, {os.getppid(): ("another start",)}) == []
+        if other:
+            other.kill()
+            other.wait(10)
+        os.killpg(shell.pid, signal.SIGKILL)
+        shell.wait(10)
+
+
+@posix
+def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(work, monkeypatch):
+    real, stuck = runners._words_of, threading.Event()
+
+    def words(pid):
+        if pid == max(runners._programs()):
+            stuck.wait(30)
+        return real(pid)
+    monkeypatch.setattr(runners, "LEFT_SCAN_SEC", 0.5)
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={**os.environ, "CCX_PARENT_RUN": "x-4"},
+                         start_new_session=True)
+    last = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        monkeypatch.setattr(runners, "_programs", lambda all_=runners._programs(): dict(sorted(all_.items())))
+        monkeypatch.setattr(runners, "_words_of", words)
+        left, whole = runners.still_at_work("x-4")
+        assert whole is False and (p.pid > last.pid or [n for n, _, _ in left] == [p.pid])
+        monkeypatch.setattr(runners, "_programs", mock.Mock(side_effect=OSError("not readable here")))
+        assert runners.still_at_work("x-4") == ([], False)
+    finally:
+        stuck.set()
+        for x in (p, last):
+            x.kill()
+            x.wait(10)
+    oc = go(work, "leaves")
+    assert oc.left_running == [] and "could not look" in oc.tree_job
 
 
 @pytest.mark.parametrize("line, is_ccx", [
     ("python3.13 /x/ccx.py show", True), ("Python -m ccx run", True), ("/usr/bin/python /usr/bin/ccx", True), ("/x/bin/ccx ls", True),
-    ("vim ccx.py", False), ("python -m pytest ccx", False), ("bash -c ccx", False), ("", False)])
+    ("python", False), ("vim ccx.py", False), ("python -m pytest ccx", False), ("bash -c ccx", False), ("", False)])
 def test_which_command_lines_are_ccx(line, is_ccx):
     assert runners._is_ccx([w.encode() for w in line.split(" ")]) is is_ccx
 
@@ -189,8 +242,7 @@ class TestStopSaysSo(StopEnv):
         self.assertEqual((out["status"], out["stopped"], out["state"], out["kind"]), ("stop_unknown", False, "stopped", "user_stopped"))
         self.assertEqual([x["pid"] for x in out["left_running"]["others"]], [pid])
         self.assertIn(str(pid), out["why"])
-        self.assertIn(f"ccx resume {rid}", out["why"])
-        self.assertNotIn("resume", out)
+        self.assertEqual(out["resume"], f"ccx resume {rid}")
         self.assertTrue(pid_alive(pid), "ccx ended it")
         rec = wait_for(lambda: (r := self.record(rid)).get("state") == "stopped" and r)
         self.assertEqual([x["pid"] for x in rec["attempts"][-1]["left_running"]], [pid])
@@ -204,6 +256,28 @@ class TestStopSaysSo(StopEnv):
         out = self.said(rid, code=2)
         self.assertIn("nothing to stop", out["why"])
         self.assertNotIn("left_running", out)
+
+    def test_one_that_only_the_first_stop_could_see(self):
+        """It has another environment, and its parent is gone: known from the record, by its number and start."""
+        rid, pid = self.begin("leaves", "bare")
+        for again in (False, True):
+            out = self.said(rid, code=2)
+            self.assertEqual([x["pid"] for x in out["left_running"]["others"]], [pid], again)
+        self.assertTrue(out["why"].startswith(stop_mod.NOT_RUNNING + ". "), out["why"])
+        # a run of another computer: what its own ccx wrote down is passed on
+        rec = self.record(rid)
+        ledger.write_record(self.run_dir(rid), {**rec, "host": "another-machine"})
+        clean_up(self.work / "late.pid")
+        self.assertTrue(wait_for(lambda: not pid_alive(pid)))
+        self.assertEqual(self.said(rid, code=2)["left_running"]["others"][0]["pid"], pid)
+
+    def test_a_look_that_failed_is_said(self):
+        rid, _ = self.begin("tidies")
+        self.said(rid, code=0)
+        with mock.patch.object(runners, "still_at_work", return_value=([], False)):
+            out = stop_mod._with_what_goes_on(Paths(self.hub), {"run_id": rid, "stopped": True}, {})
+        self.assertTrue(out["stopped"])
+        self.assertIn("could not look", out["why"])
 
     def test_one_that_tidies_up_is_stopped(self):
         rid, pid = self.begin("tidies")

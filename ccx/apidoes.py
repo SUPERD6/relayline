@@ -268,9 +268,10 @@ class Does:
                 out["stopped"].append(jid)
             elif rid is None:
                 out["failed"].append({"job": jid, "why": self._say("was_over", a)})
-            elif f and (on := said.get(f.rec["run_id"], {}).get("left_running", {}).get("others")):
+            elif f and (on := said.get(f.rec["run_id"], {}).get("left_running", {})).get("sub_agent_ended"):
                 out["failed"].append({"job": jid, "why": self._say("goes_on", a, which=clean(", ".join(
-                    f"{x['name'] or '?'} ({x['pid']})" for x in on[:3]) + (" ..." if on[3:] else "")))})
+                    f"{x['name'] or '?'} ({x['pid']})" for x in on["others"][:3]) + (" ..." if on["others"][3:] else ""))),
+                    "yourself": clean(said[f.rec["run_id"]]["hint"])})
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
             elif f and said.get(f.rec["run_id"], {}).get("status") != "stop_unknown" and (self.p.runs / f.rec["run_id"] / "stop.request").exists():

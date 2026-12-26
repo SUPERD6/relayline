@@ -1516,6 +1516,10 @@ class Jobs:
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
+            if unsure and (out.get("left_running") or {}).get("sub_agent_ended"):      # not the AI: what it had started
+                now = self._short(a["id"], *self._record(a["id"]))
+                if now["state"] != "running":
+                    return _kept(now | {"stop": "the AI has ended, but not all it started", "why": _cut(out["why"], 200)})
             soon = "not running: nothing to stop yet" in str(out.get("why") or "")        # a fix round may start; not asked to stop
             return _kept({"id": a["id"], "state": "running", "stop": "not known to have stopped" if unsure else
                           "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),

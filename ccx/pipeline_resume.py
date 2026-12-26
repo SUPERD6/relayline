@@ -187,6 +187,10 @@ def is_id(p: Paths, any_id: str) -> bool:
     return isinstance(any_id, str) and any_id.startswith("w-") and not (p.runs / any_id).is_dir()
 
 
+def _way_on(wid: str, res: dict) -> dict:
+    return {"resume": f"ccx resume {wid}"} if res.get("resume") else {}         # not the one stage by itself
+
+
 def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     """`ccx stop w-...`: no further stage starts, and the stage running now is stopped the way `ccx stop <run id>`
     stops a run. The answer says at which stage it stopped; when nothing runs it says so."""
@@ -202,7 +206,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
             stage, rid = opened[-1]
             res = stop_run(p, rid, wait)
             if res.get("status") == "stop_unknown":
-                return {**base, **res, "stage": stage, "run": res}
+                return {**base, **res, **_way_on(wid, res), "stage": stage, "run": res}
             return {**base, "stopped": bool(res.get("stopped")), "stage": stage, "run_id": rid, "run": res,
                     "why": f"the pipeline's own ccx process was gone; its {stage} run {rid} was still open: "
                            f"{res.get('why') or 'it is stopped now'}", "resume": f"ccx resume {wid}"}
@@ -263,7 +267,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     if planted is not None and (stopped or rs_now.get("checking") != checking):
         _take_back(planted, request)        # that check is over: a request left there would refuse its auto-merge
     if res and res.get("status") == "stop_unknown":
-        return {**base, **res, "requested": True, "stage": stage, "run": res}
+        return {**base, **res, **_way_on(wid, res), "requested": True, "stage": stage, "run": res}
     r = {**base, "requested": True, "stopped": stopped}
     if stopped and not (out.get("state") == "stopped" and "`ccx stop`" in str(out.get("why") or "")):
         # it ended by itself before the request was seen: nothing was stopped; say how it really ended (#1256)

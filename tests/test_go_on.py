@@ -661,6 +661,18 @@ class GoesOn(Alarmed):
                 self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0 if listed else 2, {}, True))
                 self.assertIn("called off", got["go_on"])
 
+    def test_a_stop_says_both_that_it_was_over_and_what_it_had_started(self):      # #2037
+        rid, _ = self.stopped()
+        with mock.patch("ccx.runners.still_at_work", return_value=([(77, "node", "")], True)):
+            code, said = self.ccx("stop", rid)
+        self.assertEqual((code, said["stopped"], self.waits()), (2, False, {}))
+        self.assertIn("It will not go on by itself any more. The sub-agent has ended, but 1 program(s)", said["why"])
+        rid, _ = self.stopped()
+        with mock.patch("ccx.runners.still_at_work", return_value=([(77, "node", "")], True)), \
+                mock.patch("ccx.stop.not_by_itself", return_value={rid: {"new": "r-2"}}):
+            _, said = self.ccx("stop", rid)
+        self.assertIn("right now: ccx stop r-2. The sub-agent has ended", said["why"])
+
     def test_what_cannot_be_looked_up_when_it_ends_is_said_and_not_kept(self):
         real = standby.Watch._settle
 

@@ -1796,6 +1796,7 @@ class TestJobs(JobsEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
+        goes_on = {"stopped": False, "status": "stop_unknown", "why": "node (7)", "left_running": {"sub_agent_ended": True}}
         for said, now, state in (({"why": nothing}, "done", "it had already ended"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing} yet. Its fix round"}, "running", "not stopped yet"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing}"}, "done", "it had already ended"),
@@ -1803,6 +1804,7 @@ class TestJobs(JobsEnv):
                                  ({"why": soon}, "", "not stopped yet"),
                                  ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),
                                  ({"stopped": True, "status": "stop_unknown"}, "", "not known to have stopped"),
+                                 (goes_on, "stopped", "the AI has ended, but not all it started"), (goes_on, "running", "not known to have stopped"),
                                  ({"stopped": True}, "stopped", "stopped"), ({"stopped": True}, "running", "stopping"),
                                  ({"stopped": True}, "done", "it had already ended")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
