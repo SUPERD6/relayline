@@ -320,7 +320,8 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
 
 
 def not_begun(nod: Nod | None, it: dict, rec: dict, cfg: dict, error: str) -> dict | None:
-    """The fields of a piece that was to go on in its conversation when its start failed before an AI was asked (#2145).
+    """The fields of a piece that was to go on in its conversation when its start failed before its run was written down, so
+    before an AI was asked (#2145).
     It is a try, but the conversation is as good as it was: the next one goes on in it. Only for the first failure, and
     while a try is left after that one: where it is the conversation that cannot go on, the piece still begins anew. So
     this error is not the same as the next."""

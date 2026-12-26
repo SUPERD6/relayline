@@ -41,9 +41,11 @@ class TestAStartThatFailed(NodEnv):
         f, over = oslock.take(file, 5, lambda: AssertionError("not free")), threading.Event()
 
         def let_go():
-            while not over.wait(0.05) and not (piece and self.item(piece).get("tries")):
-                pass
-            oslock.let_go(f)
+            try:
+                while not over.wait(0.05) and not (piece and self.item(piece).get("tries")):
+                    pass
+            finally:
+                oslock.let_go(f)
         t = threading.Thread(target=let_go)
         t.start()
         try:
@@ -79,7 +81,8 @@ class TestAStartThatFailed(NodEnv):
         it = {**self.item(one), "_retry_reason": "again"}
         with mock.patch.object(workqueue, "run", side_effect=OSError("refused")):
             workqueue._one(it, self.work, "claude", paths(), load_config(paths()))
-        self.assertEqual((self.item(one)["status"], self.item(one)["live"]), ("failed", None))
+        now = self.item(one)
+        self.assertEqual((now["status"], now["live"], now["failures"]), ("failed", None, 4), now)
 
     def test_without_a_yes_too(self):
         slow, file = self.cut_off(yes=False)
