@@ -1196,8 +1196,12 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     # projects and their queues
     roots: dict[Path, dict] = {}
 
+    homes_of: dict[str | None, Path] = {}            # many runs share a folder: looked up once for this page
+
     def root_of(r: dict) -> Path:
-        return project_root(r.get("cwd")) or Path(".")
+        if (cwd := r.get("cwd") or None) not in homes_of:
+            homes_of[cwd] = project_root(cwd) or Path(".")
+        return homes_of[cwd]
 
     for r in shown.values():
         roots.setdefault(root_of(r), {})
@@ -1235,10 +1239,11 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         lead = _lead_of_session(rd, lead_sid, q_runs[0].get("caller")) if lead_sid else \
             {"agent": (q_runs[0].get("caller") if q_runs else None), "model": "", "title": ""}
         roots_items = [q["items"][i] for i in q["order"] if not q["items"][i].get("parent")]
-        hist = []
+        hist, titles = [], {}
+        for it in q["items"].values():
+            titles.setdefault(_run_of(it, recs), it.get("title"))
         for r in sorted(q_runs, key=lambda r: r.get("ts") or 0):
-            it = next((x for x in q["items"].values() if _run_of(x, recs) == r["run_id"]), {})
-            hist += hist_of_run(r, it.get("title") or "")
+            hist += hist_of_run(r, titles.get(r["run_id"]) or "")
         aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
         tasks_by_root[root].append({
             "id": f"queue-{project_key(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
@@ -1259,7 +1264,9 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
         chains[rid] = chains.get(base, base) if base and base in shown else rid
     groups: dict[tuple[Path, str], list[str]] = {}         # one conversation may lead work in several projects
+    runs_of: dict[str, list[str]] = {}
     for rid, head in chains.items():
+        runs_of.setdefault(head, []).append(rid)
         r = shown[head]
         key = top_of(root_of(r)), r.get("lead_session") or f"run-{head}"
         if proj and top_of(root_of(r)) != top_of(proj):
@@ -1274,7 +1281,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             {"agent": first.get("caller") if _can_lead(first.get("caller")) else None, "model": "", "title": ""}
         pieces, hist, last, earlier = [], [], 0.0, _earlier(rd)
         for head in heads:
-            runs = sorted([rid for rid, h in chains.items() if h == head], key=lambda x: shown[x].get("ts") or 0)
+            runs = sorted(runs_of[head], key=lambda x: shown[x].get("ts") or 0)
             latest = shown[runs[-1]]
             keeps = [x for x in runs[:-1] if notin.kept(p.runs, shown, x, runs, runs[-1])]
             own = [x for x in runs if x not in keeps]
@@ -3371,8 +3378,11 @@ class UI:
 
     def observe_runs(self) -> None:
         """While UI is open, append lifecycle transitions outside the read-only HTTP handlers."""
-        from . import ledger
-        ui_runs = {r.get("run_id") for r in ledger.rows(self.p) if r.get("type") == "ui_command" and r.get("via") == "ui"}
+        with self.lock:
+            rows = self.reader.ledger_rows()           # every 5 s: only what was added since
+            if self.p.ledger in self.reader.shut:      # held by another program: who started a run is not known now
+                return
+        ui_runs = {r.get("run_id") for r in rows if r.get("type") == "ui_command" and r.get("via") == "ui"}
         for f in self.p.runs.glob("*/run.json"):
             with self.lock:
                 rec = self.reader.json_file(f)

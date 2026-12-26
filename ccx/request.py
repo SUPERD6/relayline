@@ -18,7 +18,7 @@ class Request:
     resume_run: str | None = None   # earlier ccx run id to continue
     worktree: bool = False
     worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
-    escalate: bool | None = None
+    escalate: bool | int | None = None
     label: str = ""
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder

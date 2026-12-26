@@ -355,6 +355,7 @@ def test_l2_merges_a_small_checked_reviewed_branch_into_a_working_branch(tmp_pat
     ({"lines": 200}, L2, "too big"),
     ({"review": "issues"}, L2, "review did not pass"),
     ({"review": None}, L2, "review did not pass"),
+    ({"review": "skipped"}, L2, "review was skipped as clean"),         # #427: no review ran, which is not a failed one
     ({"check": False}, L2, "check failed"),
     ({}, {**L2, "auto_merge": False}, "does not allow merging"),
     ({}, {**L2, "level": "L1"}, "needs L2"),

@@ -222,12 +222,6 @@ def test_ledger_row_marks_a_skipped_review():
     assert ledger.timing_fields({"attempts": [att]}) == t   # same timings as a run that needed no review
 
 
-def test_autonomy_says_skipped_not_failed():
-    import inspect
-    from ccx import automerge
-    assert "skipped as clean" in inspect.getsource(automerge)
-
-
 def test_ui_shows_skipped_neutral_with_text():
     from ccx import ui
     strings = json.loads((ui.STATIC / "strings.json").read_text(encoding="utf-8"))

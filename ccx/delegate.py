@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -347,6 +347,8 @@ def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
     check_started_at (wall clock) and check_seconds (the check's own measure; None when no command ran)."""
     attempt["check_started_at"] = started_at
     attempt["check_seconds"] = chk.get("seconds")
+    if not chk.get("passed"):                           # why this one did not do, also when a stronger model goes on (nod.py)
+        attempt["check_said"] = {k: chk[k] for k in ("tail", "exit", "tail_cut") if chk.get(k) is not None}
 
 
 def stall_seconds(cfg: dict) -> float:
@@ -788,7 +790,8 @@ def max_escalations(req: Request, cfg: dict) -> int:
     if req.pinned:
         return 0
     escalate = cfg["defaults"].get("auto_escalate", True) if req.escalate is None else req.escalate
-    return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    most = int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    return most if isinstance(escalate, bool) else min(most, int(escalate))         # a number: no more than so many
 
 
 def _first_step(req: Request, requested: dict | None = None, p: Paths | None = None) -> str:
@@ -1425,44 +1428,85 @@ def _settled(run: dict) -> bool:
 
 def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
     """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
-    runs = None
+    from .review import fix_passed
+    job, runs, asides = {}, None, []
     try:
-        job = {} if side else jobcost.with_damaged(p, prev)
-        runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        job = {} if side else jobcost.in_its_folder(p, prev)
+    except Exception as e:  # noqa: BLE001 — a damaged record never fails the run: what `prev` leads to is looked at all the same
+        record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+    try:
+        known, asides = wholejob.apart(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        runs = wholejob.work_so_far(p, record, prev, known)
         runs = [*map(wholejob.Earlier(p, {rid: r for rid, r in job.items() if r}), runs)]
-        record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
-        seen_to = next((r["run_id"] for r in runs if r.get("mode") == "write" and _settled(r)), "")
-        if lost := sorted(rid for rid, r in job.items() if not r and rid > seen_to):
+        since = max((jobcost.when(r) for r in runs if r.get("mode") == "write" and _settled(r) and not wholejob.is_side(r)), default=())
+        asides = [late for group in asides if (late := [r for r in group if jobcost.when(r) > since])]       # whoever was settled after one was told of it
+        record["files_before"] = _left_by_the_ones_before(p, runs, snap, asides) or {}
+        if lost := _not_known(p, job, runs, snap):
             record["files_before_error"] = f"the record of a run of this job cannot be read: {', '.join(lost)[:200]}"
-    except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
+    except Exception as e:  # noqa: BLE001
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
     if runs and not side:
-        wholejob.note_before(p, record, runs, snap, run_snapshot)
+        wholejob.note_before(p, record, runs, snap, run_snapshot, fix_passed, asides)
 
 
-def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | None:
+def _not_known(p: Paths, job: dict[str, dict | None], runs: list[dict], snap: dict) -> list[str]:
+    """Of the runs of a job, those with a damaged record that may have left something here that nobody is told of: not one that
+    only read, worked in another repository, or began in a chain of `runs` (newest first) or of the run that begins (`snap`),
+    whose change has all that was done here since the chain began."""
+    lost = [rid for rid, r in job.items() if not r]
+    if not lost:
+        return []
+    rows = {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    began = {rid: jobcost.when({"run_id": rid, "ts": (rows.get(rid) or r or happened.began(p.runs / rid)).get("ts")}) for rid, r in job.items()}
+    open_, chains = [], [(snap, None)]
+    for run in runs:
+        if run.get("mode") == "write" and _settled(run) and not wholejob.is_side(run):
+            lost = [rid for rid in lost if began[rid] > jobcost.when(run)]
+            break
+        chains.append((run_snapshot(p, run) if run.get("mode") == "write" else None, jobcost.when(run)))
+    for rid in lost:
+        own = run_snapshot(p, {"run_id": rid})
+        first = [(began.get(s.get("began_in")), end) for s, end in chains if s and s.get("chain_from")]
+        if not ((rows.get(rid) or happened.began(p.runs / rid)).get("mode") == "read" or own and str(own.get("repo")) != str(snap["repo"])
+                or any(start and start <= began[rid] and (end is None or began[rid] < end) for start, end in first)):
+            open_.append(rid)
+    return sorted(open_)
+
+
+def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) -> dict | None:
     """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
     that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
-    earlier one wrote down may have been committed or accepted since, or be missing."""
-    from .timeouts import changed_by, left_as_found, left_by, told
-    top, left = str(snap["repo"]), []
-    joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
+    earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart."""
+    from .timeouts import told
+    top = str(snap["repo"])
+    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
+    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False, aside=True)])
+
+
+def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False) -> list[tuple[str, set[str], bool]]:
+    """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run. `aside`: a message
+    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review."""
+    from .timeouts import changed_by, left_as_found, left_by
+    left = []
     for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
-        if run.get("mode") == "write" and _settled(run):
+        settled = run.get("mode") == "write" and _settled(run)
+        if settled and not wholejob.is_side(run):   # (the answer to a message settles nothing but itself)
             break
+        if aside and run.get("mode") == "write":
+            settled = settled or _settled({k: v for k, v in run.items() if k not in ("files_before", "files_before_error", "open_before")})
         if run.get("mode") == "write":
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
-                if not joined:
+                if not joined and not settled:
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
         # it took over (`--carry-on`), or the record of the one before it is gone
-        if (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
+        if not aside and (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
-    return told(left)
+    return left
 
 
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
@@ -1482,6 +1526,27 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
+def _words_of(p: Paths, run: dict, depth: int = 50) -> str | None:
+    """What a person said when `run` began in a new session, where its brief.md has words of ccx's own in it: when ccx began it by
+    itself, or it began anew one that ccx had begun. None: its brief.md has none."""
+    if run.get("went_on"):
+        return ""
+    before = wholejob.before(run)
+    if not run.get("fresh_session") or not before or not depth:
+        return None
+    try:
+        held = before                               # whose brief.md it was given (task_text)
+        while held and depth and not (p.runs / held / "brief.md").exists():
+            held, depth = wholejob.before(ledger.load_run(p, held)), depth - 1
+        if not held or _words_of(p, ledger.load_run(p, held), depth - 1) is None:
+            return None
+        text = (p.runs / run["run_id"] / "brief.md").read_text(encoding="utf-8")
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    _, note, words = text.rpartition(RESTART_NOTE.format(run_id=before))
+    return None if not note else ASKED_THEN + words.strip() if words.strip() else ""
+
+
 def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
     run, seen = rec, set()
@@ -1492,8 +1557,9 @@ def all_asked(p: Paths, rec: dict) -> str:
         except (OSError, ValueError):
             break
         if run.get("fresh_session") or run.get("went_on_from"):
-            if run.get("went_on"):                  # its brief.md begins with ccx's words, or has them in it
-                return all_asked(p, before) + since_then(p, rec, report=False, fixes=False, start=run["run_id"])
+            words = _words_of(p, run)
+            if words is not None:                   # its brief.md begins with ccx's words, or has them in it
+                return all_asked(p, before) + words + since_then(p, rec, report=False, fixes=False, start=run["run_id"])
             break
         run = before
     task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
@@ -1504,7 +1570,8 @@ def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
     """What the review of `rec`, which goes on from another run, goes by when its diff begins before `rec` did: all that was
     asked for what is in that diff. None: the diff is this run's own part, and so are the words that go with it."""
     start = (snap or {}).get("chain_from")
-    if rec.get("went_on") or start and not snap.get("chain_broken"):    # what it is told when it went on by itself is ccx's own
+    # what it is told when it went on by itself is ccx's own, and so is part of what one is told that began it anew
+    if rec.get("went_on") or start and not snap.get("chain_broken") or rec.get("fresh_session") and _words_of(p, rec) is not None:
         return all_asked(p, rec)
     if not start:
         return None
@@ -1613,6 +1680,15 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     return closed
 
 
+def _escalations_left(req: Request, record: dict) -> bool | int | None:
+    """Of a number of times that the job may go on with a stronger model, what its first run has not used. Another
+    model after a limit counts as well here: rather one start too few."""
+    if req.escalate is None or isinstance(req.escalate, bool):
+        return req.escalate
+    rungs = [a.get("rung") for a in record.get("attempts") or [] if a.get("rung")]
+    return max(0, req.escalate - sum(a != b for a, b in zip(rungs, rungs[1:])))
+
+
 def fix_request(req: Request, record: dict, git_config: dict | None = None, walk_setup: dict | None = None) -> Request:
     """The request that hands a review's problems back to the sub-session that wrote the change (`record`, run on `req`)."""
     return Request(to=req.to, brief=fix_brief(record["review"], bool(req.check)) + (REVIEW_LINE if req.finish_note else ""),
@@ -1620,7 +1696,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
                    check_not_run=req.check_not_run, check_origin=req.check_origin,
                    check_spec=req.check_spec,
-                   escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                   escalate=_escalations_left(req, record),      # #1058: --no-escalate holds for the fix round too
                    # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
                    # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
                    allow_subagents=req.allow_subagents, subagents=req.subagents,

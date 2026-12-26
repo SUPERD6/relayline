@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import ledger, notin, workspace
 from .gitpaths import _owner
-from .wholejob import asked_about, is_side, parent, speaks
+from .wholejob import asked_about, asked_of, is_side, parent, speaks
 
 
 def side_derived(rid, observed):
@@ -118,14 +118,18 @@ def same_work(observed):
     found = []
     for group in groups.values():
         tips = [i for i in group if i not in active_side and nodes[i] not in predecessors]
+        since = {}
+        for n, tip in enumerate(tips):   # a question asked after the work does not speak for it
+            line = _line(tip, observed)
+            work = speaks(line)
+            tips[n] = work["run_id"] if work else tip
+            since[tips[n]] = asked_of(line).get("ts")
+        tips = list(dict.fromkeys(tips))
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
-            times = [observed[i][1].get("ts") for i in tips]
+            times = [since[i] for i in tips]
             if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
-        if latest:                       # a question asked after the work does not speak for it
-            work = speaks(_line(latest, observed))
-            latest = work["run_id"] if work else latest
         found.append((group, latest))
     return derived, found
 

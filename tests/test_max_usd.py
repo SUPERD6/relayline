@@ -3,15 +3,19 @@ receipt says "budget cap reached". Fake CLIs only; never a real claude/codex."""
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ccx import ledger  # noqa: E402
 from ccx.commands.delegation import max_usd  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.verdicts import soft_verdicts  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_verification_evidence import _candidate  # noqa: E402
 
 TINY = "0.0000001"
 
@@ -33,9 +37,13 @@ class TestDefault(unittest.TestCase):
         rec = {"check": {"passed": True, "cmd": "pytest"}, "max_usd": {"stopped_before": "review"}}
         self.assertIsNone(evidence(rec))
         self.assertEqual(evidence(dict(rec, verdict={"ok": True})), "your verdict: ok")
-        import inspect
-        from ccx import verdicts
-        self.assertIn('record.get("max_usd")', inspect.getsource(verdicts.soft_verdicts))
+        with tempfile.TemporaryDirectory() as hub:                    # two old runs that differ in the cap alone
+            p = Paths(Path(hub))
+            _candidate(p, "free", "not-run", check=rec["check"])
+            _candidate(p, "capped", "not-run", **rec)
+            self.assertEqual([v["run_id"] for v in soft_verdicts(p)], ["free"])
+            self.assertTrue(ledger.load_run(p, "free")["verdict"]["soft"])
+            self.assertNotIn("verdict", ledger.load_run(p, "capped"))
 
 
 class TestRun(Env):

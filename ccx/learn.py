@@ -1033,9 +1033,17 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
             print(f"ccx: not noted in the checkpoint: {e}", file=sys.stderr, flush=True)
 
 
-def cp_root(cwd: Path) -> Path:
+def root_of(cwd: Path) -> Path:
+    """The project this folder is in, else where its tasks are kept, for the price of one git process (#1379)."""
+    from . import project
+    git = project.git_dirs(cwd)
+    return project.find_root(cwd, git=git) or cp_root(cwd, said=git)
+
+
+def cp_root(cwd: Path, *, said=None) -> Path:
     """Where the task-checkpoint skill keeps this folder's tasks: the same answer as root() in its checkpoint.py, but
-    the linked worktrees of a bare repository share the folder beside that one (their message board is there)."""
+    the linked worktrees of a bare repository share the folder beside that one (their message board is there).
+    `said`: what `project.git_dirs` got for this same folder; git is asked here when it could not be run there."""
     import subprocess
 
     def shared(common: Path, own: Path) -> bool:    # not the worktree of a submodule, whose folder is in `.git`
@@ -1045,6 +1053,11 @@ def cp_root(cwd: Path) -> Path:
             return Path(cwd)
         top, common, own = dirs
         return common.parent if common.name == ".git" or shared(common, own) else top
+    if said is not None and said.error is None:
+        if said.common is None:
+            return Path(cwd)
+        alone = said.top is None or said.common.name == ".git" or shared(said.common, said.own or Path())
+        return said.common.parent if alone else said.top
 
     def git(*args: str) -> str:
         r = subprocess.run([git_exe(cwd), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,

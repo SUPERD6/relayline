@@ -111,10 +111,12 @@ While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with 
 `ccx q nod` is one yes to every piece that is open now, and to the parts one of them is split into. `ccx q run --bg` then
 works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
 with a note of what was tried, up to `defaults.queue_failure_limit` times (3), and not again after the same error twice
-running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
+running. Each start of an AI counts, also that of a stronger model inside one run. One stopped by a limit or a login
+does not (one that failed before it in the same run does), nor one whose model is not to be had when another one then took over in the same run, and the round that answers a review belongs to the try it corrects. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and once you answered (on the page or with `ccx q decide`) it goes on in the same conversation; no stronger model is asked to finish it instead.
+Work that goes on in its conversation, and the last try, never fall back to a weaker model than the one it had climbed to.
 A list that you started and that came to its end by itself, because all that is left waits for an answer or for a review that comes
-later (`review.late`), starts `ccx q run` itself when that is there, with the `--max-usd`, `--max` and `--lanes` you started it with.
+later (`review.late`), or that may not change files here until you say so (`ccx held FOLDER --kind first --ok`; a yes given on the page or to a `ccx run` does not start it), starts `ccx q run` itself when that is there, with the `--max-usd`, `--max` and `--lanes` you started it with.
 Not one that you stopped, ran with `--once`, or whose window was closed, nor where a piece is or may be billed per token.
 Pieces that change files and have to share the project folder (it has uncommitted changes, or is not in git) take turns, and
 none of them runs beside a piece that only reads and has a check. A

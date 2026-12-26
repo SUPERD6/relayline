@@ -13,6 +13,9 @@ SHARED_WHY = ("the project has uncommitted changes, which a worktree (made from 
               "these writers worked side by side in the project folder, so each one's check, review and undo can "
               "also see the others' edits; keep pieces on separate files, and commit first to give each its own "
               "worktree")
+TURNS_WHY = ("the project has uncommitted changes, which a worktree (made from the last commit) would not see: these writers "
+             "worked in the project folder, one after the other, so each one's review and undo can also see the edits before "
+             "it; keep pieces on separate files, and commit first to give each its own worktree and run them at once")
 # what `ccx batch` prints (under "stale_base") for a task that asked for a worktree while the project was dirty
 STALE_WHY = ("these tasks asked for a worktree, which starts from the last commit and lacks the project's "
              "uncommitted changes; commit first if they need them")
