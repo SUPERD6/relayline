@@ -17,6 +17,7 @@
   undo can be taken back like any other.
 - A new file that the run gave to git (`git add`, `git mv`) goes too when it was taken out of the index since, by you or by bringing an undo back. It
   used to stay, and undo said that it was done.
-- The same for a new file that git ignores by now, also when a later round of the work wrote the `.gitignore`, and for a repository of its own that was
-  given to git: it goes, or it is named, or, when you worked in it, nothing is undone. A repository of yours that you gave to git after the run stays.
+- A new file of the run that git ignores by now stays and is named (exit code 2): nobody can tell for sure whether it was there before, or who wrote it
+  last. A repository of its own that the run made and that was given to git goes, or, when you worked in it, nothing is undone. A repository of yours
+  that you gave to git after the run stays.
 - Line ends that a run changed go back also when the file was only saved again since.
