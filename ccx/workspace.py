@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -3193,7 +3193,8 @@ def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
-    All of it or nothing: what the run changed and somebody changed again since stops it (`changed_since`). What else appeared or
+    All of it or nothing: what the run changed and somebody changed again since in the same place stops it (`changed_since`); in
+    other places only the run's part goes (`joined`). What else appeared or
     changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
     piece: a merged run (`ccx batch --merge`): only the files that piece declared; never a verdict (a verdict is
@@ -3361,7 +3362,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
     if mixed := [n for n in mixed if kind.get(n) != "dir"]:              # changed again since: what fits together is taken out all the same
-        joined_in, out_already = undoback.Join(repo, base, ends, last, p.runs / began_in, _index_at_start(
+        joined_in, out_already = undoback.Join(repo, base, ends, of_group, p.runs / began_in, _index_at_start(
             repo, base, snap.get("head"), snap.get("start_index")), after_it).each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
         mixed = [n for n in mixed if n not in joined_in and n not in out_already]
         left, late_tracked, late_new = ([n for n in x if n not in joined_in] for x in (left, late_tracked, late_new))
@@ -3429,9 +3430,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     out = {"run_id": run_id, "restore": sorted([*restore, *own_hand]) if own_hand else restore, "move_aside": new_files, "applied": False,
            "warning": scope, **({"untracked": sorted(loose)} if loose else {}), **({"joined": sorted(joined_in)} if joined_in else {})}
     if joined_in:
-        out["joined_note"] = ("changed again since the run, in other lines: only what the run did is taken out of them and the later changes "
-                              "stay; nobody has checked that those work without it (这些文件后来在别处又改过：只拿掉它改的，后来改的留着；"
-                              f"留下的还能不能用，没人检查过): {_names(sorted(joined_in))}")
+        out["joined_note"] = without.note(_names(sorted(joined_in)))
     if busy_run:                                  # #888: the preview works, and says what --apply would meet now
         out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:

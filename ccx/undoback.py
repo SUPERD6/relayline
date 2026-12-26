@@ -80,8 +80,12 @@ def keep_ends(repo: Path, run_dir: Path, snap: dict) -> dict:
     if not (notkept.copies(run_dir)[0] or {}).get("tree"):
         return {}
     ended = snap["end_marks"]
-    kept = blobs(repo, [n for n, mark in snap["untracked_marks"].items() if mark is not None and ended.get(n) not in (None, mark)
-                        and not is_key(unquoted(n))], keep=True)
+    changed = [n for n, mark in snap["untracked_marks"].items() if mark is not None and ended.get(n) not in (None, mark) and not is_key(unquoted(n))]
+    try:
+        own = without.own_way(repo, [unquoted(n) for n in changed])          # a filter may be there to keep the text out of git
+        kept = blobs(repo, [n for n in changed if unquoted(n) not in own], keep=True)
+    except (OSError, subprocess.CalledProcessError):
+        return {}
     rows = "".join(f"100644 blob {x}\t{i}\n" for i, x in enumerate(sorted({*kept.values()})))
     try:
         return {"end_texts": kept, **({"end_texts_tree": _git(repo, "mktree", data=rows.encode()).decode().strip()} if kept else {})}
@@ -92,8 +96,8 @@ def keep_ends(repo: Path, run_dir: Path, snap: dict) -> dict:
 def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, str | list]], list[str], dict[str, tuple]]:
     """Of the files that were untracked when these runs began (first to last, all undone together): ({name: (the folder of the
     run that found it as it is to be again, its mark then)} of those that they changed or deleted, those that somebody else
-    changed after that or in between, {name: (the first of these, git's id of what the last run left there)} of those that were
-    changed only after that)."""
+    changed after that or in between, {name: (the first of these, git's id of what the last run left there, its mark then)} of those
+    that were changed only after that)."""
     start, end, clash, texts = {}, {}, set(), {}
     for run_dir, snap in rounds:
         marks, ended = snap.get("untracked_marks"), snap.get("end_marks")
@@ -114,7 +118,7 @@ def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tupl
     ours = {n: x for n, x in start.items() if now.get(n) != x[1]}
     late = sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n))
     return ({n: x for n, x in ours.items() if n not in clash and end[n] in (_UNKNOWN, now.get(n))}, late,
-            {n: (ours[n], texts[n]) for n in late if n not in clash and texts.get(n)})
+            {n: (ours[n], texts[n], end[n]) for n in late if n not in clash and texts.get(n)})
 
 
 def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, bytes]]:
@@ -208,17 +212,19 @@ def _mode(new: Path, old: Path, runs: bool) -> None:
 class Join:
     """The files as they would be without what these runs did in them, where the later changes are in other lines (ccx/without.py)."""
 
-    def __init__(self, repo: Path, base: str, ends: list[dict] | None, last: list[dict], began: Path, start: str | None, loose: dict[str, tuple]):
-        """`ends`, `last`: how the last runs left the files, and their undo.json; `began`: the run that began it; `start`: names the
+    def __init__(self, repo: Path, base: str, ends: list[dict] | None, runs: list[dict], began: Path, start: str | None, loose: dict[str, tuple]):
+        """`ends`: how the last runs left the files; `runs`: the undo.json of all of them, the last one last; `began`: the run that began it; `start`: names the
         index then; `loose`: those that git did not track, from `touched`."""
         self.repo, self.base, self.began, self.start, self.loose = repo, base, began, start, loose
-        self.end, self.last = ends[-1] if ends else {}, last[-1] if last else {}
+        self.end, self.sizes = ends[-1] if ends else {}, {}
+        for said in runs:
+            self.sizes |= {n: mark[0] for n, mark in (said.get("wrote") or {}).items() if mark}
 
     def each(self, names: list[str]) -> tuple[dict[str, tuple[str, bytes, str, str | None]], set[str]]:
         """({name: (its print now, the text it is to have, the print of that, its new entry in the index)}, those from which it is
         out already). A name in neither: it does not fit, or that cannot be told."""
         out, already = {}, set()
-        with suppress(OSError, ValueError, subprocess.CalledProcessError):
+        with suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
             names = self._plain(names)
             before = _where(self.repo, {n: self.loose[n][0] for n in names if n in self.loose})
             tracked = [n for n in names if n not in self.loose and n not in (self.end.get("big") or {})]
@@ -239,10 +245,7 @@ class Join:
 
     def _plain(self, names: list[str]) -> list[str]:
         """Without those that git or a program of the project's reads or merges in a way of its own."""
-        said = _git(self.repo, "check-attr", "-z", "--stdin", "filter", "working-tree-encoding", "ident", "merge",
-                    data=b"".join(os.fsencode(n) + b"\0" for n in names)).split(b"\0")
-        own = {os.fsdecode(n) for n, what, x in zip(said[::3], said[1::3], said[2::3])
-               if x != b"unspecified" and (x != b"unset" or what == b"merge" and not keptgit.active())}
+        own = without.own_way(self.repo, names, not keptgit.active())
         outside = behind_link(self.repo, names)
         return [n for n in names if n not in own and n not in outside and (at := swap.print_of(far(self.repo) / n)) and not at.startswith("link ")]
 
@@ -263,8 +266,22 @@ class Join:
         if not {before[0], left[0]} <= {b"100644", b"100755"}:
             return None
         with (far(self.repo) / n).open("rb") as h:
-            now, runs = h.read(), os.name != "nt" and bool(os.fstat(h.fileno()).st_mode & 0o100)
-        text = without.join(end := self._text(left[1]), now, start := self._text(before[1]), self._ends(n, end, now, start if was is None else was))
+            if (st := os.fstat(h.fileno())).st_size > without.BYTES_MAX:
+                return None
+            now, runs = h.read(), os.name != "nt" and bool(st.st_mode & 0o100)
+        end, start = self._text(left[1]), self._text(before[1])
+        if n in self.loose:                         # was what git has of it kept at the right moment?
+            if not _is(start, self.loose[n][0][1]) or not _is(end, self.loose[n][2]):
+                return None
+            text = without.join(end, now, start)
+        elif keptgit.active():
+            text = without.join(end, now, start)
+        else:
+            if was is None and b"\r\n" in now and b"\r\n" not in start:         # nobody noted its line ends: they were as they are now
+                if without.ends_of(now) != b"\r\n":
+                    return None
+                was = without.crlf(start)
+            text = without.join(end, now, start if was is None else was, self.sizes.get(n))
         if text is None:
             return None
         row = None
@@ -272,24 +289,21 @@ class Join:
             mode, blob, stage = entry[0].split()
             if len(entry) > 1 or stage != "0" or mode not in ("100644", "100755"):
                 return None
+            to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == left[0] else mode
             if os.fsencode(blob) not in (before[1], began[1] if began else None):
                 was_in = self._text(blob)
                 if (to := without.join(end, was_in, start)) is None:
                     return None
-                if to != was_in:
-                    row = f"{mode} {_git(self.repo, 'hash-object', '-w', '--stdin', data=to).decode('ascii').strip()} 0"
+                if to != was_in or to_mode != mode:
+                    row = f"{to_mode} {_git(self.repo, 'hash-object', '-w', '--stdin', data=to).decode('ascii').strip()} 0"
         to_run = runs if os.name == "nt" or n in self.loose or runs != (left[0] == b"100755") else before[0] == b"100755"
         said = [hashlib.sha256(x).hexdigest() + ("+x" if r else "") for x, r in ((now, runs), (text, to_run))]
         return (said[0], text, said[1], row) if said[0] != said[1] or row else ()
 
-    def _ends(self, n: str, end: bytes, now: bytes, was: bytes) -> bytes | None:
-        """The line ends it had before, where the run gave it others and they are still so."""
-        size = ((self.last.get("wrote") or {}).get(n) or [None])[0]
-        plain = without.lf(end)
-        left = next((x for x in (b"\n", b"\r\n") if size == len(plain) + (plain.count(b"\n") if x == b"\r\n" else 0)), None) \
-            if size is not None else without.ends_of(end)
-        had = without.ends_of(was)
-        return had if had and left and left == without.ends_of(now) != had else None
+
+def _is(text: bytes, mark: str | list) -> bool:
+    """Is this the file that had this mark (ccx/untracked.py)?"""
+    return mark == f"sha256 {hashlib.sha256(text).hexdigest()}" if isinstance(mark, str) else isinstance(mark, list) and mark[0] == len(text)
 
 
 class Back:

@@ -2566,7 +2566,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 As shipped, a write run in a folder without git starts all the same and cannot be undone. With
 `ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
 project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
-and touches nothing when you changed the same files after the run. Experimental, checked with fake CLIs on Linux only.
+and touches nothing when you changed the same places after the run. Experimental, checked with fake CLIs on Linux only.
 
 - Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
   there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept

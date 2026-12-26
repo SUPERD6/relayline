@@ -779,6 +779,22 @@ class TestAccept(Writes):
         self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 4", "z = 3", "yes"))
         self.assertIn(": 2.", done["say"])
 
+    def test_the_question_says_of_which_files_only_a_part_goes(self):
+        lines = [f"line {i}\n" for i in range(20)]
+        for args in (("add", "long.txt"), ("commit", "-qm", "long")):
+            (self.work / "long.txt").write_text("".join(lines), encoding="utf-8", newline="")
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        row = self.copied("long.txt=" + "".join(["two\n", *lines[1:]]))
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        ask = self.ask("undo", job=row["id"], seen=got["job"]["rev"], request_id="2")["done"]["confirm"]
+        self.assertNotIn("changed again since", ask["say"])
+        (self.work / "long.txt").write_text("".join(["two\n", *lines[1:19], "mine\n"]), encoding="utf-8", newline="")
+        self.assertIn("error", self.api.call("confirm", {"token": ask["token"]}, ME))             # not what the question said
+        ask = self.ask("undo", job=row["id"], seen=self.ask("job", id=row["id"])["job"]["rev"], request_id="3")["done"]["confirm"]
+        self.assertIn("changed again since", ask["say"])
+        self.ask("confirm", token=ask["token"])
+        self.assertEqual((self.work / "long.txt").read_text(encoding="utf-8"), "".join([*lines[:19], "mine\n"]))
+
     def test_only_what_was_seen_is_taken(self):
         row = self.copied("b.py=y = 2")
         copy = Path(self.ask("job", id=row["id"])["folder"])
