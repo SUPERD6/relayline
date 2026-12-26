@@ -1579,6 +1579,8 @@ def link_fix(p: Paths, record: dict, fix: dict) -> dict:
     """Write on the fix round `fix` which run it belongs to and what the two cost together."""
     run_id = record["run_id"]
     fix["review_of"], fix["first_review"] = run_id, record["review"]
+    if left := [*wholejob.left_in(record), *(fix.get("work_left") or [])]:
+        fix["work_left"] = left
     try:                               # the lead sees what the whole chain cost, not only its last run
         fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
                                                              or [fix["run_id"]])])
@@ -2136,7 +2138,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
-    ended = (None, None)                 # the last agent's process: (pid, its start)
+    ended = (None, None, record)         # the last agent's process: (pid, its start, its run)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
     words_before: list[str] = []         # the last words of those that had this job, for the one that goes on
@@ -2149,6 +2151,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([had + spared] if spared else []) + [had]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, stopped_one, exclude=exclude, takeover=wide, why=unfit)
+        if fb and req.mode == "write":
+            takeover.note_left(record, ended)
         record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
@@ -2166,8 +2170,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
                                    spent_usd=req.chain_usd + _spent(record))
-            # nothing to pass on: it was refused before it did anything (a quota stop at once)
-            if pack["changed_from"] == "unreadable" or any(pack.get(k) for k in ("changed", "check", "said")):
+            if relaypack.worth_telling(pack):
                 body += "\n\n" + relaypack.render(pack, with_task=False)
         if follow_up:
             body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
@@ -2573,7 +2576,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
-        ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
+        ended = (record.get("pid"), record.get("pid_start"), record)        # for what it may have left running (takeover_run)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
@@ -2865,8 +2868,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_no_switch"] = takeover.nobody_left(p, record, stays or takeover.why_not(
                     p, cfg, to, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
                 _write_record(run_dir, record)
-                fb = None
-            if fb:
+            else:
                 reset, before = takeover.resets_at(p, to, oc.retry_after), record.get("quota_fallback")
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset, **({"before": before} if before else {}),
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"

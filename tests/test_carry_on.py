@@ -1666,8 +1666,10 @@ class TestTheReceiptOfOneThatDied(Case):
     @unittest.skipIf(os.name == "nt", "Windows: ccx ends what is left with the job it runs in")
     def test_what_it_left_at_work_is_seen(self):
         self.then = ("import subprocess; "
-                     "subprocess.Popen(['sleep', '15'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
-        self.assertRegex(self.died()["hint"], r"once sleep \(\d+\) has ended \(it still ran\)")
+                     "subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+        # it is started twice (a cheap model, then a dearer one), and both of what it left still run; a Mac may show only the last
+        both = "" if sys.platform.startswith("linux") else "?"
+        self.assertRegex(self.died()["hint"], rf"once sleep \((\d+)\)(, sleep \((?!\1\))\d+\)){both} has ended \(it still ran\)")
 
     def test_a_fault_in_the_hint_loses_no_result(self):
         from ccx import takeover_run
@@ -1694,7 +1696,7 @@ class TestTheReceiptOfOneThatDied(Case):
         from ccx.receipt import _midway
         from ccx.request import Request
         rec = {"attempts": [{"agent": "codex"}], "cwd": str(self.cwd), "mode": "write"}
-        with mock.patch.object(takeover_run, "still_running", lambda *a, **k: ["node (77)"]):
+        with mock.patch.object(takeover_run, "left_by", lambda *a, **k: [(77, "node", "")]):
             got = takeover_run.by_hand(Request(to="codex", brief="x", worktree=True), rec, SimpleNamespace(exit_code=9), SID,
                                        lambda: "claude", (1, "then"))
         self.assertIn("once node (77) has ended", (hint := _midway("r1", got, False)["hint"]))

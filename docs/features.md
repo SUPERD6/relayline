@@ -2005,6 +2005,16 @@ other agent with its own reason. The rules:
   reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).
+- **What the first one left running.** Before another agent goes on, ccx gives programs the first one started up to 5 seconds
+  to end. After a sudden stop nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
+  stop or with a model at capacity the job goes on all the same, as a server left running must not hold it up: the next
+  agent is told which programs still run and to look at them before it edits, and they are in `left_running` of the
+  first one's attempt and in the receipt's `needs_lead`, also after a fix round; when a later agent then stops suddenly, they
+  keep nobody from going on. ccx ends none of them, so after a sudden stop a helper that stays for the next time (a build
+  daemon) holds the job up until somebody looks. On Linux and macOS those in a session of
+  their own are found by this run's number in their environment (macOS hides that of its own programs); on Windows only
+  those of the last attempt whose chain of parents is unbroken. Not looked for: when a ladder goes on on another vendor after `blocked` or
+  `failed`, or in a read run after a limit (#2064; tried with fake CLIs only).
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
