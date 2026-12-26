@@ -230,7 +230,7 @@ class Facts:
             self.came_in = filemoves.in_project(self.p, its, landed) if self.copy.get("in") else []
             self.under = [] if not self.copy or self.copy.get("in") else filemoves.in_project(self.p, its[:-1], landed) or []
             # it was cut off on its way in, over rounds that are there: they go out together, once all of it is in
-            self.half_in = bool(self.copy.get("to") and (self.under or self.copy.get("rounds")))
+            self.half_in = bool(self.copy.get("to") and (self.under or self.copy.get("rounds") and not self.copy.get("left")))
             self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off and not self.half_in
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
                                "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}

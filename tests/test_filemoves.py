@@ -373,7 +373,7 @@ def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
     (x.work / "a.txt").write_text(LINES.replace("line 20\n", "MINE\n"), encoding="utf-8", newline="")
     now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
     for _ in "12":
-        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt.*before the job: .*with it: "):
+        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt") as said:
             x.take()
         assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
     x.move(False)
@@ -381,3 +381,22 @@ def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
     assert x.take() == 7 and len(x.files()) == 7           # accepted anew, it goes round what the person saved
     assert x.files()["a.txt"].decode() == LINES.replace("line 20\n", "MINE\n").replace("line 3\n", "LINE 3\n")
     assert "left" not in filemoves.taken(x.p, x.runs[-1])
+
+
+def test_edited_on_top_of_what_came_in(tmp_path, monkeypatch):
+    """Undone, the person's file stays with the job's part in it; accepted anew it does not fit, until that file is out of the way."""
+    x = Copy(tmp_path, several)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        real = swap.swap
+        m.setattr(filemoves, "swap", lambda *a: (real(*a), (_ for _ in ()).throw(KeyboardInterrupt)))
+        x.take()
+    first = x.files()["a.txt"]
+    (x.work / "a.txt").write_bytes(mine := first.replace(b"line 20\n", b"MINE\n"))
+    x.move(False)
+    now, was = x.files(), filemoves.taken(x.p, x.runs[-1])
+    assert now["a.txt"] == mine
+    with pytest.raises(filemoves.Cannot, match="a.txt"):
+        x.take()
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == was
+    (x.work / "a.txt").write_text(LINES, encoding="utf-8", newline="")
+    assert x.take() == 7 and x.files()["a.txt"] == first

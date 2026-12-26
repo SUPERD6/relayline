@@ -3,6 +3,7 @@ of the same file, it is taken out from under them and not a character of them is
 undo is refused and nothing at all is touched. Real git, the real command line, fake sub-agents."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -423,6 +424,33 @@ def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(tmp
     x.take()
     person(x.work, "a.txt", 4, b"line 4\n")
     assert x.all_out() == 3 and x.files() == before
+
+
+@pytest.mark.parametrize("saved", ["a.txt", "b.txt", "c.txt", "gone.txt"])       # by others too, the first round's, both rounds', deleted
+@pytest.mark.parametrize("which", ["without", "with"])
+def test_what_it_says_of_a_file_saved_since_is_enough_to_go_on(tmp_path, monkeypatch, saved, which):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b"), (d / "c.txt").write_text("c"), (d / "gone.txt").unlink()),
+             lambda d: (d / "gone.txt").write_text("gone"))
+    x.take()
+    x.round(lambda d: (edits(12, b"two\n")(d), (d / "c.txt").write_text("c2")))
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\n")
+    both = x.files()
+    assert x.all_out() == 4
+    killed(monkeypatch, lambda: x.move(True))
+    (x.work / saved).write_text("saved")
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    with pytest.raises(swap.Cannot, match="saved since it was cut off: " + saved) as said:
+        x.take()
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+    without, there = re.search("without the job: (.*); with it: (.*)$", str(said.value)).groups()
+    at = without if which == "without" else there
+    if at == filemoves.NO_FILE:
+        (x.work / saved).unlink()
+    else:
+        (x.work / saved).write_bytes(Path(at).read_bytes())
+    x.take()
+    assert x.files() == both and [filemoves.taken(x.p, r)["in"] for r in x.runs] == [True, True]
 
 
 def test_turned_round_with_something_saved_it_stays_where_it_was_going(tmp_path, monkeypatch):

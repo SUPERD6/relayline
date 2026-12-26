@@ -27,6 +27,7 @@ WAS, NOW = "taken-was", "taken-now"        # folders in the run's own: what the 
 MOVING = "taken-moving"                    # the same for a move that is not just one of the two for the other
 NAMES = 200                                # names kept for the page
 COPY_GONE = "the copy it worked in is not there any more"
+NO_FILE = "no such file (没有这个文件，把你的移开就行)"
 INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
 
 
@@ -192,18 +193,20 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     if "moves" in state:                                   # it was cut off before, and these say how far it may have come
         moves = [(n, *a, *b) for n, a, b in ((n, *((was, p.runs / old), (to, p.runs / new))[::1 if state["to"] is into else -1])
                                              for n, was, old, to, new in state["moves"])]
+        every = moves
         stay = {n for n, was, _, to, _ in moves if (print_of(top / n) or None) not in (was, to)} | set(state.get("left") or [])
         moves, joined = [m for m in moves if m[0] not in stay], joined - stay
     else:
         rounds = [(d, state["items"]), *((at, note["items"]) for at, note in others)]
         remove_tree(d / MOVING)
         moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set() if into else set(state.get("left") or []), cut)
+        every = [(n, was, d / WAS / str(i), now, d / NOW / str(i)) for i, (n, was, now) in enumerate(state["items"])]      # cut off without moves: one round
     if into and stay:                                      # on its way out it leaves what is the person's by now; in comes all of it or nothing
         if "moves" in state and state.get("left"):
-            raise Cannot("taking it out was cut off, and these were left as you have them: finish that first (上次撤回断了，先撤完): " + few(sorted(stay)))
-        i = next((i for i, (n, *_) in enumerate(state["items"]) if n in stay), None)
-        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now (断了以后你存过，这次什么都没动). Keep your version somewhere else, put that "
-                     "file back as it was, and ask again; or undo the job where that is offered, and accept it anew" + (f". {state['items'][i][0]} before the job: {d / WAS / str(i)}, with it: {d / NOW / str(i)}" if i is not None else ""))
+            raise Cannot("these were left as you have them the last time; undo the job first (先撤回这件活): " + few(sorted(stay)))
+        n, was, old, to, new = next(m for m in every if m[0] in stay)
+        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now (断了以后你存过，这次什么都没动). Keep your version somewhere else, "
+                     f"make that file one of these two again, and ask again. {n} without the job: {old if was else NO_FILE}; with it: {new if to else NO_FILE}")
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],
@@ -356,7 +359,7 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
         raise Cannot(INNER + few(inner))
     names, work, new = sorted(changes), d / "taken-work", d / "taken-new"      # those of an earlier time stay until these are whole
     for folder in (work, new, new / WAS, new / NOW):
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder)
         folder.mkdir()
     try:
         was = []
@@ -389,7 +392,7 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
         return items
     finally:
         for folder in (work, new):
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder)
 
 
 def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int:
