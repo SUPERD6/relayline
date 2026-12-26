@@ -270,6 +270,8 @@ class TestBoardNowAndGitHub(AdapterEnv):
             self.assertTrue(commands.sync_in_background(self.work))
         begun.assert_called_once()
         self.assertTrue((self.work / ".ccx" / "board.gh.json").exists())
+        for name in ("board.gh.json", "board.jsonl"):
+            subprocess.run(["git", "check-ignore", "-q", f".ccx/{name}"], cwd=self.work, check=True)
         left = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.work, capture_output=True, text=True, check=True)
         self.assertEqual(left.stdout.split(), ["??", ".gitignore"])
 

@@ -2054,10 +2054,12 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
     background (its run record shows on the page). Each is one line in <hub>/ccx/ui-actions.jsonl."""
     import subprocess
-    from .config import ccx_argv
+    from .config import ccx_argv, require_hub
     from .winproc import BACKGROUND, CREATE_NO_WINDOW
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
+    if background:
+        require_hub(p)
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}

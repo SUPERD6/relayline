@@ -2,15 +2,19 @@
 settings are in that hub, and not in the default one that ccx looks into meanwhile."""
 import json
 import os
+import subprocess
+import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import config, firstchange, latereview, learn, quotaprobe, stop, ui
+from ccx import config, delegate, doctor, firstchange, latereview, learn, quotaprobe, stop, ui, waitlist
 from ccx.commands import go_on, list_on
 from test_ccx import Env
 from test_mcp_jobs import JobsEnv
 
+ROOT = Path(config.__file__).parents[1]
 BROKEN = "hub = [\n"
 ROUTED = ("--files", "3", "--coupling", "cross", "--clarity", "goal", "--force")
 PLAIN = ("--mode", "read", "--review", "off", "--from", "codex")
@@ -125,6 +129,8 @@ class TestWhatCcxPassesOn(Env):
             self.file.write_text(text)
             with self.assertRaisesRegex(ValueError, "nothing was started"):
                 ui.execute_chat(p, argv, self.work)
+            with self.assertRaisesRegex(ValueError, "nothing was started"):
+                ui.execute(p, ["ccx", "resume", "r1", "go on"], background=True)
         self.assertFalse(self.log.exists() or p.runs.exists())
 
     def test_nothing_goes_on_by_itself(self):
@@ -135,7 +141,16 @@ class TestWhatCcxPassesOn(Env):
             list_on.start(p, self.work, {"root": str(self.work)}, {})
         with mock.patch.dict(os.environ, begun.call_args.args[2]), self.assertRaises(ValueError):
             config.require_hub()
-        self.assertFalse(latereview.kick(p))
+        with (mock.patch.object(latereview.owed, "ids", return_value=["r1"]), mock.patch.object(latereview.owed, "on", return_value=True),
+              mock.patch.object(latereview, "agent_around", return_value=False), mock.patch.object(latereview.subprocess, "run") as begun):
+            (p.state / latereview.owed.FOLDER).mkdir(parents=True)
+            latereview.owed.file_of(p, "r1").write_text("{}")
+            self.assertFalse(latereview.kick(p))
+            begun.assert_not_called()
+            self.file.write_text("")
+            self.assertTrue(latereview.kick(p))
+            begun.assert_called_once()
+        self.file.write_text(BROKEN)
         with self.assertRaisesRegex(ValueError, "nothing was started"):
             latereview.pay_all(p, config.load_config(p))
 
@@ -151,6 +166,60 @@ class TestWhatCcxPassesOn(Env):
         except OSError:
             self.skipTest("no links here")
         self.assertIn("cannot be read", config.hub_unknown())
+        for argv in (("stop", "--all"), ("doctor",), ("config", "show")):                          # what looks or stops still works
+            r = self.ccx(*argv)
+            self.assertIn("starting no AI until that is put right", r.stderr, argv)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(stop.dispatch_mark(config.paths()).exists())
+        self.assertIn("gone.toml", str(self.file.readlink()))
+        self.assertEqual(doctor.config_row(config.paths())[0], "FAIL")
+
+    def test_a_folder_that_cannot_hold_one_has_none(self):
+        (self.work / "a file").write_text("")
+        with mock.patch.dict(os.environ, CCX_CONFIG=str(self.work / "a file" / "config.toml")):
+            config.require_hub()
+
+    def test_one_that_kept_its_hub_goes_on_once_the_file_is_right_again(self):
+        p = config.paths()
+        self.file.write_text(BROKEN)
+        with mock.patch.dict(os.environ, config.hub_env(p)):
+            self.assertIn("not valid TOML", config.no_hub(p))
+            self.file.write_text("")
+            config.require_hub(p)
+
+    def test_the_alarm_knows_who_named_the_hub(self):
+        with mock.patch.object(waitlist.alarm, "put") as put:
+            for env in ({}, {"CCX_HUB": str(self.hub)}):
+                with mock.patch.dict(os.environ, env):
+                    waitlist.arm(config.paths(), {"runs": {"r": {"at": time.time() + 60}}, "lists": {}})
+        self.assertEqual(sorted({tuple(c.args[1][2:]) for c in put.call_args_list}), [(), ("named",)])
+        self.file.write_text(BROKEN)
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        for more, known in (([], False), (["named"], True)):
+            code = ("import sys, runpy, ccx.oslock as o, ccx.config as c\n"
+                    "o.hold = lambda *a, **k: (print(c.hub_unknown() is None), sys.exit(0))\n"
+                    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+            r = subprocess.run([sys.executable, "-c", code, go_on.__file__, str(self.hub), *more], env=self.env, capture_output=True,
+                               text=True, cwd=ROOT)
+            self.assertEqual(r.stdout.strip(), str(known), r.stderr)
+
+    def test_a_fix_round_that_may_not_start_is_not_called_stopped(self):
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / "a.py").write_text("x = 1\n")
+        subprocess.run([*g, "add", "a.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
+        real = delegate.fix_request
+
+        def broken(*a):
+            self.file.write_text(BROKEN)
+            return real(*a)
+        with (mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW": "issues,pass"}),
+              mock.patch.object(delegate, "fix_request", broken)):
+            rec = delegate.run(delegate.Request(to="codex", brief="change x to 2 in a.py", cwd=self.work, mode="write", model="gpt-6-luna",
+                                                effort="low", fallback=False, review="on"), config.paths())
+        self.assertIn("not valid TOML", rec["fix_round_not_started"])
+        self.assertNotIn("stop_requested", rec)
 
 
 class TestConnected(JobsEnv):

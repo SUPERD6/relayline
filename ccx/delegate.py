@@ -1713,7 +1713,7 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
-    from .stop import DispatchStopped, dispatch_guard
+    from .stop import DispatchStopped, HubUnknown, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
     _before_anything(p, cfg, parent, req.cwd)
@@ -2092,9 +2092,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
-    except DispatchStopped:
+    except DispatchStopped as e:
         if not (run_dir / "stop.request").exists():
-            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
+            why = str(e) if isinstance(e, HubUnknown) else "what started it was stopped"
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": why})
 
     _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
@@ -3393,8 +3394,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
             fix = run(fix_request(req, record, git_config, walking.setup), p)
-        except DispatchStopped:
-            record["stop_requested"] = True
+        except DispatchStopped as e:
+            record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
             _write_record(run_dir, record)
             return record
         except holds.Held:                 # #1656: nothing started: the review's issues stay the final result

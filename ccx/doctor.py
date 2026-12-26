@@ -452,14 +452,14 @@ def config_row(p: Paths) -> tuple[str, str]:
     back to the default hub, or stops), WARN when a value holds a control character ("C:\\new" in double quotes)."""
     import tomllib
     from .config import has_control_chars, toml_problem, user_config_file
-    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if f.exists()]
+    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if f.is_symlink() or f.exists()]
     warn = []
     for f in files:
         try:
             data = tomllib.loads(f.read_text(encoding="utf-8-sig" if f == user_config_file() else "utf-8"))
         except tomllib.TOMLDecodeError as e:
             return "FAIL", toml_problem(f, e)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             return "FAIL", f"{f}: {e}"
         bad = sorted(k for k, v in data.items() if has_control_chars(v))
         if bad:

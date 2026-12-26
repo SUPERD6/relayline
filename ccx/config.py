@@ -122,7 +122,7 @@ def user_config() -> dict:
     f = user_config_file()
     try:
         text = f.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         if f.is_symlink():                   # it is somewhere else, and that place is not there now
             raise
         return {}
@@ -130,6 +130,11 @@ def user_config() -> dict:
 
 
 HUB_FROM = "CCX_HUB_FROM"        # beside a $CCX_HUB that ccx set itself: "file:<hub>", or "guess:<hub>" where nobody knew
+
+
+def _unreadable(e: OSError | ValueError) -> str:
+    f = user_config_file()
+    return toml_problem(f, e) if isinstance(e, tomllib.TOMLDecodeError) else f"{f} cannot be read: {e}"
 
 
 def hub_named() -> bool:
@@ -145,10 +150,8 @@ def hub_unknown() -> str | None:
     f = user_config_file()
     try:
         hub = user_config().get("hub")
-    except tomllib.TOMLDecodeError as e:
-        return toml_problem(f, e)
     except (OSError, ValueError) as e:
-        return f"{f} cannot be read: {e}"
+        return _unreadable(e)
     if hub is not None and not isinstance(hub, str):
         return f"{f}: `hub` must be a folder in quotes"
     return STALE.format(f=f) if os.environ.get(HUB_FROM, "").startswith("guess:") and os.environ.get("CCX_HUB") else None
@@ -170,7 +173,7 @@ def require_hub(p: Paths | None = None) -> None:
 
 def hub_env(p: Paths) -> dict[str, str]:
     """The hub of `p` for the environment of what ccx starts, which can then still tell whether anybody named it."""
-    return {"CCX_HUB": str(p.hub), HUB_FROM: "" if hub_named() else f"{'guess' if no_hub(p) else 'file'}:{p.hub}"}
+    return {"CCX_HUB": str(p.hub), HUB_FROM: "" if hub_named() else f"{'guess' if p.guessed else 'file'}:{p.hub}"}
 
 
 def hub_dir() -> Path:
@@ -181,9 +184,9 @@ def hub_dir() -> Path:
         hub = user_config().get("hub")
         if hub and isinstance(hub, str):
             return Path(hub).expanduser()
-    except tomllib.TOMLDecodeError as e:
+    except (OSError, ValueError) as e:       # what stops or looks at work goes on
         # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
-        warn_once(toml_problem(user_config_file(), e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
+        warn_once(_unreadable(e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
                   "until that is put right (`ccx doctor`, row 'ccx config')")
     return Path.home() / ".ccx-hub"
 

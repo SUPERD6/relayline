@@ -68,7 +68,7 @@ def _ancestors(p: Paths, parent: str | None):
 
 
 def dispatch_guard(p: Paths, parent: str | None = None) -> None:
-    """Every way to start an AI comes through here."""
+    """Every way to give an AI work comes through here."""
     if why := no_hub(p):                     # the caps and the settings of the hub that is meant would not hold
         raise HubUnknown(NO_HUB.format(why=why))
     if dispatch_mark(p).exists():

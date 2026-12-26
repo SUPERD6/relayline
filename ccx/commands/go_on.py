@@ -200,6 +200,7 @@ if __name__ == "__main__":
         sys.executable = str(_exe)                          # what this starts has its output in a file, and no window
     os.chdir(Path(__file__).anchor)                         # not in the way of a folder somebody wants to move
     os.environ["CCX_HUB"] = sys.argv[1]                     # before the first import: the modules of that hub count, too
-    os.environ["CCX_HUB_FROM"] = f"file:{sys.argv[1]}"
+    if sys.argv[2:] != ["named"]:                           # by a person, with CCX_HUB, where the work was started
+        os.environ["CCX_HUB_FROM"] = f"file:{sys.argv[1]}"
     import ccx  # noqa: F401 — no window for what it starts
     sys.exit(main(sys.argv[1]))
