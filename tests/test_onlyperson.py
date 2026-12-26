@@ -171,6 +171,13 @@ def test_a_line_that_names_no_folder_settles_it_from_anywhere(repo, inside, monk
     assert waiting.asks(paths()) == ([], 0)
 
 
+def test_a_sub_agent_does_not_say_that_a_place_is_private(repo, inside, capsys):
+    from ccx.config import load_config
+    code, out = ask(capsys, "config", "set", "report.publish_dir", "/srv/usage private=https://git.example/me/x")
+    assert code == 2 and json.loads(out)["kept_for_the_person"] is True and not (load_config(paths()).get("report") or {}).get("publish_dir")
+    assert ask(capsys, "report", "--publish")[0] == 2
+
+
 def test_a_path_from_here_gives_no_line_where_the_line_names_no_folder(repo, inside, capsys):
     ask(capsys, "setup", "--yes", "--hub", "../b")
     ask(capsys, "setup", "--yes", "--hub=b")

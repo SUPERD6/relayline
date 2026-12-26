@@ -50,7 +50,7 @@ def test_the_two_files_and_no_other(usage):
     git(clone, "config", "push.followTags", "true")
     out = publish()
     assert (out["committed"], out["pushed"]) == (True, True) and sent(remote, before) == TWO
-    assert git(remote, "tag") == "" and out["private"].startswith("not checked")
+    assert git(remote, "tag") == "" and out["private"] == "a folder"
     assert publish() == {**out, "committed": False, "pushed": False}         # nothing new to send
     assert publish("b")["pushed"]
 
@@ -280,15 +280,61 @@ def github(monkeypatch):
                                  "[github.com]:me/usage", "ssh+git://gh-work/me/usage"])
 def test_github_is_asked(github, url):
     asked, says = github
-    assert publishing._private(url) and asked == ["me/usage"]
+    assert publishing._place(url) == "" and asked == ["me/usage"]
 
 
 @pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", "C:\\github.com\\me", "C:/x/usage.git", "file:///srv/github.com/me/x",
-                                 "https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "box:me/usage", "nas:me/usage",
-                                 "git@github.company.com:me/usage"])
-def test_what_is_not_on_github(github, url):
-    asked, says = github
-    assert not publishing._private(url) and asked == []
+                                 "file:///C:/x", "../usage", "./a:b", "/srv/a:b"])
+def test_a_folder_on_this_machine(github, url):
+    assert publishing._place(url) == publishing.FOLDER and github[0] == []
+
+
+@pytest.mark.parametrize("url, address", [
+    *[(x, x) for x in ("https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "nas:me/usage", "x:me/usage",
+                       "git@github.company.com:me/usage", "\\\\nas\\me", "//nas/me", "file://nas/me", "file:////nas/me", "https://host",
+                       "gcrypt::git@github.com:me/x", "codecommit::us-east-1://x")],
+    ("box:me/usage", "box.example.com:me/usage"), ("https://me:p@ss" + "@Git.example/me/x", "https://git.example/me/x"),
+    ("https://word" + "@git.example/me/x", "https://git.example/me/x"), ("ssh://me:word" + "@box/me/x", "ssh://me@box.example.com/me/x")])
+def test_what_is_not_on_github(github, url, address):
+    assert publishing._place(url) == address and github[0] == []
+
+
+def test_elsewhere_the_person_says_that_it_is_private(usage, github, monkeypatch):
+    publish, clone, remote = usage
+    said = {"report": {"publish_dir": str(clone)}}
+    monkeypatch.setattr(publishing, "load_config", lambda p: said)
+    place, now = publishing._place, ["https://me:word" + "@git.example/me/x"]
+    monkeypatch.setattr(publishing, "_place", lambda url: place(now[0]))
+    before = git(remote, "rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="nothing was published: https://git.example/me/x is not on GitHub") as e:
+        publish()
+    value = f"{clone} private=https://git.example/me/x"
+    assert f'ccx config set report.publish_dir "{value}"' in str(e.value) and "word" not in str(e.value)
+    assert not (clone / "usage").exists()
+    said["report"]["publish_dir"] = value
+    assert publish()["private"] == "you said so" and sent(remote, before) == TWO
+    before, now[0] = git(remote, "rev-parse", "HEAD"), "https://git.example/me/x2"
+    with pytest.raises(ValueError, match="/me/x2 is not on GitHub"):
+        publish("b")
+    assert git(remote, "rev-parse", "HEAD") == before
+
+
+def test_every_address_of_the_remote_needs_that_word(usage, github, monkeypatch):
+    publish, clone, _ = usage
+    for n in ("one", "two"):
+        git(clone, "remote", "set-url", "--add", "--push", "origin", f"https://{n}.example/x")
+    monkeypatch.setattr(publishing, "load_config", lambda p: {"report": {"publish_dir": f"{clone} private=https://one.example/x"}})
+    with pytest.raises(ValueError, match="private=https://one.example/x private=https://two.example/x"):
+        publish()
+
+
+@pytest.mark.parametrize("url", ["https://git.example/$(x)/y", "https://git.example/x?token=abcd1234efgh"])
+def test_an_address_that_cannot_be_copied_gives_no_line(usage, github, url):
+    publish, clone, _ = usage
+    git(clone, "remote", "set-url", "--push", "origin", url)
+    with pytest.raises(ValueError, match="private=<the address>") as e:
+        publish()
+    assert "abcd1234efgh" not in str(e.value)
 
 
 @pytest.mark.parametrize("answer, said", [("PUBLIC", "me/usage is PUBLIC"), (None, "needs `gh`, signed in")])
@@ -303,7 +349,7 @@ def test_not_private_or_not_known(usage, github, answer, said):
 
 def test_a_private_one_gets_it(usage, github, monkeypatch):
     publish, clone, remote = usage
-    monkeypatch.setattr(publishing, "_private", lambda url: True)
+    monkeypatch.setattr(publishing, "_place", lambda url: "")
     out = publish()
     assert out["pushed"] and out["private"] == "yes"
 
@@ -311,8 +357,8 @@ def test_a_private_one_gets_it(usage, github, monkeypatch):
 def test_a_name_ssh_does_not_know(github, monkeypatch):
     for host in ("github.com-other", "my-github"):               # ssh gives it back as it is
         with pytest.raises(RuntimeError, match="which site"):
-            publishing._private(f"git@{host}:me/usage.git")
+            publishing._place(f"git@{host}:me/usage.git")
     monkeypatch.setattr(publishing, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="which site"):
-        publishing._private("git@github.com-work:me/usage.git")
-    assert publishing._private("git@github.com:me/usage.git") and not publishing._private("git@gitlab.com:me/usage.git")
+        publishing._place("git@github.com-work:me/usage.git")
+    assert publishing._place("git@github.com:me/usage.git") == "" and publishing._place("git@gitlab.com:me/usage.git")
