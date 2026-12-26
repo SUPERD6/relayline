@@ -112,8 +112,9 @@ desktop.
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
-- **A page that such an AI opened** (`ccx ui`, `--workbench`, `--chat`) only shows: nothing pressed there is done. Open one of
-  your own. **What a check starts** counts as such an AI's, too, whoever had ccx run the check.
+- **A page that such an AI opened** (`ccx ui`, `--workbench`, `--chat`) only shows: nothing pressed there is done (a word on a
+  finished job is noted as that AI's view). Open one of your own. **What a check starts** counts as such an AI's, too, whoever had
+  ccx run the check: a check that starts a ccx job of its own is turned down.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
   changes what may be spent (a higher cap for a job that goes on, or one above your `[run]` caps for a new one, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full

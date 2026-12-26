@@ -93,8 +93,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
-- **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办，请你自己另开一个。
-  **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收。
+- **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
+  **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令自己再用 ccx 派活，会被拒绝。
 - **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），

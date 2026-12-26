@@ -214,17 +214,21 @@ def checking(p, env: dict):
                                    "clock": runners.clock_base()})
         yield
     finally:
-        with contextlib.suppress(OSError):
-            note.unlink(missing_ok=True)
+        for _ in range(50):
+            try:
+                note.unlink(missing_ok=True)
+                break
+            except OSError:                                 # Windows: another ccx reads it just now
+                time.sleep(.02)
 
 
 def _in_check(p, ups: dict, mine: str | None, here: str) -> bool:
     for f in (p.state / "checks").glob("*.json"):
         with contextlib.suppress(*UNREADABLE, AttributeError):      # one that is just being taken away
             by = ledger.read_record(f)
-            if _starter(by, ups, mine, here) == "above":
+            if (where := _starter(by, ups, mine, here)) == "above":
                 return True
-            if by.get("host") == here and not runners.pid_alive(by.get("pid")):        # that ccx was ended by force
+            if where == "gone":                             # that ccx was ended by force
                 f.unlink()
     return False
 
