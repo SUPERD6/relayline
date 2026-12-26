@@ -400,19 +400,25 @@ class TestReads(AdapterEnv):
     def test_what_waits_for_the_person(self):
         asks = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
         cap = self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, ts=time.time() - 50)
-        self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, ts=time.time() - 30 * 86400)
+        long_ago = {"ts": time.time() - 30 * 86400}
+        old = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, **long_ago)
+        others = [self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, **long_ago),
+                  self.record(result={"status": "blocked", "summary": "x", "open_questions": ["where?"]}, cwd=str(self.work / "gone"), **long_ago)]
         look = self.ask("look")
         needs = {n.get("job"): n for n in look["needs"]}
         self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
+        self.assertEqual((needs[old]["ask"], needs[old]["in_words"]), ("old", True))           # it waits until somebody answers, however long
+        self.assertEqual([x for x in others if x in needs], [])                                 # nothing asked, or nowhere to go on: not for ever
         rows = {j["id"]: j for j in look["jobs"]}
         self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs_you", needs[asks]["id"], "blocked"))
         self.assertEqual([("answer" in rows[x]["can"], needs[x].get("in_words")) for x in (asks, cap)], [(True, True), (False, None)])
         self.no("cannot", "answer", {"need": needs[cap]["id"], "say": "go on", "request_id": "1"})
         self.assertNotIn("answer", self.row(asks, Caller("ai", "claude", self.work))["can"])
-        self.assertEqual(look["counts"]["needs_you"], 2)
+        self.assertEqual(look["counts"]["needs_you"], 3)
         self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
-        self.assertNotIn(asks, {n.get("job") for n in self.ask("look")["needs"]})
+        self.ccx("verify", old, "--ok", "0", "--reason", "other")
+        self.assertEqual([n.get("job") for n in self.ask("look")["needs"]], [cap])
 
     def test_what_is_no_run_waits_too(self):
         r = self.ccx("config", "set", "autonomy.level", "L4", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.record()})
