@@ -2194,14 +2194,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 body += "\n\n" + relaypack.render(pack, with_task=False)
         if follow_up:
             body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
-                     "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip().replace(first_task, "(the task above)")
+                     "\n\nWhat to do now (asked after the work above):\n") + f"\n{req.brief.strip()}\n".replace(f"\n{first_task}\n", "\n(the task above)\n").strip()
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
 
     def anew(oc: Outcome | None) -> str:
-        """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task."""
-        return (takeover_prompt(oc) if follow_up else None) or first_prompt
+        """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task, a new task's in an open session speaks of that session."""
+        return (takeover_prompt(oc) if follow_up else fresh_prompt or walking.asked(user_words.attach(make_fresh_prompt(), words))) or first_prompt
     if moved:
-        first_prompt = anew(None) if follow_up else walking.asked(user_words.attach(make_fresh_prompt(), words))
+        first_prompt = anew(None)
         (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
     prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and

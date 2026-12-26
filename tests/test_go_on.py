@@ -295,6 +295,16 @@ class GoesOn(Alarmed):
         self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
         self.assertIn("branch mine is checked out", self.rec(rid)["go_on"]["why"])
 
+    def test_without_git_it_goes_on_with_and_without_a_copy(self):
+        for on in ("false", "true"):
+            with self.subTest(no_git=on), tempfile.TemporaryDirectory() as d:
+                self.ccx("config", "set", "snapshots.no_git", on)
+                (Path(d) / "a.py").write_text("x = 1\n", encoding="utf-8")
+                rid, _ = self.stopped("--cwd", d)
+                self.assertEqual(self.rec(rid)["cwd"], str(Path(d).resolve()))
+                self.assertIsNone(standby._changed(self.p, rid, Path(d), time.time()))
+                self.ccx("stop", rid)
+
     def test_the_cap_of_the_job_holds_with_nobody_there(self):
         rid, _ = self.stopped("--max-usd", "0.01")
         rec = self.rec(rid)

@@ -367,12 +367,12 @@ class TestQuotaRouting(Env):
 
     def test_a_limit_that_is_no_share_is_not_gone_by(self):
         """80 for 80 %, written by hand: nothing would ever be over it."""
-        for text, limit in (("80", 0.8), ("-1", 0.8), ("nan", 0.8), ("'80%'", 0.8), ("true", 0.8), ("1", 1.0), ("0", 0.0), ("0.6", 0.6)):
+        for text, limit in (("80", 0.8), ("-1", 0.8), ("nan", 0.8), ("'80%'", 0.8), ("true", 0.8), ("1", 1.0), ("0", 0.0), ("0.6", 0.6), ("'0.6'", 0.6)):
             with self.subTest(text=text), mock.patch("sys.stderr", io.StringIO()) as err:
                 quota._no_share.clear()
                 cfg = {"quota": tomllib.loads(f"avoid_above = {text}")}
                 self.assertEqual([quota.avoid_above(cfg) for _ in range(2)], [limit] * 2)
-                self.assertEqual(err.getvalue().count("quota.avoid_above"), text not in ("1", "0", "0.6"))
+                self.assertEqual(err.getvalue().count("quota.avoid_above"), text not in ("1", "0", "0.6", "'0.6'"))
 
     def test_probes_use_cli_login_without_inherited_credentials(self):
         env = {key: "fake-secret" for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY",

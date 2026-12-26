@@ -104,6 +104,26 @@ class TestFollowUpOnAnotherAgent(DeepSeekEnv):
         self.assertFalse(call["base_url"])
         self.assertIn("ANOTHER TASK", call["prompt"])
 
+    def test_so_does_one_that_climbs_while_it_works(self):
+        seat = ("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "--effort", "low", "--seat", "s",
+                "--mode", "write", "--review", "off")
+        self.j(*seat, "FIRST TASK: write a")
+        n = len(self.calls())
+        self.ccx(*seat, "ANOTHER TASK", env={"FAKE_STATUS": "blocked"})
+        calls = [c for c in self.calls()[n:] if c["prompt"]]
+        self.assertIn("same session", calls[0]["prompt"])
+        call = next(c for c in calls if not c["base_url"])
+        self.assertIn("ANOTHER TASK", call["prompt"])
+        self.assertNotIn("same session", call["prompt"])
+
+    def test_a_short_task_is_not_looked_for_inside_other_words(self):
+        first = self.j("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "--effort", "low", "--mode", "write",
+                       "--review", "off", "test")["run_id"]
+        self.no_money_left()
+        n = len(self.calls())
+        self.ccx("resume", first, "add tests for the latest parser")
+        self.assertIn("add tests for the latest parser", next(c for c in self.calls()[n:] if c["prompt"])["prompt"])
+
     def again_seat(self, seat):
         n = len(self.calls())
         self.ccx(*seat, "ANOTHER TASK")

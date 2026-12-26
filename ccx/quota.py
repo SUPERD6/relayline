@@ -19,7 +19,7 @@ import os
 import re
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -426,8 +426,9 @@ def avoid_above(cfg: dict) -> float:
     """The setting of that name. What is no share from 0 to 1 (80 for 80 %, written by hand) would never be reached: the
     default counts then, and ccx says so."""
     raw = (cfg.get("quota") or {}).get("avoid_above", AVOID_ABOVE)
-    if type(raw) in (int, float) and 0 <= raw <= 1:
-        return float(raw)
+    with suppress(TypeError, ValueError):
+        if type(raw) is not bool and 0 <= float(raw) <= 1:
+            return float(raw)
     if repr(raw) not in _no_share:
         _no_share.add(repr(raw))
         print(f"ccx: quota.avoid_above = {raw!r} is no share from 0 to 1; ccx goes by {AVOID_ABOVE}", file=sys.stderr, flush=True)

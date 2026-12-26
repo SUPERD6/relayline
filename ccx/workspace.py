@@ -1410,7 +1410,9 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             with keptgit.kept(snap):
                 snap["after"] = tree_state(cwd)
                 snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
-                snap["end_ts"], snap["end_branch"] = time.time(), _git(cwd, "symbolic-ref", "-q", "HEAD")[1]      # "": on none
+                snap["end_ts"] = time.time()
+                if not snap.get("store"):                       # there the branch is one of ccx's own copy
+                    snap["end_branch"] = _git(cwd, "symbolic-ref", "-q", "HEAD")[1]             # "": on none
                 snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
                 # to tell a staged-then-deleted entry of the run from one made after it ended
