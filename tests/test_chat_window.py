@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import chatdesk_window, cli
+from ccx import chatdesk_window, cli, ui
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
@@ -47,13 +47,29 @@ def test_opened_from_the_icon_there_is_nowhere_to_print(tmp_path):
     log = hub / "ccx" / "ui-window.log"
     try:
         for _ in range(400):
-            if p.poll() is not None or log.exists() and "http://127.0.0.1:" in log.read_text(encoding="utf-8"):
+            if p.poll() is not None or log.exists() and "stops on its own" in log.read_text(encoding="utf-8"):
                 break
             time.sleep(.05)
-        assert p.poll() is None and "http://127.0.0.1:" in log.read_text(encoding="utf-8")
+        said = log.read_text(encoding="utf-8")
+        assert p.poll() is None and "http://127.0.0.1:" in said and "stops on its own" in said
+        assert "#" not in said                                  # the address alone, as it stays in a file
     finally:
         p.kill()
         p.wait()
+
+
+def test_the_window_opened_from_the_icon_gets_the_complete_address(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setattr(chatdesk_window, "open_window", lambda url: bool(opened.append(url)))     # it did not start: a tab
+    monkeypatch.setattr(ui, "open_browser", opened.append)
+    monkeypatch.setattr(ui.UI, "serve", lambda self: self.httpd.server_close() or "stopped")
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    code = cli.main(["ui", "--chat", "--window"])
+    sys.stderr.close()
+    said = (tmp_path / "hub" / "ccx" / "ui-window.log").read_text(encoding="utf-8")
+    assert code == 0 and len(opened) == 2 and all("/#k=" in x for x in opened) and "#" not in said and "ccx ui --chat" in said
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="there it is made")
