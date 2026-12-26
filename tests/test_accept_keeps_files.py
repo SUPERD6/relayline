@@ -24,7 +24,7 @@ FREE = "open('.gitignore','w').write('.ccx/\\n'); "
 CASES = {"no longer ignored": (FREE + "open('notes.txt','w').write('theirs')", "notes.txt", "notes.txt"),
          "still ignored": ("import subprocess as s; open('notes.txt','w').write('theirs'); s.run(['git','add','-f','notes.txt'])", "notes.txt", "notes.txt"),
          "a folder of that name": (FREE + "import os; os.mkdir('build'); open('build/x','w').write('theirs')", "build", "build"),
-         "a file for a folder": (FREE + "open('out','w').write('theirs')", "out/mine.txt", "out/"),
+         "a file for a folder": (FREE + "open('out','w').write('theirs')", "out/mine.txt", "out/: "),
          "never ignored": ("open('new.txt','w').write('theirs')", "new.txt", "new.txt")}
 MINE = b"mine\r\nand only here\n"
 
@@ -300,7 +300,7 @@ def test_a_file_for_a_submodule(tmp_path, old_git):
     git(tmp_path / "wt", "commit", "-qm", "side")
     with git_is(old_git):
         out = autonomy.merge_branch(repo, "side", "m")
-    assert out["in_way"] and (inner / "x").read_text(encoding="utf-8") == "1" and git(inner, "log", "--format=%s") == "inner", out
+    assert out["in_way"] == ["inner/"] and (inner / "x").read_text(encoding="utf-8") == "1" and git(inner, "log", "--format=%s") == "inner", out
 
 
 def test_what_cannot_be_told_is_no_and_is_said(tmp_path):
@@ -358,7 +358,7 @@ def test_all_that_goes_with_a_folder_is_named(tmp_path):
     git(repo, "rm", "-q", "--cached", "out/a")
     git(repo, "commit", "-qm", "not git's")                # what git left over lies among the person's own then
     said = accept._by_hand(repo, "work", head, prev)
-    assert "out/: move them away first" in said, said
+    assert "out/: move them away first" in said and "left over" not in said, said
 
 
 def test_what_git_left_over_is_only_to_be_deleted(tmp_path):
@@ -374,6 +374,14 @@ def test_what_git_left_over_is_only_to_be_deleted(tmp_path):
         (repo / "gone").write_text(text, encoding="utf-8")
         said = accept._by_hand(repo, "work", head, prev)
         assert says in said and not_that not in said, said
+    (repo / "gone").unlink()
+    (repo / "same").write_text("1", encoding="utf-8")
+    try:
+        os.symlink("same", repo / "gone")
+    except OSError:                                        # Windows without the right to make one
+        return
+    said = accept._by_hand(repo, "work", head, prev)
+    assert "gone: move them away first" in said and "left over" not in said, said
 
 
 def test_two_that_share_no_history_are_gits_to_refuse(tmp_path):
