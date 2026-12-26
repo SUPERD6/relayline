@@ -1,6 +1,7 @@
 """A password in a command line that a person or an AI wrote among other words does not go on to the next AI, a note or a
 file; what stands around it does."""
 import json
+import time
 
 import pytest
 
@@ -69,8 +70,73 @@ def test_what_carry_on_gives_the_next_ai():
     assert PASS not in asked and "er2" not in asked and "deploy with --password [redacted] and check it" in asked and cut
 
 
+@pytest.mark.parametrize("text, left", [
+    ('-H "Authorization: ApiKey hunter2" x', '-H "Authorization: [redacted]" x'), ("Authorization: SSWS hunter2", "Authorization: [redacted]"),
+    ('{\\"Authorization\\": \\"Bearer hunter2\\"}', '{\\"Authorization\\": \\"[redacted]\\"}'),
+    ("请求头是Authorization: Basic hunter2==", "请求头是Authorization: [redacted]"),
+    ("用mysql -uroot -phunter2 登录", "用mysql -uroot -p[redacted] 登录"), ("out\\nmysql -phunter2 x", "out\\nmysql -p[redacted] x"),
+    ("用curl -U me:hunter2 x", "用curl -U me:[redacted] x"), ("curl -u :hunter2 x", "curl -u :[redacted] x"),
+    ("DB_PASS=int$hunter2 make", "DB_PASS=[redacted] make"), ("MYSQL_PWD=true.hunter2 x", "MYSQL_PWD=[redacted] x"),
+    ("SECRET_KEY=hunter2abc x", "SECRET_KEY=[redacted] x"), ("APP_KEY=hunter2 x", "APP_KEY=[redacted] x"),
+    ("用 --password=hunter2，然后修复登录页面", "用 --[redacted]，然后修复登录页面"),
+    ('用 --token="hunter2"然后修复登录页面', "用 --[redacted]然后修复登录页面")])
+def test_names_schemes_and_chinese_beside_a_command(text, left):
+    assert transcript.redact_words(text) == left == transcript.redact_words(left)
+
+
+@pytest.mark.parametrize("text", [
+    "GET /cb?password=[redacted]&token=hunter2secret", "password=[redacted]hunter2pass", "--password [redacted]hunter2",
+    '-u "me:[redacted] hunter2"', "--password hunter2:[redacted]", 'password="[redacted] hunter2"', "password=[redacted]，token=hunter2real"])
+def test_a_mask_that_was_there_hides_nothing_beside_it(text):
+    assert PASS not in transcript.redact_words(text) and PASS not in transcript.redact("x " + text, *transcript.COMMAND_SECRETS)
+
+
+@pytest.mark.parametrize("text", [
+    "mysql with docker run -p 3306:3306 mysql:8", "mysql first then mkdir -p data/db", "docker run -u 1000:1000 img",
+    "./app -url=https://h/page", "chrome --user-data-dir=C:\\Users\\x", "add --token handling to it", "(the --token option).",
+    "the --token option，然后", "ssh://git@github.com/x", '["https://a.com","x@y.z"]', "git push -u origin a:b", "run mysql -p and type it",
+    "Authorization: required for all", "password=[redacted]，然后修复"])
+def test_what_only_looks_like_one_stays(text):
+    assert transcript.redact_words(text) == text
+
+
+def test_a_long_line_takes_no_long_time():
+    began = time.process_time()
+    transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
+    assert time.process_time() - began < 5
+
+
+def test_plans_and_runs_are_masked_before_the_cut(tmp_path, monkeypatch):
+    from ccx import ledger
+    from ccx.commands import memory
+    long = "x" * 170 + ' --password "hunter2 correct horse battery" y'
+    assert "correct" not in "".join(transcript.plan_from_text([f"1. {long}\n2. go on"]))
+    monkeypatch.setattr(ledger, "rows", lambda p: [{"run_id": "r1", "lead_session": "s", "to": "codex", "status": "done"}])
+    monkeypatch.setattr(ledger, "load_run", lambda p, i: {"result": {"summary": long}})
+    text = memory.session_runs(None, "s")
+    assert "r1" in text and "correct" not in text and PASS not in text
+
+
+def test_what_a_failed_command_printed(tmp_path):
+    f = tmp_path / "c.jsonl"
+    f.write_text("\n".join(json.dumps(x) for x in (
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "make"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1", "is_error": True,
+                                                  "content": f"no --password {PASS} " + "z" * 100}]}})), encoding="utf-8")
+    failed = transcript.read_claude(f)["failed"]
+    assert failed and PASS not in failed[0]["out"], failed
+    from ccx.agents import agy_transcript
+    from test_takeover_antigravity import RUN, result, step
+    f = tmp_path / "c" / ".system_generated" / "logs" / "transcript.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("\n".join(json.dumps(x) for x in (step(RUN), result(error=f"no --password {PASS} " + "z" * 285))), encoding="utf-8")
+    failed = agy_transcript.read_handoff(f)["failed"]
+    assert failed and "ter2" not in failed[0]["out"], failed
+
+
 def test_notes_and_packets(tmp_path):
-    assert PASS not in takeover._quote("x" * 80 + SAYS) + relaypack._line(SAYS, 30) + relaypack._block(SAYS, 30, tail=True)
+    for said in (takeover._quote("x" * 60 + SAYS), relaypack._line(SAYS, 40), relaypack._block(SAYS, 30, tail=True)):
+        assert PASS not in said and "redacted" in said
     assert context_share._short(SAYS, 30) == "deploy with --password [red..."
     assert user_words.sanitize(SAYS) == "deploy with --password [redacted] and check it"
 
