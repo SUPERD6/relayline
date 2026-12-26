@@ -136,7 +136,7 @@ def test_a_check_cannot_change_what_may_be_spent(hub, tmp_path, without):
     assert len(onlyperson.waiting(hub)[0]) == 1 and not list((hub.state / "checks").iterdir())
 
 
-def test_a_check_counts_for_its_own_hub_and_as_long_as_it_runs(hub, tmp_path, monkeypatch):
+def test_a_check_counts_as_long_as_it_runs(hub, tmp_path, monkeypatch):
     other = type(hub)(tmp_path / "other")
     monkeypatch.setenv(nested.CHECK, str(other.hub))
     assert nested.inside_job(hub, sure=True) is None and nested.inside_job(other, sure=True) == nested.IN_CHECK
@@ -182,13 +182,13 @@ class TestTheNextTaskInAnOldConversation(AdapterEnv):
         self.env.update(CCX_LEAD="claude", CCX_NO_LATE_REVIEW="1")
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text("[run]\nmax_usd = 2\n", encoding="utf-8")
-        for cap in ("1", "80"):
+        for cap, *more in (("1",), ("70", "--usual-cap", "--label", "q:x"), ("80",)):
             r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--review", "off", "--seat", "one",
-                         "--max-usd", cap, "look at it")
+                         "--max-usd", cap, *more, "look at it")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))["continued"])
         told = (self.hub / "ccx" / "only-person" / "done.jsonl").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([json.loads(x)["line"] for x in told], ["ccx run --max-usd 80.0"])
+        self.assertEqual([json.loads(x)["line"] for x in told], ["ccx run --max-usd 70.0", "ccx run --max-usd 80.0"])
 
 
 def test_without_a_usual_cap_none_is_above_it(hub, monkeypatch):

@@ -57,9 +57,10 @@ def detach(args: list[str], log: Path, env: dict, cwd: str | None = None):
     from .. import lead
     from ..config import ccx_argv
     from ..winproc import BACKGROUND as kw   # hidden console: its git/codex/claude calls pop no windows
+    args = [x for x in args if x != "--bg" and (x != "--usual-cap" or lead.by_connection())]
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as lf:
-        return subprocess.Popen([*ccx_argv(), *[x for x in args if x != "--bg"]], stdout=lf,
+        return subprocess.Popen([*ccx_argv(), *args], stdout=lf,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
                                 cwd=cwd or os.getcwd(), **kw)
 
