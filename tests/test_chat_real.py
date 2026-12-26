@@ -23,7 +23,7 @@ class TestFromASentenceToAResult(Writes):
     def setUp(self):
         super().setUp()
         self.pages = []
-        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False))
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
 

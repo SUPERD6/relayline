@@ -116,8 +116,16 @@ def test_a_job_started_from_inside_a_job_is_refused_whatever_the_variables_say(h
 @pytest.mark.parametrize("pid", ["x", 2 ** 70, None, [1]])
 @pytest.mark.parametrize("sure", [True, False])
 def test_a_damaged_record_of_another_job_stops_nobody_for_certain(hub, pid, sure):
-    job(hub, ccx_pid=pid, pid=pid, started_by=None)
-    assert (nested.inside_job(hub, sure=sure) or "cannot tell").count("cannot tell") == 1
+    rid = job(hub, ccx_pid=pid, pid=pid, started_by={"clock": 10 ** 400}, run_id="a\0b")
+    said = nested.inside_job(hub, sure=sure)
+    assert said is None if sure else said is None or "cannot tell" in said and "\0" not in said
+    agent = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)        # its sub-agent is there, beside this
+    try:
+        job_file = hub.runs / rid / "run.json"
+        job_file.write_text(json.dumps({**json.loads(job_file.read_text(encoding="utf-8")), "pid": agent.pid}), encoding="utf-8")
+        assert nested.inside_job(hub, sure=sure) is None or not sure
+    finally:
+        agent.communicate(b"\n")
 
 
 def test_how_deep_goes_by_the_setting(hub, monkeypatch):

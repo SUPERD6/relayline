@@ -167,7 +167,7 @@ def _unclear(rec: dict) -> bool:
     if table is None or me not in table or LINUX and not _own_proc():
         return True
     back = float("inf")                                     # how far the clock may have been set back since: not known
-    if type(then) in (int, float) and then == then:
+    if type(then) in (int, float) and abs(then) < 1e15:       # nan: neither
         back = then - (min(runners.clock_base(), runners.CLOCK_BASE_AT_START) if WINDOWS else runners.clock_base())
         back = back if back > 1 else 0.0                    # (elsewhere the base also moves when the machine sleeps)
     line = _line(table, me)
@@ -256,8 +256,20 @@ def look(p) -> tuple[list[dict], list[str]]:
                 unread.append(f"the record of job {name}")
             continue
         if rec.get("state") == "running":
-            out.append(rec)
+            out.append({**rec, "run_id": name})             # the folder's name, whatever a damaged record says
     return out, unread
+
+
+def _at_work(rec: dict, agent: int | None, folder: Path) -> bool:
+    """May this job's ccx or its sub-agent still be there? What a damaged record does not tell is asked of its folder."""
+    for there in (lambda: runners.ccx_alive(rec), lambda: runners.pid_alive(agent) and runners.same_process(agent, rec.get("pid_start"))):
+        try:
+            if there():
+                return True
+        except (ValueError, TypeError, OverflowError):
+            if moving(folder):
+                return True
+    return False
 
 
 def moving(folder: Path) -> bool:
@@ -325,7 +337,7 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
     for rec in jobs:
         by = rec.get("started_by")
         if not rec.get("ccx_pid") and isinstance(by, dict):
-            where, folder = _starter(by, ups, mine, here), p.runs / str(rec.get("run_id"))
+            where, folder = _starter(by, ups, mine, here), p.runs / rec["run_id"]
             if where == "above":
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
             # held back only while a sub-agent may be at work: one that has started has spoken, and its folder moves
@@ -349,12 +361,10 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
             return f"this AI is doing the ccx job {rec.get('run_id')}"
         if lasting or unclear:
             continue
-        try:
-            at_work = runners.ccx_alive(rec) or runners.pid_alive(agent) and same
-        except (ValueError, TypeError, OverflowError):      # a damaged record: ask its folder
-            at_work = moving(p.runs / str(rec.get("run_id")))
+        folder = p.runs / rec["run_id"]
+        at_work = _at_work(rec, agent, folder)
         if LINUX and not at_work and not _own_proc():       # the record's numbers mean nothing here: ask its folder
-            at_work = moving(p.runs / str(rec.get("run_id")))
+            at_work = moving(folder)
         if at_work and _unclear(rec):
             unclear = str(rec.get("run_id"))
     if far and not sure:
