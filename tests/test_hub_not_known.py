@@ -65,6 +65,21 @@ class TestTheCommands(Env):
         self.file.unlink()
         self.assertTrue(json.loads(self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look").stdout)["ok"])
 
+    def test_nor_is_the_file_replaced_or_a_tool_wired_to_the_default_hub(self):
+        for bad in (BROKEN.encode(), "hub = '/mine'\n".encode("utf-16"), b"hub = 'D:/\xce\xd2'\n"):
+            self.file.write_bytes(bad)
+            for argv in (("setup", "--yes"), ("setup",), ("sync", "--apply"), ("setup", "--restore", "none.zip", "--yes")):
+                with self.subTest(argv, bad=bad):
+                    r = self.ccx(*argv, stdin="")
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertNotIn("--force", r.stdout)
+                    self.assertEqual(self.file.read_bytes(), bad)
+        self.assertFalse(self.hub.exists())
+        self.file.write_bytes(BROKEN.encode())
+        for argv in (("setup", "--yes"), ("sync", "--apply"), ("setup", "--restore", "none.zip", "--yes")):
+            r = self.ccx(*argv, stdin="")
+            self.assertIn("cannot tell which hub is yours", r.stdout + r.stderr, argv)
+
     def test_a_hub_that_is_named_is_known(self):
         self.file.write_text(BROKEN)
         r = self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look", env={"CCX_HUB": str(self.work.parent / "named")})
@@ -173,6 +188,15 @@ class TestWhatCcxPassesOn(Env):
         self.assertTrue(stop.dispatch_mark(config.paths()).exists())
         self.assertIn("gone.toml", str(self.file.readlink()))
         self.assertEqual(doctor.config_row(config.paths())[0], "FAIL")
+        self.file.unlink()
+        (self.hub / "ccx" / "settings.toml").symlink_to(self.work / "gone.toml")
+        self.log.unlink(missing_ok=True)                             # `ccx doctor` asks each tool for its version
+        self.assertEqual(self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look").returncode, 3)
+        self.assertFalse(self.log.exists())
+        folder = self.work / "folder"
+        folder.symlink_to(self.work / "away", target_is_directory=True)
+        with mock.patch.dict(os.environ, CCX_CONFIG=str(folder / "config.toml")):
+            self.assertIn("cannot be read", config.hub_unknown())
 
     def test_a_folder_that_cannot_hold_one_has_none(self):
         (self.work / "a file").write_text("")

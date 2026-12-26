@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..config import DELEGATE_AGENTS, Paths, data_dir, keep_hub_words, load_config, paths
 from ..inplace import read, rewrite
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
@@ -70,6 +70,8 @@ def cmd_selftest(a) -> int:
 def cmd_sync(a) -> int:
     from ..sync import sync_all
     parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
+    if a.apply:
+        keep_hub_words()
     plan = sync_all(paths(), apply=a.apply, parts=parts)
     for x in plan.actions:
         print(x)

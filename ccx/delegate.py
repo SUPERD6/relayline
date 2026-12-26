@@ -2089,13 +2089,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         publish()
     beat.record = record
+    unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
     except DispatchStopped as e:
         if not (run_dir / "stop.request").exists():
-            why = str(e) if isinstance(e, HubUnknown) else "what started it was stopped"
-            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": why})
+            unknown_hub = str(e) if isinstance(e, HubUnknown) else None
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": unknown_hub or "what started it was stopped"})
 
     _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
@@ -2261,7 +2262,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (run_dir / "final.lock").exists():
             return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():                    # stopped between attempts: start nothing more
-            oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
+            oc = Outcome(ok=False, kind="user_stopped", error=unknown_hub or "stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
         if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
             oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)

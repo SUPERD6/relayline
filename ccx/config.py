@@ -123,7 +123,7 @@ def user_config() -> dict:
     try:
         text = f.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, NotADirectoryError):
-        if f.is_symlink():                   # it is somewhere else, and that place is not there now
+        if any(os.path.lexists(x) and not x.exists() for x in (f, *f.parents)):     # a link to a place that is away now
             raise
         return {}
     return tomllib.loads(text)
@@ -171,6 +171,12 @@ def require_hub(p: Paths | None = None) -> None:
         raise ValueError(NO_HUB.format(why=why))
 
 
+def keep_hub_words() -> None:
+    """Before something is written that says which hub is meant, or goes into it."""
+    if why := hub_unknown():
+        raise ValueError(f"nothing was changed: ccx cannot tell which hub is yours. {why}. Put that file right first")
+
+
 def hub_env(p: Paths) -> dict[str, str]:
     """The hub of `p` for the environment of what ccx starts, which can then still tell whether anybody named it."""
     return {"CCX_HUB": str(p.hub), HUB_FROM: "" if hub_named() else f"{'guess' if p.guessed else 'file'}:{p.hub}"}
@@ -184,7 +190,7 @@ def hub_dir() -> Path:
         hub = user_config().get("hub")
         if hub and isinstance(hub, str):
             return Path(hub).expanduser()
-    except (OSError, ValueError) as e:       # what stops or looks at work goes on
+    except (tomllib.TOMLDecodeError, FileNotFoundError) as e:
         # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
         warn_once(_unreadable(e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
                   "until that is put right (`ccx doctor`, row 'ccx config')")
@@ -408,7 +414,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
-        if f.is_symlink() or f.exists():
+        if os.path.lexists(f):
             try:
                 with open(f, "rb") as fh:
                     over = tomllib.load(fh)
