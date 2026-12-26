@@ -356,6 +356,20 @@ class TestARecordThatCannotBeRead(ListEnv):
         self.assertEqual(unread, [])                             # a folder without one never got that far
 
 
+class TestALaterTryIsTheSameTask(ListEnv):
+    def test_also_after_it_worked_in_a_copy(self):
+        self.project(**{"a.py": "x = 1\n"})
+        failed = [{**FAILED, "summary": f"broken {w}", "write": {"w.txt": "1"}} for w in ("here", "tree", "leaf")]
+        self.answers(one=failed, two=[wrote(hang=2, write={"two.txt": "2"})])
+        i, _ = self.add("one", "--mode", "write"), self.add("two", "--mode", "write")
+        self.q("nod")
+        self.ccx("q", "run", *KEEP)
+        self.ccx("q", "run", *KEEP)
+        self.assertEqual(len(self.asked("one")), 3)
+        self.assertTrue(self.item(i)["worktree"])
+        self.assertEqual(len(list((paths().state / "task-locks").glob("*.lock"))), 2, "one for each of the two pieces")
+
+
 class TestTheHold(ListEnv):
     def test_shared_in_one_process_and_let_go_at_the_end(self):
         p, name, held = paths(), "k", []

@@ -967,7 +967,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
         from .delegation import Doing, done_before
-        name = same_task.key_of({**it, "mode": m["mode"], "mode_source": m["source"]}, root)
+        # its `worktree` is where its last run was, not a wish as in a plan: a later try is the same task
+        name = same_task.key_of({**it, "worktree": None, "mode": m["mode"], "mode_source": m["source"]}, root)
         last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
         if last and any(last[0] in (x.get("run"), x.get("live"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
             last = None                    # another piece of this list, in the same words: it is meant
