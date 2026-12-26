@@ -415,6 +415,15 @@ def start(capsys, *more):
     return ask(capsys, "mem", "delta", "--as", "claude", *more)[1]
 
 
+def test_nobody_sits_at_the_empty_device():
+    """Windows says that it is a terminal."""
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "USERPROFILE")}
+    env["PYTHONPATH"] = str(Path(cli.__file__).resolve().parents[1])
+    r = subprocess.run([sys.executable, "-c", "from ccx import lead; print(lead.lead_identity(), lead.a_person())"], env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["user", "False"], r.stderr
+
+
 def test_a_leading_ai_is_let_through_and_the_next_start_tells_the_person_once(repo, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDECODE", "1")
     assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
