@@ -123,12 +123,12 @@ def same_work(observed, dropped=frozenset()):
             line = _line(tip, observed)
             work = asked_about(line) if tip in dropped else speaks(line)
             tips[n] = work["run_id"] if work else tip
-            since[tips[n]] = (work if work and tip in dropped else asked_of(line)).get("ts")
-        tips = list(dict.fromkeys(tips))
+            since[tips[n]] = (work if work and tip in dropped else asked_of(line)).get("ts"), observed[tips[n]][1].get("ts")
+        tips = list(dict.fromkeys(i for i in tips if i not in dropped)) or tips       # one is left: what it was about is not known here
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
-            times = [since[i] for i in tips]
-            if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
+            times = [since[i] for i in tips]           # as new as each other: the one that began last
+            if all(ledger.is_finite_num(t) for both in times for t in both) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         found.append((group, latest))
     return derived, found
