@@ -839,7 +839,7 @@ def test_a_merge_into_a_protected_branch_that_an_ai_in_the_lead_typed_waits_for_
         (row,) = on_the_list()
     assert row["what"] == "merge" and row["who"] == "claude" and not row["against"] and "why_not" not in out["next"], (row, out)
     assert git(repo, "rev-parse", "HEAD") == before and not wq.load(repo)["items"]
-    assert any(row["line"] in str(x) for x in waiting.asks(paths())[0])
+    assert any(row["line"] in str(v) for x in waiting.asks(paths())[0] for v in x.values())
     nobody_leads(monkeypatch)
     code, out = typed(capsys, *shlex.split(row["line"])[1:])
     assert code == 0 and [x["run"] for x in out["accepted"]] == [run_id], out

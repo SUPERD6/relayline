@@ -86,8 +86,9 @@ def test_the_person_sees_the_commit_they_agree_to_and_no_password(repo, state):
     assert "x --password [redacted]" in text and "hunter2" not in text and "correct" not in text
 
 
-def test_what_speaks_against_a_request_is_masked_before_it_is_cut(repo, state):
+def test_what_speaks_against_a_request_is_masked_before_it_is_cut(repo, state, monkeypatch):
     from ccx import onlyperson
+    monkeypatch.setenv("CLAUDECODE", "1")                  # what the person typed is not kept for them
     p, secret = paths(), ' --password "hunter2 correct horse battery" y'
     assert onlyperson.leave(p, "merge", repo, ["q", "accept", "r1", "--into-protected"], ["r1"], ["x" * 135 + secret])
     row = onlyperson.waiting(p)[0][0]
