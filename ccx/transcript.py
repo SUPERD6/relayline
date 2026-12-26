@@ -48,8 +48,8 @@ _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
 
 
-def _secret(value: str) -> re.Pattern:
-    return re.compile(rf"({_KEY}|{_CALLED}(?:{value})|\b[0-9a-f]{{40,}}\b"
+def _secret(value: str, commit: str = r"|\b[0-9a-f]{40,}\b") -> re.Pattern:
+    return re.compile(rf"({_KEY}|{_CALLED}(?:{value}){commit}"
                       r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
 
 
@@ -83,6 +83,9 @@ _CHINESE = r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
 _WORD_END = "`" + _CHINESE
 
 
+_NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
+
+
 def _in_words() -> tuple[re.Pattern, ...]:
     """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
     or `the --token option` is none, and what is around a value stays."""
@@ -98,9 +101,9 @@ def _in_words() -> tuple[re.Pattern, ...]:
     numbers = rf"\d[\d.]*(?::\d+)+(?:/\w+)?{stop}"                                     # `-p 3306:3306`, `-u 1000:1000`
     is_address = r"""\\?["']?(?:[a-z]:[\\/]|(?:[a-z]+=)?[a-z][a-z0-9+.-]*://)"""       # with the rest of a name: `-url=https://…`
     user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
-    opens = r"""["'`\\(\u2018\u201c\u3000-\u303f\uff08]"""                                # quotes and brackets before a value
-    auth = rf"""{opens}*(?!{opens}|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
-    folder = r"(?!(?-i:(?<![A-Z_])PWD|(?<=OLD)PWD)=(?:[\\/.~$]|[a-z]:))"
+    opens = rf"""(?:["'`*(\u2018\u201c\u3000-\u303f\uff08]|(?!{_NEW_LINE})\\)"""           # quotes and brackets before a value
+    auth = rf"""{opens}*(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    folder = r"(?!(?:(?<![a-z_;])(?<!; )|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~|\$\(|(?-i:\$\{?[A-Z_]+\b)|[a-z]:[\\/]))"     # not a password
     return tuple(re.compile(x, re.I) for x in (
         folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
         rf"={is_type}{value}",
@@ -108,14 +111,16 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'])?[ \t]*[=:][ \t]*(?:\\?["'])?(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
+        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
 
 
-_WORD_SECRETS = (_secret(rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
+_WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_BUT_COMMITS = (_secret(_WORD, ""), *_WORD_SECRETS[1:])
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,
@@ -128,9 +133,9 @@ def redact(text: str, *more: re.Pattern) -> str:
     return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
 
 
-def redact_words(text: str) -> str:
-    """`redact` for what a person or an AI said, with the command lines in it."""
-    return redacted(text or "", *_WORD_SECRETS)
+def redact_words(text: str, commits: bool = False) -> str:
+    """`redact` for what a person or an AI said, with the command lines in it. `commits`: a commit's number stays."""
+    return redacted(text or "", *(_BUT_COMMITS if commits else _WORD_SECRETS))
 
 
 def without_keys(text: str) -> str:

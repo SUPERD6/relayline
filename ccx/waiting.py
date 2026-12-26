@@ -67,7 +67,9 @@ def _about(path: Path, home: Path) -> bool:
 
 
 def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
-    row = {"id": rid, "title": printed.one_line(title, 300), "why": printed.one_line(why, 300), "do": do, "cmd": None,
+    from .transcript import redact_words
+    title, why = (printed.one_line(redact_words(str(x or ""), commits=True), 300) for x in (title, why))    # before the cut
+    row = {"id": rid, "title": title, "why": why, "do": do, "cmd": None,
            "look_at": None, "of": None, "url": None, "who": None, **more}
     return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
 

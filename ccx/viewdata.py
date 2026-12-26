@@ -120,7 +120,8 @@ def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
 
 
 def _short(text: str) -> str:
-    line = next((x.strip() for x in (text or "").splitlines() if x.strip()), "")
+    from .transcript import redact_words
+    line = redact_words(next((x.strip() for x in (text or "").splitlines() if x.strip()), ""))      # before the cut
     return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + "…"
 
 

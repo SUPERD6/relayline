@@ -239,7 +239,8 @@ def _mark_later(items):
 
 
 def _short(value, size=60):
-    text = printed.spaced(str(value)).encode("utf-8", "replace").decode("utf-8")
+    from .transcript import redact_words
+    text = printed.spaced(redact_words(str(value))).encode("utf-8", "replace").decode("utf-8")       # masked before the cut
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
