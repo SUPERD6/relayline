@@ -226,7 +226,7 @@ def test_a_kill_at_any_step_of_what_the_page_takes_in(tmp_path, at, then):
     before = x.files()
     assert dies_at(at, x.p.hub, f"filemoves.take(p, {x.runs!r})")
     x.move(then)
-    after = {"a.txt": TEXT.replace("line 3\n", "LINE 3\n").encode(), **{f"n{i}.txt": f"{i}\n".encode() for i in range(6)}}
+    after = {"a.txt": TEXT.replace("line 3\n", "LINE 3\n").encode(), **{f"n{i}.txt": f"{i}{os.linesep}".encode() for i in range(6)}}
     assert x.files() == (after if then else before)
     assert "left" not in filemoves.taken(x.p, x.runs[-1])
 
@@ -263,28 +263,31 @@ def test_what_a_killed_call_left_beside_its_place_is_found_first(proj, name, rul
 
 def test_of_a_file_that_came_between_two_rounds(proj):  # noqa: F811
     """The second went on with it there; both go together."""
+    was = (proj.work / "a.txt").read_bytes()
     run = write(proj, "open('a.txt','w').write('two\\n')")
     proj.put({"notes.txt": LINES})
     write(proj, sets("notes.txt", 10, b"two\n"), "resume", run, "--mode", "write", "--review", "off", "go on")
     os.replace(proj.work / "notes.txt", swap.aside(proj.work / "notes.txt"))
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and (proj.work / "notes.txt").read_bytes() == LINES and (proj.work / "a.txt").read_bytes() == b"one\n", out
+    assert code == 0 and (proj.work / "notes.txt").read_bytes() == LINES and (proj.work / "a.txt").read_bytes() == was, out
 
 
 @pytest.mark.parametrize("rules", ["", ".*\n!.gitignore\n"], ids=["", "ignored"])
 def test_a_look_takes_nothing_away(proj, rules):  # noqa: F811
     proj.commit({".gitignore": ".ccx/\n" + rules})
+    was = (proj.work / "a.txt").read_bytes()
     run = write(proj, "open('a.txt','w').write('two\\n')")
-    (at := swap.aside(proj.work / "a.txt")).write_bytes(b"one\n")
+    (at := swap.aside(proj.work / "a.txt")).write_bytes(was)
     undo(proj, run)
     assert at.exists()
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and not at.exists() and (proj.work / "a.txt").read_bytes() == b"one\n", out
+    assert code == 0 and not at.exists() and (proj.work / "a.txt").read_bytes() == was, out
 
 
 def test_what_nobody_else_has_is_not_taken_away(proj):  # noqa: F811
+    was = (proj.work / "a.txt").read_bytes()
     run = write(proj, "open('a.txt','w').write('two\\n')")
     (at := swap.aside(proj.work / "a.txt")).write_bytes(MINE)
     assert not (undoback._has(proj.work, MINE)) and undoback._has(proj.work, b"one\n")
     code, out = undo(proj, run, "--apply")
-    assert at.read_bytes() == MINE and (proj.work / "a.txt").read_bytes() in (b"one\n", b"two\n"), out
+    assert at.read_bytes() == MINE and (proj.work / "a.txt").read_bytes() in (was, b"two\n", b"two\r\n"), out
