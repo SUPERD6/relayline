@@ -504,7 +504,7 @@ class Reads:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
                 need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=told(x["why"], self.p, lang),
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"], self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")

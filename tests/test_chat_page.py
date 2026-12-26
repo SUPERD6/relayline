@@ -865,6 +865,78 @@ def test_a_key_that_was_refused_is_not_put_away_after_a_change_either(served, tm
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_plan_comes_back_as_picked_or_not_at_all(served, tmp_path, monkeypatch):
+    b, say, who = _open(served, tmp_path), "document.getElementById('say')", "document.getElementById('who').innerText"
+    off, call = "window.old===undefined && !document.getElementById('offline').hidden", served.api.api.call
+    line = "document.querySelector('#reply .line').innerText"
+
+    def silent(*names):
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: call(name, asked) if names and name not in names else {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+    try:
+        b.evaluate("(()=>{document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        b.evaluate(ASK % "'Fix the foo'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        # its plan does not come, twice: who was picked is still there, and is who does it
+        silent("plan")
+        for _ in range(2):
+            b.evaluate(RELOAD)
+            b.wait_for(f"{FRESH} && {say}.value==='Fix the foo' && !document.getElementById('toast').hidden && {FREE}")
+            assert "Codex" in b.evaluate(who) and not b.evaluate("!!document.querySelector('#reply .card')")
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        assert b.evaluate(line).startswith("Codex")
+        # the text was changed while ccx was silent: the old plan is over
+        silent()
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        b.evaluate(f"(()=>{{const s={say};s.value='Fix the footer';s.dispatchEvent(new Event('input'))}})()")
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('offline').hidden && {FREE}")
+        assert b.evaluate(say + ".value") == "Fix the footer" and not b.evaluate("!!document.querySelector('#reply .card')")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for("document.querySelector('#job h2')?.innerText.includes('Fix the footer')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_ccx_took_is_not_put_away_as_unsent(served, tmp_path):
+    b, seen = _open(served, tmp_path), "(()=>{dispatchEvent(new Event('pagehide'));return sessionStorage.getItem('ccx-chat-left')||''})()"
+    slow = "(()=>{const real=fetch;window.fetch=async(u,o)=>{if(String(u).includes('%s')){window.asked=1;await new Promise(r=>{window.go=r})}return real(u,o)}})()"
+    try:
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value='shorter please';w.dispatchEvent(new Event('input'))})()")
+        assert "shorter please" in b.evaluate(seen)
+        b.evaluate(slow % "/look")                                                       # it was taken; what the page asks next is on its way
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for("window.asked===1")
+        assert "shorter please" not in b.evaluate(seen)
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value+=' and blue';w.dispatchEvent(new Event('input'))})()")
+        left = json.loads(b.evaluate(seen))
+        assert [w for _, w in left["written"]] == [" and blue"]
+        b.evaluate("window.go()")
+        b.wait_for(FREE)
+        # a key is refused after the text was changed: it is in there still
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        b.evaluate(slow % "/plan")
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for("window.asked===1")
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value+='!';s.dispatchEvent(new Event('input'));window.go()})()")
+        time.sleep(1)
+        assert KEY not in b.evaluate(seen)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_its_plan_first_also_asks_when_that_was_asked_for_before(served, tmp_path):
     b = _open(served, tmp_path)
     try:

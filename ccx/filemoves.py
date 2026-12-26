@@ -61,7 +61,7 @@ def _alone(p, top: Path, what: str, copy: Path | None = None):
     """Nobody else merges, undoes or changes files here, or in the copy they come from, meanwhile."""
     if hold := holds.held(top, "git"):
         cmd = holds.to_type(hold, "git")
-        raise Cannot(holds.said(hold, "git"), cmd and "held", look=holds.plain(hold["look_at"]), cmd=cmd, names=f" ({holds.listed(hold['names'])})" if hold["names"] else "")
+        raise Cannot(holds.said(hold, "git"), cmd and "held", cmd=cmd, look=holds.plain(hold["look_at"]) + (f" ({holds.listed(hold['names'])})" if hold["names"] else ""))
     try:
         with landing.landing(p, top, what):
             jobs, unread = nested.look(p)

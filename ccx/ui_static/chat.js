@@ -212,8 +212,9 @@
       if (out.project) $("project").value = wanted = out.project;
       if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
+      if (e.code === "secret" && $("say").value) keyed.add("box");                     // changed meanwhile, it still holds the key
       if (mine !== seq) return;
-      if (e.code === "secret") { answer = {secret: true}; sent = now; keyed.add("box"); } else { oops(e); resend(e, "box", now); }
+      if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
     }
     idle();
   }
@@ -376,6 +377,7 @@
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
   function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
+  let arrived = null;              // what a form sent and ccx took, until the form lets go of it: not to be put away as unsent
   async function act(name, body, files) {
     if (busy) return false;
     busy = acting = true; draw();
@@ -383,6 +385,7 @@
     try {
       const out = await write(name, body);
       ok = true;
+      if (files) arrived = {k: files, say: body.say || "", ids: body.attached || []};
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
     } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } if (name === "answer" && UNSURE.includes(e.code)) maybe[body.need] = true; oops(e); resend(e, files, body); await load(); }
     acting = false; idle();
@@ -416,7 +419,7 @@
       if (more.length || words) toast(t("left_over"));
       if (still()) closeForm();
     } catch { keyed.add(k); if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
-    finally { sending = null; if (form) { draw(); $("words").readOnly = false; } }
+    finally { sending = arrived = null; if (form) { draw(); $("words").readOnly = false; } }
   }
   /* The question that is being answered was answered elsewhere meanwhile, or asks something else by now. */
   const settled = () => form?.kind === "answer" && sending !== formKey(form) && !data.needs.some(n => n.id === form.need);
@@ -553,25 +556,31 @@
   try { left = JSON.parse(store(sessionStorage, LEFT)) || null; } catch { /* nothing there that can be read */ }
   if (left) {                      // what was written at once, the rest when ccx has said what there is
     if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
+    if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
+    wanted = left.project; own = left.own;
     Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
     for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
     lostFiles(left.files.flatMap(([, l]) => l.filter(f => !f.id)));
   }
   function putAway() {
-    const files = Object.entries(bags).map(([k, l]) => [k, l.map(f => ({name: f.name, size: f.size, id: f.id, sure: f.sure}))]).filter(([, l]) => l.length);
-    const written = Object.entries(drafts).filter(([k, w]) => w && !keyed.has(k)), text = keyed.has("box") ? "" : $("say").value;
-    const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS)), now = {text, files, written, unanswered: asked};
-    const {task, ...picked} = wish(), planned = !!(text && answer?.plan);
-    const all = left ? {...left, ...now} : {...now, wish: planned ? answer.wish : picked, planned, own, project: inside(), form: form && {...form, secret: undefined}};
+    const mail = arrived, rest = (k, w) => k === mail?.k && w.startsWith(mail.say) ? w.slice(mail.say.length) : w;
+    const files = Object.entries(bags).map(([k, l]) => [k, l.filter(f => k !== mail?.k || !mail.ids.includes(f.id)).map(f => ({name: f.name, size: f.size, id: f.id, sure: f.sure}))]).filter(([, l]) => l.length);
+    const written = Object.entries(drafts).map(([k, w]) => [k, rest(k, w || "")]).filter(([k, w]) => w && !keyed.has(k)), text = keyed.has("box") ? "" : $("say").value;
+    const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
+    const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
+    const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
+    const all = {text, files, written, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
     store(sessionStorage, LEFT, text || files.length || written.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {
     while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
     const was = left;
     if (!was) return;
-    if (!answer && !busy) {                                  // else it went on without this
-      if (data.projects.some(p => p.id === was.project)) { $("project").value = wanted = was.project; own = was.own; }
-      if (was.planned && $("say").value === was.text) plan({wish: was.wish}); else if (!was.planned) pick = was.wish;
+    if (!answer) {
+      const known = id => data.projects.find(p => id ? p.id === id : p.here)?.id;
+      if (!known(wanted)) { wanted = ""; own = false; }
+      if (known(wanted)) $("project").value = known(wanted);
+      if (sent && !busy) again();                            // else it was changed, or is asked already
     }
     const f = was.form;
     if (f?.loose) form = f; else if (f) { await show(f.job); if (job && jobId === f.job) form = {...f, seen: job.job.rev, by: job.job.by?.agent}; }
@@ -585,7 +594,7 @@
   $("box").addEventListener("submit", e => { e.preventDefault(); if (!busy) again(); });
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
-  $("say").addEventListener("input", () => { if (!$("say").value) keyed.delete("box"); if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
+  $("say").addEventListener("input", () => { if (!$("say").value) keyed.delete("box"); if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import ccx
-from ccx import apistart, landing, mcp_jobs, recover
+from ccx import apistart, filemoves, landing, mcp_jobs, recover
 from ccx.apijobs import told
 from ccx.filemoves import Cannot
 from ccx.handoff_store import Rejected
@@ -76,9 +76,14 @@ class TestTheReadersLanguage(Writes):
         old = self.ask("plan", wish=same)["plan"]["id"]                   # when nothing was at work yet: it says nothing of the other
         with writes(**HANGS):
             first = self.begin()
-            self.assertIn("同一件活正在做", self.chinese("cannot", "start", plan=old, request_id="b"))
-            second = self.begin()                                        # who was told of the other can have it done twice
-            self.assertNotEqual(second, first)
+            self.assertIn("同一句话的另一件活刚开始做", self.chinese("changed", "start", plan=old, request_id="b"))
+            # who was told of the other can have it done twice, and is told of that one before there is a third
+            told_of = self.ask("plan", wish=same)["plan"]
+            second = self.ask("start", plan=told_of["id"], request_id="c1")["done"]["job"]["id"]
+            self.assertEqual((told_of["same_as"], second == first), (first, False))
+            self.chinese("changed", "start", plan=told_of["id"], request_id="c2")
+            self.assertEqual(self.ask("start", plan=told_of["id"], request_id="c1")["done"]["job"]["id"], second)         # the same click
+            self.assertEqual(self.ask("plan", wish=same)["plan"]["same_as"], second)
             self.ask("stop", job=second, request_id="y")
             self.ended(second)
             with mock.patch.object(mcp_jobs, "LIVE", 1):
@@ -116,6 +121,13 @@ class TestTheReadersLanguage(Writes):
             (self.work / name).write_text("mine", encoding="utf-8", newline="")
         said = self.chinese("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="r")
         self.assertEqual([n for n in names if n in said], names, said)
+
+    def test_a_stop_names_what_to_look_at(self):
+        hold = {"kind": "git", "cwd": str(self.work), "look_at": str(self.work / ".git" / "config"), "names": ["core.hooksPath"], "why": "x", "run_id": None}
+        with mock.patch("ccx.holds.held", return_value=hold), self.assertRaises(Cannot) as no, filemoves._alone(self.p, self.work, "a test"):
+            pass
+        for lang, words in (("en", "config (core.hooksPath) and put right"), ("zh", "config (core.hooksPath)，把不该有的改掉")):
+            self.assertIn(words, told(no.exception, self.p, lang))
 
     def test_the_folder_is_in_use(self):
         row = self.copied()

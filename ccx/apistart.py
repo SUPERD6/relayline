@@ -301,7 +301,7 @@ class Plans:
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
         same = self._same(everything["facts"], project["id"], wish["task"], mode)
-        if same and same.running:                          # it is started only by who was told: ccx is not to turn it down for that
+        if same and same.running:                          # who starts it was told (`start` looks again): ccx is not to turn it down for that
             a["flags"].append("--again")
         for name, applies in (("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
@@ -321,7 +321,7 @@ class Plans:
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
-                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred]})))
+                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "same": [project["id"], same.job.id if same else None]})))
         return plan
 
     def _costs(self, by: dict, mode: str, usd) -> dict:
@@ -386,6 +386,11 @@ class Plans:
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
             if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg())) != shown["review"]:       # switched off, or it is another now
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
+            if "same" in shown:                            # begun since: by another tab, or by this very plan when its answer was lost
+                project, told_of = shown["same"]
+                same = self._same(self.reads._now(lang)["facts"], project, wish["task"], args["mode"])
+                if same and same.running and same.job.id != told_of:
+                    raise Refused("changed", say("api_plan_same", self.p, lang=lang))
         return self.begin(jobs, args | {"request_id": request(a)}, still, lang)
 
     @staticmethod
