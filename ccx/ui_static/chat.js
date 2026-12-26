@@ -401,21 +401,24 @@
   /* An answer that is on its way: a question without a job has no "say more" to keep what comes meanwhile, so nothing does. */
   const locked = k => k === sending && !!form?.loose && formKey(form) === k;
   function openForm(j, kind, quiet) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev, by: j.job.by?.agent, half: j.job.state === "stopped"}; draw(); if (!quiet) $("words").focus(); }
+  /* What was written since `say` was sent: what was added to it, or all of it where the text itself was changed. */
+  let onItsWay = "", anew = false;
+  const addedTo = (say, w) => !anew && w.startsWith(say) ? w.slice(say.length) : w;
   async function sendForm(sure) {
     const f = form, box = $("words"), say = box.value;
     const bare = !say.trim() && (bag(formKey(f)).length > 0 || !f.to && !f.half);            // to go on as before needs no words
     if (bare || say.length > TEXT_MAX) { toast(t(!bare ? "e_too_long" : f.kind === "answer" ? "e_no_answer" : "e_empty")); return box.focus(); }
     const k = formKey(f), used = [...bag(k)], still = () => form && formKey(form) === k;        // it may have been closed and opened again
     if (busy || waiting(k)) return;
-    sending = k; box.readOnly = locked(k);
+    sending = k; onItsWay = say; anew = false; box.readOnly = locked(k);
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
       const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}, k) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear}, k);
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
       // what was added or written meanwhile stays, for "say more": the question it was typed under is answered
-      const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = drafts[k]?.startsWith(say) ? drafts[k].slice(say.length) : drafts[k];
+      const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = addedTo(say, drafts[k] || "");
       bags[k] = []; drafts[k] = ""; keyed.delete(k);
-      bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + (words || "");
+      bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + words;
       if (more.length || words) toast(t("left_over"));
       if (still()) closeForm();
     } catch { keyed.add(k); if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
@@ -425,7 +428,8 @@
   const settled = () => form?.kind === "answer" && sending !== formKey(form) && !data.needs.some(n => n.id === form.need);
   function formView() {
     delete drawn.formFiles;
-    const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; if (!box.value) keyed.delete(formKey(f)); }});
+    const f = form, box = h("textarea", {id: "words", "data-f": "words", onbeforeinput: () => { if (formKey(f) === sending && box.selectionStart < onItsWay.length) anew = true; },
+      oninput: () => { drafts[formKey(f)] = box.value; if (formKey(f) === sending && !box.value.startsWith(onItsWay)) anew = true; if (!box.value) keyed.delete(formKey(f)); }});
     box.value = drafts[formKey(f)] || ""; box.readOnly = locked(formKey(f));
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
@@ -568,7 +572,7 @@
     lostFiles(left.files.flatMap(([, l]) => l.filter(f => !f.id)));
   }
   function putAway() {
-    const mail = arrived, rest = (k, w) => k === mail?.k && w.startsWith(mail.say) ? w.slice(mail.say.length) : w;
+    const mail = arrived, rest = (k, w) => k === mail?.k ? addedTo(mail.say, w) : w;
     const files = Object.entries(bags).map(([k, l]) => [k, l.filter(f => k !== mail?.k || !mail.ids.includes(f.id)).map(f => ({name: f.name, size: f.size, id: f.id, sure: f.sure}))]).filter(([, l]) => l.length);
     const written = Object.entries(drafts).map(([k, w]) => [k, rest(k, w || "")]).filter(([k, w]) => w && !keyed.has(k)), text = keyed.has("box") ? "" : $("say").value;
     const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));

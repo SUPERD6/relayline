@@ -710,6 +710,7 @@
      then a second click writes it once, as the person, via ui. It is a message on the board, never a command. */
   let CONV = null, CONVKEY = "", CONVSIG = "", CONVBUSY = false, CONVERR = "", SAY = null;
   const DRAFT = {}, UNSENT = {};          /* being written; did not get there, until the person puts it away */
+  const TYPED = {};                       /* how often it was changed: the same words written again are the next message */
   function convs() { return (D && D.conversations) || []; }
   function convTodos() { const out = []; for (const c of convs()) for (const x of c.todos || []) out.push({c, x}); return out; }
   function convHref(pid, th) { return "#/conv/" + encodeURIComponent(pid) + (th ? "/" + encodeURIComponent(th) : ""); }
@@ -811,7 +812,7 @@
     const ta = $("saytext"); if (!ta || !CONV || SNAP || (SAY && SAY.stage === "busy" && SAY.sent)) return;      /* one at a time */
     const key = ta.dataset.saykey, cut = key.indexOf("|"), pid = key.slice(0, cut), thread = key.slice(cut + 1);
     const x = CONV.threads.find(z => z.key === thread), text = DRAFT[key] = ta.value;
-    const s = SAY = {key, stage: "busy", text}; paintSay();
+    const s = SAY = {key, stage: "busy", text, typed: TYPED[key]}; paintSay();
     try {
       const r = await post("/api/say/prepare", {project: pid, thread, reply_to: x ? x.reply.id : null, text});
       Object.assign(s, {stage: "confirm", nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
@@ -825,7 +826,7 @@
       const r = await post("/api/say/run", {nonce: s.nonce});
       FLASH = {ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
       SAY = null; paintSay();
-      if (DRAFT[s.key] === s.text) {                           /* what was written while it was on its way is the next one */
+      if (DRAFT[s.key] === s.text && s.typed === TYPED[s.key]) {        /* what was written while it was on its way is the next one */
         delete DRAFT[s.key];
         const ta = $("saytext"); if (ta && ta.dataset.saykey === s.key) ta.value = "";
       }
@@ -1610,7 +1611,7 @@
     if (e.target.id === "usdin" && ACT) ACT.usd = e.target.value;
     if (e.target.id === "saytext") {
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
-      DRAFT[key] = e.target.value;
+      DRAFT[key] = e.target.value; TYPED[key] = (TYPED[key] || 0) + 1;
       const n = $("saycount"); if (n) n.textContent = t("conv_chars", {n: e.target.value.length, m: max});
       if (SAY && SAY.key === key && SAY.stage !== "busy" && SAY.text !== e.target.value) { SAY = null; paintSay(); }
     }

@@ -23,7 +23,7 @@
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
-  let job = null, saving = false;                       // the open preview; a confirmation on its way
+  let job = null, saving = false, asked = null;         // the open preview; a confirmation on its way; the preview asked for last
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
   const healthCache = new Map();                        // project key -> {state, data, error}
@@ -906,17 +906,20 @@
   // it. commit: the one-time confirmation. A refusal keeps the draft; an unknown result never invites a retry.
   async function preview(r, action) {
     const text = $("draft")?.value ?? "", reason = action==="reject" ? $("reason")?.value || "" : "";
-    drafts.set(r.key,{text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
+    const sent = {text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision}, mine = asked = {};
+    drafts.set(r.key,sent);
     notes.delete(r.key); $("draftError").textContent = ""; $("draftError").className = "note";
     document.querySelectorAll("[data-action=preview]").forEach(b => { b.disabled = true; });
     try {
       const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
-      job = {preview:p, row:r}; showPreview(p);
-      drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+      if (asked !== mine) return;               // another preview was asked for since: that one is shown
+      const now = drafts.get(r.key);
+      if (now) now.revision = r.revision;       // previewed against this version
+      job = {preview:p, row:r, sent}; showPreview(p);
     } catch(e) {
       notes.set(r.key,{text:()=>writeError(e,action), kind:"bad"});
       panel();
-      if (["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
+      if (asked === mine && ["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
       if (e.message==="changed") refresh(true);
     }
   }
@@ -979,12 +982,12 @@
   async function commit() {
     if (!job || saving) return;
     saving = true;
-    const {preview:p, row:r} = job, draft = drafts.get(r.key);
+    const {preview:p, row:r, sent} = job;
     $("commit").disabled = true; $("cancel").disabled = true;
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      if (drafts.get(r.key) === draft) drafts.delete(r.key);        // not what was written since
+      if (drafts.get(r.key) === sent) drafts.delete(r.key);         // not what was written since the preview was asked for
       notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
