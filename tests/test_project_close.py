@@ -318,7 +318,7 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
     stopped(p, wt, "r-1", how)
     said, = closing.preview(root, p)["unfinished"]
     assert said["kind"] == "run" and ("answer" if how == "asks" else "before it was done") in said["text"]
-    words = {"asks": "--brief-file FILE", "env": '--env-fixed "go on"'}.get(how, '"go on"')
+    words = {"asks": "--brief-file FILE (FILE: your answer)", "env": '--env-fixed "go on"'}.get(how, '"go on"')
     assert f"then ccx resume r-1 {words}; or" in said["next"]
     assert held(root, p) == (["r-1"], ["unfinished"])
 
