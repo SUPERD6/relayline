@@ -720,7 +720,7 @@
       for (const [key,caption] of [["not_undone",t("未撤销","Not undone")],["not_moved",t("未移走","Not moved")],
         ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")],
         ["left_untracked",t("只从 git 里拿掉","Only taken out of git")],
-        ["left_ignored",t("开工时或现在被 git 忽略，原样留下","Ignored by git at the start or now, left")]]) {
+        ["left_ignored",t("可能原来就在（被 git 忽略等），原样留下","Maybe there before (ignored by git, for one), left")]]) {
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }

@@ -192,6 +192,19 @@ def test_a_repository_the_run_made_that_was_given_to_git(proj, by, then):  # noq
         undone(proj, run, before)
 
 
+@pytest.mark.parametrize("then", ["", "add", "add out"])
+def test_a_folder_of_yours_that_the_run_made_a_repository_stays(proj, then):  # noqa: F811
+    proj.put({"sub/x.txt": b"mine\n"})
+    do = REPO.replace("'commit', '-qm'", "'commit', '-qam'") + ("\ns.run(['git','add','sub'], check=True)" if then else "")
+    run = write(proj, do)
+    if "out" in then:
+        proj.git("reset", "-q")
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and out["applied"] is True and (proj.work / "sub/x.txt").read_bytes() == b"mine\n" and (proj.work / "a.txt").read_text() == "one\n"
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert [n.rstrip("/") for n in note.get("left_ignored") or note["left_untracked"]] == ["sub"] and note["as_before"] is False
+
+
 def test_a_repository_of_yours_that_you_gave_to_git_after_the_run_stays(proj):  # noqa: F811
     run = write(proj, "open('a.txt','w').write('two\\n')")
     proj.git("init", "-q", "own")
@@ -231,9 +244,10 @@ def test_a_file_that_you_had_git_put_back_yourself_does_not_stop_the_rest(proj):
     assert (code, out["applied"], out["restore"], out["line_ends_left"]) == (0, True, ["a.txt"], ["b.txt"])
 
 
-def test_a_file_that_a_later_round_put_back_and_you_changed_does_not_stop_the_rest(proj):  # noqa: F811
+@pytest.mark.parametrize("did", ["open('b.txt','w').write('other\\n')", "import os; os.remove('b.txt')"])
+def test_a_file_that_a_later_round_put_back_and_you_changed_does_not_stop_the_rest(proj, did):  # noqa: F811
     proj.commit({"b.txt": "b\n"})
-    first = write(proj, "open('b.txt','w').write('other\\n'); open('a.txt','w').write('two\\n')")
+    first = write(proj, did + "; open('a.txt','w').write('two\\n')")
     run = write(proj, "open('b.txt','w').write('b\\n')", "resume", first, "--review", "off", "again")
     proj.put({"b.txt": b"mine\n"})
     code, out = undo(proj, run, "--apply")
