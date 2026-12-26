@@ -189,7 +189,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.require_ready` (`true`) | prefer installed CLIs with local login evidence | Shipped |
 | `routing.auto_paid` (`false`) | An agent billed per token works only when you name it, or as a reviewer you wrote in `[review]`; `true`: `--to auto` may pick it too once its key is set (within its `daily_usd`) | Experimental (fakes only) |
 | `routing.default` (`auto`) | `self_first`: self-first delegation gate ([self-first](self-first.md)) | Experimental (not measured) |
-| `routing.small_self` (`false`) | `route` and `propose` advise doing a small task yourself ([small tasks](small-tasks.md)) | Experimental (until a measured round backs it) |
+| `routing.small_self` (`true`) | `route` and `propose` advise doing a small task yourself; one you give to a named agent still goes out ([small tasks](small-tasks.md)) | On since 2026-12-26, a maintainer's decision on the pg1 result; the 1-file limit is not measured |
 | `routing.small_self_by` (`files`), `routing.small_self_files` (1) | what "small" is sized by: files, or `cost` | `cost`: Experimental |
 | `routing.small_self_overhead_usd` (0.035), `routing.small_self_quota` (0.9) | `cost` threshold and the quota share from which small tasks are delegated again | Experimental (0.035 is the pg1 ledger median) |
 | `routing.small_self_run` (`false`) | refuse small-task `ccx run` for leads; `--force` bypasses | Experimental |

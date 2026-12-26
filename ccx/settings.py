@@ -292,8 +292,8 @@ SETTINGS = {
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
                                   "--model) or a role is left alone (default false)"),
     "routing.small_self": (_bool, "true | false: `ccx route` / `ccx propose` advise doing a small task yourself "
-                                  "instead of delegating it, sized by routing.small_self_by; `ccx run` still "
-                                  "delegates (default false until a measured round backs it)"),
+                                  "instead of delegating it, sized by routing.small_self_by, whatever tier is picked; "
+                                  "`ccx run` still delegates (default true)"),
     "routing.small_self_files": (int, "routing.small_self: the most source files a task may touch to count as small"),
     "routing.small_self_by": Setting(str, "files | cost: what routing.small_self sizes a task by: files (default) = at "
                                           "most routing.small_self_files source files by your --files; cost "
