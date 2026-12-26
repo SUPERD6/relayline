@@ -1,0 +1,24 @@
+# Not for main: two new test files on Windows.
+name: try-windows
+on:
+  push:
+    branches: ["try/dsh-paths"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -n 4 tests/test_same_named_folders.py tests/test_brief_not_read.py
