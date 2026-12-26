@@ -11,12 +11,14 @@ OTHER agent added since its last look, so the project is never re-read from scra
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from . import memory, oslock, tailread
@@ -218,18 +220,40 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     return {"saved": rel, "journal": entry}
 
 
-def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False, later: list | None = None) -> str:
+def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False, later: list | None = None,
+               *, budget: int | None = None, used: int = 0) -> str:
     """`in_a_turn`: said to a conversation that is already open, which no session start shows a handoff to it.
     `later`: as in `memory.delta`."""
-    new = memory.delta(ProjectPaths(root), me, advance=advance, later=later)
+    marks = [] if budget is not None else later
+    new = memory.delta(ProjectPaths(root), me, advance=advance, later=marks)
     if not new:
         return ""
     lines = [f"[ccx project {root.name}: new since your last session]"]
     to_me = re.compile(rf"Handoff (\S+) -> (?:{re.escape(me)}|any): .*\(full text: (\S+)\)$", re.S)
     if in_a_turn and (got := [m for e in new if e["topic"] == "handoff" and (m := to_me.match(e["text"]))]):
         lines.append(f"A handoff to you from {got[-1][1]} waits in {got[-1][2]}. Only if the person wants you to go on with that "
-                     "work: read it first, and say in one line how far it got and what is next.")       # first: the end is cut
-    lines += [f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in new]
+                     "work: read it first, and say in one line how far it got and what is next.")
+    header = sum(len(s) + 1 for s in lines)
+    used += header
+    for i, e in enumerate(new):
+        line = f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}"
+        if budget is not None and used + len(line) > budget:
+            if i == 0 and header + len(line) > budget:
+                # Even an otherwise empty turn cannot hold this note. A delta no longer finds it once seen.
+                cat = "Get-Content -Encoding UTF8" if os.name == "nt" else "cat"
+                line = f"- #{e['seq']}: {e['text'][:160]} … (full: `{cat} .ccx/journal.jsonl`)"
+            else:
+                lines.append(f"… {len(new) - i} more unread project notes next turn (.ccx/journal.jsonl)")
+                if marks:
+                    marks = [partial(marks[0], new[i - 1]["seq"])] if i else []
+                break
+        lines.append(line)
+        used += len(line) + 1
+    if budget is not None and marks:
+        if later is None:
+            marks[0]()
+        else:
+            later.extend(marks)
     return "\n".join(lines)
 
 

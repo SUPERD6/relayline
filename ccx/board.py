@@ -17,6 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
@@ -44,7 +45,7 @@ def peekable() -> list[str]:
 MARK = "[ccx board"                 # starts every message ccx pushes into a session: such a turn is not a person's
 MAX_MACHINE = 6                     # machine messages in a row in one thread before a person must speak
 TURN_CHARS = 1200                   # ~300 tokens: what one turn may spend on the board and the shared document
-WHOLE_CHARS = 400                   # longer messages show their first line and point at `ccx board`
+WHOLE_CHARS = 400                   # default for line(); a turn can give a message its whole budget
 DIFF_LINES = 8
 IGNORES = [".ccx/board.jsonl", ".ccx/board.cursors.json", ".ccx/board.humans.json", ".ccx/board.gh.json",
            ".ccx/seen/"]
@@ -333,7 +334,8 @@ def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
 
 def read(root: Path, reader: str, advance: bool = True, later: list | None = None) -> list[dict]:
     """Unread messages for `reader`; a session seen for the first time starts where its vendor last read. `later`: as in
-    `memory.delta`, the step that marks them as read is added to it (the per-turn hook, #2018)."""
+    `memory.delta`, the step that marks them as read is added to it (the per-turn hook, #2018). Pass that step
+    the last id shown when only a prefix fits."""
     reader = norm(reader)
     v = vendor_of(reader)
     cf = _dir(root) / "board.cursors.json"
@@ -342,7 +344,7 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
     with _lock(root):
         es = entries(root)
         cur = _cursors(cf)
-        start = int(cur.get(reader, cur.get(v, 0)))
+        start = cur.get("start:" + reader, cur.get(reader, cur.get(v, 0)))
         own = int(cur.get(reader, 0))          # messages to this very session: from its own cursor, never skipped
         new = [e for e in es if e["id"] > start or (e["id"] > own and e.get("to") == reader)]
         out, bad = [], []
@@ -365,20 +367,26 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
                 except OSError as e:
                     hooktimeout.note(e, "board cursor")
             else:
-                later.append(lambda: _read_up_to(root, cf, reader, last))
+                later.append(lambda through=last: _read_up_to(root, cf, reader, through, start))
     memory.say_skipped("board message", bad)
     return out
 
 
-def _move(cf: Path, cur: dict, reader: str, last: int) -> None:
+def _move(cf: Path, cur: dict, reader: str, last: int, start: int = 0) -> None:
     for who in (reader, vendor_of(reader)):
         cur[who] = max(int(cur.get(who, 0)), last)
+    # A new session may need several turns for mail addressed to it before its vendor's starting point.
+    # Remember that point until it catches up, or it would replay the intervening broadcasts.
+    if cur[reader] < start:
+        cur["start:" + reader] = start
+    else:
+        cur.pop("start:" + reader, None)
     _save(cf, cur)
 
 
-def _read_up_to(root: Path, cf: Path, reader: str, last: int) -> None:
+def _read_up_to(root: Path, cf: Path, reader: str, last: int, start: int) -> None:
     with _lock(root):
-        _move(cf, _cursors(cf), reader, last)
+        _move(cf, _cursors(cf), reader, last, start)
 
 
 def thread(root: Path, name: str) -> list[dict]:
@@ -436,15 +444,25 @@ def waiting_on_person(es: list[dict], humans: dict, max_machine: int = MAX_MACHI
     return out
 
 
-def line(e: dict, whole: bool = True) -> str:
+def line(e: dict, whole: bool = True, *, limit: int | None = None) -> str:
     text = e["text"]
     head = f"#{e['id']} {e['from']} -> {e['to']} [{e['thread']}]" + (f" re #{e['reply_to']}" if e.get("reply_to")
                                                                       else "")
-    if whole and len(text) <= WHOLE_CHARS:
+    fits = limit is None or len(head) + 2 + len(text) <= limit
+    if whole and fits and len(text) <= WHOLE_CHARS:
         return f"{head}: {text}"
-    first = text.splitlines()[0][:160] if text else ""
     name = printed.word(str(e["thread"]))
     where = f"`ccx board --thread {name}`" if name else f".ccx/board.jsonl id {e['id']}"
+    if whole and fits and limit is not None:
+        # Keep the file reference for a long record whose thread cannot be named in a command (#972).
+        return f"{head}: {text}" + ("" if name else f" ({len(text)} chars; {where})")
+    first = text.splitlines()[0][:160] if text else ""
+    if limit is not None:
+        if len(head) + len(where) > limit - 48:
+            head, name = f"#{e['id']}", None
+        if not name:
+            where = "`ccx board --all --limit 0`"
+        first = first[:max(20, limit - len(head) - len(where) - 26)]
     return f"{head}: {first} … ({len(text)} chars; {where})"
 
 
@@ -506,12 +524,15 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
         if msgs := read(root, reader, later=later):
             out, n = [HEADER], 0
             for i, e in enumerate(msgs):
-                ln = line(e, whole=True)
-                if n + len(ln) > budget * 0.7:
-                    out.append(f"… {len(msgs) - i} more unread: `ccx board`")
+                ln = line(e, limit=budget)
+                if i and n + len(ln) > budget * 0.7:
+                    who = printed.word(reader) if ":" in reader else None
+                    cmd = f"ccx board --as {who}" if who else "ccx board"
+                    out.append(f"… {len(msgs) - i} more unread: `{cmd}`")
+                    later[-1] = partial(later[-1], msgs[i - 1]["id"])
                     break
                 out.append(ln)
-                n += len(ln)
+                n += len(ln) + 1
             say("board messages", "\n".join(out), later)
             used = n
     except Busy as e:           # #1526: the cursor did not move: they show at a later turn
@@ -524,9 +545,10 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
         parts.append(f"[ccx board: unread messages could not be shown ({type(e).__name__}): `ccx board --peek`]")
         used += len(parts[-1])
         keep("\n\n".join(parts), lambda: None)
-    # the notes first: a handoff is named in them, and what comes last is cut
+    # Project notes fit by record. Only the shared document can be cut by character.
     for name, step in (("project notes",
-                        lambda later: project.delta_text(root, vendor_of(reader), in_a_turn=True, later=later)),
+                        lambda later: project.delta_text(root, vendor_of(reader), in_a_turn=True, later=later,
+                                                         budget=budget, used=used)),
                        ("shared document", lambda later: context_changes(root, reader, later=later))):
         later = []
         hookbudget.part(name)
@@ -534,8 +556,8 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
             extra = step(later)
             if not extra:
                 continue
-            if used + len(extra) > budget:
-                extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md, `ccx board`)"
+            if name == "shared document" and used + len(extra) > budget:
+                extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md)"
             say(name, extra, later)
         except Busy as e:       # #1526: the project journal was busy: its lines come at a later turn (cursor kept)
             hooktimeout.busy(name, e)
@@ -549,6 +571,31 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
 # ------------------------------------------------------------------ GitHub fallback (a private repository only)
 GH_EVERY = 600                     # seconds between pulls
 _TAG = re.compile(r"<!-- ccx:board host=(\S+) id=(\d+) -->")
+
+
+def _origin(host, mid) -> tuple[str, int] | None:
+    """A message number belongs to the computer that first wrote it. Never key on unchecked JSON."""
+    if isinstance(host, str) and re.fullmatch(r"[\w.-]+", host) and type(mid) is int and mid > 0:
+        return host, mid
+    return None
+
+
+def _source(e: dict, host: str) -> tuple[str, int] | None:
+    if "remote" in e or "remote_id" in e:
+        return _origin(e.get("remote"), e.get("remote_id"))
+    return _origin(host, e["id"])
+
+
+def _local_reply(src: dict, sender: str, ids: dict) -> int | str | None:
+    """Only a plain message can answer a whole thread. Unknown parents stay unknown in the append-only log."""
+    parent = src.get("reply_to")
+    if parent is None and "reply_origin" not in src:
+        return None
+    # Old comments have only the sender's number. It identifies a parent only if that sender originated it.
+    ref = src.get("reply_origin", {"host": sender, "id": parent})
+    if type(parent) is not int or parent <= 0 or not isinstance(ref, dict):
+        return "?"
+    return ids.get(_origin(ref.get("host"), ref.get("id")), "?")
 
 
 def check_repo(root: Path, repo: str) -> None:
@@ -592,34 +639,46 @@ def sync(root: Path, repo: str, host: str, force: bool = False) -> dict:
     pushed_upto = int(st.get("pushed", 0))
     es = entries(root)
     mine = [e for e in es if e["id"] > pushed_upto and not e.get("remote") and e.get("kind") != "run"]
+    origins = {e["id"]: _source(e, host) for e in es}
     for e in mine:
+        if (parent := e.get("reply_to")) is not None:
+            origin = origins.get(parent) if type(parent) is int else None
+            # Keep reply_to for old readers. A pulled parent's number here is local to this computer.
+            e = {**e, "reply_origin": {"host": origin[0], "id": origin[1]} if origin else {}}
         body = f"<!-- ccx:board host={host} id={e['id']} -->\n" + json.dumps(e, ensure_ascii=False)
         ghpriv.comment(repo, num, body)
         pushed_upto = e["id"]
     r = ghpriv.gh(["api", f"repos/{repo}/issues/{num}/comments", "--paginate", "-q", ".[].body"], timeout=60)
     pulled = []
     if r.returncode == 0:
-        known = {(e.get("remote"), e.get("remote_id")) for e in es if e.get("remote")}
+        known = set(origins.values())
         bodies = re.split(r"\n(?=<!-- ccx:board host=)", r.stdout)
         for b in bodies:
             m = _TAG.search(b)
-            if not m or m.group(1) == host or (m.group(1), int(m.group(2))) in known:
+            if not m or m.group(1) == host:
                 continue
             try:
-                src = json.loads(b[m.end():].strip())
+                key = _origin(m.group(1), int(m.group(2)))
+                if not key or key in known:
+                    continue
+                src = memory.loads_line(b[m.end():].strip())
             except ValueError:
                 continue
-            pulled.append((m.group(1), int(m.group(2)), src))
+            if isinstance(src, dict):
+                pulled.append((*key, src))
+                known.add(key)
     try:
         with _lock(root):
             es = entries(root)
             nid = max([e["id"] for e in es] or [0])
+            ids = {key: e["id"] for e in es if (key := _source(e, host))}
             with memory.open_append(_file(root)) as f:
                 for h, rid, src in pulled:
                     nid += 1
                     e = {**{k: src.get(k) for k in ("ts", "from", "via", "to", "thread", "text")}, "id": nid,
-                         "reply_to": None, "remote": h, "remote_id": rid}
-                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+                         "reply_to": _local_reply(src, h, ids), "remote": h, "remote_id": rid}
+                    f.write(json.dumps(e) + "\n")
+                    ids[h, rid] = nid
                 f.flush()
                 os.fsync(f.fileno())
     except Busy:

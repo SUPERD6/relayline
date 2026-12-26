@@ -450,7 +450,8 @@ def _add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
 def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) -> list[dict]:
     """Entries the other side wrote that `me` has not seen yet. With `later` (the session hooks) they are not marked as
     seen here: the step that does it is added to `later`, to run once the text is in the hook's saved output
-    (`mark_seen` at a start). A hook cut off before that says the notes next time instead of never (#2016, #2018)."""
+    (`mark_seen` at a start). That step accepts the last seq shown if only a prefix fits in a turn.
+    A hook cut off before that says the notes next time instead of never (#2016, #2018)."""
     if not p.memory.exists():
         return []
     with locked(p):
@@ -478,7 +479,7 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
                         raise
                     hooktimeout.note(e, "memory cursor")
             else:
-                later.append(lambda: _seen_up_to(p, me, last))
+                later.append(lambda through=last: _seen_up_to(p, me, through))
     say_skipped("memory note", bad)         # outside the lock: recording it may wait for another one
     return new
 
