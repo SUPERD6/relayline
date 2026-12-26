@@ -55,6 +55,16 @@ def test_the_two_files_and_no_other(usage):
     assert publish("b")["pushed"]
 
 
+@pytest.mark.parametrize("name", ["summary.json", "Summary.JSON", "summary.json. "])
+@pytest.mark.parametrize("publish", [True, False])
+def test_the_page_does_not_take_the_name_of_the_numbers(tmp_path, monkeypatch, usage, capsys, name, publish):
+    from ccx import cli
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    before, out = git(usage[2], "rev-parse", "HEAD"), tmp_path / "page"
+    assert cli.main(["report", "--no-lead", "--out", str(out / name), *(["--publish"] if publish else [])]) != 0
+    assert "another name" in "".join(capsys.readouterr()) and not out.exists() and git(usage[2], "rev-parse", "HEAD") == before
+
+
 def test_another_name_for_the_page_is_that_page(usage):
     publish, clone, remote = usage
     publish("old")

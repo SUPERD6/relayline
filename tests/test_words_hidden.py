@@ -45,11 +45,41 @@ def test_a_type_and_the_next_word_are_no_password(text):
     assert transcript.redact_words(text) == text
 
 
+@pytest.mark.parametrize("text, left", [
+    # in Chinese, or with Chinese or full-width signs in it
+    ("tool --password 测试123", "tool --password [redacted]"), ("password=测试123", "password=[redacted]"), ("登录用 --password 小猫爱吃鱼 就行", "登录用 --password [redacted] 就行"),
+    ("--password 小猫爱吃鱼，然后修复登录页面", "--password [redacted]，然后修复登录页面"), ("--password=小猫爱吃鱼2024", "--[redacted]"),
+    ("DB_PASSWORD=小猫爱吃鱼 make", "DB_PASSWORD=[redacted] make"), ("--password Passw0rd！2024 x", "--password [redacted] x"),
+    ("--password 不告诉你2024 x", "--password [redacted] x"), ("password: 测试123", "password: [redacted]"), ("password：测试123，好", "password：[redacted]，好"),
+    ("password：hunter2secret", "password：[redacted]"), ("mysql -p测试123 db", "mysql -p[redacted] db"), ("curl -u me:小猫爱吃鱼 x", "curl -u me:[redacted] x"),
+    ("https://me:小猫爱吃鱼@h/x", "https://[redacted]@h/x"), ('{"password": "小猫爱吃鱼"}', '{"password": "[redacted]"}'),
+    ('{\\"db_password\\": \\"hunter2\\"}', '{\\"db_password\\": \\"[redacted]\\"}'), ("--password “小猫 爱吃鱼” x", "--password [redacted] x"),
+    ('"password": "a\\"hunter2", "x": "y"', '"password": "[redacted]", "x": "y"'), ('"api_key": 12345678,', '"api_key": [redacted],'),
+    ("Authorization: Bearer 小猫hunter2 x", "Authorization: [redacted] x"), ("password：“小猫 hunter2”，好", "password：[redacted]，好"), ("password：`hunter2` 好", "password：[redacted] 好"),
+    # in backticks, as Markdown has it
+    ("tool --password `hunter2` x", "tool --password [redacted] x"), ("--password=`hunter2` x", "--[redacted] x"), ("--password `hunter2 and more` x", "--password [redacted] x"),
+    ("--password `小猫爱吃鱼`，然后", "--password [redacted]，然后"), ("--password ``hunter2`` x", "--password [redacted] x"), ("--password `hunter2", "--password [redacted]"),
+    ("用 `tool --password 小猫爱吃鱼` 登录", "用 `tool --password [redacted]` 登录"), ("mysql -p`hunter2` x", "mysql -p[redacted] x"), ("curl -u me:`hunter2` x", "curl -u me:[redacted] x")])
+def test_a_password_in_chinese_or_in_backticks(text, left):
+    assert transcript.redact_words(text) == left == transcript.redact_words(left)
+    for more in (transcript.redact_words(text, commits=True), transcript.redact_agreed(text)):
+        assert not any(x in more for x in ("hunter", "小猫", "测试", "2024", "告诉")), more
+
+
+@pytest.mark.parametrize("text", [
+    "--password 参数要改名", "--password 是必填的，别漏", "--token 不能为空", "用 `--password` 选项", "`--password` 和 `--token` 都要", "把 --token 改成 --key", "--password 后面要跟空格",
+    "密码是 测试123", "省 token：中间损耗尽量少", "token：Claude 用了一半", "mysql -p 然后输入", "password: `str`", "--password `str` 类型", "run `x --password ` and `y`",
+    "secret 这个词", '{"max_tokens": 4096, "token": null}', '{"password": "string"}', '{"no_token": "This address has no token", "review_pass": "通过"}', "看https://a.com这里，找@张三", "password=你的密码", "用 --token 时会报错"])
+def test_chinese_about_an_option_is_no_password(text):
+    assert transcript.redact_words(text) == text
+
+
 def _session(**more) -> dict:
     return {"agent": "claude", "session": "s", "users": [], "plan": [], "texts": [], "files": [], "final": "", "failed": [], **more}
 
 
 SAYS = f"deploy with --password {PASS} and check it"
+FORMS = [SAYS, f"deploy with --password `{PASS}` and check it", f"deploy with --password 测试{PASS} and check it"]
 
 
 @pytest.mark.parametrize("d, before", [
@@ -61,6 +91,18 @@ def test_the_handoff(tmp_path, d, before):
     text = transcript.build({**d, "continued_from": before} if before else d, tmp_path, tmp_path / "s.jsonl",
                             **({"continued_from": before} if before else {}))
     assert PASS not in text and "[redacted]" in text
+
+
+@pytest.mark.parametrize("says", FORMS)
+def test_each_way_to_write_it_is_masked_wherever_it_goes(tmp_path, monkeypatch, says):
+    from ccx import mcp_jobs, now
+    d = _session(users=[says, "go on"], final=says, failed=[{"cmd": says, "exit": 1, "out": says}])
+    page = transcript.build(d, tmp_path, tmp_path / "s.jsonl")
+    asked = carry_on._asked("claude", "s", {"users": [says]}, "")[0]
+    for text in (page, asked, carry_on._task("claude", "s", page, d, "", True), takeover._quote(says), relaypack._line(says, 200), user_words.sanitize(says),
+                 context_share._short(says, 200), mcp_jobs._cut(says, 200), now._short(says)):
+        assert PASS not in text and "redacted" in text, text
+    assert all("and check it" in x for x in (page, asked, user_words.sanitize(says)))
 
 
 def test_what_carry_on_gives_the_next_ai():
@@ -118,6 +160,8 @@ def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
     transcript.redact_words("Authorization: " + "*(" * 4000)
+    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b"):
+        transcript.redact_words(begun * 3000)
     assert time.process_time() - began < 5
 
 
@@ -164,6 +208,16 @@ def test_what_a_program_printed_before_it_is_cut(tmp_path):
             "type": "CommandExecution", "command": "make", "exit_code": 1, "aggregated_output": f"--password {PASS}" + "z" * 296}}})), encoding="utf-8")
     failed = transcript.read_codex(f)["failed"]
     assert all(x not in failed[0]["out"] for x in ("ter2", "r2z")), failed
+
+
+@pytest.mark.parametrize("cmd, shown", [(["tool", "--password", PASS], "`tool --password [redacted]`"), (["tool", "--password", f"{PASS} correct horse"], "`tool --password [redacted]`"), (["bash", "-lc", "make x"], "`make x`"),
+                                        (["bash", "-lc", f"tool --password {PASS}"], "`tool --password [redacted]`"), (["pwsh", "-NoProfile", "-Command", "make x"], "`make x`"), (["make"], "`make`")])
+def test_a_failed_command_given_word_by_word(tmp_path, cmd, shown):
+    f = tmp_path / "c.jsonl"
+    f.write_text("\n".join(json.dumps(x) for x in ({"type": "session_meta", "payload": {"id": "s", "cwd": "/w"}}, {"type": "event_msg", "payload": {
+        "type": "item_completed", "item": {"type": "CommandExecution", "command": cmd, "exit_code": 1, "aggregated_output": ""}}})), encoding="utf-8")
+    text = transcript.build(transcript.read_codex(f), tmp_path, f)
+    assert shown in text and PASS not in text and "correct" not in text
 
 
 def test_the_whole_task_of_carry_on(tmp_path):

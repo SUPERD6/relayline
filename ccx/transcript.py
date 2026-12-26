@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -104,19 +105,34 @@ COMMAND_SECRETS = tuple(_Later(x, re.I) for x in (
     r"(?<=://)[^\s/@]+(?=@)"))
 
 
-# Chinese and its marks, and a backtick: in words a value ends there, for what follows it has no space before it
-_CHINESE = r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
+# Chinese and its marks, and a backtick: in words a value ends there, for what follows it has no space before it. One that
+# begins with either is looked at by itself (`_in_words`).
+_MARKS = r"\u3000-\u303f\uff00-\uffef"
+_CHINESE = r"\u3400-\u9fff" + _MARKS
 _WORD_END = "`" + _CHINESE
 
 
 _NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
+# What Chinese words after the name of an option begin with when they are about it (`--password 参数要改名`), not its value. A
+# password in Chinese alone that begins so stays readable; with a digit in it it does not.
+_ABOUT_IT = (r"参数|选项|开关|标志|变量|字段|属性|配置|设置|命令|功能|问题|处理|默认|必填|可[以选能用]|指定|支持|表示|代表|作为|格式|长度|类型|明文|你的|您的|什么|"
+             r"登录|连接|启动|重启|重新|运行|执行|失败|成功|出错|报错|生效|无效|没有?|未|不[能要会生对传是支用需再在写填给加带同存应可行变认识]|"
+             r"有[没问两个一时]|[上下里中][的面]|之[前后]|以[前后及]|另外?|只[是有能要在]|"
+             r"[是和与或及跟也都就才还再又则即会能要必需须得请把被让给对从到在于用因所如若但而并且然时后前来去传填写改加删换放读取收存打输等报的地了吗呢吧着这那该此其怎哪]")
 
 
 def _in_words() -> tuple[_Later, ...]:
     """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
     or `the --token option` is none, and what is around a value stays."""
     end = _WORD_END
-    value = rf"""(?P<v>{_in_quotes(end)}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
+    types = r"(?:str|string|int|bool|bytes|float|none|null|undefined|true|false)"
+    ticks = rf"(?!`+{types}`)(?:(?P<b>`+)(?![\s`-])[^`\n]*[^\s`](?P=b)(?!`)|`+(?![-`])[^\s{end}]+(?![^\n]*`))"
+    curly = r"[\u201c\u2018\u300c\u300e\u3010][^\u201d\u2019\u300d\u300f\u3011\n]{1,200}[\u201d\u2019\u300d\u300f\u3011]"
+    han, inside = r"(?=[\u3400-\u9fff])", rf"""[^\s"'`,;|{_MARKS}]"""
+    with_digit = rf"{han}(?={inside}{{0,60}}?[0-9]){inside}{{1,60}}(?<=[!-~])(?!{inside})"          # `测试123`, not `要8位以上`
+    chinese = rf"{with_digit}|{han}(?!{_ABOUT_IT}){inside}{{1,60}}(?!{inside})"
+    wide = rf"(?:[{_MARKS}](?<![\u3000-\u303f\uff08\uff09\uff0c\uff1a\uff1b\uff1f])[^\s\"',;|{end}]+)*"          # `Passw0rd！2024`
+    value = rf"""(?P<v>{_in_quotes(end)}|{curly}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+{wide}|{ticks}|{chinese})"""
     new_line = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"                                # as _AT: how JSON writes one
     option, word = rf"(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
     stop = rf"""(?=[.:)\]}}]*(?:[\s"',;|{end}]|$))"""                                  # the word before it is all there is
@@ -137,14 +153,21 @@ def _in_words() -> tuple[_Later, ...]:
         rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{opens}*{auth})?)""",
+        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
         # in a tag of the person's own, which stays
         r"<(?P<tag>[\w.-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?))>"
         r"\s*(?P<v>(?!</(?P=tag)>)\S[\s\S]{0,500}?)(?<=\S)\s*</(?P=tag)>",
-        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
+        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)""", rf"""(?<=://)[^\s/@"'`{_MARKS}]*:[^\s/@"'`{_MARKS}]+(?=@)""",
+        # as JSON has it, a sentence only for a password, for the others may be the name of a message; after a colon as Chinese
+        # is typed, and Chinese after a colon: not a token, which is counted
+        rf"""(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd)|secret|token|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
+        rf"""(?:(?P<e>\\?)(?P<q>["'])(?!{types}(?P=e)(?P=q))(?(w)|(?![^"'\n]*\s))|(?=\d{{4,}}(?![\w.])))"""
+        r"""(?P<v>(?(q)(?:(?!(?P=e)(?P=q))(?:\\.|[^\\\n]))+|\d+))(?(q)(?=(?P=e)(?P=q)))""",
+        rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:\uff1a][ \t]*(?P<v>{with_digit})""",
+        rf"""(?:password|passwd|secret|api[_-]?key)[ \t]*\uff1a[ \t]*(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b)[^\s"',;|{end}]{{6,}}{wide})"""))
 
 
 _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
@@ -350,7 +373,10 @@ def read_codex(path: Path) -> dict:
             d["files"] += list((it.get("changes") or {}).keys())
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
-            d["failed"].append({"cmd": cmd[-1] if isinstance(cmd, list) and cmd else str(cmd),
+            if isinstance(cmd, list) and cmd:            # what a shell was given, else all the words: the last may be a password
+                words = [str(x) for x in cmd]
+                cmd = words[-1] if re.fullmatch(r"-\w*c|-command|/c", "".join(words[-2:-1]), re.I) else shlex.join(words)
+            d["failed"].append({"cmd": str(cmd),
                                 "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
             d["final"] = pl["last_agent_message"]
