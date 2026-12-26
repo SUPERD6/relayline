@@ -355,3 +355,29 @@ def test_a_name_that_is_no_text(tmp_path):
     with pytest.raises(filemoves.Cannot, match="cannot read the names"):          # said, not passed over as "nothing changed"
         x.take()
     assert len(x.files()) == 1
+
+
+@pytest.mark.parametrize("came", [0, 3, 7])
+def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
+    """In comes all of it or nothing, wherever it was stopped; out it goes round what the person saved."""
+    x = Copy(tmp_path, several)
+    before, real = x.files(), swap.place
+
+    def killed(top, moves):
+        for name, was, _, _, new in moves[:came]:
+            real(new, top / name, was)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(filemoves, "swap", killed)
+        x.take()
+    (x.work / "a.txt").write_text(LINES.replace("line 20\n", "MINE\n"), encoding="utf-8", newline="")
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    for _ in "12":
+        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt.*before the job: .*with it: "):
+            x.take()
+        assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+    x.move(False)
+    assert x.files() == {**before, "a.txt": now["a.txt"]} and filemoves.taken(x.p, x.runs[-1])["left"] == ["a.txt"]
+    assert x.take() == 7 and len(x.files()) == 7           # accepted anew, it goes round what the person saved
+    assert x.files()["a.txt"].decode() == LINES.replace("line 20\n", "MINE\n").replace("line 3\n", "LINE 3\n")
+    assert "left" not in filemoves.taken(x.p, x.runs[-1])

@@ -425,15 +425,17 @@ def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(tmp
     assert x.all_out() == 3 and x.files() == before
 
 
-def test_turned_round_and_killed_again_it_goes_where_it_was_sent_last(tmp_path, monkeypatch):
+def test_turned_round_with_something_saved_it_stays_where_it_was_going(tmp_path, monkeypatch):
     x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
     x.take()
     person(x.work, "a.txt", 25, b"mine\n")
     killed(monkeypatch, lambda: x.move(False))
     assert filemoves.also_changed(x.p, x.runs[-1], []) == ["a.txt"]
     person(x.work, "a.txt", 28, b"mine\n")                # so that nothing of others' is moved with it any more
-    killed(monkeypatch, lambda: x.move(True))
-    assert (x.work / "b.txt").exists()
+    now = x.files()
+    with pytest.raises(swap.Cannot, match="saved since.*: a.txt"):      # in comes all of it or nothing
+        x.move(True)
+    assert x.files() == now
     x.move(False)
     said = filemoves.taken(x.p, x.runs[-1])
     assert (said["in"], said["left"], (x.work / "b.txt").exists()) == (False, ["a.txt"], False)

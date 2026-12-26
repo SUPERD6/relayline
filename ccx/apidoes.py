@@ -381,12 +381,6 @@ class Does:
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
             out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
-        return self._stayed(out, f, a) if key == "taken_in" else out
-
-    def _stayed(self, out: dict, f: Facts, a: dict) -> dict:
-        """With the names of the files that were not moved because the person had saved them."""
-        if left := filemoves.taken(self.p, f.work).get("left"):
-            out["done"]["say"] += self._say("left_yours", a, files=line(", ".join(left), 400))
         return out
 
     def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict]:
@@ -638,7 +632,7 @@ class Does:
             with self._moving(a):
                 n = filemoves.move_taken(self.p, f.work, True) if f.copy else filemoves.bring_back(self.p, f.work["run_id"])
             self._note(a, caller, job=f.job.id)
-        return self._stayed(self._done(f.job.id, caller, a, "brought_back", n=n), f, a)
+        return self._done(f.job.id, caller, a, "brought_back", n=n)
 
     # ---- answer ----
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from . import holds, landing, ledger, nested, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
 from .jsonfile import atomic_json, read_json
+from .logfile import replace
 from .runners import git_exe, real_objects
 from .swap import Cannot, Halfway, copy_file, few, print_of, recover, swap
 from .untracked import untracked_by_run
@@ -77,7 +78,7 @@ def _within(cwd: str, top: Path, copy: Path | None) -> bool:
 def taken(p, rec: dict) -> dict:
     """{ts, files, names, tree, in, to} of what a job's round left in its copy and was brought into the project. `in`: it is
     there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again;
-    `left`: files the person had saved meanwhile, which stayed as they were; `joined`: files that others had changed too, so that
+    `left`: files the person had saved meanwhile, which stayed as they were as the rest went out; `joined`: files that others had changed too, so that
     only this job's part of them went; `rounds`: the earlier rounds that were moved with it; `again`: the earlier round that was
     in already, True when git had merged that one."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
@@ -196,7 +197,13 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     else:
         rounds = [(d, state["items"]), *((at, note["items"]) for at, note in others)]
         remove_tree(d / MOVING)
-        moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set(state.get("left") or []), cut)
+        moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set() if into else set(state.get("left") or []), cut)
+    if into and stay:                                      # on its way out it leaves what is the person's by now; in comes all of it or nothing
+        if "moves" in state and state.get("left"):
+            raise Cannot("taking it out was cut off, and these were left as you have them: finish that first (上次撤回断了，先撤完): " + few(sorted(stay)))
+        i = next((i for i, (n, *_) in enumerate(state["items"]) if n in stay), None)
+        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now (断了以后你存过，这次什么都没动). Keep your version somewhere else, put that "
+                     "file back as it was, and ask again; or undo the job where that is offered, and accept it anew" + (f". {state['items'][i][0]} before the job: {d / WAS / str(i)}, with it: {d / NOW / str(i)}" if i is not None else ""))
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],
@@ -338,7 +345,7 @@ def take(p, runs: list[dict], landed=()) -> int:
                      "again": again, "with": along, "items": items}
         if not state["in"] or "to" in state:
             _move(p, rec, top, state, True)
-        return state["files"] - len(taken(p, rec).get("left") or [])
+        return state["files"]
 
 
 def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
@@ -347,17 +354,17 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     changes = _changes(copy, base, made)
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
         raise Cannot(INNER + few(inner))
-    names, work = sorted(changes), d / "taken-work"
-    for folder in (d / WAS, d / NOW, work):
+    names, work, new = sorted(changes), d / "taken-work", d / "taken-new"      # those of an earlier time stay until these are whole
+    for folder in (work, new, new / WAS, new / NOW):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
     try:
         was = []
         for i, name in enumerate(names):
             if there := print_of(top / name):
-                copy_file(top / name, d / WAS / str(i))
-                there = print_of(d / WAS / str(i))
-                copy_file(d / WAS / str(i), work / name)
+                copy_file(top / name, new / WAS / str(i))
+                there = print_of(new / WAS / str(i))
+                copy_file(new / WAS / str(i), work / name)
             was.append(there or None)
         for folder in {up for n in names for up in Path(n).parents}:        # how git reads line ends there
             rules = folder / ".gitattributes"
@@ -371,14 +378,18 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
         items = []
         for i, name in enumerate(names):
             if now := print_of(work / name) or None:
-                copy_file(work / name, d / NOW / str(i))
+                copy_file(work / name, new / NOW / str(i))
                 if was[i] and not was[i].startswith("link ") and not now.startswith("link "):       # its mode stays the person's
-                    mode = stat.S_IMODE(os.lstat(d / WAS / str(i)).st_mode) & ~0o111
-                    os.chmod(d / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
+                    mode = stat.S_IMODE(os.lstat(new / WAS / str(i)).st_mode) & ~0o111
+                    os.chmod(new / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
             items.append([name, was[i], now])
+        for kept in (WAS, NOW):
+            remove_tree(d / kept)
+            replace(new / kept, d / kept)
         return items
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        for folder in (work, new):
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int:
