@@ -257,6 +257,31 @@ def test_run_project_with_approval_rules_stops_until_the_lead_read_them(tmp_path
     assert code == 0 and out["project"]["approval_rules"]
 
 
+@pytest.mark.parametrize("asked", ["shop-old", "shop.bak", "elsewhere/shop", "other", "shop/src"])
+def test_a_whole_path_names_that_folder_or_no_project(tmp_path, monkeypatch, asked):
+    shop = tmp_path / "ws" / "shop"
+    (tmp_path / "ws" / asked).mkdir(parents=True)
+    shop.mkdir(exist_ok=True)
+    cat = {"projects": [{"name": "shop", "path": str(shop), "aliases": ["store"]}]}
+    for path in (str(tmp_path / "ws" / asked), (tmp_path / "ws" / asked).as_posix() + "/"):
+        with pytest.raises(ValueError, match="no project of the catalog is in exactly this folder") as e:
+            projects.resolve(cat, path)
+        assert ("it lies inside shop" in str(e.value)) == (asked == "shop/src")
+    monkeypatch.setenv("HOME", str(tmp_path / "ws"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "ws"))
+    with pytest.raises(ValueError, match="in exactly this folder"):
+        projects.resolve(cat, f"~/{asked}")
+    for words in (str(shop), str(shop) + os.sep, "~/shop", "shop", "store", "fix the shop"):
+        assert projects.resolve(cat, words)["path"] == str(shop)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash's way to write a Windows path")
+def test_a_path_as_git_bash_writes_it(tmp_path):
+    cat = {"projects": [{"name": "shop", "path": str(tmp_path)}]}
+    drive, rest = tmp_path.as_posix().split(":", 1)
+    assert projects.resolve(cat, f"/{drive.lower()}{rest}")["path"] == str(tmp_path)
+
+
 def test_run_project_not_unique_lists_candidates(tmp_path):
     catalog(tmp_path)
     code, out = run_ccx(run_env(tmp_path), "run", "--from", "claude", "--project", "wrapper ui", "x")

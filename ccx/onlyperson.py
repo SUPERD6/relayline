@@ -333,8 +333,11 @@ def leave(p, what: str, folder, argv: list[str], about: list[str], against: list
     """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
     with what speaks `against` it. False: it could not be."""
     from types import SimpleNamespace
+
+    from .transcript import redact_words
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
-    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else [])
+    said = [printed.one_line(redact_words(x, commits=True), 160) for x in against[:5]]
+    said += [f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else []
     return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
 
 
@@ -383,8 +386,9 @@ def _request(a, argv: list[str], what: str) -> dict:
     line = None if None in parts else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
     said = " ".join(["ccx", *words])
+    from .transcript import redact_words
     return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
-            "line": line, "said": printed.one_line(said, 300), "short": " ".join(["ccx", *short[:8], *(
+            "line": line, "said": printed.one_line(redact_words(said, commits=True), 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
 

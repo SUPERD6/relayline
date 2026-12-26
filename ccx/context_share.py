@@ -20,6 +20,7 @@ Formats read (checked against real files, 2026-10-25):
     todo_write (todos)."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -32,13 +33,14 @@ from pathlib import Path
 
 from .jsonfile import atomic_json
 from . import tailread, zstdlines
-from .agents.dsh import _dsh_sessions
+from .agents.dsh import _dsh_sessions, elsewhere
 from .memory import log_lines
 from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact_words
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
 NEWEST_ASK = 3000                # the person's latest request, kept nearly whole
 TURN_CHARS = 400                 # one hook turn: a line or two per other tool
+PLACES_KEPT = 200                # sessions a reader remembers the project of
 RECENT_SEC = 2 * 3600            # "open" session: written to in the last two hours
 FIRST_LOOK_SEC = 30 * 60         # a reader's first look shows the last half hour, not the whole history
 HEADER = ("[ccx shared work context: {what}. Extracted by code from the session file, so it can miss or misread "
@@ -335,8 +337,8 @@ class Reader:
     events(path, skip_sub) -> [{"ts", "who", "kind": ask|decision|said|plan|file, "text"}], oldest first; None = the file
         cannot be decoded on this machine (`cannot_decode` says why). skip_sub: give [] for a ccx sub-run's session,
         when its file says so.
-    find(root, exclude, session) -> Path | None: its newest main session in that folder, or the one named; None = the
-        adapter's `sessions` reader finds it.
+    find(root, exclude, session, since_mtime, places) -> Path | None: its newest main session in that folder, or the one
+        named; None = the adapter's `sessions` reader finds it.
     session_id(path) -> str: the id shown for that file.
     tail(text) -> events: the same from a piece of the file, when it is JSON lines only ever appended to: the per-turn
         hook then reads just what is new (#842); None = it reads the whole file again when that has changed."""
@@ -347,12 +349,44 @@ class Reader:
     cannot_decode: str = "its session file cannot be read here"
 
 
-def _find_dsh(root: Path, exclude: set[str], session: str | None = None) -> Path | None:
+class Places(dict):
+    """Session file -> does it belong to this project (_dsh_here). Each answer is saved at once: the hook of a turn may be
+    ended before it is through, and would start over at the next one."""
+    def __init__(self, known, save: Callable[[dict], None]):
+        super().__init__(known if isinstance(known, dict) else {})
+        self.save = save
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        for old in list(self)[:-PLACES_KEPT]:
+            del self[old]
+        self.save(dict(self))
+
+
+def _dsh_here(f: Path, root: Path, places: dict) -> bool:
+    """dsh's folder name leaves out what is no letter or digit, so two projects can share one: the session's first line
+    says where it was opened. To read that starts a program, so `places` keeps the answer, or, when it does not say (it
+    then counts as this project's), when the file was last written."""
+    key, at = str(f), f.stat().st_mtime
+    if not isinstance(places.get(key), bool) and places.get(key) != at:
+        try:
+            cwd = json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd")
+        except (ValueError, AttributeError):
+            cwd = None
+        places[key] = not elsewhere(cwd, root) if isinstance(cwd, str) else at
+    return places[key] is not False
+
+
+def _find_dsh(root: Path, exclude: set[str], session: str | None = None, since_mtime: float | None = None,
+              places: dict | None = None) -> Path | None:
+    places = {} if places is None else places
     for f in _dsh_sessions(root):
         sid = f.parent.name
         if session and session not in sid:
             continue
-        if session or sid not in exclude:
+        if since_mtime and f.stat().st_mtime < since_mtime:
+            return None
+        if session or sid not in exclude and _dsh_here(f, root, places):
             return f
     return None
 
@@ -400,16 +434,16 @@ def not_supported(agent: str) -> str:
 
 # ------------------------------------------------------------------ finding a session
 def find(agent: str, root: Path, session: str | None = None, exclude: set[str] | None = None,
-         since_mtime: float | None = None) -> Path | None:
+         since_mtime: float | None = None, places: dict | None = None) -> Path | None:
     """`agent`'s newest main session in this project (or the given one). Not a ccx sub-run, not `exclude`; None also
-    for a tool ccx has no reader for. `since_mtime`: Codex sessions last written before it are not looked at (nor their
-    first line read)."""
+    for a tool ccx has no reader for. `since_mtime`: sessions last written before it are not looked at (nor their
+    first line read). `places`: what a reader found out about where its files belong, kept from one look to the next."""
     from . import sessions
     from .config import lead_name
     r = reader_of(agent)
     exclude = set(exclude or ())
     if r and r.find:
-        return r.find(root, exclude, session)
+        return r.find(root, exclude, session, since_mtime, places)
     s = sessions.of(lead_name(agent))
     if session and s and s.session_file:           # by id: wherever its folder is (a worktree, a subfolder)
         return s.session_file(session)
@@ -724,16 +758,24 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         cur = {}
     if not isinstance(cur, dict):
         cur = {}
-    began = dict(cur)                  # what is on disk: a save in the middle of a turn must not move another tool's cursor
+    began, disk = dict(cur), dict(cur)  # a save in the middle of a turn must not move another tool's cursor: `disk` is what is there
+
+    def save(agent: str, part: dict) -> None:
+        disk[agent] = copy.deepcopy(part)      # as it is now: what is still read into it may hold whole replies
+        _save_cursor(cf, disk)
     lines, now, subs = [], time.time(), None
     for agent in shared() if others is None else others:
         if agent == me:
             continue
         subs = _sub_sessions(p) if subs is None else subs
-        f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC)   # an older file is dropped just below anyway
+        seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
+        places = Places(seen.get("places"), lambda known, a=agent, was=seen: save(a, {**was, "places": known}))
+        f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, places=places)   # an older file is dropped just below anyway
+        kept = {"places": dict(places)} if places else {}
+        if places != seen.get("places", {}):
+            cur[agent] = seen = {**seen, **kept}
         if f is None or now - f.stat().st_mtime > RECENT_SEC:
             continue
-        seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
         if seen.get("file") == str(f) and seen.get("mtime", 0) >= f.stat().st_mtime:
             continue                                         # nothing written since: no parsing at all
         since = seen.get("ts") if seen.get("file") == str(f) else now - FIRST_LOOK_SEC
@@ -742,13 +784,13 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         got = None
         if reader_of(agent).tail:
             try:
-                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: _save_cursor(cf, {**began, a: part}))
+                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: save(a, part))
             except Exception:  # noqa: BLE001 — a cursor or file that cannot be used: read the whole file, as before
                 got = None
         if got is None:
             evs = read_events(agent, f) or []
             new = [e for e in evs if e["ts"] > (since or 0)]
-            cur[agent] = {"file": str(f), "mtime": f.stat().st_mtime, "ts": max([e["ts"] for e in evs] or [now])}
+            cur[agent] = {"file": str(f), "mtime": f.stat().st_mtime, "ts": max([e["ts"] for e in evs] or [now]), **kept}
         else:
             new, cur[agent] = got
         bits = []

@@ -162,6 +162,12 @@ def _flat(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def elsewhere(cwd, root: Path) -> bool | None:
+    """A session opened at `cwd`, in a folder that has root's name: was that another project (transcript.another_folder)?"""
+    from ..transcript import another_folder
+    return another_folder(cwd, root, _flat)
+
+
 def _long(p: Path) -> Path:
     """Windows: dsh's folder names repeat the whole project path, so its files pass the 260-character limit."""
     s = str(p.resolve())
