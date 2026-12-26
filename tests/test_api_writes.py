@@ -906,14 +906,16 @@ class TestUndo(Writes):
         row = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
         token, real, moves, said = self.ask("undo", job=row["id"], seen=row["rev"], request_id="2")["done"]["confirm"]["token"], filemoves.move_taken, [], []
 
-        def slowly(*args):
+        both = [threading.Thread(target=lambda: said.append(self.ask("confirm", token=token)["done"]["did"])) for _ in range(2)]
+
+        def slowly(*args):                                 # the second yes comes while the first moves files: it waits 2 seconds at most
             moves.append(1)
-            time.sleep(1)
+            if len(moves) == 1:
+                both[1].start()
+                time.sleep(.3)
             return real(*args)
         with mock.patch.object(filemoves, "move_taken", slowly):
-            both = [threading.Thread(target=lambda: said.append(self.ask("confirm", token=token)["done"]["did"])) for _ in range(2)]
-            for t in both:
-                t.start()
+            both[0].start()
             for t in both:
                 t.join()
         self.assertEqual((moves, said), ([1], [True, True]))
