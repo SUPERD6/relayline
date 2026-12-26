@@ -8,7 +8,7 @@ def _norm(f: str) -> str:
     f = str(f).replace("\\", "/").strip()
     while f.startswith("./"):
         f = f[2:]
-    return os.path.normcase(f).replace("\\", "/")
+    return os.path.normcase(f).replace("\\", "/").rstrip("/")
 
 
 def _under(f: str, declared: set[str]) -> bool:
@@ -29,9 +29,18 @@ def piece_files(rec: dict, piece: str) -> list[str]:
     return list(row["paths"])
 
 
-def restrict(paths: list[str], declared: list[str]) -> list[str]:
-    """The paths that fall under the declared ones (same file or inside a folder). `paths` are real names, as
-    `git ... -z` gives them: nothing is unquoted here, so a name that really starts and ends with a double quote is
-    matched as it is (#1039)."""
-    d = {_norm(x) for x in declared}
-    return [f for f in paths if _under(_norm(f), d)]
+def of_others(rec: dict, piece: str) -> list[str]:
+    """The paths that the other pieces declared."""
+    return [f for x in rec.get("pieces") or [] if x.get("id") != piece for f in x.get("paths") or []]
+
+
+def restrict(paths: list[str], declared: list[str], others: list[str] = ()) -> list[str]:
+    """The paths that fall under the declared ones (same file or inside a folder), and not under one of `others` that is closer:
+    `src/` is one piece's, `src/b.py` another's. `paths` are real names, as `git ... -z` gives them: nothing is unquoted here, so
+    a name that really starts and ends with a double quote is matched as it is (#1039)."""
+    d, o = {_norm(x) for x in declared}, {_norm(x) for x in others}
+    return [f for f in paths if (mine := _closest(_norm(f), d)) and mine >= _closest(_norm(f), o)]
+
+
+def _closest(f: str, declared: set[str]) -> int:
+    return max((len(x) for x in declared if _under(f, {x})), default=0)

@@ -28,6 +28,7 @@ and its ledger row), and a `merge` ledger event lists each piece's outcome: what
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import re
 from pathlib import Path
@@ -216,11 +217,9 @@ def self_reported(summary: str | None) -> dict[str, str]:
     return out
 
 
-def _piece_files(t: dict, changed: list[str]) -> list[str] | None:
+def _piece_files(t: dict, changed: list[str], others: list[dict]) -> list[str] | None:
     declared = _files(t)
-    if not declared:
-        return None
-    return [f for f in changed if _under(_norm(f), declared)]
+    return restrict(changed, declared, [f for x in others for f in _files(x)]) if declared else None
 
 
 def _summary_lines(p, rec: dict) -> dict[str, str]:
@@ -385,6 +384,16 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
                 x["check"] = _check(checks, x["check_cmd"], pieces)
                 _judge(x, {})
+        for n in [n for n in spun if n != max(spun)]:        # so is that of a piece whose own run was not the last one
+            own = spun[n]
+            if not (own.get("check") or {}).get("passed") or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()]):
+                continue
+            again = _check(checks, pieces[n]["check_cmd"], pieces)
+            if again["passed"]:
+                continue
+            own.update(check=again, kind="check_broken" if again.get("own_files_changed") else "check_failed")
+            with contextlib.suppress(Exception):           # bookkeeping; the results below still say it
+                ledger.write_record(p.runs / own["run_id"], {**ledger.load_run(p, own["run_id"]), "check": own["check"], "kind": own["kind"]})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
     if git_held or rec.get("git_held"):
@@ -453,7 +462,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             results.append(out)
             continue
         out = dict(base)
-        files = _piece_files(t, changed)
+        files = _piece_files(t, changed, [x for x in tasks if x is not t])
         out.update(label=x["id"], ok=x["ok"], piece_state=x["state"], merged_run=rec["run_id"], merged_with=ids,
                    files_changed=files if files is not None else changed, status=x["state"])
         if files is None:

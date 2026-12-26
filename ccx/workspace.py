@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import difflib
 import errno
+import functools
 import glob
 import json
 import os
@@ -3226,8 +3227,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if piece is not None:
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
-        from .pieces import piece_files
-        declared = piece_files(whole := ledger.load_run(p, run_id), piece)
+        from .pieces import of_others, piece_files, restrict
+        declared = functools.partial(restrict, declared=piece_files(whole := ledger.load_run(p, run_id), piece), others=of_others(whole, piece))
     f = p.runs / run_id / "undo.json"
     if not f.exists():
         copies = ledger.look_record(p.runs / run_id / "run.json")[0]
@@ -3300,10 +3301,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         ours += [n for n in again if n not in text]
     restore = [x for x in changed if x] + ours
     if declared is not None:
-        from .pieces import restrict
-        restore, new_files = restrict(restore, declared), restrict(new_files, declared)
-        flips = {n: flips[n] for n in restrict(list(flips), declared)}
-        hidden = restrict(hidden, declared)
+        restore, new_files, hidden = declared(restore), declared(new_files), declared(hidden)
+        flips = {n: flips[n] for n in declared(list(flips))}
     # git does not track these: they were there before, and the run changed or deleted them
     loose, mixed, after_it, no_way_back = {}, [], {}, []
     if not git_failed and not keptgit.active():
@@ -3311,9 +3310,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # an older ccx did not mark every file (untracked.MARKS_MAX): those that were written since are only named
         no_way_back = sorted({n for s in of_group if (late := untracked_changed(s)) for n in {*late} - {unquoted(x) for x in s["untracked_marks"] if _readable(x)}})
     if declared is not None:
-        loose, mixed = {n: loose[n] for n in restrict(list(loose), declared)}, restrict(mixed, declared)
-        no_way_back = restrict(no_way_back, declared)
+        loose, mixed, no_way_back = {n: loose[n] for n in declared(list(loose))}, declared(mixed), declared(no_way_back)
     loose = {n: x for n, x in loose.items() if n in before_untracked}        # not what an earlier run of these made
+    rules_then = {n: loose.get(n) or (after_it[n][0] if n in after_it else None) for n in {*loose, *mixed, *no_way_back} if _is_ignore_file(n)}
     mixed = [n for n in mixed if n in before_untracked]
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()
@@ -3358,7 +3357,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         at_end.update(*(x or () for x in added_then), *(_repos_in(repo, _after(s).get("tree")) or () for s in of_group))
         unseen = _unseen(repo, base, {*ran_loose, *ran_staged, *at_end}, {n.rstrip("/") for n in (*untracked, *changed, *before_untracked)}, closed)
         if declared is not None:
-            unseen = restrict(unseen, declared)
+            unseen = declared(unseen)
         # A repository inside this one (`sub/` to git, and `sub` once it is in the index) is never moved: git says nothing of what
         # is in it, which may be from before the run or somebody's work since. It is named, unless it surely came after the run.
         # (A new link to one, a junction, is only a link, and goes like any other)
