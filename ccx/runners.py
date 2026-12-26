@@ -2,6 +2,7 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -10,11 +11,12 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from . import keptgit
 from .agents import all_adapters
 from .awake import STEP, Awake
-from .cliparts import Invocation, Outcome, decode_output, quota_hint
+from .cliparts import Invocation, Outcome, decode_output, quota_hint, read_back
 from .config import loads_deep_safe
 from .osproc import exe_path, git_exe, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
 
@@ -67,11 +69,11 @@ def _first_session_id(agent: str, line: str) -> str | None:
         return None
     if not isinstance(ev, dict):        # valid JSON but not an event (`[]`, `3`, `null`, ...): no session id (#1099)
         return None
-    if agent == "codex" and ev.get("type") == "thread.started":
-        return ev.get("thread_id")
-    if agent != "codex":
-        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
-    return None
+    if agent == "codex":
+        sid = ev.get("thread_id") if ev.get("type") == "thread.started" else None
+    else:
+        sid = ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
+    return sid if isinstance(sid, str) else None
 
 
 # #911: a Windows Job Object around the process tree of a check, and of a sub-agent (_AgentJob, #1885), so a timeout or
@@ -186,7 +188,8 @@ JOB_END_SEC = 5.0               # the most a stop waits for the processes it end
 
 class _AgentJob:
     """The Windows Job Object around a sub-agent's process tree (`execute`), the one a check has (#911); it does nothing
-    on other systems, where killing the process group reaches such an orphan (#1885). `why`: why it is not there, or did
+    on other systems, where such an orphan is mostly in the process group that is ended (#1885); one in a session of its own
+    is not, and is named instead (still_at_work). `why`: why it is not there, or did
     not end everything; "" otherwise. The threads that stop a run share it with the one that closes it, hence the lock."""
 
     def __init__(self):
@@ -253,6 +256,7 @@ def _drop(held: dict) -> None:
 # still carry it. Nothing here sends a signal. Any failure leaves today's behaviour (no report), never a failed check.
 CHECK_TREE_VAR = "CCX_CHECK_TREE"
 LEFT_SCAN_SEC = 2.0             # the most a timeout or a stop waits for that reading
+LEFT_GRACE_SEC = 2.0            # what those programs get to end too, once the sub-agent has
 LEFT_SHOWN = 10                 # pids written into the run record; the rest are counted
 _PROC_SCAN = None               # "" once /proc proved readable as ours, else why not (probed once per process)
 _BOOT = None                    # (boot time in Unix seconds, clock ticks per second), or () if unknown
@@ -591,6 +595,209 @@ def left_others(pid: int | None, recorded: str | None) -> list[tuple[int, str, s
         except Exception:  # noqa: BLE001
             return []
     return [_linux_one(p) for p in group_left(pid)]
+
+
+END_GRACE_SEC = 3.0             # what a sub-agent's programs get to end by themselves before they are killed (not Windows)
+
+
+def end_tree(pid: int | None, reap=None) -> bool:
+    """kill_tree, but asked first where a program can be asked (not Windows): SIGTERM to the process group, so that the
+    agent's CLI can end the commands it put in sessions of their own, which no signal to its group reaches. What is
+    still in the group after END_GRACE_SEC is killed, at once when the wait is broken off (a second Ctrl-C). reap: the
+    Popen.poll of a child of this process, or its number would stay in the group until somebody waits for it."""
+    if os.name == "nt" or not pid:
+        return kill_tree(pid)
+    import signal
+    try:
+        os.killpg(int(pid), signal.SIGTERM)
+    except OSError:
+        return False
+    try:
+        late = time.monotonic() + END_GRACE_SEC
+        while time.monotonic() < late:
+            time.sleep(0.05)
+            if reap:
+                reap()
+            try:
+                os.killpg(int(pid), 0)
+            except OSError:
+                return True                       # nobody is in it any more: its number is not signalled again
+            if (unreaped(pid) or not pid_alive(pid)) and not group_left(pid):
+                break                             # only ended ones that nobody waited for, or not readable here
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(int(pid), 0)
+            kill_tree(pid)
+    return True
+
+
+class Program(NamedTuple):
+    parent: int
+    group: int
+    name: str
+    started: str        # UTC text, "" when unknown
+    start: tuple        # as the system wrote it down: tells a reused number from this program
+
+
+def _mac_program(pid: int, lib) -> Program | None:
+    import ctypes
+    import struct
+    raw = ctypes.create_string_buffer(136)              # struct proc_bsdinfo, see _mac_member; pbi_ppid is at 16
+    if lib.proc_pidinfo(pid, 3, 0, raw, len(raw)) != len(raw) or struct.unpack_from("=I", raw.raw, 12)[0] != pid:
+        return None
+    group, = struct.unpack_from("=I", raw.raw, 100)
+    said = _mac_member(raw.raw, group)
+    return said and Program(struct.unpack_from("=I", raw.raw, 16)[0], group, *said, struct.unpack_from("=QQ", raw.raw, 120))
+
+
+def _linux_program(pid: int) -> Program | None:
+    fd = _proc_open(pid)
+    try:
+        stat = _proc_read(fd, "stat")
+    finally:
+        os.close(fd)
+    rest = stat.rpartition(b")")[2].split()
+    name, group, ticks = _stat_fields(stat)
+    boot = _boot()
+    return None if rest[0] in (b"Z", b"X") else Program(
+        int(rest[1]), group, name, _iso(boot[0] + ticks / boot[1]) if boot else "", (ticks,))
+
+
+def _programs() -> dict[int, Program]:
+    """The programs that run now, as far as this user may read them. OSError where they cannot be listed."""
+    if sys.platform == "darwin":
+        import ctypes
+        lib, buf = _mac_lib(), (ctypes.c_int * 16384)()
+        lib.proc_listpids(1, 0, buf, ctypes.sizeof(buf))                # 1: PROC_ALL_PIDS
+        pids, one = [n for n in buf if n > 0], lambda n: _mac_program(n, lib)
+    elif not _linux() or _proc_scan_unavailable():
+        raise OSError("not readable here")
+    else:
+        pids, one = _proc_pids(), _linux_program
+    found = {}
+    for pid in pids:
+        with contextlib.suppress(OSError, ValueError, IndexError):      # gone meanwhile
+            if got := one(pid):
+                found[pid] = got
+    return found
+
+
+def _words_of(pid: int) -> tuple[list[bytes], list[bytes]]:
+    """(its command line, its environment) as it was started. macOS leaves the environment out for its own programs
+    (/bin/bash, /bin/sleep) while System Integrity Protection is on, which is why `under` is there too."""
+    if sys.platform != "darwin":
+        fd = _proc_open(pid)
+        try:
+            return _proc_read(fd, "cmdline").split(b"\0"), _proc_read(fd, "environ").split(b"\0")
+        finally:
+            os.close(fd)
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    ask, size = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(0)      # CTL_KERN, KERN_PROCARGS2
+    if lib.sysctl(ask, 3, None, ctypes.byref(size), None, ctypes.c_size_t(0)):
+        raise OSError(ctypes.get_errno(), "sysctl")
+    buf = ctypes.create_string_buffer(size.value)
+    if lib.sysctl(ask, 3, buf, ctypes.byref(size), None, ctypes.c_size_t(0)):
+        raise OSError(ctypes.get_errno(), "sysctl")
+    return _mac_words(buf.raw[:size.value])
+
+
+def _mac_words(raw: bytes) -> tuple[list[bytes], list[bytes]]:
+    """KERN_PROCARGS2: how many arguments (an int), the program's path, NULs, the arguments, the environment."""
+    n = int.from_bytes(raw[:4], sys.byteorder)
+    words = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+    return words[:n], words[n:]
+
+
+def _is_ccx(argv: list[bytes]) -> bool:
+    """ccx itself, however it was started: its background work ends by itself, and a delegation has a run of its own."""
+    first = [a.replace(b"\\", b"/").rpartition(b"/")[2] for a in argv[:3]]
+    return first[:1] == [b"ccx"] or first[:1] != [] and first[0][:2].lower() == b"py" and (
+        first[1:2] in ([b"ccx"], [b"ccx.py"]) or first[1:3] == [b"-m", b"ccx"])
+
+
+def _looked(look) -> tuple[list, bool]:
+    """(what `look` yields, did it come to its end), waited for at most LEFT_SCAN_SEC: see _tree_left."""
+    import threading
+    found, whole = [], threading.Event()
+
+    def go():
+        with contextlib.suppress(Exception):    # cannot be listed here: `whole` stays unset
+            for x in look():
+                found.append(x)
+            whole.set()
+    t = threading.Thread(target=go, daemon=True, name="ccx-look")
+    with contextlib.suppress(RuntimeError):         # no thread
+        t.start()
+        t.join(LEFT_SCAN_SEC)
+    done = whole.is_set()
+    return list(found), done
+
+
+def under(pid: int | None) -> dict[int, tuple]:
+    """What runs under `pid` right now, {number: its start}, to be asked before it is ended: whoever is still there then
+    has another parent. Not what a ccx started: that is a run of its own."""
+    def look():
+        all_, seen, todo = _programs(), set(), [pid]
+        kids: dict[int, list[int]] = {}
+        for n, x in all_.items():
+            kids.setdefault(x.parent, []).append(n)
+        while todo:
+            for n in kids.get(todo.pop(), ()):
+                ours = False
+                with contextlib.suppress(OSError, ValueError):
+                    ours = _is_ccx(_words_of(n)[0])
+                if n not in seen and not ours:
+                    seen.add(n)
+                    todo.append(n)
+                    yield n, all_[n].start
+    return dict(_looked(look)[0]) if pid and os.name != "nt" else {}
+
+
+def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
+                  wait: float = 0.0) -> tuple[list[tuple[int, str, str]], bool]:
+    """What a run's sub-agent started that still runs after it was ended, (number, program name, start as UTC text) each,
+    and whether ccx could look at all of them: the programs with this run in the environment they were started with
+    (CCX_PARENT_RUN, which every sub-agent has), those of `before` (`under`) and those of `told`, an earlier answer. ccx
+    only names them. Not what is left in `group`, which was just killed, and nothing of a ccx among them: not itself, what it
+    started, nor what shares its process group (the shell and the `| tail` around a `ccx run`). `wait`: how long they get
+    to end. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
+    before is not found."""
+    if os.name == "nt":
+        return [], True
+    mark, before, told = f"CCX_PARENT_RUN={run_id}".encode(), before or {}, {(n, at) for n, _, at in told if at}
+
+    all_: dict[int, Program] = {}
+
+    def look():
+        all_.update(_programs())
+        for pid, x in list(all_.items()):
+            if pid == os.getpid() or group and x.group == group:
+                continue
+            mine, ccx = before.get(pid) == x.start or (pid, x.started) in told, False
+            with contextlib.suppress(OSError, ValueError):      # another user's (sudo), or gone
+                argv, env = _words_of(pid)
+                mine, ccx = mine or bool(run_id) and mark in env, _is_ccx(argv)
+            if mine:
+                yield pid, x, ccx
+
+    def once():
+        all_.clear()
+        got, whole = _looked(look)
+        ours, groups = {n for n, _, ccx in got if ccx}, {x.group for _, x, ccx in got if ccx}
+
+        def below(pid: int) -> bool:
+            seen: set[int] = set()
+            while pid in all_ and pid not in seen and pid not in ours:
+                seen.add(pid)
+                pid = all_[pid].parent
+            return pid in ours
+        return sorted(((n, x.name, x.started) for n, x, _ in got if x.group not in groups and not (ours and below(n))),
+                      key=lambda f: (f[2], f[0])), whole
+    late = time.monotonic() + wait
+    while (left := once())[0] and time.monotonic() < late:
+        time.sleep(0.2)
+    return left
 
 
 def _carries(environ: bytes, token: str) -> bool:
@@ -993,13 +1200,22 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     seen = False
     fired: list[bool] = []
     stopped: list[tuple[str, str]] = []      # (kind, why)
+    left: list[tuple[int, str, str]] = []
     done_ev = threading.Event()
     rc = -1
 
+    below: dict[int, tuple] = {}             # what ran under it when it was stopped
+    cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
+
     def _stop():
         def tree():
-            if not kill_tree(proc.pid):       # the whole tree: a .cmd shim's child would otherwise run on
-                proc.kill()
+            try:
+                below.update(under(proc.pid))
+            finally:                                    # also on a second Ctrl-C meanwhile
+                if os.name != "nt" and proc.poll() is None:
+                    cut.append(True)
+                if not end_tree(proc.pid, proc.poll):       # the whole tree: a .cmd shim's child would otherwise run on
+                    proc.kill()
         job.end(tree)
     try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
         job.add(proc)
@@ -1076,7 +1292,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:
-                    seen = True
+                    seen = sid
                     try:
                         on_session(sid)
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
@@ -1084,6 +1300,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         rc = proc.wait()
         if fired or stopped or stop_file and stop_file.exists():
             job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
+            left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
+            job.why = job.why or ("" if whole else "ccx could not look at all programs it may have left running")
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
@@ -1093,12 +1311,13 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
-    oc = PARSERS[agent](so, se, rc, inv.last_message_file)
+    oc = read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None)
     if inv.receipt and oc.result is not None:
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
     oc.started_at, oc.exit_code, oc.tree_job, oc.slept_s = started_at, rc, job.why, awake.slept()
+    oc.left_running = left
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)

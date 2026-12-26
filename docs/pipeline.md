@@ -140,7 +140,7 @@ changed meanwhile, and lists these and runs nothing ($0):
 - a file, HEAD or the branch is not as the pipeline left it, or it cannot be compared (a commit you made counts, and
   is said as one);
 - a stage still to come would now be done by another agent or model;
-- the last stage stopped on a problem with the machine (kind `env`): go on only once that is fixed;
+- the last stage stopped on a problem with the machine or the tool's version (kind `env`): go on only once that is fixed;
 - a snapshot the docs check compares with is gone, so "documentation only" cannot be checked.
 
 After looking:

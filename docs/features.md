@@ -613,7 +613,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      - The reviewer is given the task as first asked and what was asked since, not only the last words; when it sees only the
        new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
-     running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
+     running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
      their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
@@ -643,6 +643,25 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `stopped: false` and exit 2. Follow `hint` to check the run and PID on the host. A run's own ccx may
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
+
+     On Linux and macOS a sub-agent is asked to end first (`SIGTERM` to its process group), however ccx stops it; what
+     is still in that group after 3 seconds is killed. That gives its CLI the chance to end commands it runs in sessions
+     of their own, which no signal to the group reaches (#2037). Then ccx looks for up to 2 seconds for programs this
+     run started that still run: those with this run's `CCX_PARENT_RUN` in the environment they were started with, and
+     those that ran under the sub-agent when it was stopped. ccx names them and never ends them, since a server may be
+     meant to stay. `ccx stop` then answers `status: stop_unknown` (exit 2) with the numbers and names in
+     `left_running.others`, also when you stop the same run again later or a run that had ended by itself (where the
+     run's own ccx was gone, only what has this run's number in its environment is found again). After a time limit, a
+     cap or a stop they are in `left_running` of that attempt in the run record, and the receipt's `needs_lead` says so.
+     For a run of another computer, `ccx stop` passes on what that record says. `ccx resume` does not wait for them. A
+     tool that keeps a helper running for the next time (a build daemon) is named as well: nobody can tell from here
+     that it does no harm. A `ccx run` the agent began is not among them: `ccx stop` stops it as a run of its own, a
+     time limit, a cap or Ctrl-C does not (its own `ccx stop` does). Not found: a program that was given another
+     environment and whose parent had already ended, and one of another user. macOS hides the environment of its own
+     programs (`/bin/bash`), so those are found only when they ran under the sub-agent at that moment. When ccx could
+     not look at everything, `note` says so, and `tree_job` of that attempt does. A program that still holds the
+     sub-agent's own output keeps the run from closing until it ends. Tried with stand-in agents only; how the real CLIs
+     act on `SIGTERM` has not been measured.
 
      On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
      it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
@@ -1986,6 +2005,16 @@ other agent with its own reason. The rules:
   reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).
+- **What the first one left running.** Before another agent goes on, ccx gives programs the first one started up to 5 seconds
+  to end. After a sudden stop nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
+  stop or with a model at capacity the job goes on all the same, as a server left running must not hold it up: the next
+  agent is told which programs still run and to look at them before it edits, and they are in `left_running` of the
+  first one's attempt and in the receipt's `needs_lead`, also after a fix round; when a later agent then stops suddenly, they
+  keep nobody from going on. ccx ends none of them, so after a sudden stop a helper that stays for the next time (a build
+  daemon) holds the job up until somebody looks. On Linux and macOS those in a session of
+  their own are found by this run's number in their environment (macOS hides that of its own programs); on Windows only
+  those of the last attempt whose chain of parents is unbroken. Not looked for: when a ladder goes on on another vendor after `blocked` or
+  `failed`, or in a read run after a limit (#2064; tried with fake CLIs only).
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
@@ -2477,7 +2506,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **All of it or nothing.** `ccx undo` never takes back a part of a run. A file that you or a later run changed again in *other lines* is no
   obstacle: only what this run did is taken out of it, every later line stays, and `joined` names such files (nobody has checked that what stays still
   works without it; run your tests). When it was changed again in the same line or the one right next to it, when a file the run made was written in
-  since, when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
+  since (other line ends count too, which `git diff` does not show, as long as git does not track the file; `git stash -u` and `pop` can change them), when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
   nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
   stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already; what it could not, it names (exit code 3). When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to

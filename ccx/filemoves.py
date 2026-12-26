@@ -5,7 +5,6 @@ goes on when it is asked for again. Nothing is committed, and no edit made since
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shutil
 import stat
@@ -16,7 +15,7 @@ from pathlib import Path
 
 from . import holds, landing, ledger, nested, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
 from .runners import git_exe, real_objects
 from .swap import Cannot, Halfway, copy_file, few, print_of, swap
 from .untracked import untracked_by_run
@@ -35,11 +34,7 @@ class Busy(Cannot):
 
 
 def _json(f: Path) -> dict:
-    try:
-        got = json.loads(f.read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
+    return read_json(f)[0] or {}
 
 
 def _git(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
@@ -83,8 +78,27 @@ def taken(p, rec: dict) -> dict:
     """{ts, files, names, tree, in, to} of what a job's round left in its copy and was brought into the project. `in`: it is
     there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again;
     `left`: files the person had saved meanwhile, which stayed as they were; `joined`: files that others had changed too, so that
-    only this job's part of them went; `rounds`: the earlier rounds that were moved with it."""
+    only this job's part of them went; `rounds`: the earlier rounds that were moved with it; `again`: the earlier round that was
+    in already, True when git had merged that one."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
+
+
+def unread(p, runs: list[dict]) -> Path | None:
+    """The note of one of these rounds that does not say whether its files are in the project: damaged, or gone while that of a
+    later round tells that there was one."""
+    for r in runs:
+        said, why = read_json(at := p.runs / str(r["run_id"]) / TAKEN)
+        if why or said is not None and not (isinstance(said.get("in"), bool) and isinstance(said.get("items"), list)):
+            return at
+        for rid in (*(said.get("rounds") or []), said.get("again")) if said else ():
+            if isinstance(rid, str) and not (gone := p.runs / rid / TAKEN).exists():
+                return gone
+    return None
+
+
+def _sure(p, runs: list[dict]) -> None:
+    if at := unread(p, runs):
+        raise Cannot(f"whether an earlier round is in the project cannot be told, because this note is damaged or gone: {at}")
 
 
 def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
@@ -99,6 +113,15 @@ def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
     return out
 
 
+def _all_of_it(p, rounds: list[dict]) -> None:
+    """Cannot when one more round is under these in the project: the record of it cannot be read, so the job does not know of it."""
+    going = [r["run_id"] for r in rounds]
+    for was in (taken(p, r).get("again") for r in rounds):
+        if isinstance(was, str) and was not in going and taken(p, {"run_id": was}).get("in"):
+            raise Cannot(f"an earlier round of it is in the project too and would stay, because its record cannot be read: {p.runs / was / 'run.json'}: "
+                         "put that file back from a backup, or take the changes out yourself")
+
+
 def names_in(p, rounds: list[dict]) -> list[str]:
     return sorted({n for r in rounds for n, *_ in taken(p, r).get("items") or []})
 
@@ -109,6 +132,7 @@ def also_changed(p, rec: dict, older: list[dict]) -> list[str]:
     state, d = taken(p, rec), p.runs / rec["run_id"]
     if "to" in state:                                      # cut off: that is finished
         return state.get("moving_joined") or []
+    _all_of_it(p, [rec, *older])
     rounds = [(d, state.get("items") or []), *((p.runs / r["run_id"], taken(p, r).get("items") or []) for r in older)]
     with tempfile.TemporaryDirectory(prefix="ccx-look-") as work:
         return sorted(_planned(Path(work), _top(Path(worktree_repo(rec["cwd"]) or "")), rounds, False, set(state.get("left") or []), False)[1])
@@ -231,9 +255,9 @@ def _in_already(p, rec: dict, landed) -> bool:
     return bool(taken(p, rec).get("in")) or rec["run_id"] in landed or (p.runs / rec["run_id"] / "merge.json").exists()
 
 
-def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]:
+def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, str | bool]:
     """(the tree before the rounds in this copy that are not in the project yet, the tree with what they changed, all that is
-    there now, whether an earlier round is in already)"""
+    there now, the earlier round that is in already: True for one that git merged, False for none)"""
     known = [r for r in runs if (p.runs / r["run_id"] / "undo.json").exists()]
     i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i], landed)), -1)
     merged = i >= 0 and not taken(p, known[i]).get("in")
@@ -271,7 +295,7 @@ def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]
             made = _git(copy, "write-tree", index=index).decode("ascii").strip()
         finally:
             index.unlink(missing_ok=True)
-    return base, made, tree, i >= 0
+    return base, made, tree, merged or i >= 0 and known[i]["run_id"]
 
 
 def take(p, runs: list[dict], landed=()) -> int:
@@ -284,6 +308,7 @@ def take(p, runs: list[dict], landed=()) -> int:
         raise Cannot(COPY_GONE)
     top = _top(repo)
     with _alone(p, top, f"taking what {rec['run_id']} made", copy):
+        _sure(p, runs)
         state = taken(p, rec)
         if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
             if not copy:
@@ -354,8 +379,11 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
     top = _top(Path(worktree_repo(rec["cwd"]) or ""))
     with _alone(p, top, f"moving what {rec['run_id']} made"):
         state = taken(p, rec)
+        _sure(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if older and not into and state.get("to") is True:
             raise Cannot("bringing in its last round was cut off; finish that first")
+        if not into and state["in"] and "to" not in state:
+            _all_of_it(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if state["in"] is not into or "to" in state:
             _move(p, rec, top, state, into, older)
             state = taken(p, rec)

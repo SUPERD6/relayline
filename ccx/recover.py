@@ -21,7 +21,7 @@ from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
 from .metering import day_settle
 from .osproc import _same_image
-from .cliparts import usage_dict
+from .cliparts import read_back, usage_dict
 from .runners import _start_matches, ccx_alive, pid_alive, same_process
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -128,11 +128,12 @@ def stream_floor(cli: str, stdout: str) -> dict:
 
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
              before: dict | None, home: Path | None = None,
-             lost: list | None = None) -> tuple[dict, dict | None, list[str]]:
-    """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
+             lost: list | None = None, short: list | None = None) -> tuple[dict, dict | None, list[str]]:
+    """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice). Something in
+    `short` afterwards: that usage is a lower bound (`cliparts.counts`)."""
     if cli == "claude":
         from .agents.sessions_claude import _claude_partial
-        u, lines = _claude_partial(sid, cwd, since, home)
+        u, lines = _claude_partial(sid, cwd, since, home, short)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
         from .agents.codex import _checked_total
@@ -147,12 +148,13 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
 
 
 def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None = None, since: float = 0.0,
-                  before: dict | None = None, home: Path | None = None) -> tuple[dict, dict | None]:
+                  before: dict | None = None, home: Path | None = None,
+                  short: list | None = None) -> tuple[dict, dict | None]:
     """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
     for the session, or None); empty usage: nothing could be read back, so what it spent is unknown. Claude: its
     transcript's rows since the attempt began (`since`; `home`: its config folder), never the stream (#818). Codex: its per-request records since the attempt began (`since`); older Codex without them:
     the growth of its running total over `before`, the total already counted for the session."""
-    return _partial(cli, sid, stdout, cwd, since, before, home)[:2]
+    return _partial(cli, sid, stdout, cwd, since, before, home, short=short)[:2]
 
 
 def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
@@ -166,7 +168,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     if livecap.over(cli, stdout):
         return []
     if get(cli).usage_live == "stream":
-        got = get(cli).parse(stdout, "", 0, None)
+        got = read_back(get(cli).parse, stdout, "", 0, None)
         # a resumed conversation's result counts it from its start: what this process used is `own_usage` (#1691)
         usage = got.usage if got.own_usage is None else got.own_usage
         return [(None, usage, None)] if usage else []
@@ -180,7 +182,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
         floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
         if floor and get(cli).turns_after_result and before is None:      # with its first turn's, as on the receipt
-            floor = livecap.at_least(get(cli).parse(stdout, "", 0, None).usage, floor)
+            floor = livecap.at_least(read_back(get(cli).parse, stdout, "", 0).usage, floor)
         return [(None, floor, None)] if floor else []
     return own + (livecap.children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
 
@@ -229,7 +231,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         since = cur.get("t0")
         if not ledger.is_finite_num(since) or since <= 0:
             since = None
-        u, total, lines = {}, None, []
+        u, total, lines, short = {}, None, [], []
         if cli and sid and since is not None:  # a zero start would count the whole resumed session
             cwd = Path(rec["cwd"]) if rec.get("cwd") else None
             # The launcher saves a baseline only for CLIs with cumulative token readings.
@@ -239,7 +241,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                 before = _checked_total(before, prior) or prior
             elif before is None and any(a.get("session_id") == sid for a in atts):
                 before = {}  # a prior attempt exists but its baseline is unreadable
-            u, total, lines = _partial(cli, sid, "", cwd, since, before)
+            u, total, lines = _partial(cli, sid, "", cwd, since, before, short=short)
         req_usages = None
         if cli == "claude" and u:
             try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
@@ -268,6 +270,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
+            **({"usage_partial": True} if short else {}),
             **({"usage_partial": True, "subagents_unread": {"n": len(unread), "note": livecap.blind_note(len(unread))}}
                if unread else {}),
             **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")

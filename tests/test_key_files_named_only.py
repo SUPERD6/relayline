@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
 from test_ui import put_run  # noqa: E402
 
-from ccx import changed, pipeline, repofiles, review, testrules, ui  # noqa: E402
+from ccx import changed, latereview, pipeline, repofiles, review, testrules, ui  # noqa: E402
 from ccx.check_baseline import LOG_BYTES, failed_cases  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.transcript import redact, without_keys  # noqa: E402
@@ -307,6 +307,18 @@ class TestTheReviewer(Env):
         kept = "".join(f.read_text(encoding="utf-8", errors="replace") for f in (self.hub / "ccx").rglob("*") if f.is_file())
         self.assertNotIn(BODY, kept)
         self.assertNotIn("NEWVALUE", kept)
+
+
+@pytest.mark.parametrize("more", [
+    {"static": review._left_note({"files": ["tests/.env"]})}, {"static": review._before_note(["tests/.env"])},
+    {"static": latereview.HIDDEN_NOTE.format(names="`tests/.env`")},
+    {"focus": {"issues": ["x"], "delta": "+y"}, "max_chars": 600}, {"rubric": False}])
+def test_every_reviewer_is_asked_to_leave_such_a_file_closed(more):
+    """Several places name files to open that the diff does not show, some with only a number for the rest."""
+    said = review.brief("r1", "Set x to 2.", "done", "+x = 2\n" * 99, **{"max_chars": 9000, **more})
+    asked = said.index("do not open one that by its name or folder may hold a key or a password")
+    assert max(said.rfind("pen those"), said.rfind("open it"), said.rfind("open the files")) < asked       # the last word on it
+    assert "`tests/.env`" in said or "static" not in more           # it is still named
 
 
 def test_what_a_reviewer_is_told_of_the_check():

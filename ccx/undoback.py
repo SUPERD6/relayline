@@ -46,18 +46,27 @@ def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
     return out
 
 
-def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
+def exact(repo: Path, read: dict[str, str]) -> dict[str, str] | None:
+    """{name: the id of its bytes} of those of `read` ({name: git's id of its text}) where the two differ: git takes other line
+    ends for the same text. None when one of them cannot be read any more."""
+    got = blobs(repo, [*read], exact=True)
+    return {n: x for n, x in got.items() if x != read[n]} if len(got) == len(read) else None
+
+
+def written_since(repo: Path, names: list[str], ends: list[dict], in_git: bool = False) -> list[str]:
     """Those of these files, which the run made and git did not track when it ended, that somebody wrote in since. `ends`: the
-    undo.json of the runs that ended last."""
+    undo.json of the runs that ended last. `in_git`: git tracks them now, and may have written them with other line ends itself."""
     was = [(e.get("end_blobs") or {}, e.get("end_ts")) for e in ends]
     now = blobs(repo, [n for n in names if any(n in b for b, _ in was)])
+    bytes_now = {} if in_git else blobs(repo, [*now], exact=True)
     out = []
     for n in names:
         if n.endswith("/"):                         # a repository of its own, which undo never moves
             continue
         known = [b[n] for b, _ in was if n in b]
         if known:
-            if now.get(n) not in known:
+            by_bytes = [e["end_raw"].get(n, e["end_blobs"][n]) for e in ends if n in (e.get("end_blobs") or {}) and isinstance(e.get("end_raw"), dict)]
+            if now.get(n) not in known or not in_git and len(by_bytes) == len(known) and bytes_now.get(n) not in by_bytes:
                 out.append(n)
             continue
         # too big to be read then, one too many, or a link: by its size and time; a run of an older ccx has only the time it ended

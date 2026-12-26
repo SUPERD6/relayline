@@ -233,6 +233,12 @@ class TestJobs(JobsEnv):
                 self.assertEqual((out["state"], "moved" in out), ("failed", False))
                 self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
 
+    def test_what_a_stopped_job_left_behind_is_named(self):
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",
+               "kind": "user_stopped", "attempts": [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}]}
+        self.assertEqual(self._jobs()._short("r1", rec, False)["left_running"], ["4242 (server)"])
+        self.assertNotIn("left_running", self._jobs()._short("r1", {**rec, "attempts": []}, False))
+
     def test_who_went_on_when_a_model_was_at_capacity_or_why_nobody_did(self):
         c = self.client("read", CCX_CODEX_BIN=str(Path(__file__).parent / "fakes" / "fake_capacity.py"), FAKE_CAPACITY_MODELS="all", FAKE_WRITE="",
                         FAKE_STATUS_CLAUDE="trickle", FAKE_HANG_S="6")
@@ -1800,6 +1806,7 @@ class TestJobs(JobsEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
+        goes_on = {"stopped": False, "status": "stop_unknown", "why": "node (7)", "left_running": {"sub_agent_ended": True}}
         for said, now, state in (({"why": nothing}, "done", "it had already ended"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing} yet. Its fix round"}, "running", "not stopped yet"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing}"}, "done", "it had already ended"),
@@ -1807,6 +1814,7 @@ class TestJobs(JobsEnv):
                                  ({"why": soon}, "", "not stopped yet"),
                                  ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),
                                  ({"stopped": True, "status": "stop_unknown"}, "", "not known to have stopped"),
+                                 (goes_on, "stopped", "the AI has ended, but not all it started"), (goes_on, "running", "not known to have stopped"),
                                  ({"stopped": True}, "stopped", "stopped"), ({"stopped": True}, "running", "stopping"),
                                  ({"stopped": True}, "done", "it had already ended")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
@@ -1822,6 +1830,7 @@ class TestJobs(JobsEnv):
                             ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
                             ({"stopped": True, "had_ended": True}, f"{review} had already ended"),
                             ({"requested": True, "had_ended": True}, f"{review} was told to stop"),
+                            ({**goes_on, "followed_from": "r"}, f"{fix} was stopped, but not all it had started; files may be half changed"),
                             ({"stopped": False, "status": "stop_unknown"}, f"{review} is not known to have stopped")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
                     mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, False)), \
