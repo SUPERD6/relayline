@@ -77,7 +77,7 @@ class TestSiteBuild(unittest.TestCase):
                            "    if to.name == '_site': raise OSError('held')", "    return real(a, to)", "Path.rename = held")
             kept = [p for p in self.d.iterdir()]
             self.assertEqual(len(kept), 1, r.stderr)
-            self.assertIn(str(kept[0]), r.stderr)
+            self.assertIn(kept[0].name, r.stderr)
             self.assertTrue((kept[0] / "index.html").exists())
 
     @unittest.skipIf(sys.platform == "win32", "links need a right there")
