@@ -350,7 +350,7 @@ def _request(a, argv: list[str], what: str) -> dict:
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
         if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
-            words.append(x)
+            words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
         at = str(folder)
@@ -361,12 +361,14 @@ def _request(a, argv: list[str], what: str) -> dict:
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
-    line = None if None in parts else " ".join(["ccx", *parts])
-    short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
+    from .transcript import redact_agreed
     said = " ".join(["ccx", *words])
-    from .transcript import redact_words
+    shown = redact_agreed(said)
+    # with a key in it, no line to copy: whole it would show the key, masked it would be another command
+    line = None if None in parts or shown != said else " ".join(["ccx", *parts])
+    short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
     return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
-            "line": line, "said": printed.one_line(redact_words(said, commits=True), 300), "short": " ".join(["ccx", *short[:8], *(
+            "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
 

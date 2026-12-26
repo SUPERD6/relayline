@@ -125,7 +125,9 @@ def _in_words() -> tuple[re.Pattern, ...]:
 
 _WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
 _WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
-_BUT_COMMITS = (_secret(_WORD, r"|\b[0-9a-f]{41,}\b"), *_WORD_SECRETS[1:])
+_LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
+_BUT_COMMITS = (_secret(_WORD, _LONGER), *_WORD_SECRETS[1:])
+_AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
 # `document` and `file` have no such mark and are left in: a block too many is better than words lost. Looked up 2026-12-26
@@ -157,6 +159,12 @@ def redact(text: str, *more: re.Pattern) -> str:
 def redact_words(text: str, commits: bool = False) -> str:
     """`redact` for what a person or an AI said, with the command lines in it. `commits`: a commit's number stays."""
     return redacted(text or "", *(_BUT_COMMITS if commits else _WORD_SECRETS))
+
+
+def redact_agreed(text: str) -> str:
+    """What the person agrees to or types themselves, a command with a job's words in it: all that `redact`, COMMAND_SECRETS
+    and `redact_words` find, but a commit's number stays."""
+    return redacted(text or "", *_AGREED_TO)
 
 
 def without_keys(text: str) -> str:
