@@ -24,6 +24,53 @@ class TestSiteBuild(unittest.TestCase):
                         self.assertTrue(((Path(d) / "_site" / page).parent / src).resolve().exists(), (page, src))
 
 
+    def build(self, *lines):
+        """The script with the slow part taken out, then `lines`."""
+        code = "\n".join(["import sys", f"sys.path.insert(0, {str(ROOT / 'scripts')!r})", "import build_site as b",
+                          "b.sample_dashboard = lambda out: (out.parent.mkdir(), out.write_text('demo'))", *lines, "sys.exit(b.main())"])
+        return subprocess.run([sys.executable, "-c", code, "--out", "_site"], cwd=self.d, capture_output=True, text=True, encoding="utf-8")
+
+    def test_only_what_it_made_is_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d, site = Path(d), Path(d) / "_site"
+            site.mkdir()
+            (site / "mine.html").write_text("by hand")
+            r = self.build()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Nothing was built or removed", r.stderr)
+            self.assertEqual([p.name for p in site.iterdir()], ["mine.html"])
+            (site / "mine.html").unlink()                           # an empty folder is fine, and then its own again
+            for _ in range(2):
+                r = self.build()
+                self.assertEqual(r.returncode, 0, r.stderr)
+            page = (site / "index.html").read_bytes()
+            for name in ("a.txt", "index.html"):                    # one added, one changed
+                (site / name).write_text("by hand")
+                before = {p: p.read_bytes() for p in site.rglob("*") if p.is_file()}
+                self.assertIn(f"added or changed since: {name}", self.build().stderr)
+                self.assertEqual({p: p.read_bytes() for p in site.rglob("*") if p.is_file()}, before)
+                (site / "a.txt").unlink(missing_ok=True)
+            (site / "index.html").write_bytes(page)
+            self.assertEqual(self.build().returncode, 0)
+
+    def test_a_build_that_fails_leaves_the_old_site(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d, site = Path(d), Path(d) / "_site"
+            self.assertEqual(self.build().returncode, 0)
+            self.assertNotEqual(self.build("def no(out): raise SystemExit('no report')", "b.sample_dashboard = no").returncode, 0)
+            self.assertEqual((site / "demo" / "index.html").read_text(), "demo")
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["_site"])
+
+    @unittest.skipIf(sys.platform == "win32", "links need a right there")
+    def test_a_link_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            (self.d / "real").mkdir()
+            (self.d / "_site").symlink_to(self.d / "real")
+            self.assertIn("a link", self.build().stderr)
+            self.assertTrue((self.d / "_site").is_symlink())
+
+
 class TestPagesWorkflow(unittest.TestCase):
     """The site redeploys when main changes what it is built from (it stayed stale after 2026-10-31, #658)."""
 
