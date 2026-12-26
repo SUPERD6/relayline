@@ -1841,7 +1841,8 @@ class TestJobs(JobsEnv):
         own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
         own.parent.mkdir(parents=True, exist_ok=True)
         (own.parent / "tracked.md").write_text("one\n", encoding="utf-8")
-        git("add", "-f", ".ccx/handoffs/tracked.md")
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
+        git("add", "-f", ".ccx/handoffs/tracked.md", "kept.py")
         git("commit", "-qm", "ccx's notes")
         self.env["FAKE_WRITE"] = "half.py=x = 1\n"
         c = self.client()
@@ -1853,6 +1854,9 @@ class TestJobs(JobsEnv):
         self.assertNotIn("edited after", diff())
         (own.parent / "tracked.md").write_text("two\n", encoding="utf-8")
         self.assertNotIn("edited after", diff())
+        (self.repo / "kept.py").write_text("k = 2\n", encoding="utf-8")      # with one of the project's own, it is told
+        self.assertIn("edited after this job", diff())
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
         git("add", "half.py", ".ccx/handoffs/x.md")
         git("commit", "-qm", "taken")
         self.assertNotIn("edited after", diff())
