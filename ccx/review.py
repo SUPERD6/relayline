@@ -61,6 +61,9 @@ BRIEF = """{mark} of run {run_id}] Review a change another agent made. Do not ed
 
 ## Answer
 You cannot run commands; judge from the diff and the files. Do not report that tests were not run.
+Whatever is said above about opening files: do not open one that by its name or folder may hold a key or a password
+(`.env`, `*.pem`, `credentials.json`, all in `.ssh/` and the like; code, samples and public keys are none). Name it in one
+[note] if the person should look at it.
 First go through the task above requirement by requirement (each return value, case, rule and error it names) and
 check the code meets it{coverage}
 `[must] file:line — "task words" — what is wrong` is only for: (a) a requirement stated in the task that the change
