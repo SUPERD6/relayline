@@ -75,8 +75,10 @@ def test_a_damaged_record_is_passed_over(two):
 
 
 def dsh(folder, sid, at):
+    """The file's path as ccx lists it: on Windows it has the prefix for long paths."""
+    from ccx.agents.dsh import _long, dsh_home
     name = "--" + re.sub(r"[^A-Za-z0-9_]+", "-", str(folder.resolve())) + "--"
-    f = context_share._dsh_sessions.__globals__["dsh_home"]() / "sessions" / name / sid / "session.v4.jsonl.zstd"
+    f = _long(dsh_home() / "sessions") / name / sid / "session.v4.jsonl.zstd"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_bytes(b"")
     os.utime(f, (at, at))
