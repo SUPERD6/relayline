@@ -311,7 +311,8 @@ class Plans:
         if any(f.running for f in alike):                          # who starts it was told (`start` looks again): ccx is not to turn it down for that
             a["flags"].append("--again")
         yes = caller.kind == "person" and (not caller.opened_by or personcheck.asks())
-        for name, applies in (("first_change" if yes else "first_typed", new), ("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
+        note_first = "first_change" if yes else "first_typed"
+        for name, applies in ((note_first, new), ("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
             if applies:
@@ -329,7 +330,7 @@ class Plans:
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
-                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "first": new, "same": [project["id"], same.job.id if same else None]})))
+                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "first": note_first if new else "", "same": [project["id"], same.job.id if same else None]})))
         return plan
 
     def _costs(self, by: dict, mode: str, usd) -> dict:
@@ -403,6 +404,8 @@ class Plans:
                 if shown.get("first"):                     # what they started said so: that is the yes
                     if said := firstchange.window(root):
                         raise Refused("cannot", say("api_no_window", self.p, lang=lang, why=said))
+                    if said is None and not caller.opened_by and shown["first"] != "first_change":      # that said a click is no yes
+                        raise Refused("changed", say("api_plan_old", self.p, lang=lang))
                     if said is None and caller.opened_by:
                         firstchange.stop(root)
                         raise Refused("cannot", say("api_first_typed", self.p, lang=lang, cmd=firstchange.line(firstchange.project(root))))

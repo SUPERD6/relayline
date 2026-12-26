@@ -78,11 +78,12 @@ def _count_earlier() -> None:
 
 def _wide(folder: Path) -> bool:
     """Too much lies below it for one yes to cover: the home folder, the one for temporary files, and what they are in."""
-    try:
-        ends = [Path.home().resolve(), Path(tempfile.gettempdir()).resolve()]
-    except (OSError, RuntimeError):
-        ends = []
-    return folder.parent == folder or any(folder == x or folder in x.parents for x in ends)
+    ends = set()
+    for end in (Path.home, tempfile.gettempdir, lambda: "/tmp"):
+        with suppress(OSError, RuntimeError):
+            at = Path(end()).resolve()
+            ends |= {holds.key_of(x) for x in (at, *at.parents)}
+    return folder.parent == folder or holds.key_of(folder) in ends
 
 
 def below(cwd: Path | str) -> bool:
@@ -145,8 +146,8 @@ def settle(cwd: Path | str) -> None:
     """The person agreed: remember it, and what waited for it is over."""
     agree(cwd)
     for h in holds.holds(KIND):         # also what waited for a folder below it, or for a copy of it
-        if h["kind"] == KIND and h["cwd"] and not needed(h["cwd"]):
-            with suppress(ValueError):
+        with suppress(OSError, RuntimeError, ValueError):
+            if h["kind"] == KIND and h["cwd"] and not needed(h["cwd"]):
                 holds.drop(h)
 
 

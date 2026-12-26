@@ -121,6 +121,7 @@ def test_a_yes_for_the_home_folder_is_for_that_folder_alone(root, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: home)
     firstchange.agree(home)
     assert not firstchange.needed(home) and firstchange.needed(work) and not firstchange.below(home)
+    assert firstchange._wide(Path(str(home).upper()))       # a disk may take that for the same folder
     firstchange.agree(root)                                 # what the home folder is in
     assert firstchange.needed(work)
     assert "and the folders below it" in firstchange.stop(work) and "folders below" not in firstchange.stop(home)
@@ -288,8 +289,9 @@ class TestCommands(AdapterEnv):
         self.assertEqual(self.ccx("q", "add", "explain what a.py does", "--to", "codex").returncode, 0)
         with mock.patch.object(onlyperson, "first_change", side_effect=AssertionError("asked")), \
                 mock.patch("ccx.lead.a_person", return_value=True), mock.patch.dict(os.environ, self.env), \
-                mock.patch("ccx.commands.workqueue.run", side_effect=ValueError("far enough")), contextlib.chdir(self.work):
+                mock.patch("ccx.commands.workqueue.run", side_effect=ValueError("far enough")) as ran, contextlib.chdir(self.work):
             cli.main(["q", "run", "--once"])
+        ran.assert_called()
 
     def test_one_that_was_agreed_goes_on_by_itself(self):
         self.agreed()
@@ -368,6 +370,12 @@ class TestOnThePage(Calls):
             plan = self.plan(page)                          # the window shows that it is them, whoever opened the page
             self.assertIn("first_change", plan["notes"])
             self.ended(self.ask("start", page, plan=plan["id"], request_id="one-start-7")["done"]["job"]["id"])
+
+    def test_a_plan_made_on_such_a_page_is_no_yes_on_another(self):
+        plan = self.plan(Caller("person", opened_by="claude"))
+        self.no("changed", "start", plan=plan["id"], request_id="one-start-8")
+        self.assertEqual(self.runs(), [])
+        self.assertTrue(firstchange.needed(self.work))
 
     def test_who_opened_the_page_is_known(self):
         for env, who in (({}, ""), ({"CLAUDECODE": "1"}, "claude"), ({"CCX_LEAD": "codex"}, "codex"), ({"CCX_LEAD": "user", "CLAUDECODE": "1"}, "claude")):

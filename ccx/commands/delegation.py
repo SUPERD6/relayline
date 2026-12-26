@@ -767,10 +767,11 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
     """What only the person decides about this run, asked here, where they may be, and not by its detached half: the first change
     of a project (ccx/firstchange.py) and, `cap`, a raised cap. Raises without a yes, and leaves a finished record under `--bg`."""
     try:
+        if mode == "write" or cap:
+            depth_guard(cfg, p)              # refused in any case: nobody is asked for that
         if mode == "write":
             onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
         if cap:
-            depth_guard(cfg, p)              # refused in any case: nobody is asked for that
             jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
     except (holds.Held, PermissionError, ValueError) as e:
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="tell the person; after their yes run it again")
@@ -1044,7 +1045,7 @@ def _run_task(a, admission, held) -> int:
             return 0
     if a.bg:
         _look_at_words(a)
-        jobcost.look(p, before, caps(a, cfg), ask=True)
+        jobcost.look(p, before, caps(a, cfg), ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     lead = lead_session_id(caller)

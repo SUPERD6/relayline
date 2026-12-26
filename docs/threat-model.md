@@ -112,7 +112,7 @@ desktop.
   plan says it, and starting it is the yes, unless an AI opened that page and the person check is off: then, and everywhere else, nothing starts, and "waiting for you" shows the line to type:
   `ccx held "FOLDER" --kind first --ok`. With the person check on, each of these asks in the Windows window. No AI can answer it, the one you lead
   with included, as far as ccx can tell (below), and `--approved`, L2 or a yes to the project's git settings do not count. After that the project, with its worktrees, is
-  not asked about again. A folder outside git counts with the folders below it, and the question says so; the home folder, a drive and the folder for temporary
+  not asked about again. A folder outside git counts with the folders below it, and the question at a terminal and the line that is held say so; the home folder, a drive and the folder for temporary
   files count only for themselves. **Projects you use already are not asked about:** the first time ccx looks, every project where the ledger has a
   job that could change files counts as agreed. Only reading never asks, nor does a conversation you open yourself (`ccx fresh --launch`). The yes is kept in `ccx/may-change/` in your hub; delete
   its file there to be asked again.

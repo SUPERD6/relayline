@@ -168,6 +168,8 @@ def make_repo(task: dict, dest: Path) -> Path:
 def may_change(repo: Path, hub: Path | None = None) -> None:
     """Whoever started the evaluation agreed that AIs change the repositories it makes (ccx/firstchange.py), so none waits for a
     yes. `hub`: the one its ccx uses (None: the person's)."""
+    if hub is None and firstchange.project(repo) != Path(repo).resolve():
+        raise RuntimeError(f"{repo} is part of another project, for which nobody agreed: use a --workdir outside it")
     firstchange.agree(repo, "made by an evaluation", hub)
 
 
