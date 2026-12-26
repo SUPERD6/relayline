@@ -22,7 +22,7 @@ With the [person check](grants.md#person-check-windows-hello) on, your yes in it
 back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
 computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
-Where nothing is left but pieces that build on one whose review comes later (`review.late`), nothing starts them once it has passed: run `ccx q run` yourself.
+Where nothing is left but pieces that wait for your answer, or for a review that comes later (`review.late`), the list goes on as soon as that is there; that needs no alarm, so it does not depend on `run.go_on` or on Windows.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.

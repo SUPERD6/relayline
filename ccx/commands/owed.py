@@ -24,11 +24,11 @@ def _row(p, rec: dict) -> dict:
     return {k: v for k, v in row.items() if v not in (None, "", [])}
 
 
-def _lists(p, run_id: str) -> None:
+def _lists(p, run_id: str, due: bool) -> None:
     """What waited for this review goes on by itself, where the person said yes to the whole list."""
     with contextlib.suppress(OSError, ValueError):
         for root in queuerules.lists_of(ledger.load_run(p, run_id)):
-            news(root)
+            news(root, **({latereview.OFF: ""} if due else {}))          # set for this process, not for the work of the list
 
 
 def cmd_owed(a) -> int:
@@ -50,7 +50,7 @@ def cmd_owed(a) -> int:
     if a.due and not owed.on(cfg):
         return 0
     try:
-        done = latereview.pay_all(p, cfg, only=a.id, due=a.due, then=lambda run_id: _lists(p, run_id))
+        done = latereview.pay_all(p, cfg, only=a.id, due=a.due, then=lambda run_id: _lists(p, run_id, a.due))
     except oslock.Busy:
         _out({"reviewed": [], "next": "another ccx is making these reviews right now"})
         return 0

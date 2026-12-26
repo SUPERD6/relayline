@@ -42,6 +42,19 @@ class TestBesideAList(NodEnv, Writes):
         self.run_list()
         self.assertEqual((self.item(piece)["status"], [r["resuming"] for r in self.asked("asks")]), ("done", [False, True]))
 
+    def test_and_a_list_that_was_started_goes_on_by_itself_with_it(self):
+        self.answers(asks=[ASKS, DONE])
+        self.add("asks")
+        self.q("nod")
+        self.run_list()
+        [need] = self.ask("look")["needs"]
+        started = []
+        with mock.patch.dict(os.environ), mock.patch("ccx.commands.common.detach", lambda args, *more, **k: started.append(args)):
+            del os.environ["CCX_NO_ALARM"]
+            said = self.ask("answer", need=need["id"], say="euro", request_id="a")["done"]["say"]
+        self.assertNotIn("`", said)
+        self.assertEqual([x[:2] for x in started], [["q", "run"]])
+
     def test_a_piece_that_was_cut_off_goes_on_with_its_list_only(self):
         self.answers(slow=[{**DONE, "hang": 60}, DONE])
         piece = self.add("slow")

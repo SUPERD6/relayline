@@ -226,7 +226,7 @@ class TheWholeWay(_Late):
         rows = [json.loads(x) for x in wq.journal(self.repo).read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len([r for r in rows if r.get("id") == one and r.get("status") == "done"]), 1)
         review = self.rec(item(one)["run"])["review"]
-        self.assertEqual((review["by"], review["late"], review["verdict"]), ("antigravity", True, "pass"))
+        self.assertEqual((review["by"], review["late"], review["verdict"]), ("antigravity:gemini-x-high:default", True, "pass"))
         self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 30))
 
 
