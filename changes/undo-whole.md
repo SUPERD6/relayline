@@ -18,6 +18,7 @@
 - A new file that the run gave to git (`git add`, `git mv`) goes too when it was taken out of the index since, by you or by bringing an undo back. It
   used to stay, and undo said that it was done.
 - A new file of the run that git ignores by now stays and is named (exit code 2): nobody can tell for sure whether it was there before, or who wrote it
-  last. A repository of its own that the run made and that was given to git goes, or, when you worked in it, nothing is undone. A repository of yours
-  that you gave to git after the run stays.
+  last.
+- A git repository inside the project is never moved, also when the run made it: git does not say what is in it, and that may be yours. It stays
+  and is named (exit code 2). It used to be moved away, with what you had in that folder or wrote there since.
 - Line ends that a run changed go back also when the file was only saved again since.
