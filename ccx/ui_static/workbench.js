@@ -601,8 +601,8 @@
   // Finished work not merged yet, as far as ccx knows (the server says which): what is missing, and how.
   function guide(r) {
     if (r.answer_with && r.status!=="history") return t("它停下来问：","It stopped to ask: ")+(r.question || r.title)+
-      (r.answer_with.includes(" FILE")
-        ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，把 FILE 换成那个文件："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and put that file in place of FILE: ")
+      (r.answer_with.includes("--brief-file FILE")
+        ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，输入下面这行，把 FILE 换成那个文件的路径："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and type this, with the path of that file in place of FILE: ")
         : t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: "))+r.answer_with;
     if (!r.to_land) return t(...guidance[r.status]);
     return r.facts.decision==="accepted" ?
