@@ -38,7 +38,7 @@ def cmd_report(a) -> int:
     res = report.write(p, days=a.days, out=Path(a.out) if a.out else None, include_lead=not a.no_lead,
                        include_evals=a.include_evals)
     if a.publish:
-        res["publish"] = report.publish(p, Path(res["report"]).parent)
+        res["publish"] = report.publish(p, Path(res["report"]), Path(res["summary"]))
     _out(res)
     return 0
 
