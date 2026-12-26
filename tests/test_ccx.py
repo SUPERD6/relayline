@@ -1,4 +1,5 @@
 """End-to-end tests with fake codex/claude CLIs. Run: python -m unittest -v"""
+import contextlib
 import errno
 import json
 import os
@@ -95,7 +96,7 @@ class Env(unittest.TestCase):
         for i in range(40):
             try:
                 self.tmp.cleanup()
-                self.assertEqual(left, [], "a --bg run's record had ended 20 s ago and its process still ran")
+                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and its process still ran 20 s later")
                 return
             except OSError as exc:
                 if i == 39 or not held_for_a_moment(exc):
@@ -106,19 +107,26 @@ class Env(unittest.TestCase):
     def _still_closing(self):
         """The --bg runs (bg.log) whose record has ended, or that were asked to stop, while their process has not ended: it
         still writes the ledger row and more, and a file written while the hub is being removed fails the test ("Directory
-        not empty"). One stopped before its sub-agent started has the number in `started_by` alone (#2067)."""
+        not empty"). One stopped before its sub-agent started has the number in `started_by` alone, and before its first
+        record in bg.pid (#2067; a page or MCP writes that one). One refused, or started by `--bg` and stopped before its
+        first record, names no number and is not seen here."""
         out = []
         for log in self.hub.glob("ccx/runs/*/bg.log"):
+            stopped, rec = (log.parent / "stop.request").exists(), {}
             try:
                 rec = json.loads((log.parent / "run.json").read_text(encoding="utf-8"))
-            except (FileNotFoundError, ValueError):  # never started, or made up
-                continue
+            except (FileNotFoundError, ValueError):  # not there yet, never started, or made up
+                with contextlib.suppress(OSError, ValueError):
+                    rec = {"state": "running", "ccx_pid": int((log.parent / "bg.pid").read_text(encoding="ascii")),
+                           "ccx_start": (log.parent / "bg.start").read_text(encoding="ascii")}
+                if not stopped or not rec:
+                    continue
             except OSError:                          # caught mid-replace by the run writing it (Windows)
                 out.append(log.parent.name)
                 continue
             by = {"pid": rec["ccx_pid"], "start": rec.get("ccx_start")} if rec.get("ccx_pid") else rec.get("started_by") or {}
             pid, start = by.get("pid"), by.get("start")
-            if ((rec.get("state") != "running" or (log.parent / "stop.request").exists()) and start and pid != os.getpid() and pid_alive(pid)
+            if ((rec.get("state") != "running" or stopped) and start and pid != os.getpid() and pid_alive(pid)
                     and same_process(pid, start) and not unreaped(pid)):
                 out.append(log.parent.name)
         return out
