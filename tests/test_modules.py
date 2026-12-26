@@ -492,7 +492,7 @@ class TestOnAndOff(Env):
         self.turn_on()
         self.env["FAKE_NO_USAGE"] = "1"
         prices = '[pay_per_token.demo]\nprices."some-model" = { input = 1.0, cached = 1.0, output = 1.0 }\n'
-        for more, runs in (("", 1), ("unknown_run_usd = 0.4\n", 2)):         # the first of the three runs counts as well
+        for more, runs in (("", 1), ("unknown_run_usd = 0.3\n", 2)):         # the first of the three runs counts as well
             (self.hub / "ccx" / "tiers.toml").write_text(prices + more, encoding="utf-8")
             for _ in range(runs):
                 self.assertEqual(self.run_it(*self.RUN, "--model", "some-model")[0]["status"], "done")
@@ -507,17 +507,17 @@ class TestOnAndOff(Env):
         (self.hub / "ccx" / "tiers.toml").write_text(
             '[run]\npaid_daily_usd = 0.5\n[pay_per_token.demo]\ndaily_usd = 9\nunknown_run_usd = 0.3\n'
             'prices."some-model" = { input = 1.0, cached = 1.0, output = 1.0 }\n', encoding="utf-8")
-        for _ in range(2):                                                   # 0.3, then 0.6 of 0.5
+        for _ in range(2):                                                   # 0.3, then 0.6 of the three quarters of 0.5
             self.assertEqual(self.run_it(*self.RUN, "--model", "some-model")[0]["status"], "done")
         r = self.ccx(*self.RUN, "--model", "some-model")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("run.paid_daily_usd = 0.5", r.stdout + r.stderr)
         self.turn_on("")                                                     # turned off, what it cost today still counts
         p = config.Paths(self.hub)
-        self.assertAlmostEqual(daymoney.left(p, config.load_config(p), "dsh")[0], -0.1)
+        self.assertAlmostEqual(daymoney.left(p, config.load_config(p), "dsh")[0], -0.225)
         f = next(x for x in ledger.record_files(p))
         p.ledger.unlink()                                                    # and as well while its row is not written yet
-        self.assertAlmostEqual(daymoney.left(p, config.load_config(p), "dsh")[0], -0.1, msg=f)
+        self.assertAlmostEqual(daymoney.left(p, config.load_config(p), "dsh")[0], -0.225, msg=f)
 
     def test_one_at_work_keeps_what_it_may_come_to(self):
         put(self.root, billing="per_token")
@@ -548,7 +548,7 @@ class TestOnAndOff(Env):
         p = config.Paths(self.hub)
         p.ledger.parent.mkdir(parents=True, exist_ok=True)
         cfg = config.load_config(p)
-        for whose, left in ((["demo", "dsh"], 0.75), (["demo"], 1.0)):       # it had dsh's key, or one of its own
+        for whose, left in ((["demo", "dsh"], 0.5), (["demo"], 0.75)):       # of $1 a quarter is kept; it had dsh's key, or one of its own
             p.ledger.write_text(json.dumps({"run_id": "r", "ts": time.time(), "ae_by_agent": {"demo": 0.25}, "day_with": whose}) + "\n", encoding="utf-8")
             self.assertAlmostEqual(daymoney.left(p, cfg, "dsh")[0], left)
 

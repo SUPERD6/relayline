@@ -273,7 +273,7 @@ def task_text(p: Paths, prev: dict) -> str | None:
         seen.add(rid)
         try:
             text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             text = ""
         if text.strip():
             return text.strip()

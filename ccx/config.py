@@ -543,21 +543,25 @@ def provider_of(cfg: dict, agent: str) -> dict | None:
     return (cfg.get("providers") or {}).get(agent)
 
 
-def _billing(cfg: dict, agent: str) -> dict | None:
+def billing_table(cfg: dict, agent: str) -> dict | None:
+    """What the settings say of an agent billed per token; None: no such entry. One that is no table is refused."""
     pv = provider_of(cfg, agent)
-    return (cfg.get("pay_per_token") or {}).get(agent) if pv is None else pv
+    own, table = ((cfg.get("pay_per_token") or {}).get(agent), "pay_per_token") if pv is None else (pv, "providers")
+    if own is not None and not isinstance(own, dict):
+        raise ValueError(f"[{table}] {agent} = {own!r} is not a table: write [{table}.{agent}] with daily_usd = <USD> under it, or take the line out")
+    return own
 
 
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
     (subscription agents)."""
-    own = _billing(cfg, agent)
+    own = billing_table(cfg, agent)
     return None if own is None else float(own.get("daily_usd", DAILY_USD))
 
 
 def daily_cap_written(cfg: dict, agent: str) -> bool:
-    return "daily_usd" in (_billing(cfg, agent) or {})
+    return "daily_usd" in (billing_table(cfg, agent) or {})
 
 
 def unknown_run_usd(cfg: dict, agent: str) -> float:

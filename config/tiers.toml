@@ -483,7 +483,7 @@ slim = true
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
 # 真花钱的：所有按量付费的（dsh、[providers.*]）合起来每天最多花这么多美元，到了就停，改过的文件留着；0 = 不设总数（默认）。
-# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。
+# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。两种上限都留四分之一给正在发的那次请求：写 2，花到 1.5 就停。
 paid_daily_usd = 0
 # 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。

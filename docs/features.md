@@ -1614,10 +1614,21 @@ uses a sign-in or a server of your own too: its models need a price (`prices."<m
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
-`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+`--max-usd` asks for, else at most half of what is left that day. A quarter of each cap (`daily_usd` and `paid_daily_usd`) is
+kept for the request a run is in when the rest is used up, whose cost is known only afterwards: with 2 USD, runs stop and none
+begins at 1.50. A request that costs more than that quarter by itself, or several runs in their last request at once, can still
+go over. `ccx ask` and other one-off questions to such an agent keep their session file, which is where ccx reads what they use;
+`sessions.archive` treats it like any other. While the record of a run that was at work today cannot be read (locked or damaged),
+all of the day's money counts as taken and nothing billed per token begins (a damaged one: until midnight); the message names the run.
+A cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`).
+Not held while it works, so that one attempt can pass the cap: an agent that reports its usage only at its end
+(Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
+usage in a form ccx does not know, and one that works on after its ccx is gone. What it reports at its end counts for the next run;
+when it reports nothing, or its ccx is gone, its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
+spent with that key outside ccx, or by a ccx with another hub (on another computer, say).
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1894,7 +1905,7 @@ Defaults in `<hub>/ccx/tiers.toml` (or the user config):
 [quota]
 auto_refresh_min = 60  # 0 or false disables automatic refresh; --refresh still works
 probe_timeout = 15    # seconds per probe
-avoid_above = 0.8
+avoid_above = 0.8     # a share, 0 to 1
 routing = "on"        # "off" disables the new quota ordering
 ```
 
@@ -1948,7 +1959,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 `off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
 A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
 started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
-`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. Every further attempt of a run is looked at again when its turn comes, of the same tool too:
 one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,

@@ -93,7 +93,7 @@ from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
-from .metering import is_finite_num, cost_unknown
+from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -191,14 +191,13 @@ def live(rd: Reader, rec: dict) -> dict:
 
 # ------------------------------------------------------------------ one run -> one piece on the chart
 def _usd(rec: dict) -> float:
-    return round(sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
-                 + float((rec.get("review") or {}).get("usd") or 0), 6)
+    return round(own_usd(rec), 6)
 
 
 def _usd_unknown(recs) -> dict:
     """Beside a `usd` of these records: how many of them have a cost that is not (all) known, when there are any. The
     page then says "+ unknown", or "unknown" for a $0 (#1564)."""
-    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or (r.get("review") or {}).get("usd_unknown"))
+    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or of_reviews(r, "usd_unknown"))
     return {"usd_unknown": n} if n else {}
 
 
@@ -1109,8 +1108,9 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             x["usd"] = round(x["usd"] + float(a.get("ae_usd") or 0), 6)
             if cost_unknown(a):
                 x["usd_unknown"] = x.get("usd_unknown", 0) + 1
-        rv = r.get("review") or {}
-        if rv.get("usd"):                         # the review's own spend: a chip of its own beside the rung's
+        for rv in (r.get("review") or {}, r.get("review_dropped") or {}):
+            if not rv.get("usd"):                 # the review's own spend: a chip of its own beside the rung's
+                continue
             by = rv.get("by") or "?"
             x = rungs.setdefault("review:" + by, {"rung": by, "tier": None, "usd": 0.0, "runs": 0, "review": True})
             x["usd"] = round(x["usd"] + float(rv["usd"]), 6)
