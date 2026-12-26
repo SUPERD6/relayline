@@ -57,7 +57,7 @@ def _recent(since, home=None):
     """The person's own rollouts changed since `since`: not `codex exec` runs (ccx's), not a spawned sub-agent's."""
     import json
     from ..config import codex_home
-    from ..usage import codex_headless, codex_parent, codex_rollouts
+    from ..usage import codex_headless, codex_rollouts, codex_spawned
     out = []
     for f in codex_rollouts(home or codex_home()):
         try:
@@ -67,7 +67,7 @@ def _recent(since, home=None):
                 meta = (json.loads(fh.readline() or "{}").get("payload") or {})
         except (OSError, ValueError):
             continue
-        if codex_headless(meta) or codex_parent(meta):
+        if codex_headless(meta) or codex_spawned(meta):
             continue
         out.append((mt, f))
     return out

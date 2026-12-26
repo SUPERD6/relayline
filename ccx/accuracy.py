@@ -49,11 +49,12 @@ def tiers(pieces: list[dict], now: float) -> list[dict]:
 
 
 def calibration(pieces: list[dict], now: float) -> dict:
-    """Brier score and bins of routing's `p` per week. Outcome: judged right and done by the picked rung."""
+    """Brier score and bins of routing's `p` per week. Outcome: judged right and done by the picked rung,
+    in the first round of the piece."""
     out = {}
     for w in ("this", "last"):
         xs = [(float(x["p"]),
-               1.0 if x.get("ok") and x.get("attempts", 1) <= 1 and not x.get("partial") else 0.0)
+               1.0 if x.get("ok") and x.get("attempts", 1) <= 1 and not x.get("partial") and x.get("by_first", True) else 0.0)
               for x in pieces
               if x.get("judged") and x.get("p") is not None and _week(x.get("ts"), now) == w]
         bins = []

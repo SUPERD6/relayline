@@ -884,3 +884,17 @@ def test_what_was_typed_is_masked_before_it_is_cut():
     argv = ["discuss", "x" * 250 + ' --password "hunter2 correct horse battery staple" ' + "ab12" * 10, "--confirmed"]
     said = onlyperson._request(cli.build_parser(full=True).parse_args(argv), argv, "cap")["said"]
     assert "--password [redacted]" in said and "correct" not in said
+
+
+def test_what_holds_a_key_is_no_line_to_copy():
+    """Whole it would show the key, and masked it would be another command. A commit's number is none."""
+    key, commit = "sk-" + "a1b2" * 8, "ab12" * 10
+    for word, copied in ((key, False), ("password: abc12", False), ("PASSWORD_PROD: hunter2", False), ("PASSWORD=Passw0rd`x9", False), (commit, True)):
+        argv = ["run", "--max-usd", "9", f"use {word} for it"]
+        row = onlyperson._request(cli.parse(argv), argv, "cap")
+        assert (word in str(row["line"]), word in str(row)) == (copied, copied) and (row["line"] is None) is not copied
+        argv = ["config", "set", "run.max_usd", word]
+        assert (word in onlyperson._request(cli.parse(argv), argv, "cap")["short"]) is copied
+    for argv in (["run", "--max-tokens=9", "fix the token count"], ["run", "--max-tokens", "9", "fix the token count"]):
+        row = onlyperson._request(cli.parse(argv), argv, "cap")
+        assert '--max-tokens 9 "fix the token count"' in row["line"] and "--max-tokens 9 fix" in row["said"]

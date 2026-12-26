@@ -279,12 +279,13 @@ class Does:
             if q.startswith("q-") and stop.queue_runs(self.p, q) and not stop.queue_request(self.p, q).exists():
                 raise Refused("cannot", self._say("list_not_stopped", a), f"ccx stop {q}")
         after = self.reads._now(a.get("lang"))["facts"]
-        both = set()
+        both, ending = set(), {}                           # ending: {job: the round of it that is `stopping`}
         for jid, rid in meant.items():
             f = after.get(jid)
             why = still.get(jid) or jid in waits and still.get("")
             if jid in new and said[new[jid]].get("why") != stop.NOT_RUNNING and not said[new[jid]].get("stopped"):
                 if said[new[jid]].get("requested"):
+                    ending[jid] = new[jid]
                     out["stopping"].append(jid)
                 else:
                     both |= {jid} if new[jid] not in left else set()
@@ -299,6 +300,7 @@ class Does:
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
             elif f and self._will_stop(said.get(f.rec["run_id"], {})) and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
+                ending[jid] = f.rec["run_id"]
                 out["stopping"].append(jid)
             else:
                 got = said.get(f.rec["run_id"], {}) if f else {}
@@ -310,8 +312,10 @@ class Does:
         for rid, x in left.items():
             rows.setdefault(whose.get(rid, rid), []).append(x)
         for jid, runs in rows.items():
-            if jid in out["stopping"]:                     # each job is in one list: the next stop names what its earlier rounds left
-                continue
+            if jid in out["stopping"]:                     # each job is in one list
+                if not left.get(ending[jid], {}).get("left_running", {}).get("sub_agent_ended"):
+                    continue                               # the next stop names what its earlier rounds left
+                out["stopping"].remove(jid)                # its AI has ended, only the record is not closed yet: what goes on is said now
             row, was = self._goes_on(jid, runs, a), next((x for x in out["failed"] if x["job"] == jid and jid in both), None)
             out["stopped"] = [x for x in out["stopped"] if x != jid]
             out["failed"] = [x for x in out["failed"] if x["job"] != jid] + [
@@ -323,7 +327,8 @@ class Does:
         """{run: what a stop said of it} for those of which something still runs, whether the job was at work or over long before
         (#2079): programs its AI, which has ended, had started; or, of a run that was over, perhaps the AI itself."""
         over = {rid for f in good.values() for rid in f.job.ids} - {f.rec["run_id"] for f in good.values() if f.running}
-        return {rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in said.items()
+        # (`run_id`: asked to stop a round that had just ended, `stop` stops the fix round after it)
+        return {x.get("run_id") or rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in said.items()
                 if not x.get("stopped") and (on := x.get("left_running")) and (on.get("sub_agent_ended") or rid in over)}
 
     def _still_there(self, rid: str, x: dict) -> bool:

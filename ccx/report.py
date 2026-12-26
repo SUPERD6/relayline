@@ -10,16 +10,16 @@ Numbers, and how each one is computed (kept simple so anyone can re-derive them)
   Cost per success (CPS)    sub-agent AE$ / runs that ended done (verified when a verdict exists).
   Saving                    measured when a `ccx trial` has enough tasks in both halves (`saving_kind`
                             "measured"): the trial's saving per task (lead's own $ when it did the task minus
-                            lead + sub-agent $ when it delegated) x delegated runs in the window.
+                            lead + sub-agent $ when it delegated) x delegated tasks in the window.
                             Otherwise a MODEL (`saving_kind` "model"), kept in the data for scripts and never
                             shown on the page (P1-4: the page says "not measured yet"): per
-                            delegated run, the task-sized part of the sub-agent's tokens (fresh input + output,
+                            delegated task, the task-sized part of the sub-agent's tokens (fresh input + output,
                             minus the sub-agent's cache reads and writes, ~93k tokens a run in round 2: the run's
                             whole input, mostly cache reads, its fixed prefix re-sent on each of ~5 requests;
                             and for Codex ~20k start-up tokens it reads fresh, STARTUP_FRESH) at the lead's
-                            model price, minus what the sub-agent cost, minus the lead's brief+review overhead
+                            model price, minus what the task cost with its reviews, minus the lead's brief+review overhead
                             (400 output + 1500+1000*b input tokens at the lead's price); 95% CI by bootstrap over
-                            runs. `saving_old_model` keeps the old figure (all the sub-agent's tokens at the lead's
+                            tasks. `saving_old_model` keeps the old figure (all the sub-agent's tokens at the lead's
                             price, start-up included) for comparison; it bounds nothing that was measured. Measured totals so far (rounds 1-5,
                             docs/measured.md) were about even, so the model is never the headline. H11 (2026-10-24,
                             docs/research) measured something else: what the lead saves is the requests it
@@ -34,7 +34,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import accuracy, learn, ledger, tiermodels, usage
+from . import accuracy, jobcost, learn, ledger, tiermodels, usage
 from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
 from .jsonfile import atomic_json
@@ -291,7 +291,43 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         for k, v in e["usage"].items():
             run["usage"][k] = run["usage"].get(k, 0) + v
 
-    savings, uppers, run_rows = [], [], []
+    # what goes by the task: a review, a fix round or a resume is part of the task it belongs to
+    tasks = []
+    held = {rid: bool(v) if (v := data["verdicts"].get(rid)) is not None else e["run"].get("status") == "done"
+            for rid, e in sub_runs.items()}
+    for first, job in jobcost.whole(p, [e["run"] for e in sub_runs.values()]).items():
+        ids = [r["run_id"] for r in job]
+        work = [rid for rid in ids if not str(sub_runs[rid]["run"].get("label") or "").startswith("review:")]
+        if first in work and not any(sub_runs[first]["run"].get(k) for k in ("resume_chain", "carried_on")):     # begun earlier: a part
+            # the last round that was judged says it for the task, else how the last one ended
+            ok = held[next((rid for rid in reversed(work) if data["verdicts"].get(rid) is not None), work[-1])]
+            tasks.append({"id": first, "work": work, "ok": ok, "ae": sum(sub_runs[rid]["ae"] for rid in ids),
+                          "open": any(rid in unsure for rid in ids), "b": _difficulty(sub_runs[first]["run"].get("b"))})
+
+    savings, uppers, saved = [], [], {}
+    for task in tasks:
+        # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed task saved nothing
+        # one of unknown cost is left out: its tokens or its price would count as 0 (#1564)
+        caller = sub_runs[task["id"]]["run"].get("caller")
+        lead_model = data["lead_models"].get(caller)
+        if not isinstance(lead_model, str) or not task["ok"] or task["open"]:
+            continue
+        # the lead doing it itself pays for the task (what was read fresh and written), not for a second agent's
+        # start-up and re-reading: pricing all of the sub-agent's tokens at the lead's price put the estimate at
+        # several times the spend while measured totals were about even (PM review 2026-10-29). Nor for a round that
+        # did not hold up, or for the review
+        good = [sub_runs[rid] for rid in task["work"] if held[rid]]
+        own = [learn.price_usd(p, caller, lead_model, task_sized(e["usage"], e["run"]["to"])) for e in good]
+        bb = task["b"] if task["b"] is not None else 4
+        overhead = learn.price_usd(p, caller, lead_model,
+                                   {"input_tokens": 1500 + 1000 * bb, "output_tokens": 400}) or 0.0
+        if None not in own:
+            saved[task["id"]] = sum(own) - task["ae"] - overhead
+            savings.append(saved[task["id"]])
+            uppers.append(sum(learn.price_usd(p, caller, lead_model, e["usage"]) or 0.0 for e in good)
+                          - task["ae"] - overhead)
+
+    run_rows = []
     done = verified_ok = known_done = read_done = 0
     known_ae = read_units = 0.0
     for e in sub_runs.values():
@@ -307,23 +343,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         verified_ok += bool(verdict)
         caller = r.get("caller")
         b = _difficulty(r.get("b"))
-        saving = None
-        # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed run saved nothing
-        # one of unknown cost is left out: its tokens or its price would count as 0 (#1564)
-        if isinstance(data["lead_models"].get(caller), str) and ok and r["run_id"] not in unsure:
-            lead_model = data["lead_models"].get(caller, "")
-            # the lead doing it itself pays for the task (what was read fresh and written), not for a second agent's
-            # start-up and re-reading: pricing all of the sub-agent's tokens at the lead's price put the estimate at
-            # several times the spend while measured totals were about even (PM review 2026-10-29)
-            self_cost = learn.price_usd(p, caller, lead_model, task_sized(e["usage"], r["to"]))
-            upper = learn.price_usd(p, caller, lead_model, e["usage"])
-            bb = b if b is not None else 4
-            overhead = learn.price_usd(p, caller, lead_model,
-                                       {"input_tokens": 1500 + 1000 * bb, "output_tokens": 400}) or 0.0
-            if self_cost is not None:
-                saving = self_cost - e["ae"] - overhead
-                savings.append(saving)
-                uppers.append((upper or 0.0) - e["ae"] - overhead)
+        saving = saved.get(r["run_id"])
         run_rows.append({"run_id": r["run_id"], "day": _day(r["ts"]), "label": r.get("label") or "",
                          **({"role": r["role"]} if r.get("role") else {}),
                          "task": r.get("task") or "", "caller": caller, "agent": r["to"],
@@ -342,6 +362,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     lead_ae = sum(by_stream[s]["ae"] for s in streams if s[1] == "lead")
     sub_units = sum(by_stream[s]["quota_units"] for s in streams if s[1] == "sub")
     lead_units = sum(by_stream[s]["quota_units"] for s in streams if s[1] == "lead")
+    # every stream is in the total: the lead's own sub-agents too
+    all_ae, all_units = (sum(v[k] for v in by_stream.values()) for k in ("ae", "quota_units"))
     nsub = len(run_rows)
     # the lead's own turns (H10): every turn re-reads the whole conversation, so this is where most spend goes
     from .context import turn_tokens
@@ -367,9 +389,9 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         if b is not None:
             ae = ledger._ok_num(s.get("ae_usd"), None)
             buckets[round(b)]["self" if ae is not None else "self_unknown"].append(ae)
-    for rr in run_rows:
-        if rr["b"] is not None:
-            buckets[round(rr["b"])]["delegated_unknown" if rr["run_id"] in unsure else "delegated"].append(rr["ae"])
+    for t in tasks:
+        if t["b"] is not None:
+            buckets[round(t["b"])]["delegated_unknown" if t["open"] else "delegated"].append(t["ae"])
     for b, v in sorted(buckets.items()):
         if v["self"]:
             ab.append({"b": b, "self_n": len(v["self"]), "delegated_n": len(v["delegated"]),
@@ -383,8 +405,9 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     for e in data["events"]:
         if e["role"] == "builtin":
             builtin[(e["agent"], e["session"])] += e["ae"]
-        elif e["role"] == "sub" and e["run"]["run_id"] not in unsure:
-            per_task[f"ccx → {e['agent']}"].append(e["ae"])
+    for t in tasks:
+        if not t["open"]:
+            per_task[f"ccx → {sub_runs[t['id']]['agent']}"].append(t["ae"])
     for (agent, _), v in builtin.items():
         per_task[f"{agent.capitalize()} built-in sub-agent"].append(v)
     compare = [{"kind": k, "tasks": len(v), "mean_ae": round(sum(v) / len(v), 5),
@@ -396,8 +419,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     limit_hits = sum(1 for r in data["runs"] if r.get("kind") == "quota")
     tr = _trial(p, compressed)
     measured = tr and tr.get("enough") and tr.get("saving_per_task_usd") is not None
-    # delegated runs that held up (a failed run saved nothing), the same rule as the model estimate above
-    n_delegated = sum(1 for r in run_rows if (r["verdict"] if r["verdict"] is not None else r["status"] == "done"))
+    n_delegated = sum(t["ok"] for t in tasks)       # a failed one saved nothing, the same rule as the estimate above
     by_role = {}
     if any(r.get("role") for r in run_rows):
         for r in run_rows:
@@ -412,8 +434,10 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         "generated": time.strftime("%Y-%m-%d %H:%M"), "days": data["days"], "lead_seen": data["lead_seen"],
         **({"roles": sorted(by_role.values(), key=lambda r: r["role"] or "")} if by_role else {}),
         "billing": {"mode": billing["mode"]},
-        "totals": {"ae": round(sub_ae + lead_ae, 4), "sub_ae": round(sub_ae, 4), "lead_ae": round(lead_ae, 4),
-                   "quota_units": round(sub_units + lead_units, 6),
+        "totals": {"ae": round(all_ae, 4), "sub_ae": round(sub_ae, 4), "lead_ae": round(lead_ae, 4),
+                   **({"builtin_ae": round(all_ae - sub_ae - lead_ae, 4)} if any(s[1] == "builtin" and by_stream[s]["n"]
+                                                                                 for s in streams) else {}),
+                   "quota_units": round(all_units, 6),
                    "sub_quota_units": round(sub_units, 6), "lead_quota_units": round(lead_units, 6),
                    "quota_units_per_success": round(read_units / read_done, 6) if read_done else None,
                    "codex_credits": round(sum(by_stream[s]["ae"] for s in streams if s[0] == "codex")
@@ -668,9 +692,9 @@ def render_html(s: dict) -> str:
     days = s["quota_days_series"] if subscription else s["days_series"]
     ci, gap = t.get("saving_ci95"), t.get("runs_cost_open")
     saving_note = (f"95% CI {_usd(ci[0])} … {_usd(ci[1])} · n={t['saving_n']}" if ci else
-                   f"n={t['saving_n']} (CI needs ≥3 runs)")
+                   f"n={t['saving_n']} (CI needs ≥3 tasks)")
     measured = t.get("saving_kind") == "measured"
-    saving_note += (" · measured by ccx trial (per task × delegated runs)" if measured else
+    saving_note += (" · measured by ccx trial (per task × delegated tasks)" if measured else
                     " · a model, not measured; measured totals so far about even (docs/measured.md). The model: the "
                     "task-sized part of the sub-agent's tokens (fresh input + output, minus its start-up) at the lead's price"
                     + (f"; the old model (all its tokens at the lead's price, start-up included) gave "
@@ -679,6 +703,7 @@ def render_html(s: dict) -> str:
                     "task, only when it trusts ccx's check. Measure yours with `ccx trial start`")
     tiles = [
         ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], gap), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
+         + (f", its own sub-agents {_usd(t['builtin_ae'])}" if "builtin_ae" in t else "")
          if s["lead_seen"] else f"last {s['days']} days · sub-agents only"),
         ("Sub-agent spend", _part(_usd(t["sub_ae"]), t["sub_ae"], gap),
          f"{t['runs']} run{'' if t['runs'] == 1 else 's'} · cost/success {_usd(t['cps'])}"
@@ -766,7 +791,7 @@ def render_html(s: dict) -> str:
     if s["ab"]:
         ab_html += ('<div class="card"><h2>A/B check — lead did it itself vs delegated (same difficulty b)</h2>'
                    '<div class="scroll"><table class="tbl"><tr><th>b</th><th class="r">self-runs</th>'
-                   '<th class="r">mean AE$ self</th><th class="r">delegated runs</th><th class="r">mean AE$ delegated</th></tr>'
+                   '<th class="r">mean AE$ self</th><th class="r">delegated tasks</th><th class="r">mean AE$ delegated</th></tr>'
                    + "".join(f'<tr><td>{a["b"]}</td><td class="r">{a["self_n"]}{_unknown_n(a, "self")}'
                              + f'</td><td class="r">{_usd(a["self_mean"])}</td>'
                              f'<td class="r">{a["delegated_n"]}{_unknown_n(a, "delegated")}</td><td class="r">{_usd(a["delegated_mean"])}</td></tr>'

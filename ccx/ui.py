@@ -643,7 +643,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
-    from .usage import codex_children, codex_headless
+    from .usage import codex_children, codex_headless, codex_spawned
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -656,10 +656,7 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or codex_headless(meta):
-                continue
-            src = meta.get("source")
-            if isinstance(src, dict) and src.get("subagent"):
+            if mt < since or sid in mine or codex_headless(meta) or codex_spawned(meta):
                 continue
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
