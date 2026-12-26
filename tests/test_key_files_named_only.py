@@ -483,6 +483,8 @@ def test_the_words_around_a_key_stay_as_they_were(most):
     ("srv", "--credentials", "a b", "--root", "/srv/data/projects", "node", "./x.sh"), ("podman", "login", "-p", "a b", "y" * 30, "./x.sh"),
     ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./x.sh"),
     ("srv", '--key="a b', "z" * 60 + 'token=x"', "./x.sh"), ("mysql", "--key", "a -p b", "-p", "./x.sh"),
+    ("srv", "--key", "'a ./x.sh?[redacted] '", "./x.sh?token=abcdefg"), ("srv", "--key", "'a x://h/./x.sh '", 'x://token="a b",c@h/./x.sh'),
+    ("srv", "--key", "a b", 'token=q,x://token="a b",c@h/./x.sh'),
     ("srv", '--key="a b', "z" * 100, 'c"', "./x.sh", "--key=p " + "z" * 100 + ' c" q')])
 def test_no_word_is_cut_off_for_what_stands_for_a_key(words):
     assert "./x.sh" in repofiles.shown(" ".join(words)) and "./x.sh" in repofiles.shown_command(words)
@@ -510,11 +512,11 @@ def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
 
 def test_a_very_long_command_is_read_quickly(tmp_path):
     began = time.monotonic()
-    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 20_000), ("s" * 1_000_000, ["a b"] * 100_000),
-                           ("srv", ["--header=" * 100_000 + "a b"])):
+    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 20_000), ("srv", ["--key", "a " * 200_000 + "a"]),
+                           ("s" * 1_000_000, ["a b"] * 100_000), ("srv", ["--header=" * 100_000 + "a b"])):
         put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": program, "args": words}}}))
         assert repofiles.in_words(tmp_path / ".mcp.json") == [(program, *words)]
-        assert len(repofiles.shown_command((program, *words))) == 60
+        assert len(repofiles.shown_command((program, *words))) in (60, len("srv --key [redacted]"))
     assert time.monotonic() - began < 20
 
 

@@ -478,9 +478,10 @@ def shown(text: str, most: int = 60) -> str:
 
 def shown_command(words: tuple[str, ...], most: int = 60) -> str:
     """As `shown`, for one of `in_words`. Between the words it is known where a value ends that has spaces, quotes or the
-    like in it: what `shown` leaves of such a key is taken out too, and nothing else is changed. The text may be longer
-    than `most` by what stands for the keys, so that no word is cut off for them. The first word may be a whole line, and
-    a word that a shell would read as more than one command is read as part of one, too."""
+    like in it: what `shown` leaves of such a key is taken out too, as far as it can be told from the other words, and
+    those stay as they are. The text may be longer than `most` by what stands for the keys, so that no word is cut off
+    for them. The first word may be a whole line, and a word that a shell would read as more than one command is read as
+    part of one, too."""
     program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
     password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
     at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
@@ -500,17 +501,20 @@ def shown_command(words: tuple[str, ...], most: int = 60) -> str:
     starts: dict[str, list] = {}
     for x, start in parts:
         starts.setdefault(x, []).append(start)
+    # a word that the filter itself can make out of another one is left alone: it need not be the one of the key
+    of_key = {x: None if None in its else max(its, key=len) for x, its in starts.items()
+              if "[redacted]" not in x and "://" not in x}
     others = tuple({x for x, start in parts if start is None})
     left, met, out, size = Counter(text.split()), Counter(), [], 0
     for x in text.split():
-        start, its = None, starts.get(x)
-        if its and left[x] == len(its):                       # none is missing, so they are in the same order
-            start = its[met[x]]
+        start = of_key.get(x)
+        if x in of_key and left[x] == len(starts[x]):             # none is missing, so they are in the same order
+            start = starts[x][met[x]]
             met[x] += 1
-        elif its and None not in its:
-            start = max(its, key=len)
-        elif not its and (rest := x.rpartition("[redacted]")[2]) != x and rest and not any(o.endswith(rest) for o in others):
-            x = x.removesuffix(rest)                              # the end of a word of a key
+        elif x not in starts and "://" not in x and "[redacted]" in x:
+            rest = x.rpartition("[redacted]")[2]
+            if not any(o.endswith(rest) for o in others):
+                x = x.removesuffix(rest)                          # the end of a word of a key
         if start is not None:
             if not start and out and out[-1].endswith("[redacted]"):
                 continue
