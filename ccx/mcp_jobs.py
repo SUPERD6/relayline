@@ -23,6 +23,7 @@ from pathlib import Path
 from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
+from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
@@ -334,12 +335,14 @@ class Jobs:
             last, running = self._record(a["after"])
             if running:
                 raise Rejected(f"{a['after']} is still running: wait for it with ccx_show, or stop it")
+            if last.get("work_run"):                           # what is gone on from is the run itself, not what is shown of it
+                last = ledger.load_run(self.p, last["run_id"])
             # a fix round that could not start: what ran before it is what there is to go on from
             last = next((r for r in reversed(self._rounds(last)) if r.get("kind") not in NOTHING_RAN), last)
             if last.get("kind") in NOTHING_RAN or not last.get("cwd"):
                 raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job")
             if not a.get("mode"):
-                mode, why = last.get("mode") or mode, "as the job before"
+                mode, why = mode_of_job(self.p, last) or mode, "as the job before"
         if mode == "write" and self.level != "write":
             raise Rejected("jobs from here may only read, and this task reads like a change"
                            + (f" ({why})" if why else "") + "; pass mode \"read\" when nothing is to be changed")
@@ -808,7 +811,8 @@ class Jobs:
         if last and agent in ("", last.get("agent") or last.get("to")) and mode == last.get("mode"):
             argv = ["resume", last["run_id"]]
         else:
-            argv = ["run", "--to", agent or "auto", "--new", "--mode", mode]
+            same = last and not a.get("mode") and (last.get("agent") or last.get("to"))        # after a question: the AI that answered it
+            argv = ["run", "--to", agent or same or "auto", "--new", "--mode", mode]
             argv += ["--after", last["run_id"]] if last else self._place()
             if apart:
                 argv += ["--worktree"]
@@ -1074,8 +1078,9 @@ class Jobs:
         if last == rid and rec.get("kind") in NOTHING_RAN and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
             rec = {**rec, "repo_settings_stop": None, "same_as": self._instead(rid),
                    "error": "nothing ran under this id; its request was sent again since"}
-        return rec, (rec.get("state") == "running" or fix_round_due(self.p, rec)
-                     or last != rid and fix_round_finishing(self.p, rec))
+        running = (rec.get("state") == "running" or fix_round_due(self.p, rec)
+                   or last != rid and fix_round_finishing(self.p, rec))
+        return whole(self.p, rec), running
 
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
@@ -1248,6 +1253,7 @@ class Jobs:
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
         """One of STATES."""
+        from .assessment import exit_ok, open_issues
         from .receipt import compact
         if running:
             return "running"
@@ -1269,10 +1275,11 @@ class Jobs:
             return "not reviewed yet"                      # changes by itself once somebody could review it
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
-        return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
+        return (said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else
+                "review found problems" if open_issues(rec) and exit_ok(rec) else "failed")
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .assessment import review_word
+        from .assessment import open_issues, review_of, review_word
         from .receipt import compact
         state = self._state(rec, running)
         if running:
@@ -1313,15 +1320,15 @@ class Jobs:
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
-            "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            "review": review_word(seen := review_of(rec)), "reviewed_by": seen.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
-               {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
+               {"being_reviewed": owed.being_made(self.p, rec.get("work_run") or rec["run_id"]) or None} if owed.is_owed(rec) else {}),
             "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_proven": res.get("agent_not_proven"), "reviewer_not_proven": review.get("reviewer_not_proven"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
-            "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
+            "findings": [_cut(x, 160) for x in ((seen if open_issues(rec) else review).get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": _path(rec, moved),
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
@@ -1387,12 +1394,12 @@ class Jobs:
         return not first.get("review_round") and first.get("max_usd_chain") or [0, 0]
 
     def _part(self, rid: str, rec: dict, part: str):
-        from .assessment import review_word
+        from .assessment import review_of, review_word
         from .transcript import redact
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
-                for r in self._rounds(rec) if (v := r.get("review") or {}))
+                for r in self._rounds(rec if not rec.get("work_run") else ledger.load_run(self.p, rec["work_run"])) if (v := review_of(r)))
         elif part == "diff":
             from .review import changes
             from .workspace import run_snapshot
@@ -1497,8 +1504,9 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
-                out = self._ccx("stop", rec["run_id"], "--wait", "10")
+            work = rec.get("work_run") or rec["run_id"]
+            if not running and owed.being_made(self.p, work):      # its late review, not the job
+                out = self._ccx("stop", work, "--wait", "10")
                 gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
                 what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
                 return self._short(a["id"], *self._record(a["id"])) | {

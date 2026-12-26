@@ -296,7 +296,8 @@ def late_review(record: dict) -> None:
     """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
     companies reviewed for each other goes on waiting for the person."""
     from .assessment import check_status, review_status
-    if (review_status(record) != "passed" or check_status(record) in ("failed", "broken")
+    said, check = review_status(record), check_status(record)
+    if (said != "passed" and (said, check) != ("part", "passed") or check in ("failed", "broken")
             or (record.get("result") or {}).get("status") != "done"):
         return
     for root, item_id in _verdict_queues(record):

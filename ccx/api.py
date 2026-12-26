@@ -60,9 +60,9 @@ class Desk:
 
 
 class Api:
-    def __init__(self, p, checks: dict | None = None):
-        """checks: {name: command}, the checks a caller of this connection may name."""
-        self.p, self.checks, self.spec, self.shared = p, checks, apispec.load(), Shared()
+    def __init__(self, p, checks: dict | None = None, here: Path | None = None):
+        """checks: {name: command}, the checks a caller of this connection may name. here: the project the page was opened in."""
+        self.p, self.checks, self.spec, self.shared = p, checks, apispec.load(), Shared(here)
         self.free = [Desk(p, checks, self.shared)]
 
     @contextlib.contextmanager

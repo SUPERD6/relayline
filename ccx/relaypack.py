@@ -13,8 +13,9 @@ import subprocess
 from pathlib import Path
 
 from . import ledger
-from .assessment import review_word
+from .assessment import review_of, review_word
 from .config import Paths
+from .wholejob import whole
 
 VERSION = 1
 LIMIT = 4000                # characters of the rendered text
@@ -181,7 +182,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
             pack["check"]["tail"] = _block(check["tail"], SIZES["tail"], tail=True)
         if check.get("stale"):
             pack["check"]["stale"] = True
-    rv = _dict(record.get("review"))
+    rv = review_of(whole(p, record))
     issues = rv.get("issues_full") or rv.get("issues")
     if rv.get("verdict") not in (None, "not-run", "skipped"):
         by = rv.get("by")

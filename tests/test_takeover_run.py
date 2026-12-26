@@ -714,6 +714,9 @@ def test_nobody_paid_per_token_is_named_to_go_on_and_none_of_them_gets_a_command
     assert "command" not in out and "deepseek" in out["why"]
 
 
+COLLECTED = time.time()
+
+
 def row(agent, usable="yes", tight=False, used=0.2, old=0):
     return {"agent": agent, "installed": {"ok": True}, "usable": usable, "models": {"list": []},
             "quota": [{"used": used, "at": time.time() - old}], "why": f"{agent} {usable}",
@@ -731,6 +734,9 @@ def row(agent, usable="yes", tight=False, used=0.2, old=0):
 def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expected):
     from types import SimpleNamespace
     from ccx import plan
+    # the cases were made when the tests were collected, and a reading is old after an hour: a long run got there (#2051)
+    since = time.time() - COLLECTED
+    rows = [{**r, "quota": [{**q, "at": q["at"] + since} for q in r["quota"]]} for r in rows]
     p, names = Paths(tmp_path), [r["agent"] for r in rows]
     cfg = load_config(p)
     cfg["defaults"]["crash_fallback"] = True

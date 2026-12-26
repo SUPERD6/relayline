@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, verdicts, workbench)
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nested, nod, owed, paidreview,
+                 queuecopy, quota, review, runners, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -1384,6 +1384,27 @@ class TestOneCompanyWroteIt(Late):
             time.sleep(0.1)
         self.assertEqual(self.rec(rec["run_id"])["review"]["verdict"], "pass")
         self.assertEqual(len(self.reviews()), 1)
+
+
+    def test_the_background_look_is_no_part_of_the_job_beside_it(self):
+        """The command that asked for it goes on with work of its own: here this process."""
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        rid = time.strftime("%Y%m%d-%H%M%S-long")
+        (self.p.runs / rid).mkdir()
+        me = {"pid": os.getpid(), "start": runners.proc_start(os.getpid()), "host": socket.gethostname(), "clock": runners.clock_base()}
+        (self.p.runs / rid / "run.json").write_text(json.dumps({
+            "run_id": rid, "state": "running", "host": me["host"], "started_by": me, "ccx_pid": me["pid"], "ccx_start": me["start"],
+            "cwd": self.tmp.name, "ts": time.time()}), encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != latereview.OFF}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(latereview.kick(self.p))
+        end = time.monotonic() + 60
+        while owed.ids(self.p) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(self.rec(rec["run_id"])["review"]["verdict"], "pass", self.rec(rec["run_id"])["review"])
+        with mock.patch.dict(os.environ, {**env, nested.CHECK: str(self.p.hub)}, clear=True):          # a check asks for none
+            self.assertTrue(latereview.agent_around(self.p))
 
 
 class TestTwoCompaniesWroteIt(Late):

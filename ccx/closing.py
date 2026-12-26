@@ -115,7 +115,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     on with)."""
     out, needs, runs = [], [], set()
     look = command(root, cwd, "q ls")
-    gone_on = {r["resumed_from"] for r in here}
+    gone_on = guardrails.gone_on_with((r["run_id"], r["resumed_from"], r["only"]) for r in here)
     for r in here:
         if r["at_work"]:
             out.append({"kind": "run", "id": r["run_id"], "text": "is at work", "next": f"ccx stop {r['run_id']}"})
@@ -132,6 +132,13 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
                         "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
+        elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
+            asks = r["waits_for"] == "answer"
+            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
+                        "stopped before it was done, by nobody's wish, and nobody went on with it",
+                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "stopped it")
+                                + f"; then ccx resume {r['run_id']} " + {"answer": '"YOUR ANSWER"', "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
+                                + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue
         needs.append(r["cwd"])

@@ -59,7 +59,7 @@ def _not_fixed(record: dict) -> bool:
     if not (record.get("first_review") or {}).get("late") or record.get("dismissed") or verdict and not verdict.get("soft"):
         return False
     done = record.get("ok") and receipt_ok(record) and (record.get("result") or {}).get("status") == "done"
-    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped"))
+    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped", "part"))     # "part": the fix is what it saw
 
 
 def unsettled(p: Paths, record: dict) -> str:
