@@ -267,6 +267,21 @@ class TestAQuestionThatStopped(Whole):
                     page = next(j for j in self.ask("look")["jobs"] if j["id"] == first)
                     self.assertEqual((page["mode"], page["proof"], page["state"], "accept" in page["can"]), ("write", proof, "done" if review else "said_done", True))
 
+    def test_one_that_was_blocked_and_then_judged(self):
+        first = self.work_with_problems("--worktree", review="pass")["run_id"]
+        self.ccx("verify", self.stopped(first, "blocked"), "--ok", "0")
+        self.assertEqual((self.page()[0]["mode"], self.page()[0]["proof"]), ("write", "reviewed"))
+
+    def test_a_question_whose_own_check_failed(self):
+        """Nobody found problems in the work, and the page says so."""
+        first = self.work_with_problems("--worktree", review="pass")["run_id"]
+        asked = self.stopped(first, "blocked")
+        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "check_failed", "result": {"status": "done", "summary": "x"},
+                                                  "check": {"passed": False, "exit": 1, "cmd": "t"}})
+        page, _ = self.page()
+        self.assertEqual((page["state"], page["proof"], page["review"]), ("check_failed", "failed", "passed"))
+        self.assertNotRegex(page["proof_why"], "审出|found")
+
     def test_a_question_that_never_began(self):
         first = self.work_with_problems("--worktree", review="pass")["run_id"]
         asked = self.stopped(first, "blocked")

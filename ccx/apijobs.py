@@ -363,7 +363,7 @@ class Facts:
             return "failed"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
-        if self.beside and self.state not in ("done", "said_done"):          # nothing is wrong with the files: what is not over is the question
+        if self.beside and self.state not in ("done", "said_done") and said(self.rec) is None:      # the files are fine: what is not over is the question
             return "unfinished"
         return "reviewed" if self.review == "passed" else "own_word"
 
@@ -378,7 +378,7 @@ class Facts:
         if proof == "unfinished":
             return self.say("why_asks") if self.asks() and not (self.beside and self.work_state in UNFINISHED) else self.say("why_unfinished", what=self.say("state_" + (self.work_state if self.work_state in UNFINISHED else self.state)))
         if proof == "failed":
-            return self.say("why_check_failed") if self.check == "failed" else self.say(
+            return self.say("why_check_failed") if self.check == "failed" or self.state == "check_failed" else self.say(
                 "why_review_open" if open_issues(self.of) else "why_review_issues", who=by)
         if proof == "not_reviewed":
             left = files_before(self.of) or {}
