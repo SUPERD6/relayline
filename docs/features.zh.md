@@ -377,7 +377,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 
 **停止整个 hub 的派活（#1353，实验性，只用假 CLI 测过）**
 
-`ccx stop --all` 先暂停这个 hub 的新派活，再停止正在跑的委派和队列。JSON 按 `stopped` 和 `stop_unknown` 分组列出每项证据。有一项没确认就退出 2，按对应的 `hint` 检查。`unreachable` 列出要手动停的四类工作。应用里的智能体线程和定时任务去对应应用停，ccx 没启动的会话去原来的终端或应用停，之前通过 `ccx relay continue <packet> --launch` 启动的智能体去运行它的终端停。
+`ccx stop --all` 先暂停这个 hub 的新派活，再停止正在跑的委派和队列（Linux 和 macOS 上，互不相干的最多 8 个一起停）。JSON 按 `stopped` 和 `stop_unknown` 分组列出每项证据。有一项没确认就退出 2，按对应的 `hint` 检查。`unreachable` 列出要手动停的四类工作。应用里的智能体线程和定时任务去对应应用停，ccx 没启动的会话去原来的终端或应用停，之前通过 `ccx relay continue <packet> --launch` 启动的智能体去运行它的终端停。
 
 即使重启或有任务没确认停下，暂停仍然有效。续跑、队列、批量任务、接力启动、`ccx send` 和看板即时推送都不能再派活。`ccx say --now` 仍会把消息写入看板一次，返回 `now.paused: true` 和退出码 0，无需重发。仍可用 `ccx show`、`ccx q ls`、`ccx ui` 和 `ccx stop`。如果由子智能体执行 `--all`，为让它能返回结果，它自己和上级任务会保留在 `stop_unknown` 里。主会话要在这条委派链之外再运行一次 `ccx stop --all`。
 

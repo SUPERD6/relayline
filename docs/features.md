@@ -603,7 +603,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      receipt says so (`files_before_error`), and a review alone is not enough either. ccx looks at the run you
      resume and those before it, not at others that were started from it since (#1861).
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
-     running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
+     running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
      their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
