@@ -20,6 +20,7 @@ from . import (agents, decisions, filemoves, handoff_store, landed, ledger, list
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
+from .commands import list_on
 from .lang import current, say
 from .runroot import in_folder
 from .swap import few
@@ -661,5 +662,7 @@ class Does:
             raise Refused("changed" if "conflict" in str(exc) else "cannot", clean(exc)) from None
         self._note(a, caller, job=need.get("job") or "-")
         q = self.reads.queues[to[1]]
+        if list_on.news(to[1]):
+            return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
         return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

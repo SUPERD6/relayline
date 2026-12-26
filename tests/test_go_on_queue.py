@@ -466,7 +466,7 @@ class TheList(Alarmed):
         self.waiting(one=[LIMIT, DONE])
         self.change(at=time.time() + HOUR)
         for error in wq.QueueUnreadable("in use"), KeyError("ts"), OSError("in use"), AttributeError("no dict"):
-            with self.subTest(error=error), mock.patch.object(listwake, "_agreed", side_effect=error):
+            with self.subTest(error=error), mock.patch.object(listwake, "stands", side_effect=error):
                 self.assertEqual(self.ccx("stop", self.gone_runner(), "--wait", "0")[1]["run_id"], "q-" + "a" * 32)
                 self.assertEqual(len(self.lists()), 1, "looked at when the alarm rings")
 

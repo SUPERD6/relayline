@@ -38,10 +38,10 @@ LOOK_AT_MOST = 20000            # files of a folder without git
 
 
 def on(p, cfg: dict) -> bool:
-    return _may(p) and (cfg.get("run") or {}).get("go_on") is True
+    return may(p) and (cfg.get("run") or {}).get("go_on") is True
 
 
-def _may(p) -> bool:
+def may(p) -> bool:
     """A trial hub never registers anything on the computer it runs on."""
     return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not trial_hub(p)
 
@@ -136,7 +136,7 @@ class Watch:
         self.over.set()
         for t in self.threads:
             t.join(30)
-        if self.cfg is None or not _may(self.p):
+        if self.cfg is None or not may(self.p):
             return
         rec = self.beat.record
         try:

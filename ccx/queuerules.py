@@ -271,6 +271,11 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
 
 
+def lists_of(record: dict) -> list[Path]:
+    """The folders of the queues that this run is a piece of."""
+    return list(dict.fromkeys(root for root, _ in _verdict_queues(record)))
+
+
 def leave_out(record: dict) -> None:
     """The change of this run is not put into the project after all: the row an accept made for it waits for nothing."""
     for root, i in _verdict_queues(record):

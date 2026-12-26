@@ -124,9 +124,9 @@ def kick(p: Paths) -> bool:
         return False
 
 
-def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> list[dict]:
+def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
-    `due`: leave out those that were refused moments ago or failed too often."""
+    `due`: leave out those that were refused moments ago or failed too often. `then` is called after each."""
     owed.restore(p)
     out = []
     with oslock.hold(p.state / owed.FOLDER / "pay.lock", 0, "the late review"):
@@ -144,6 +144,7 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> 
                                 "why": f"{type(e).__name__}: {e}"[:300]})
                 if out[-1].get("not_here"):
                     break
+                then(rec["run_id"])
         if out:
             _looked(p).touch()                            # what this wrote is no new debt for `kick`
     return out

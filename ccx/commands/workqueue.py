@@ -33,6 +33,7 @@ from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_che
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
+from .list_on import BG, afterwards, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
 
@@ -75,7 +76,9 @@ def _cmd_q(a) -> int:
         _out(decisions.hold(root, a.id, a.question, a.options))
     elif a.q_cmd == "decide":
         said = decisions.decide(root, a.id, a.answer)
-        if nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
+        if news(root):
+            said["next"] = "nothing to do: the list goes on by itself with this answer"
+        elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
     elif a.q_cmd == "nod":
@@ -164,7 +167,11 @@ def _cmd_q(a) -> int:
         if came and not yes:                  # started by the alarm, and taken back meanwhile
             _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
             return 2
-        return _with_nod(a, root, yes, came) if yes else _start(a, root)
+        if yes:
+            return _with_nod(a, root, yes, came)
+        code = _start(a, root)
+        afterwards(root)
+        return code
     return 0
 
 
@@ -210,12 +217,6 @@ def _start(a, root: Path) -> int:
         return _run(a, root)
 
 
-def left_alone(root: Path):
-    """For `nod.due` and the yes itself: asks whether the project is at L0 now."""
-    from .. import autonomy
-    return lambda: bool(autonomy.plain_l0(paths(), load_config(paths()), root))
-
-
 def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
@@ -244,11 +245,14 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
         refused(str(e))
         raise
     refused("`ccx q run` started nothing; run it to see why")
+    afterwards(root)
     return code
 
 
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
+    if a.off or not listwake.stands(root):      # after a stop a new yes is not yet a start
+        listwake.note_begun(paths(), root, None)
     if a.off:
         _out({"nod_off": nod.end(root)})
         return 0
@@ -1741,9 +1745,6 @@ def _release(root: Path) -> None:
             time.sleep(0.05)
         except (OSError, ValueError):
             return
-
-
-BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run --bg`, which tells the lead when it ends
 
 
 def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = None) -> None:

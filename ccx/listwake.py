@@ -5,6 +5,7 @@ yes of its own keeps waiting."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import threading
 import time
@@ -13,12 +14,14 @@ from pathlib import Path
 from . import nod, oslock, queue as wq, standby, waitlist
 from .config import load_config
 from .gitpaths import canonical
+from .jsonfile import atomic_json
 from .modes import resolve_mode
 from .queueruns import runner
 from .receipt import clock
 from .stop import dispatch_mark
 
 BEAT_S = 60.0                   # a sign of life of the `q run` at work, as delegate's for a run
+OFF = "not by itself: `ccx config set run.go_on true` once, and Windows starts it when its time has come"
 WHY = {"limit": "quota"}        # why it waited -> why it was started, for receipt.alone; anything else: tried again
 
 
@@ -31,7 +34,7 @@ class Watch:
         unattended.came() of this one, or None; `once`: a person wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
-        self.came, self.off = bool(came), False         # off: called off right after the alarm started it
+        self.came, self.off = bool(came) and came.get("why") != "news", False   # off: called off right after the alarm started it
         self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0)}
 
     def begin(self) -> None:
@@ -43,6 +46,9 @@ class Watch:
         self.begun = True
         if os.environ.get("CCX_PARENT_RUN"):            # inside a run, which itself does not go on by itself
             return
+        self._note(ended=False)
+        with contextlib.suppress(OSError):
+            news_file(self.p, self.root).unlink(missing_ok=True)
         with contextlib.suppress(OSError, ValueError, oslock.Busy):     # `end` says so when it matters
             if not standby.on(self.p, load_config(self.p)):
                 return
@@ -65,12 +71,14 @@ class Watch:
         self.said = True
         if os.environ.get("CCX_PARENT_RUN"):
             return None
+        if self.begun:
+            self._note(ended=True, over=due["why"] in ("done", "no nod"))
         at = why = None
         try:
             cfg = load_config(self.p)
             if not standby.on(self.p, cfg):
                 waitlist.clear(self.p, why="it was switched off")
-                return None
+                return OFF if standby.may(self.p) and not self.once and due["next"] in ("now", "at") else None
             if not self.once:
                 at, why = _when(self.root, cfg, due)
             if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
@@ -89,6 +97,10 @@ class Watch:
             with contextlib.suppress(OSError, ValueError, oslock.Busy):
                 _put(self.p, self.key, None)
 
+    def _note(self, ended: bool, over: bool = False) -> None:
+        """For `begun`. No more than this round: nor when an answer comes."""
+        note_begun(self.p, self.root, None if self.once or over else {**self.entry, "ended": ended})
+
     def _still(self) -> None:
         self.stop.set()
         if self.thread:
@@ -105,18 +117,46 @@ def words(e: dict) -> str | None:
 
 
 def agreed(p, root: Path, args: list[str]) -> dict:
-    """For a `q run` that the alarm started: what its entry says of the person's yes to these very args."""
-    e = waitlist.lists(p).get(key(root), {})
+    """For a `q run` that ccx started: what its entry says of the person's yes to these very args."""
+    e = waitlist.lists(p).get(key(root)) or begun(p, root)
     return e["agreed"] if e.get("args") == args and isinstance(e.get("agreed"), dict) else {}
+
+
+def _begun(p, k: str) -> Path:
+    return waitlist.beat(p, k).with_suffix(".begun")
+
+
+def news_file(p, root: Path) -> Path:
+    """There while a `ccx q run` is at work and what the list waited for has come meanwhile."""
+    return waitlist.beat(p, key(root)).with_suffix(".news")
+
+
+def note_begun(p, root: Path, e: dict | None) -> None:
+    with contextlib.suppress(OSError):                  # then a person starts it, as before
+        atomic_json(_begun(p, key(root)), e) if e else _begun(p, key(root)).unlink(missing_ok=True)
+
+
+def begun(p, root: Path) -> dict:
+    """How a person started that list under its yes, as in Watch: for the time when what it waits for comes, with the switch on or
+    off. "ended": that `ccx q run` came to its end by itself; without it, and nobody at work, it was cut off or interrupted.
+    {}: nobody did, or it was stopped."""
+    try:
+        e = json.loads(_begun(p, key(root)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return e if isinstance(e, dict) and e.get("root") == str(canonical(root)) else {}
 
 
 def tidy(p, where) -> None:
     """After any `ccx q` command: a list with nothing left to go on with (taken back, or a person settled the rest) needs no
     alarm, nor does one whose window was closed. `where()`: its folder. Never raises."""
     with contextlib.suppress(Exception):                # what the command itself did and said counts
-        if not (lists := waitlist.lists(p)):
+        lists, began = waitlist.lists(p), any(p.state.glob("list-*.begun"))
+        if not lists and not began:
             return
         root = where()
+        if began and (e := begun(p, root)) and not e.get("ended") and not runner(root):
+            note_begun(p, root, None)
         if (mine := lists.get(key(root))) and not runner(root) and nod.due(p, root, load_config(p))["next"] == "no":
             _put(p, key(root), None, mine)
         elif any(standby.list_gone(p, k, e) for k, e in lists.items()):
@@ -129,7 +169,7 @@ def called_off(p) -> None:
     with contextlib.suppress(OSError):
         for k, e in waitlist.lists(p).items():
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, oslock.Busy):
-                if (root := Path(e["root"])).is_dir() and not runner(root) and not _agreed(root):
+                if (root := Path(e["root"])).is_dir() and not runner(root) and not stands(root):
                     _put(p, k, None, e)
 
 
@@ -142,7 +182,7 @@ def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
             return False
         ok = True
         if e and e["at"]:                               # called off just now, by whoever waited for this lock or had it before
-            ok = standby.on(p, load_config(p)) and not dispatch_mark(p).exists() and _agreed(Path(e["root"]))
+            ok = standby.on(p, load_config(p)) and not dispatch_mark(p).exists() and stands(Path(e["root"]))
         if e and ok:
             got["lists"][k] = e
             if e["at"] is None:
@@ -163,7 +203,7 @@ def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
     return ok
 
 
-def _agreed(root: Path) -> bool:
+def stands(root: Path) -> bool:
     """The yes stands: neither taken back nor ended by `ccx stop`."""
     yes = nod.standing(wq.load(root))
     return bool(yes) and not yes.halted
@@ -183,7 +223,7 @@ def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
         due = {"at": time.time() + nod.WAIT_S, "why": "held up"}
     elif due["next"] != "at":
         return None, None
-    if who := _paid(root, cfg):
+    if who := paid(root, cfg):
         return None, who
     back, at = due["named"] + standby.MARGIN_S if due.get("named") else None, due["at"]
     sure = back and at >= due["named"]                  # it is not tried before that end
@@ -193,7 +233,7 @@ def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
     return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
 
 
-def _paid(root: Path, cfg: dict) -> str | None:
+def paid(root: Path, cfg: dict) -> str | None:
     """Who of the list is, or may be, billed per token."""
     if (cfg.get("routing") or {}).get("auto_paid") is True:
         return "ccx may give a piece to a tool that is billed per token (routing.auto_paid)"
@@ -247,7 +287,7 @@ def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone) -> dict | None:
     if not root.is_dir():                               # a drive may not be there yet after a restart: go_on.py waits
         return None if os.path.exists(root.anchor) else one
     said = nod.due(p, root, cfg, left_alone(root))
-    if said["next"] == "no" or _paid(root, cfg):
+    if said["next"] == "no" or paid(root, cfg):
         return None
     if said["next"] == "at" and said["at"] > now:
         later = _when(root, cfg, said)[0]
@@ -264,7 +304,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
         got = waitlist.read(p)
         e = got["lists"].get(one["key"])
         if (e != one["seen"] or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
-                or not _agreed(one["root"])):
+                or not stands(one["root"])):
             return None
         _beat(p, one["key"])
         n = (e.get("n") or 0) + 1
