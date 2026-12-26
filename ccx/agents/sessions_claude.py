@@ -208,11 +208,12 @@ SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_sessio
                     live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children)
 
 
-def _claude_usage(lines) -> dict:
+def _claude_usage(lines, short: list | None = None) -> dict:
     """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
     in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
     from ..config import loads_deep_safe
     from ..cliparts import usage_dict
+    from .claude import said_usage
     by_id, tot = {}, usage_dict()
     for line in lines:
         if '"usage"' not in line or '"assistant"' not in line:
@@ -224,14 +225,15 @@ def _claude_usage(lines) -> dict:
         if not isinstance(e, dict):
             continue
         m = e.get("message") or {}
-        u = m.get("usage")
+        if e.get("type") == "assistant" and not isinstance(m, dict) and short is not None:
+            short.append(None)                   # another form: what it used is not known
+        u = m.get("usage") if isinstance(m, dict) else None
         if e.get("type") != "assistant" or not u:
             continue
-        cc = u.get("cache_creation") or {}
-        by_id[m.get("id") or len(by_id)] = usage_dict(
-            fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-            write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0, cached=u.get("cache_read_input_tokens", 0) or 0,
-            out=u.get("output_tokens", 0) or 0)
+        used, whole = said_usage(u)
+        if short is not None and not whole:
+            short.append(m.get("id"))
+        by_id[str(m.get("id") or len(by_id))] = usage_dict(*used)
     for one in by_id.values():
         for k, v in one.items():
             tot[k] += v
@@ -239,7 +241,7 @@ def _claude_usage(lines) -> dict:
 
 
 def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
-                    home: Path | None = None) -> tuple[dict, list[str]]:
+                    home: Path | None = None, short: list | None = None) -> tuple[dict, list[str]]:
     """(usage summed from the assistant rows, the lines they were read from): the session's transcript, only the rows
     stamped at or after `since` (this attempt's start; a resumed session's transcript also holds the earlier attempts,
     #813; see reqstats.attempt_lines), `home` the CLI's config folder (CLAUDE_CONFIG_DIR) when not this process's.
@@ -251,7 +253,7 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
         return usage_dict(), []
     from ..reqstats import attempt_lines
     lines = attempt_lines("", sid, cwd, since, home)       # "": no stream to fall back on
-    return _claude_usage(lines), lines
+    return _claude_usage(lines, short), lines
 
 
 def claude_stream_floor(stdout: str) -> dict:

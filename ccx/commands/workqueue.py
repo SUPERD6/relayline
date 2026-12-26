@@ -20,6 +20,7 @@ from ..config import load_config, paths
 from ..delegate import ModuleHeld, NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
+from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
@@ -1236,7 +1237,8 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
                        "`ccx q run`"}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
-                "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
+                "ask": (env_cause((rec or {}).get("env_error"), (rec or {}).get("to")) or
+                        "a run's sub-agent could not start a process on this machine") + " (see "
                        f"`ccx show {rid}`): nothing new was started; tell the person, and once they fixed it run "
                        "`ccx q run --max 1`"}
     # the first tool that is back can go on

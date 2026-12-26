@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, counts, usage_dict
 from . import bin_argv
 from .base import Adapter, ends_with
 from .modelargs import finder
@@ -65,7 +65,7 @@ def dsh_env(mode: str) -> dict:
 
 def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
     out = Outcome(ok=False)
-    fresh = cached = write = output = 0
+    used = [0, 0, 0, 0]
     final, texts, errors, reason = None, [], [], None
     for line in stdout.splitlines():
         line = line.strip()
@@ -79,11 +79,9 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
         if t == "session":
             out.session_id = ev.get("sessionId") or out.session_id
         elif t == "status" and ev.get("phase") == "step_end":
-            u = ev.get("usage") or {}
-            fresh += int(u.get("inputTokens", 0) or 0)
-            cached += int(u.get("cacheReadTokens", 0) or 0)
-            write += int(u.get("cacheWriteTokens", 0) or 0)
-            output += int(u.get("outputTokens", 0) or 0)
+            step, whole = counts(ev.get("usage"), "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
+                                 may_lack="cacheWriteTokens")
+            used, out.usage_short = [a + b for a, b in zip(used, step)], out.usage_short or not whole
         elif t == "status" and ev.get("phase") == "turn_end":
             reason = ev.get("reason")
             reason = str(reason.get("kind")) if isinstance(reason, dict) else reason
@@ -93,7 +91,7 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             final = str(ev.get("text", ""))
         elif t == "error":
             errors.append(str(ev.get("message", "")))
-    out.usage = usage_dict(fresh=fresh, write=write, cached=cached, out=output)
+    out.usage = usage_dict(fresh=used[0], cached=used[1], write=used[2], out=used[3])
     out.raw_text = final if final else (texts[-1] if texts else "")
     out.result = _json_from_text(out.raw_text)
     out.ok = rc == 0 and out.result is not None

@@ -682,7 +682,7 @@ def _next(record: dict) -> str:
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
-        return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
+        return f"tell the person to fix the environment, or what the hint names; after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"
 
 

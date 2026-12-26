@@ -375,10 +375,11 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
             turns.append(used)
         elif t == "item.completed":
             item = ev.get("item") or {}
-            if item.get("type") in ("agent_message", "assistant_message"):
+            if isinstance(item, dict) and item.get("type") in ("agent_message", "assistant_message"):
                 last_agent_msg = item.get("text") or last_agent_msg
         elif t in (codex_log.TURN_FAILED, "error"):
-            msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)
+            err = ev.get("error")
+            msg = ev.get("message") or (err.get("message") if isinstance(err, dict) else err) or json.dumps(ev)
             errors.append(str(msg))
     if {} not in turns:              # else out.usage stays {}: unknown, not the part that could be read (#1564)
         tot = {k: sum(u[k] for u in turns) for k in ("input", "cached", "output")}

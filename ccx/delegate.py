@@ -2551,9 +2551,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if capacity_signal:
             oc.kind = "capacity"
         same_total = None                       # Codex: its session's total, when this attempt added nothing to it
-        recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
-        if oc.ok and oc.usage and (gap := metering.missing_usage(oc.usage)):    # #1564: it answered, so a 0 is no count
-            oc.usage, partial = ({}, partial) if gap == "all" else (oc.usage, True)
+        recovered, short, partial = None, [], oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
+        oc.usage, partial = metering.as_said(oc, partial)
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         used = any((oc.usage or {}).values())
@@ -2572,8 +2571,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
             recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
-                                              home=Path(ch).expanduser() if ch else None)
-            oc.usage = recovered[0] or oc.usage
+                                              home=Path(ch).expanduser() if ch else None, short=short)
+            oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
             if refused and not any(recovered[0].values()):
                 same_total, recovered = recovered[1], None
                 partial = partial or recover.unread(cli, sid, t0)       # it did use something: unknown, not nothing

@@ -216,14 +216,16 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             err = f"exit {ex}" if ex not in (None, "") else ""
         why = (("w_env_codex" if agent == "codex" else "w_env") if err else
                ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .envfail import disk_full, env_cause
+        from .envfail import CANNOT_READ, disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
         elif rec.get("offline"):
             why = "w_env_offline"
+        elif err.startswith(CANNOT_READ):
+            why = "w_env_newer"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
-        return {"kind": "decide", "what": "a_env",
+        return {"kind": "decide", "what": "a_env_newer" if why == "w_env_newer" else "a_env",
                 "why": [why, {"agent": agent, "err": err, "rid": rid}],
                 "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
     if words := leadview.waits_for_the_person(rec):

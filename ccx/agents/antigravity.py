@@ -56,7 +56,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, login_refused, converse, usage_dict
+from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, login_refused, converse, counts, usage_dict
 from ..osproc import which
 from . import acp
 from . import bin_argv
@@ -104,11 +104,7 @@ def antigravity_invocation(*, model: str, effort: str, perm: list[str], cwd: Pat
     return Invocation(argv, line + "\n", cwd, None, spill_dir=run_dir)
 
 
-def _usage(u: dict) -> tuple[int, int, int]:
-    def n(key: str) -> int:
-        v = u.get(key)
-        return v if isinstance(v, int) else 0
-    return n("input_tokens"), n("cache_read_tokens"), n("output_tokens")
+_COUNTS = ("input_tokens", "cache_read_tokens", "output_tokens")
 
 
 def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
@@ -134,16 +130,16 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
             out.session_id = s.get("conversation_id") or out.session_id
             if s.get("step_type") == "agent_response" and isinstance(s.get("text_delta"), str):
                 text.append(s["text_delta"])
-            if isinstance(s.get("usage"), dict):
-                steps = [a + b for a, b in zip(steps, _usage(s["usage"]))]
+            step, whole = counts(s.get("usage"), *_COUNTS)
+            steps, out.usage_short = [a + b for a, b in zip(steps, step)], out.usage_short or not whole
         elif kind == "result" and isinstance(ev.get("result"), dict):
             result = ev["result"]
         elif kind is None and "status" in ev and "conversation_id" in ev:
             result = ev                     # the single-object envelope (--output-format json, e.g. an early error)
     result = result or {}
     out.session_id = result.get("conversation_id") or out.session_id
-    usage = result.get("usage")
-    total = _usage(usage) if isinstance(usage, dict) else ()
+    total, whole = counts(result.get("usage"), *_COUNTS)
+    out.usage_short = out.usage_short or not whole
     fresh, cached, made = total if any(total) else steps    # killed, or an error that gives no total: the steps' sum
     out.usage = usage_dict(fresh=fresh, cached=cached, out=made)
     # the result's counts are the conversation's: delegate takes these when it resumed

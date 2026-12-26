@@ -31,7 +31,8 @@ def child_usage(target: str, stdout: str) -> dict | None:
                 continue
     if not any(e.get("type") == "result" and isinstance(e.get("usage"), dict) for e in events):
         return None
-    return parse_claude(stdout, "", 0).usage
+    said = parse_claude(stdout, "", 0)
+    return None if said.usage_short else said.usage
 
 
 def _row(side: str, agent: str, packet: str, session: str, cwd, usage: dict | None, reason: str = "",

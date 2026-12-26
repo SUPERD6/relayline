@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
-from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused, match_hint, usage_dict
+from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused, match_hint, counts, usage_dict
 from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
@@ -198,6 +198,16 @@ def claude_ended(stdout: str) -> bool:
     return False
 
 
+def said_usage(u: object) -> tuple[list[int], bool]:
+    """(`usage_dict`'s five numbers from one `usage` of Claude's, whether they are all there is: `cliparts.counts`)."""
+    parts = u.get("cache_creation") if isinstance(u, dict) else None         # of what is written, where that is said
+    flat = {k: v for k, v in u.items() if k != "cache_creation"} if parts and u.get("cache_creation_input_tokens") is not None else u
+    (fresh, write, cached, out), whole = counts(flat, "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                                                "output_tokens")
+    (hour, _), known = counts(parts, "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens")       # one kept for an hour costs more
+    return [fresh, write, hour, cached, out], whole and known
+
+
 def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
     out = Outcome(ok=False)
     data = None
@@ -237,30 +247,30 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     data = results[-1] if results else (events[-1] if events else None)
     if isinstance(data, dict):
         out.session_id = data.get("session_id")
-        u = data.get("usage") or {}
-        cc = u.get("cache_creation") or {}
-        fresh, write = u.get("input_tokens", 0) or 0, u.get("cache_creation_input_tokens", 0) or 0
-        cached, outp = u.get("cache_read_input_tokens", 0) or 0, u.get("output_tokens", 0) or 0
-        w1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
-        mu = data.get("modelUsage") or {}
+        u, mu = data.get("usage"), data.get("modelUsage")
+        (fresh, write, w1h, cached, outp), whole = said_usage(u)
         if mu:
             # `usage` is the last request of the main conversation only; `modelUsage` is the whole session, its
             # own sub-agents (Agent tool) included (checked 2026-10-24, Claude Code 2.1.309: usage 11.6k cache
             # writes, modelUsage 19.9k with one sub-agent; total_cost_usd matches modelUsage). On a resumed session
             # both are the session's running totals; delegate subtracts the earlier part (claude_growth, #817)
-            tot = lambda k: sum(int((v or {}).get(k, 0) or 0) for v in mu.values())  # noqa: E731
-            if tot("cacheCreationInputTokens") + tot("cacheReadInputTokens") + tot("inputTokens") \
-                    >= fresh + write + cached:
+            each = [counts(v, "inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
+                    for v in (mu.values() if isinstance(mu, dict) else [mu])]
+            all_in, all_write, all_cached, all_out = (sum(n) for n in zip(*(x[0] for x in each)))
+            whole = whole and all(x[1] for x in each)
+            if all_in + all_write + all_cached >= fresh + write + cached:
                 out.cumulative_from = usage_dict(fresh=fresh, write=write, write_1h=w1h, cached=cached, out=outp)
-                extra_w = max(0, tot("cacheCreationInputTokens") - write)
-                fresh, cached, outp = tot("inputTokens"), tot("cacheReadInputTokens"), tot("outputTokens")
+                extra_w = max(0, all_write - write)
+                fresh, cached, outp = all_in, all_cached, all_out
                 w1h += extra_w if w1h == write else 0       # Claude Code writes the 1-hour cache throughout
                 write += extra_w
-        out.usage = usage_dict(fresh=fresh, write=write, write_1h=w1h, cached=cached, out=outp)
-        out.cost_usd = data.get("total_cost_usd")
+        out.usage, out.usage_short = usage_dict(fresh=fresh, write=write, write_1h=w1h, cached=cached, out=outp), not whole
+        usd, answer = data.get("total_cost_usd"), data.get("structured_output")
+        out.cost_usd = usd if type(usd) in (int, float) else None
         if isinstance(data.get("permission_denials"), list):    # tool calls the allow-list refused in this run
             out.permission_denials = len(data["permission_denials"])
-        out.result = data.get("structured_output") or _json_from_text(str(data.get("result", "")))
+        out.result = answer if answer and isinstance(answer, dict) else (
+            isinstance(answer, str) and _json_from_text(answer) or _json_from_text(str(data.get("result", ""))))
         out.raw_text = str(data.get("result", ""))
         if data.get("is_error"):
             # errors[] carries the real cause, e.g. "No conversation found with session ID: ..." on a resume

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from . import gitconfig
+from .cliparts import CANNOT_READ
 from .prompts import is_policy_line
 
 
@@ -23,7 +24,8 @@ ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helpe
                "failed to launch setup helper",
                *DISK_FULL,
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
-               "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
+               "ccx launch refused",     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
+               CANNOT_READ.lower())      # a newer release says it in another form: another model of the same CLI, too
 
 
 def env_failure(status: str | None, ok: bool, kind: str | None, *texts: str | None) -> str | None:
@@ -76,6 +78,8 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
         return "the disk, or this user's disk quota, is full"
     if err.startswith(OFFLINE):
         return "this computer has no network: no AI tool's service could be reached"
+    if err.startswith(CANNOT_READ):
+        return "ccx does not know the form in which this version of the tool answers"
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
@@ -115,6 +119,11 @@ def env_hint(record: dict) -> str:
                 ". Once the network is back, " + ("ask again: a one-shot run is not resumed" if record.get("ephemeral") else
                                                   f"`ccx resume {rid} --env-fixed` goes on"))
     why = record.get("env_error") or "a process could not be started"
+    if why.startswith(CANNOT_READ):
+        return (f"{agent} ran and ended, but {why}. What it did is where it left it, not checked or "
+                "reviewed. Another model would meet the same, so ccx did not go on. Update ccx (or go back to the "
+                f"{agent} version that worked); after that " + ("ask again: a one-shot run is not resumed" if
+                                                                record.get("ephemeral") else f"`ccx resume {rid} --env-fixed`"))
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
         fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
