@@ -768,16 +768,23 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
     `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
     trees are the whole repository whatever folder the pipeline runs in, and thousands of names would not fit on a
-    command line; the whole diff is taken and those files' sections dropped."""
+    command line; the whole diff is taken and those files' sections dropped. So are those of files that look like they
+    hold a key, which are named instead (changed.KEY_FILE)."""
+    from .changed import key_file_notes, key_files, plain
     from .workspace import _git
     try:
+        keys = key_files(cwd, before, after)
+        if keys is None:
+            return None
         # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
-        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
-                        "--src-prefix=a/", "--dst-prefix=b/", before, after)
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative",
+                        "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None
     if rc != 0:
         return None
+    theirs, leave_out = {*leave_out}, [*leave_out, *(plain(n) for pair in keys for n in pair if n)]
+    keys = [pair for pair in keys if not {plain(n) for n in pair if n} <= theirs]
     if not leave_out:
         return text
     drop = set()
@@ -791,7 +798,7 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
             on = line not in drop
         if on:
             keep.append(line)
-    return "\n".join(keep)
+    return key_file_notes(keys) + "\n".join(keep)
 
 
 def _c_quote(name: str) -> str:
