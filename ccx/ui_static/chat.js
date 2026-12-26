@@ -203,6 +203,7 @@
       if (mine !== seq) return;
       answer = out; sent = now; beside = {};
       if (out.project) $("project").value = wanted = out.project;
+      if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }

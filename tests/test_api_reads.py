@@ -514,6 +514,23 @@ class TestReads(AdapterEnv):
         with contextlib.closing(both[0]._db()) as db:
             self.assertEqual({x for x, in db.execute("SELECT form FROM noted")}, set("wxyz"))
 
+    def test_two_pages_opened_in_two_projects_do_not_wake_each_other(self):
+        """Where a page was opened and what was named in it are its own; what is new for everybody still is."""
+        beside = [Path(self.tmp.name) / n for n in ("one", "two", "three")]
+        for d in beside:
+            d.mkdir()
+            (d / "AGENTS.md").write_text("x", encoding="utf-8")
+        apis = [Api(self.p, here=beside[0]), Api(self.p, here=beside[1]), Api(self.p)]
+        apis[2].shared.found["p-x"] = (beside[2], True)
+        upto = [self.ask("look", api=a)["upto"] for a in apis]
+        self.assertEqual([[x["name"] for x in self.ask("look", api=a)["projects"] if x["name"] in ("one", "two", "three")] for a in apis], [["one"], ["two"], ["three"]])
+        for _ in range(2):
+            for n, a in enumerate(apis):
+                got = self.ask("changes", {"since": upto[n]}, api=a)
+                self.assertEqual((got["again"], got["upto"]), ([], upto[n]))
+        projects.save(self.p, {"projects": [{"name": "one", "path": str(beside[0]), "aliases": [], "last_active": time.time()}]})
+        self.assertEqual([self.ask("changes", {"since": u}, api=a)["again"] for u, a in zip(upto, apis)], [["projects"]] * 3)
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]

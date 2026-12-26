@@ -347,7 +347,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
                                   ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
                                   ("raw_", "text_of", set()), ("c_", "confirm_state", {"yours"}),
-                                  ("state_", "state", {"running", "needs_the_person", "done", "stopped"}),      # shown by its place
+                                  ("state_", "state", {"running", "done", "stopped"}),      # shown by its place
                                   ("review_", "review", {"not_yet", "skipped", "not_run", "missing", "unknown"})):
         assert {made + w for w in SPEC["words"][kind]["words"].keys() - not_there} <= WORDS["en"].keys()
     for k in WORDS["en"]:
@@ -710,6 +710,7 @@ def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypa
         under = "[...document.querySelectorAll('.%s .item')].map(n=>n.dataset.f).sort().join()"
         assert (b.evaluate(under % "broken"), b.evaluate(under % "done"), b.evaluate(under % "needs")) == ("s4,s6", "s5", "s1")
         assert b.evaluate("document.querySelector('.broken .grouphead').innerText").split() == "Stopped or not right yet 2".split()
+        assert "Still waits for you" in b.evaluate("document.querySelector('[data-f=s6]').innerText")
         assert "not in your project yet" in b.evaluate("document.querySelector('[data-f=s5]').innerText")
         assert "finished first" in b.evaluate("document.querySelector('[data-f=s3]').innerText") and "finished first" not in b.evaluate("document.querySelector('[data-f=s2]').innerText")
         # nobody had quota: going on is one click here too, and the one to click first

@@ -27,7 +27,7 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
-- **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another), one that is picked, or one named in the
+- **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
   task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
   looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
   meant, the page asks; two with one name are shown as `parent/name`. With no project at all it says how to open one.

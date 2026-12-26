@@ -123,8 +123,9 @@ class Seen:
             now = time.time()
             if (changed or gone) and not db.execute("SELECT id FROM store").fetchone():
                 db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
-            for x in (*changed, *gone):
-                db.execute("INSERT OR REPLACE INTO noted SELECT ?,?,?,?,?,coalesce(max(n),0)+1,? FROM noted", (self.form, *x, *new.get(x, (None, "")), now))
+            n = db.execute("SELECT coalesce(max(n), 0) FROM noted").fetchone()[0]
+            db.executemany("INSERT OR REPLACE INTO noted VALUES (?,?,?,?,?,?,?)",
+                           [(self.form, *x, *new.get(x, (None, "")), n + i, now) for i, x in enumerate((*changed, *gone), 1)])
             if changed and not old:
                 db.execute("DELETE FROM noted WHERE form NOT IN (SELECT form FROM noted GROUP BY form ORDER BY max(at) DESC, max(n) DESC LIMIT ?)", (FORMS,))
             store, _, last = self._stands(db).partition(".")
@@ -202,6 +203,7 @@ class Reads:
     def __init__(self, p, *, does=(), shared: Shared | None = None):
         self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
         self.p, self.rd, self.seen, self.shared = p, Reader(p, keep_last=False), Seen(p), shared or Shared()
+        self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
         self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
         self.does = set(does)                              # does: the calls whose buttons are named
@@ -311,7 +313,7 @@ class Reads:
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
-                 for part, value in everything.items() if part in PARTS}
+                 for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
             at, everything["upto"], everything["news"] = self.seen.note(
@@ -346,18 +348,24 @@ class Reads:
             if root == folder or pid not in named:
                 named[pid] = str(e.get("name") or "")
         here = self.shared.here and viewdata.project_key(self.shared.here)
-        self.guessed = {pid for pid, (_, marked) in self.shared.found.items() if not marked and pid not in (here, *roots)}
+        self.guessed = {pid for pid, (root, marked) in self.shared.found.items() if not marked and pid not in (here, *roots) and not projects.is_one(root)}
+        known = {*roots}
         for root in (*([self.shared.here] if here else []), *(root for root, _ in self.shared.found.values())):
             if root.is_dir():
                 roots.setdefault(viewdata.project_key(root), root)
         names = {pid: line(named.get(pid) or root.name, 80) or str(root) for pid, root in roots.items()}
-        often = Counter(x.casefold() for x in names.values())
-        for pid, root in roots.items():                    # two folders with one name cannot be told apart by it
-            if often[names[pid].casefold()] > 1:
-                names[pid] = line(f"{root.parent.name}/{root.name}", 80)
+        self.listed = {pid: names[pid] for pid in known}
+        for longer in (lambda root: line(f"{root.parent.name}/{root.name}", 80), str):       # two with one name cannot be told apart by it
+            often = Counter(x.casefold() for x in names.values())
+            names = {pid: longer(roots[pid]) if often[x.casefold()] > 1 else x for pid, x in names.items()}
         return sorted((kept({"id": pid, "name": names[pid], "folder": str(root),
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0), "here": pid == here or None})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
+
+    def _same_for_all(self, rows: list[dict]) -> list[dict]:
+        """The projects as every ccx on this computer lists them, for the digest: where this page was opened and what was named in
+        it are its own, and two open pages would find each other's changed for ever."""
+        return sorted(({**{k: v for k, v in x.items() if k != "here"}, "name": self.listed[x["id"]]} for x in rows if x["id"] in self.listed), key=lambda x: x["id"])
 
     def look_for(self, text: str, rows: dict) -> bool:
         """Does the text name a folder that is no known project yet? From now on it is one of the projects."""

@@ -1,6 +1,6 @@
 - The chat page (`ccx ui --chat`, on trial) no longer says that the tests run where no check is set for the project: the
   plan, the job at work and its result say that nothing is tested, and that a small change is reviewed for that reason.
-- The chat page works on a computer where ccx knows no project yet: the folder it was opened in, or `--project DIR`, is
+- The chat page works on a computer where ccx knows no project yet: the project it was opened in, or `--project DIR`, is
   the one to work in, and opened elsewhere it says how to open one. A project made a moment ago and named in the task is
   taken or asked about, instead of the job going to the one that was open.
 - The chat page: what was stopped or did not work out has a list of its own instead of standing under "Finished"; a plan

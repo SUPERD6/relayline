@@ -312,6 +312,9 @@ class TestPlan(Calls):
             got = self.ask("plan", wish={"task": "fix the pager of shop"}, picked=x["key"])
             self.assertEqual(got["plan"]["project"]["name"], x["say"])
             self.assertEqual(self.ask("plan", wish={"task": f"fix the pager of {x['say']}"})["project"], x["key"])
+        self.known(self.folder("elsewhere", "client", "shop"), "shop")
+        names = [x["name"] for x in self.ask("look")["projects"] if x["name"].endswith("shop")]
+        self.assertEqual(len(set(names)), 3, names)
 
     def test_a_folder_that_was_left_out_or_is_a_worktree_is_no_new_project(self):
         secret = self.folder("roots", "secret")
