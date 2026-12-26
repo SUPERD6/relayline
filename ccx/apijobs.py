@@ -217,7 +217,7 @@ class Facts:
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
         self.landed = self.landed and not self.taken_from
         out = self.taken_from or self.copy.get("moved") and not self.copy.get("in") and not self.cut_off and not self.copy.get("left")
-        in_copy = self.apart and not self.landed and not out
+        in_copy = self.apart and (self.cut_off or not self.landed and not out)
         rec = self.rec = whole_of(self.p, job.runs, in_copy)          # a question about the work does not speak for it
         self.beside = files_of(self.p, job.runs, in_copy)  # nor does one that stopped: what is said of the files is what this one came to
         self.of = self.beside or rec                       # whose check, review and verdict these are
@@ -363,7 +363,7 @@ class Facts:
             return "failed"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
-        if self.beside:                                    # nothing is wrong with the files: what is not over is the question
+        if self.beside and self.state not in ("done", "said_done"):          # nothing is wrong with the files: what is not over is the question
             return "unfinished"
         return "reviewed" if self.review == "passed" else "own_word"
 
@@ -387,7 +387,7 @@ class Facts:
                 " …" if len(names) > 5 or left.get("more") else "") or "?")
         if proof == "reviewed":
             return self.say("why_reviewed", who=by)
-        if proof == "own_word" and self.rec.get("mode") == "read":
+        if proof == "own_word" and self.of.get("mode") == "read":
             return self.say("why_read")
         if proof == "own_word":
             return self.say("why_check_" + ("reached" if self.check == "passed" and self.reached == "yes" else self.check))

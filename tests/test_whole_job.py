@@ -240,6 +240,51 @@ class TestAQuestionThatStopped(Whole):
                     now = next(j for j in self.ask("look")["jobs"] if j["id"] == page["id"])
                     self.assertEqual((now["in_folder"], "accept" in now["can"]), ("yes", False))
 
+    def test_a_question_that_was_judged_between(self):
+        """A word on a question is none on the files that wait in their copy."""
+        for word in (None, "0"):
+            for ask in (self.ask_about, lambda rid: self.stopped(rid, "blocked")):
+                with self.subTest(word=word, ask=ask):
+                    name = f"{len(self.ask('look')['jobs'])}.py"
+                    first = self.work_with_problems("--worktree", write=f"{name}=x = 1")["run_id"]
+                    if word:
+                        self.ccx("verify", first, "--ok", word)
+                    self.ccx("verify", self.ask_about(first)["run_id"], "--ok", "1")
+                    ask(first)
+                    page = next(j for j in self.ask("look")["jobs"] if j["id"] in (first, self.rec(first).get("review_of")))
+                    self.assertEqual((page["mode"], page["proof"], page["review"], page.get("taken"), "accept" in page["can"]),
+                                     ("write", "failed", "issues", "no" if word else None, not word))
+
+    def test_a_question_that_was_judged_itself(self):
+        """The work is as good as it was: it is neither unfinished nor something that cannot be read."""
+        for where in ("--worktree", "--in-place"):
+            for review, proof in (("pass", "reviewed"), (None, "not_reviewed")):
+                with self.subTest(where=where, review=review):
+                    name = f"{len(self.ask('look')['jobs'])}.py"
+                    first = self.work_with_problems(*(["--worktree"] if where == "--worktree" else []), *([] if review else ["--review", "off"]),
+                                                    review=review or "", write=f"{name}=x = 1")["run_id"]
+                    self.ccx("verify", self.ask_about(first)["run_id"], "--ok", "1")
+                    page = next(j for j in self.ask("look")["jobs"] if j["id"] == first)
+                    self.assertEqual((page["mode"], page["proof"], page["state"], "accept" in page["can"]), ("write", proof, "done" if review else "said_done", True))
+
+    def test_a_question_that_never_began(self):
+        first = self.work_with_problems("--worktree", review="pass")["run_id"]
+        asked = self.stopped(first, "blocked")
+        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "refused", "result": None, "attempts": []})
+        page, _ = self.page()
+        self.assertEqual((page["state"], page["mode"], page["proof"], "accept" in page["can"]), ("not_started", "write", "unfinished", True), page)
+
+    def test_an_undo_that_was_cut_off(self):
+        """`accept` puts the files back: what the review found stands there too."""
+        first = self.work_with_problems("--worktree")["run_id"]
+        page, _ = self.page()
+        self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="r-1")
+        self.ask_about(first)
+        note = self.p.runs / first / "taken.json"
+        note.write_text(json.dumps({**json.loads(note.read_text(encoding="utf-8")), "in": True, "to": False}), encoding="utf-8", newline="")
+        page, _ = self.page()
+        self.assertEqual((page["in_folder"], page["can"][:2], page["proof"], page["review"]), ("unknown", ["accept", "undo"], "failed", "issues"))
+
     def test_work_that_was_done_in_part(self):
         first = self.work_with_problems("--worktree", "--review", "off")["run_id"]
         ledger.write_record(self.p.runs / first, {**(rec := self.rec(first)), "ok": False, "result": {**rec["result"], "status": "partial"}})
@@ -309,7 +354,7 @@ class TestRecordsOfAnEarlierCcx(Whole):
         self.assertEqual(self.told(last), {**Whole.OPEN, "waits": 3})
         self.assertEqual((self.accepted(last), (self.work / "a.py").exists()), (False, False))
         refused, = json.loads(self.ccx("q", "accept", last, "--into-protected").stdout)["refused"]
-        self.assertEqual(refused.get("assessment", {"review": "issues"})["review"], "issues", refused)
+        self.assertEqual(refused["assessment"]["review"], "issues", refused)
         third = self.run_it("resume", last, "and z", write="c.py=z = 1", review="pass")          # whoever goes on is told too
         self.assertEqual((third["headline"], third["open_issues"]["run"]), ("REVIEW_ISSUES", first))
         self.ccx("verify", third["run_id"], "--ok", "1")

@@ -83,9 +83,9 @@ def _gone(p, run: dict, among: list[str]) -> bool:
 
 def _last_work(before, rec: dict, waits: bool = False) -> dict | None:
     """Of the runs before `rec`, newest first: the last that changed files. None also when the job was settled between the two;
-    `waits`: that run was accepted and its files are still in a copy of their own, so what is known of them still counts."""
+    `waits`: its files are still in a copy of their own, so what is known of them counts whatever was accepted since."""
     for run in before:
-        if _closed(run, rec) and not (waits and _worked(run)):
+        if _closed(run, rec) and not waits:
             return None
         if _worked(run):
             return run

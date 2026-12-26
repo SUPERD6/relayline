@@ -274,8 +274,7 @@ class Sample:
                      "check": _w("ccx 在跑测试，不听 AI 自己说。", "ccx runs the tests itself."), "reviews": _w("只看改动的那部分。", "Reads only what changed.")}.get(phase)
         if phase == "done":
             state, proof, why = ("said_done", "own_word", _w("只看不改的活，没有另一家核对过它说的。", "It only looked: nobody else went over what it says.")) if j["mode"] == "read" else \
-                ("done", "reviewed", _w("另一家审过，通过了。", "Another company reviewed it and passed it.") if tests else
-                 _w("另一家审过，通过了。", "Another company reviewed and passed it.")) if j["reviewer"] else \
+                ("done", "reviewed", _w("另一家审过，通过了。", "Another company reviewed it and passed it.")) if j["reviewer"] else \
                 ("said_done", "own_word", _w("测试跑过了，但看不出有没有测到改的那几行。", "The tests passed; whether they touch the changed lines is not known.") if tests else
                  _w("没跑检查，也没有别人审，只有它自己说做完了。", "No check ran and nobody else reviewed it: only its own word."))
             j.update(state=state, proof=proof, proof_why=why, ended=now, usd=round((j["usd"] or 0) + j["expected"] * .9, 2), result=self._result(j))
