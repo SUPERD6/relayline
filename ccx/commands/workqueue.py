@@ -1967,7 +1967,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(last),
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(wholejob.Earlier(p)(last)),
                            **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])

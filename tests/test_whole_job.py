@@ -223,14 +223,22 @@ class TestAQuestionThatStopped(Whole):
         self.assertEqual({f["fixed"] for f in more["findings"]}, {"unknown", "no"})
 
     def test_work_accepted_while_it_was_in_its_copy(self):
-        """Its files still wait to go in: a button on the question's page takes them, whatever became of the question."""
-        first = self.work_with_problems("--worktree")["run_id"]
-        self.ccx("verify", first, "--ok", "1")
-        self.ask_about(first)
-        page, _ = self.page()
-        self.assertEqual((page["mode"], page["in_folder"], "accept" in page["can"]), ("read", "no", True))        # chat.js `takes`
-        self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="r-1")
-        self.assertTrue((self.work / "a.py").exists())
+        """Its files still wait to go in: what is known of them stays on the page, whatever became of the question."""
+        for ask in (self.ask_about, lambda rid: self.stopped(rid, "blocked")):
+            for review, proof in (("issues,issues", "failed"), ("pass", None)):
+                with self.subTest(proof=proof, ask=ask):
+                    name = f"{len(self.ask('look')['jobs'])}.py"
+                    first = self.work_with_problems("--worktree", review=review, write=f"{name}=x = 1")["run_id"]
+                    self.ccx("verify", first, "--ok", "1")
+                    ask(first)
+                    page = next(j for j in self.ask("look")["jobs"] if j["id"] in (first, self.rec(first).get("review_of")))
+                    self.assertEqual((page["mode"], page["in_folder"], page["taken"], "accept" in page["can"]), ("write", "no", "yes", True))
+                    self.assertEqual((page["proof"], page["review"]), ("failed", "issues") if proof else
+                                     ("unfinished" if page["state"] == "blocked" else "reviewed", "passed"))
+                    self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id=f"r-{name}")
+                    self.assertTrue((self.work / name).exists())
+                    now = next(j for j in self.ask("look")["jobs"] if j["id"] == page["id"])
+                    self.assertEqual((now["in_folder"], "accept" in now["can"]), ("yes", False))
 
     def test_work_that_was_done_in_part(self):
         first = self.work_with_problems("--worktree", "--review", "off")["run_id"]
@@ -300,6 +308,8 @@ class TestRecordsOfAnEarlierCcx(Whole):
         first, last = self.second()
         self.assertEqual(self.told(last), {**Whole.OPEN, "waits": 3})
         self.assertEqual((self.accepted(last), (self.work / "a.py").exists()), (False, False))
+        refused, = json.loads(self.ccx("q", "accept", last, "--into-protected").stdout)["refused"]
+        self.assertEqual(refused.get("assessment", {"review": "issues"})["review"], "issues", refused)
         third = self.run_it("resume", last, "and z", write="c.py=z = 1", review="pass")          # whoever goes on is told too
         self.assertEqual((third["headline"], third["open_issues"]["run"]), ("REVIEW_ISSUES", first))
         self.ccx("verify", third["run_id"], "--ok", "1")
@@ -355,7 +365,7 @@ class TestRecordsOfAnEarlierCcx(Whole):
         """A late review that passed, and several pieces accepted at once (`ccx q done q1 q2 --ok 1`)."""
         from ccx import latereview, queuerules
         first, last = self.second()
-        rec = {k: v for k, v in self.rec(last).items() if k != "check"}
+        rec = {k: v for k, v in self.rec(last).items() if k not in ("check", "files_before")}
         ledger.write_record(self.p.runs / last, rec)
         items = {i: {"id": i, "status": "unverified", "run": last} for i in ("q1", "q2")}
         with mock.patch.dict(os.environ, self.env), self.assertRaisesRegex(ValueError, "needs evidence"):

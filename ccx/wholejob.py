@@ -81,10 +81,11 @@ def _gone(p, run: dict, among: list[str]) -> bool:
     return bool(by) and not any((notin.undone(p.runs / by) or {"left": 1}).get(k) for k in (*UNDO_LISTS, "left"))
 
 
-def _last_work(before, rec: dict) -> dict | None:
-    """Of the runs before `rec`, newest first: the last that changed files. None also when the job was settled between the two."""
+def _last_work(before, rec: dict, waits: bool = False) -> dict | None:
+    """Of the runs before `rec`, newest first: the last that changed files. None also when the job was settled between the two;
+    `waits`: that run was accepted and its files are still in a copy of their own, so what is known of them still counts."""
     for run in before:
-        if _closed(run, rec):
+        if _closed(run, rec) and not (waits and _worked(run)):
             return None
         if _worked(run):
             return run
@@ -187,22 +188,22 @@ def with_work(rec: dict, work: dict | None) -> dict:
     return {**rec, "open_before": {**left, "joined": False}} if left else rec
 
 
-def whole_of(p, runs: list[dict]) -> dict:
-    """`whole` for a job whose records are at hand, oldest first."""
-    return with_work(Earlier(p, _by_id(runs))(runs[-1]), _work_of(p, runs))
+def whole_of(p, runs: list[dict], waits: bool = False) -> dict:
+    """`whole` for a job whose records are at hand, oldest first. `waits`: see _last_work."""
+    return with_work(Earlier(p, _by_id(runs))(runs[-1]), _work_of(p, runs, waits))
 
 
-def _work_of(p, runs: list[dict]) -> dict | None:
-    work = _last_work(reversed(runs[:-1]), runs[-1])
+def _work_of(p, runs: list[dict], waits: bool = False) -> dict | None:
+    work = _last_work(reversed(runs[:-1]), runs[-1], waits)
     return None if not work or _gone(p, work, _ids(runs)) else Earlier(p, _by_id(runs))(work)
 
 
-def files_of(p, runs: list[dict]) -> dict | None:
+def files_of(p, runs: list[dict], waits: bool = False) -> dict | None:
     """What to say of the files of a job whose last run is a question that waits for an answer or broke off: the record of the work
     that it was about, which is open or was settled since. None: the last run is no such question. To hear its answer and to take
     those files are two things; whoever shows a button for one must not do the other."""
     rec = runs[-1]
-    return None if rec.get("mode") != "read" or rec.get("state") == "running" or only_looked(rec) else _work_of(p, runs)
+    return None if rec.get("mode") != "read" or rec.get("state") == "running" or only_looked(rec) else _work_of(p, runs, waits)
 
 
 def whole(p, rec: dict) -> dict:
@@ -318,8 +319,8 @@ class Earlier:
             up.append(run)
         if up and self.names is None:
             self.names = {d.name for d in self.p.runs.iterdir()}
-        if up and self.names:                              # ids begin with the time (a clock may have been set back by an hour)
-            first, last = _named_at(up[-1], -7200) or "", _named_at(rec, 7200) or "~"
+        if up and self.names:                              # ids begin with the time where they were made: this machine may have been in another time zone
+            first, last = _named_at(up[-1], -26 * 3600) or "", _named_at(rec, 26 * 3600) or "~"
             for rid in [n for n in self.names if first <= n <= last]:
                 self._get(rid)
         job, todo = {r["run_id"]: r for r in up}, _ids(up)

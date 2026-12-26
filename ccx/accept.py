@@ -58,7 +58,7 @@ def _assessment(p, it: dict | None) -> dict:
     run record. #1224: of the newer run that speaks for it, when an earlier one was rejected (as why_not)."""
     it = it or {}
     rec = _rec(p, it.get("latest_run") or it.get("run"))
-    return {"assessment": assess(rec)} if rec else {}
+    return {"assessment": assess(wholejob.whole(p, rec))} if rec else {}
 
 
 def already_in(root: Path, q: dict, it: dict) -> str:

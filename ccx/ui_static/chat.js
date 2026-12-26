@@ -426,8 +426,8 @@
     return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? stopSay(j) : j.step))));
   }
   /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
-  const takes = j => j.can.includes("accept") && (j.mode !== "read" || j.in_folder === "no" || j.in_folder === "unknown"),
-    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && !["passed", "skipped"].includes(j.review);
+  const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
+    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
@@ -445,7 +445,7 @@
       proof(j) !== "read_only" && (review || found.length > 0) && h("div", h("h3", t("review")), review && h("p", review), found.length > 0 && h("ul", found.map(f => h("li", (f.fixed === "yes" ? t("fixed") : f.fixed === "no" ? t("not_fixed") : t("unsure")) + colon() + f.say)))),
       d.files?.length > 0 && h("ul.files", d.files.map(f => h("li", f.path))),
       d.views?.length > 0 && h("div", h("h3", t("views")), d.views.map(v => h("p", name(v.by) + colon() + (v.say || t(v.ok ? "view_ok" : "view_no"))))),
-      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
+      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken && !takes(j) ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
   }
   function needCard(n, j) {
     return h("section.card.ask", asks(n, j.can.includes("answer")),

@@ -24,7 +24,7 @@
      "state": "done",
      "lane": "ended",
      "proof": "reviewed",
-     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
+     "proof_why": "claude, another company, reviewed it and passed it",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",

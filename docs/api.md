@@ -26,7 +26,7 @@ breaks or gets old is replaced; the interface stays.
 1. **Missing means not known.** A field marked "may be missing" that is not there is unknown or does not apply: never 0, "no" or "fine".
    `look` names in `unread` the parts in which something could not be read: there a job or a sum may be missing.
 2. **Pass over fields you do not know; take a word you do not know as "cannot tell".** More will be added. An unknown `proof` or
-   `review` is never shown as checked. The other way round ccx is strict: it turns down an argument it does not know.
+   `review` is never shown as reviewed. The other way round ccx is strict: it turns down an argument it does not know.
 3. **`lane`, `can` and `proof` are all a list needs**: where a row goes, which buttons it has, how sure the result is. ccx worked them out
    from its records, for the one who asks. Only `proof` may turn a row green; `state`, `check` and `review` are there to explain it. A `check`
    that passed may never have touched the lines that changed, and a job that only its own AI calls finished is `said_done`, not `done`.

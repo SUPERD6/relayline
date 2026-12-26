@@ -199,13 +199,10 @@ class Facts:
 
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
-        rec = self.rec = whole_of(self.p, job.runs)                # a question about the work does not speak for it
-        self.beside = files_of(self.p, job.runs)            # nor does one that stopped: what is said of the files is what this one came to
-        self.of = self.beside or rec                       # whose check, review and verdict these are
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
-        self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
+        self.work = wrote[-1] if wrote else job.runs[-1]   # the files are this round's, also when a later one only read
         self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
@@ -219,6 +216,11 @@ class Facts:
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
         self.landed = self.landed and not self.taken_from
+        out = self.taken_from or self.copy.get("moved") and not self.copy.get("in") and not self.cut_off and not self.copy.get("left")
+        in_copy = self.apart and not self.landed and not out
+        rec = self.rec = whole_of(self.p, job.runs, in_copy)          # a question about the work does not speak for it
+        self.beside = files_of(self.p, job.runs, in_copy)  # nor does one that stopped: what is said of the files is what this one came to
+        self.of = self.beside or rec                       # whose check, review and verdict these are
         self.running = self._running()
         self.state = "blocked" if self.asks() and not self.running else state_word(Jobs._state(rec, self.running))
         self.work_state = state_word(Jobs._state(self.beside, False)) if self.beside else self.state

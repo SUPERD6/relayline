@@ -67,7 +67,7 @@ def _seed(now: float) -> list[dict]:
                     "files": _files("install.md")}},
         {"id": "s6", "title": _w("没有地址的订单不收", "Refuse orders without an address"), "by": codex, "reviewer": sonnet,
          "started": now - 300 * m, "at": now - 270 * m, "ended": now - 280 * m, "usd": .58, "taken": "yes", "proof": "reviewed", "check": "passed",
-         "proof_why": _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too."),
+         "proof_why": _w("另一家审过，通过了。", "Another company reviewed it and passed it."),
          "result": {"said": _w("没有地址的订单会被拒绝，并说明缺了哪一项。", "Orders without an address are refused, and the message names what is missing."), "why_review": "big",
                     "check_ran": "pytest tests/test_orders.py", "reached": "yes", "files": _files("orders.py", "tests/test_orders.py"),
                     "reviewer_said": _w("改过以后是对的，提示也说得清楚。", "Right after the fix, and the message is clear."),
@@ -274,7 +274,7 @@ class Sample:
                      "check": _w("ccx 在跑测试，不听 AI 自己说。", "ccx runs the tests itself."), "reviews": _w("只看改动的那部分。", "Reads only what changed.")}.get(phase)
         if phase == "done":
             state, proof, why = ("said_done", "own_word", _w("只看不改的活，没有另一家核对过它说的。", "It only looked: nobody else went over what it says.")) if j["mode"] == "read" else \
-                ("done", "reviewed", _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too.") if tests else
+                ("done", "reviewed", _w("另一家审过，通过了。", "Another company reviewed it and passed it.") if tests else
                  _w("另一家审过，通过了。", "Another company reviewed and passed it.")) if j["reviewer"] else \
                 ("said_done", "own_word", _w("测试跑过了，但看不出有没有测到改的那几行。", "The tests passed; whether they touch the changed lines is not known.") if tests else
                  _w("没跑检查，也没有别人审，只有它自己说做完了。", "No check ran and nobody else reviewed it: only its own word."))
@@ -444,7 +444,7 @@ class Sample:
 
     def _accept(self, asked: dict) -> dict:
         j = self._allowed(asked, "accept")
-        self._touch(j, need=None, taken="no" if not asked["ok"] else "unreviewed" if j["proof"] == "not_reviewed" else "yes")
+        self._touch(j, need=None, taken="no" if not asked["ok"] else "unreviewed" if j["proof"] == "not_reviewed" or j["proof"] == "unfinished" and self._review(j) != "skipped" else "yes")
         return self._did(_w("收下了。", "Accepted.") if j["taken"] != "no" else _w("记下了：这个不要。", "Noted: not taken."), j)
 
     def _go_on(self, asked: dict) -> dict:

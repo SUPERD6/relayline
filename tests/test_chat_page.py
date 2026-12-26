@@ -474,7 +474,7 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         for check, now in (("not_yet", 0), ("passed", 1)):
             b.evaluate(look % (rev % check))
             b.wait_for(f"[...document.querySelectorAll('#job .way li')].findIndex(n=>n.classList.contains('now'))==={now}")
-        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'checked'")
+        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'reviewed'")
         b.wait_for(f"({shown}).includes('Reviewed, no problem found.')")
         # the named one did not finish it; steps without a price; a problem found later stands beside the result
         b.evaluate(look % "lane:'done',state:'said_done',need:undefined,moved:{from:{agent:'codex'},to:{agent:'claude'},why:'quota',named:true},spent:{usd:null,unpriced:2}")
@@ -668,8 +668,8 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         assert button == "Accept without a review" and "Not finished" in said
         said, button = shown({"proof": "unfinished", "review": "skipped", "check": "passed", "x": "Tests passed."})
         assert button == "Accept" and "Not finished" in said
-        said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "no", "x": ""})
-        assert button == "Accept"
+        said, button = shown({"proof": "failed", "review": "issues", "check": "passed", "taken": "yes", "x": "Tests passed."})      # accepted, and not in the project yet
+        assert button == "Accept" and "Did not pass" in said and "off by one in the loop" in said and "Accepted." not in said
         said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "yes", "x": ""})
         assert button == "Got it"
         said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})

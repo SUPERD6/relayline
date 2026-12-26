@@ -14,4 +14,4 @@
   `why_review`.
 - The chat page said "Checked" for work that another AI had reviewed and no test had run on. It now says "Reviewed", and says apart from
   that whether tests ran and passed; "No tests were run" when none did. With `[check] sensitivity = "reach"` it also says whether they
-  cover the change. In the trial interface the word `checked` of `proof` is now `reviewed`, and a job has `reached`.
+  test the change. In the trial interface the word `checked` of `proof` is now `reviewed`, and a job has `reached`.
