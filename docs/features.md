@@ -642,9 +642,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      to stay. `ccx stop` then answers `status: stop_unknown` (exit 2) with the numbers and names in
      `left_running.others`, also when you stop the same run again later or a run that had ended by itself. After a time
      limit, a cap or a stop they are in `left_running` of that attempt in the run record, and the receipt's `needs_lead`
-     says so. `ccx resume` does not wait for them. Not found: a program that was given another environment and whose
-     parent had already ended, one of another user, and all of them where `/proc` is not readable as ccx's own. Tried
-     with stand-in agents only; how the real CLIs act on `SIGTERM` has not been measured.
+     says so. For a run of another computer, `ccx stop` passes on what that record says. `ccx resume` does not wait for
+     them. A tool that keeps a helper running for the next time (a build daemon) is named as well: nobody can tell from
+     here that it does no harm. A `ccx run` the agent began is not among them, it is stopped as a run of its own. Not
+     found: a program that was given another environment and whose parent had already ended, and one of another user.
+     macOS hides the environment of its own programs (`/bin/bash`), so those are found only when they ran under the
+     sub-agent at that moment. When ccx could not look at everything, `why` says so, and `tree_job` of that attempt does.
+     A program that still holds the sub-agent's own output keeps the run from closing until it ends. Tried with stand-in
+     agents only; how the real CLIs act on `SIGTERM` has not been measured.
 
      On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
      it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program

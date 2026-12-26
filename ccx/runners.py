@@ -664,16 +664,16 @@ def _linux_program(pid: int) -> Program | None:
 
 
 def _programs() -> dict[int, Program]:
-    """The programs that run now, as far as this user may read them; {} on Windows and where they cannot be listed."""
+    """The programs that run now, as far as this user may read them. OSError where they cannot be listed."""
     if sys.platform == "darwin":
         import ctypes
         lib, buf = _mac_lib(), (ctypes.c_int * 16384)()
         lib.proc_listpids(1, 0, buf, ctypes.sizeof(buf))                # 1: PROC_ALL_PIDS
         pids, one = [n for n in buf if n > 0], lambda n: _mac_program(n, lib)
-    elif _linux() and not _proc_scan_unavailable():
-        pids, one = _proc_pids(), _linux_program
+    elif not _linux() or _proc_scan_unavailable():
+        raise OSError("not readable here")
     else:
-        return {}
+        pids, one = _proc_pids(), _linux_program
     found = {}
     for pid in pids:
         with contextlib.suppress(OSError, ValueError, IndexError):      # gone meanwhile
@@ -712,76 +712,81 @@ def _mac_words(raw: bytes) -> tuple[list[bytes], list[bytes]]:
 def _is_ccx(argv: list[bytes]) -> bool:
     """ccx itself, however it was started: its background work ends by itself, and a delegation has a run of its own."""
     first = [a.replace(b"\\", b"/").rpartition(b"/")[2] for a in argv[:3]]
-    return first[:1] == [b"ccx"] or first[0][:2].lower() == b"py" and (
+    return first[:1] == [b"ccx"] or first[:1] != [] and first[0][:2].lower() == b"py" and (
         first[1:2] in ([b"ccx"], [b"ccx.py"]) or first[1:3] == [b"-m", b"ccx"])
 
 
-def _ours(pid: int) -> bool:
-    try:
-        return _is_ccx(_words_of(pid)[0])
-    except (OSError, ValueError):
-        return False
-
-
-def _looked(look, empty):
-    """What `look` finds, waited for at most LEFT_SCAN_SEC: reading a stuck process can block, see _tree_left."""
+def _looked(look) -> tuple[list, bool]:
+    """(what `look` yields, did it come to its end), waited for at most LEFT_SCAN_SEC: see _tree_left."""
     import threading
-    got: list = []
+    found, whole = [], threading.Event()
 
     def go():
-        with contextlib.suppress(Exception):    # not readable here: nothing to tell
-            got.append(look())
+        with contextlib.suppress(Exception):    # cannot be listed here: `whole` stays unset
+            for x in look():
+                found.append(x)
+            whole.set()
     t = threading.Thread(target=go, daemon=True, name="ccx-look")
     with contextlib.suppress(RuntimeError):         # no thread
         t.start()
         t.join(LEFT_SCAN_SEC)
-    return got[0] if got else empty
+    done = whole.is_set()
+    return list(found), done
 
 
 def under(pid: int | None) -> dict[int, tuple]:
     """What runs under `pid` right now, {number: its start}, to be asked before it is ended: whoever is still there then
     has another parent. Not what a ccx started: that is a run of its own."""
     def look():
-        all_, found, todo = _programs(), {}, [pid]
+        all_, seen, todo = _programs(), set(), [pid]
         kids: dict[int, list[int]] = {}
         for n, x in all_.items():
             kids.setdefault(x.parent, []).append(n)
         while todo:
             for n in kids.get(todo.pop(), ()):
-                if n not in found and not _ours(n):
-                    found[n] = all_[n].start
+                ours = False
+                with contextlib.suppress(OSError, ValueError):
+                    ours = _is_ccx(_words_of(n)[0])
+                if n not in seen and not ours:
+                    seen.add(n)
                     todo.append(n)
-        return found
-    return _looked(look, {}) if pid and os.name != "nt" else {}
+                    yield n, all_[n].start
+    return dict(_looked(look)[0]) if pid and os.name != "nt" else {}
 
 
-def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, group: int | None = None,
-                  wait: float = 0.0) -> list[tuple[int, str, str]]:
-    """What a run's sub-agent started that still runs after it was ended, (number, program name, start as UTC text) each:
-    the programs with this run in the environment they were started with (CCX_PARENT_RUN, which every sub-agent has) and
-    those of `before` (`under`). ccx only names them. Not ccx's own, nor what is left in `group`, which was just killed.
-    `wait`: how long they get to end. [] on Windows (the Job Object) and where nothing can be read. A program that was
-    given another environment and whose parent had ended before is not found."""
+def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
+                  wait: float = 0.0) -> tuple[list[tuple[int, str, str]], bool]:
+    """What a run's sub-agent started that still runs after it was ended, (number, program name, start as UTC text) each,
+    and whether ccx could look at all of them: the programs with this run in the environment they were started with
+    (CCX_PARENT_RUN, which every sub-agent has), those of `before` (`under`) and those of `told`, an earlier answer. ccx
+    only names them. Not what is left in `group`, which was just killed, and nothing of a ccx among them: not itself, what it
+    started, nor what shares its process group (the shell and the `| tail` around a `ccx run`). `wait`: how long they get
+    to end. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
+    before is not found."""
     if os.name == "nt":
-        return []
-    mark, before = f"CCX_PARENT_RUN={run_id}".encode(), before or {}
+        return [], True
+    mark, before, told = f"CCX_PARENT_RUN={run_id}".encode(), before or {}, {(n, at) for n, _, at in told if at}
 
     def look():
-        found = []
         for pid, x in _programs().items():
             if pid == os.getpid() or group and x.group == group:
                 continue
-            mine = before.get(pid) == x.start
-            try:
+            mine, ccx = before.get(pid) == x.start or (pid, x.started) in told, False
+            with contextlib.suppress(OSError, ValueError):      # another user's (sudo), or gone
                 argv, env = _words_of(pid)
-                mine = (mine or bool(run_id) and mark in env) and not _is_ccx(argv)
-            except (OSError, ValueError):       # another user's (sudo), or gone
-                pass
+                mine, ccx = mine or bool(run_id) and mark in env, _is_ccx(argv)
             if mine:
-                found.append((pid, x.name, x.started))
-        return sorted(found, key=lambda f: (f[2], f[0]))
+                yield pid, x, ccx
+
+    def once():
+        got, whole = _looked(look)
+        ours, groups = {n for n, _, ccx in got if ccx}, {x.group for _, x, ccx in got if ccx}
+        for _ in got if ours else ():                   # and whatever is below
+            ours |= {n for n, x, _ in got if x.parent in ours}
+        return sorted(((n, x.name, x.started) for n, x, _ in got if n not in ours and x.group not in groups),
+                      key=lambda f: (f[2], f[0])), whole
     late = time.monotonic() + wait
-    while (left := _looked(look, [])) and time.monotonic() < late:
+    while (left := once())[0] and time.monotonic() < late:
         time.sleep(0.2)
     return left
 
@@ -1191,12 +1196,17 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     rc = -1
 
     below: dict[int, tuple] = {}             # what ran under it when it was stopped
+    cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
 
     def _stop():
         def tree():
-            below.update(under(proc.pid))
-            if not end_tree(proc.pid, proc.poll):       # the whole tree: a .cmd shim's child would otherwise run on
-                proc.kill()
+            try:
+                below.update(under(proc.pid))
+            finally:                                    # also on a second Ctrl-C meanwhile
+                if os.name != "nt" and proc.poll() is None:
+                    cut.append(True)
+                if not end_tree(proc.pid, proc.poll):       # the whole tree: a .cmd shim's child would otherwise run on
+                    proc.kill()
         job.end(tree)
     try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
         job.add(proc)
@@ -1281,7 +1291,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         rc = proc.wait()
         if fired or stopped or stop_file and stop_file.exists():
             job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
-            left = still_at_work(env.get("CCX_PARENT_RUN"), below, proc.pid, LEFT_GRACE_SEC)
+            left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
+            job.why = job.why or ("" if whole else "ccx could not look at all programs it may have left running")
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
@@ -1291,7 +1302,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
-    oc = PARSERS[agent](so, se, rc, inv.last_message_file)
+    oc = PARSERS[agent](so, se, rc or (-15 if cut else 0), inv.last_message_file)
     if inv.receipt and oc.result is not None:
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}

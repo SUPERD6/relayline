@@ -130,13 +130,15 @@ class TestStop(Writes):
 
         def some_go_on(*a):
             return {**real(*a), "status": "stop_unknown", "stopped": False,
-                    "left_running": {"ended": False, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
+                    "hint": "ps -p 7",
+                    "left_running": {"sub_agent_ended": True, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
         with writes(**HANGS):
             jid = self.begin()
         with mock.patch.object(stop, "stop_for_cli", some_go_on):
             got = self.ask("stop", job=jid, request_id="1")
         self.assertEqual((got["stopped"], got["stopping"]), ([], []))
         self.assertIn("bash (7)", got["failed"][0]["why"])
+        self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
         self.assertEqual(self.ended(jid)["state"], "stopped")
 
     def test_it_is_written_down_who_it_was(self):

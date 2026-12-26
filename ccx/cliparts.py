@@ -160,7 +160,7 @@ class Outcome:
     exit_code: int | None = None        # what the program ended with; None: it never started (in the record of a
                                         # failed attempt)
     slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
-    tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
+    tree_job: str = ""          # why a stop may have missed a program it started (Windows: runners._AgentJob); "" = none
     left_running: list = field(default_factory=list)    # not Windows: what it started that a stop did not reach (runners.still_at_work)
 
     def logged_out(self) -> None:
