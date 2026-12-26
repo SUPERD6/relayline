@@ -148,7 +148,8 @@ def carried(rec: dict, work: dict) -> dict:
         for k in OF_THE_CHECK:
             out.pop(k, None)
         out |= {k: work[k] for k in OF_THE_CHECK if k in work}
-    return {**out, "work_run": work.get("run_id")}
+    left = [{"left_running": a["left_running"]} for a in ledger.attempts_of(work) if a.get("left_running")]
+    return {**out, "work_run": work.get("run_id"), **({"work_left": left} if left else {})}     # `attempts` stay its own
 
 
 def with_work(rec: dict, work: dict | None) -> dict:

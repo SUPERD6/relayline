@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shlex
+import socket
 import subprocess
 import time
 import unicodedata
@@ -15,6 +16,7 @@ from typing import Callable, Iterable, NamedTuple
 
 from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
                tidy, workspace)
+from .cliparts import left_of
 from .config import Paths
 from .fixrounds import NOTHING_RAN
 
@@ -492,8 +494,11 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
 
 
 def _at_work(p: Paths, rec: dict, d: Path) -> bool:
-    """The run, or a late review of it with what comes of that."""
-    return recover.may_be_at_work(rec, d) or owed.being_made(p, d.name)
+    """The run, a late review of it with what comes of that, or a program that it left behind when it was stopped."""
+    if recover.may_be_at_work(rec, d) or owed.being_made(p, d.name):
+        return True
+    told = left_of(ledger.attempts_of(rec)) if rec.get("host") in (None, socket.gethostname()) else []
+    return bool(told and runners.still_at_work(d.name, told=told)[0])
 
 
 def belongs(cwd: Path, root: Path) -> bool:
