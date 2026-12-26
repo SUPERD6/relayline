@@ -3052,7 +3052,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-        beside = takeover.not_over(oc, ended) if takeover.fell_silent(oc) and not stop_file.exists() else None
+        beside = takeover.not_over(oc, ended, p, cfg) if takeover.fell_silent(oc) and not stop_file.exists() else None
         stuck = not beside and _stuck(req, oc, status, cheap_dispatch)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",

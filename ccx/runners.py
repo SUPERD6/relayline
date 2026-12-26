@@ -737,6 +737,11 @@ def _looked(look) -> tuple[list, bool]:
 def under(pid: int | None) -> dict[int, tuple]:
     """What runs under `pid` right now, {number: its start}, to be asked before it is ended: whoever is still there then
     has another parent. Not what a ccx started: that is a run of its own."""
+    return look_under(pid)[0]
+
+
+def look_under(pid: int | None) -> tuple[dict[int, tuple], bool]:
+    """`under`, and whether ccx could look at all of them."""
     def look():
         all_, seen, todo = _programs(), set(), [pid]
         kids: dict[int, list[int]] = {}
@@ -751,7 +756,10 @@ def under(pid: int | None) -> dict[int, tuple]:
                     seen.add(n)
                     todo.append(n)
                     yield n, all_[n].start
-    return dict(_looked(look)[0]) if pid and os.name != "nt" else {}
+    if not pid or os.name == "nt":
+        return {}, True
+    found, whole = _looked(look)
+    return dict(found), whole
 
 
 def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
@@ -1205,12 +1213,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     rc = -1
 
     below: dict[int, tuple] = {}             # what ran under it when it was stopped
+    unseen: list[bool] = []                  # that look did not come to its end
     cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
 
     def _stop():
         def tree():
             try:
-                below.update(under(proc.pid))
+                found, whole = look_under(proc.pid)
+                below.update(found)
+                if not whole:
+                    unseen.append(True)
             finally:                                    # also on a second Ctrl-C meanwhile
                 if os.name != "nt" and proc.poll() is None:
                     cut.append(True)
@@ -1301,7 +1313,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         if fired or stopped or stop_file and stop_file.exists():
             job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
             left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
-            job.why = job.why or ("" if whole else "ccx could not look at all programs it may have left running")
+            job.why = job.why or ("" if whole and not unseen else "ccx could not look at all programs it may have left running")
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise

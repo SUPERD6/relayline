@@ -49,12 +49,19 @@ def fell_silent(oc) -> bool:
     return bool(oc) and oc.stalled and oc.kind == "timeout" and not oc.result
 
 
-def not_over(oc, ended: tuple) -> str | None:
+def not_over(oc, ended: tuple, p, cfg: dict) -> str | None:
     """Of one that ccx ended itself: why it is not certain that nothing of it is at work any more, so that nobody may edit
     beside it. None when ccx could look at everything and found nothing."""
-    if left := still_running(*ended):
-        return why_beside(left)
-    return f"ccx could not make sure that all of it has ended ({oc.tree_job})" if oc.tree_job else None
+    left, whole = _left_by(*ended)
+    if left:
+        return why_beside(said_left(left))
+    if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
+        return f"it is not certain that all of it has ended ({doubt})"
+    record, depth = ended[2], (cfg.get("defaults") or {}).get("max_depth", 1)
+    if record.get("mode") != "write" or not record.get("cwd") or type(depth) is int and depth <= 1:
+        return None
+    from . import folderhold            # it may have delegated, and a run of its own is none of the programs above
+    return folderhold.at_work(p, Path(record["cwd"]), doubts=False)
 
 
 def why_beside(left: list[str]) -> str:
@@ -91,23 +98,31 @@ def logins(record: dict) -> list[str]:
 
 
 def left_by(pid: int | None, pid_start: str | None, record: dict | None = None,
-            wait: float = WAIT_S) -> list[tuple[int, str, str]]:
+            wait: float | None = None) -> list[tuple[int, str, str]]:
     """Programs the agent that ended last (its recorded pid and start) started that still run after a short wait, (number,
     name, start) each; not on Windows also what the run's earlier tries left, and those in a session of their own. Not
     those already named for one before it (`note_left`): the job went on beside them. What a stop named for the last one
     itself is looked for again. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
+    return _left_by(pid, pid_start, record, wait)[0]
+
+
+def _left_by(pid: int | None, pid_start: str | None, record: dict | None = None, wait: float | None = None) -> tuple[list[tuple[int, str, str]], bool]:
+    """`left_by`, and whether ccx could look at everything. A look that did not come to its end is made again: it says of nobody that
+    they have ended."""
     from .runners import left_others, still_at_work
-    end, record = time.monotonic() + wait, record or {}
+    end, record, seen = time.monotonic() + (WAIT_S if wait is None else wait), record or {}, {}
     tries = attempts_of(record)
     known, own = {(n, at) for n, _, at in left_of(tries[:-1])}, left_of(tries[-1:])
     while True:
-        left = {x[0]: x for x in (*left_others(pid, pid_start), *still_at_work(record.get("run_id"), told=own)[0]) if (x[0], x[2]) not in known}
-        if not left or time.monotonic() >= end:
-            return list(left.values())
+        found, whole = still_at_work(record.get("run_id"), told=own)
+        left = {x[0]: x for x in (*left_others(pid, pid_start), *found) if (x[0], x[2]) not in known}
+        seen = left if whole else {**seen, **left}
+        if not seen and whole or time.monotonic() >= end:
+            return list(seen.values()), whole
         time.sleep(0.25)
 
 
-def still_running(*ended, wait: float = WAIT_S) -> list[str]:
+def still_running(*ended, wait: float | None = None) -> list[str]:
     """The same in words, for an agent that stopped midway: while there are any, nobody else may edit its files."""
     return said_left(left_by(*ended, wait=wait))
 

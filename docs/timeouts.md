@@ -67,7 +67,8 @@ Antigravity), each once a job and under the job's one cap; not with `--no-fallba
 over: its program has exited, what it had started was ended or has ended by itself (up to 7 seconds), and ccx could look at
 everything it looks at. Otherwise nobody goes on, on another vendor or on the next rung, the run stays a stalled timeout,
 and `takeover.not_switched` says what still runs or what could not be looked at. ccx cannot see a program that was given another
-environment and whose parent had ended before (Linux, macOS), or that another service of the system started for it.
+environment and whose parent had ended before (Linux, macOS), or that another service of the system started for it. Where agents may
+delegate (`defaults.max_depth` above 1), any other run at work in that folder also keeps the next one from starting.
 
 With 0 (the default) nothing new runs and receipts are exactly as before.
 
