@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from .runners import which
+from .transcript import without_keys
 
 
 def save(env, cmd, ran, cwd, code, stdout, stderr):
@@ -24,7 +25,7 @@ def save(env, cmd, ran, cwd, code, stdout, stderr):
             return value.decode("utf-8", "replace") if isinstance(value, bytes) else value or ""
         outputs = {"stdout.log": decoded(stdout), "stderr.log": decoded(stderr)}
         for name, body in outputs.items():
-            (dest/name).write_text(body, encoding="utf-8", newline="")
+            (dest/name).write_text(without_keys(body), encoding="utf-8", newline="")
         token = shlex.split(ran, posix=os.name != "nt")[0].strip('"')
         resolved = which(token, path=env.get("PATH"))
         observed = None
