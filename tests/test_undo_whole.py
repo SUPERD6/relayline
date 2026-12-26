@@ -2,6 +2,7 @@
 file that git does not track is put back like any other. Real git, the real command line, fake sub-agents."""
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -11,8 +12,9 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui, workspace  # noqa: E402
+from ccx import filemoves, ui, undoback, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.untracked import MARKS_MAX  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything, home  # noqa: E402,F401
 from test_undo_exact import FLIP, everything_of, write  # noqa: E402,F401
@@ -160,6 +162,46 @@ def test_an_untracked_file_that_was_given_to_git_since(proj, then):  # noqa: F81
     assert proj.git("status", "--porcelain", "--", "notes.txt") == ("M notes.txt" if then == "commit" else "?? notes.txt")      # .git() strips
 
 
+def test_a_big_file_is_put_back_run_by_run(proj):  # noqa: F811
+    """One over 1 MB is known by its size and time: what puts it back gives it the time it had."""
+    proj.put({"big.bin": b"x" * (1 << 20) + b"!"})
+    before = everything_of(proj)
+    first = write(proj, "open('big.bin','ab').write(b'1')")
+    between = everything_of(proj)
+    second = write(proj, "open('big.bin','ab').write(b'2'); open('made.bin','wb').write(b'm')")
+    undone(proj, second, between)
+    undone(proj, first, before)
+    assert all(json.loads((proj.runs / x / "undone.json").read_text(encoding="utf-8"))["as_before"] is True for x in (first, second))
+
+
+def test_files_past_the_number_that_is_marked(proj):  # noqa: F811
+    """Of these only the time they were written tells: what a run did to them is seen, and put back."""
+    (proj.work / "many").mkdir()
+    proj.put({**{f"many/{i:04}": b"." for i in range(MARKS_MAX)}, "z1.txt": b"one\n", "z2.txt": b"two\n", "z3.txt": b"three\n"})
+    before = everything_of(proj)
+    run = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt')")
+    assert undo(proj, run)[1]["restore"] == ["z1.txt", "z2.txt"]
+    undone(proj, run, before)
+    run = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt'); open('a.txt','w').write('A')")
+    time.sleep(0.1)
+    proj.put({"z1.txt": b"mine\n"})
+    code, out = undo(proj, run, "--apply")
+    assert out["applied"] is True and "z1.txt" in out["not_checked"] and "z3.txt" not in str(out), out
+    assert everything_of(proj) == {**before, "z1.txt": b"mine\n"}
+    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is False
+
+
+def test_only_the_spelling_of_its_name_was_changed(proj):  # noqa: F811
+    """Where case does not count, that is no new file of the run: it stays, and is named."""
+    proj.put({"Notes.txt": b"mine\n"})
+    if not (proj.work / "NOTES.txt").exists():
+        pytest.skip("needs a case-insensitive file system")
+    run = write(proj, "import os\nos.rename('Notes.txt', 'notes.txt'); open('new.txt','w').write('n')")
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and out["applied"] is True and out["move_aside"] == ["new.txt"] and "Notes.txt (now notes.txt)" in out["cannot_undo"], out
+    assert (proj.work / "Notes.txt").read_bytes() == b"mine\n" and not (proj.work / "new.txt").exists()
+
+
 def test_a_link_that_git_does_not_track(proj):  # noqa: F811
     try:
         os.symlink("a.txt", proj.work / "link")
@@ -202,8 +244,9 @@ def test_what_others_did_elsewhere_stays_and_is_no_reason_to_refuse(proj):  # no
 def three(proj):
     """A run that changed two tracked files, one that git does not track, and made one that is in the index."""
     proj.git("config", "core.autocrlf", "false")
-    (proj.work / "b.txt").write_bytes(b"b\r\nb\n")
-    proj.git("add", "b.txt")
+    kept = {n: (proj.work / n).read_bytes().replace(b"\r\n", b"\n") for n in ("a.txt", ".gitignore")}       # as git has them, on Windows too
+    proj.put({**kept, "b.txt": b"b\r\nb\n"})
+    proj.git("add", "b.txt", *kept)
     proj.git("commit", "-qm", "b")
     (proj.work / "notes.txt").write_bytes(b"mine\n")
     rec, r = proj.run_it("open('a.txt','w').write('2\\n'); open('b.txt','w').write('2\\n'); open('notes.txt','w').write('2\\n'); "
@@ -278,7 +321,73 @@ def test_what_somebody_saved_in_the_middle_stays_and_is_named(proj):
     with git_said("checkout", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: a\.txt\. The copies .* are in "):
         workspace.undo(Paths(proj.hub), run, apply=True)
     assert (proj.work / "a.txt").read_bytes() == b"saved just now\n"
-    assert (proj.work / "b.txt").read_bytes() == (proj.work / "notes.txt").read_bytes() == b"2\n"
+    assert (proj.work / "b.txt").read_bytes() == (proj.work / "notes.txt").read_bytes() == b"2" + os.linesep.encode()
+
+
+def test_one_that_is_not_in_git_saved_in_the_middle_does_not_keep_the_others(proj):
+    proj.put({"more.txt": b"more\n"})
+    run = three(proj)
+    proj.put({"a.txt": b"one\n"})                                           # by hand, back to what it was
+    again = write(proj, "open('a.txt','w').write('3'); open('notes.txt','w').write('3'); open('more.txt','w').write('3')")
+    was = everything_of(proj)
+
+    def meanwhile(real, cwd, *a):
+        (proj.work / "notes.txt").write_bytes(b"saved just now\n")
+        return 1, "error"
+    with git_said("checkout", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: notes\.txt\. The copies .* are in "):
+        workspace.undo(Paths(proj.hub), again, apply=True)
+    assert everything_of(proj) == {**was, "notes.txt": b"saved just now\n"} and run != again
+
+
+def test_a_file_saved_while_the_others_were_written(proj):
+    run, real = three(proj), undoback.Back.do
+
+    def slow(back):
+        real(back)
+        (proj.work / "a.txt").write_bytes(b"saved just now\n")
+    was = everything_of(proj)
+    with mock.patch.object(undoback.Back, "do", slow):
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    assert out["not_restored"] == ["a.txt"] and "every file is as it was" in out["refused"]
+    assert everything_of(proj) == {**was, "a.txt": b"saved just now\n"} and not (proj.runs / run / "undo-work").exists()
+
+
+@pytest.mark.parametrize("at", ["update-index", "move"])
+def test_stopped_right_after_a_step(proj, at):
+    """Neither had said yet that it was done; and a second Ctrl+C does not stop what puts it back."""
+    run, back, move = three(proj), undoback.Steps.back, workspace._move_new
+    was, entries = everything_of(proj), proj.git("ls-files", "-s")
+
+    def stop(real, *a):
+        real(*a)
+        raise KeyboardInterrupt
+
+    def again(*a):
+        signal.raise_signal(signal.SIGINT)
+        return back(*a)
+    first = git_said(at, stop) if at == "update-index" else mock.patch.object(
+        workspace, "_move_new", lambda repo, src, dst: stop(move, repo, src, dst) if ".ccx" in dst.parts else move(repo, src, dst))
+    with first, mock.patch.object(undoback.Steps, "back", again), pytest.raises(KeyboardInterrupt):
+        workspace.undo(Paths(proj.hub), run, apply=True)
+    assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries
+
+
+def test_a_file_in_the_index_where_a_folder_was(proj):
+    (proj.work / "d").mkdir()
+    proj.put({"d/a": b"a\n"})
+    proj.git("add", "d/a")
+    proj.git("commit", "-qm", "d")
+    os.remove(proj.work / "d/a")
+    (proj.work / "d").rmdir()
+    proj.put({"d": b"x\n"})
+    proj.git("add", "-A", "d")
+    os.remove(proj.work / "d")
+    entries = proj.git("ls-files", "-s")
+    steps = undoback.Steps(proj.work, "HEAD", proj.hub / "none", ["d/a"], ["d"], lambda: workspace._undo_index(proj.work, ["d/a", "d"]), None)
+    steps.git_wrote = True
+    proj.git("checkout", "HEAD", "--", "d/a")                                # which takes `d` out of the index
+    assert proj.git("ls-files", "-s") != entries and steps.back(None) == []
+    assert proj.git("ls-files", "-s") == entries and not (proj.work / "d").exists()
 
 
 # ---- runs that are undone together, and repositories inside ----

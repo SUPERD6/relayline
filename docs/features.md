@@ -2458,10 +2458,11 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **All of it or nothing.** `ccx undo` never takes back a part of a run. When a file the run changed or made was changed again since, by you or
   by a later run, or one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
   nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
-  stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already, and names what it could not. When a later
+  stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already; what it could not, it names (exit code 3). When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
   refuse: they stay as they are (`left_alone`). A new file of the run that you only gave to git since (`git add`, a commit) with the same text
-  goes along; one that you wrote in does not. `--wrong` is about the work, not the files: it is recorded even so.
+  goes along; one that you wrote in does not. `--wrong` is about the work, not the files: it is recorded even so when the run's files were
+  changed since or there is nothing to undo, not after another refusal (`ccx verify RUN --ok 0` records it then).
 - Two kinds of files are named and do not stop the rest, for they would make the undo impossible for good: those ccx has no copy of
   (`cannot_undo`: one that looks like it holds a key, one over 20 MB) and those git was told not to look at (`hidden_from_git`). Exit code 2 as well.
 - `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
