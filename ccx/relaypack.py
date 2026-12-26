@@ -5,7 +5,7 @@ stop, a new lead, `ccx_run after=...`). One shape for all of them, so nobody wri
 reads, at most LIMIT characters. Read-only: no file is written, and what cannot be read is left out, never an error.
 
 The files come from git, not from what the last agent says it did. Its words (summary, next step), the reviewer's
-and the check's output are quoted as data, with secrets masked (transcript.redact), on one line each or behind a
+and the check's output are quoted as data, with secrets masked (transcript.redact_words), on one line each or behind a
 `| ` margin so they cannot pass for a heading of this packet."""
 from __future__ import annotations
 

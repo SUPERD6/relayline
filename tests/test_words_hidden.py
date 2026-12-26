@@ -74,6 +74,9 @@ def test_what_carry_on_gives_the_next_ai():
     ('-H "Authorization: ApiKey hunter2" x', '-H "Authorization: [redacted]" x'), ("Authorization: SSWS hunter2", "Authorization: [redacted]"),
     ('{\\"Authorization\\": \\"Bearer hunter2\\"}', '{\\"Authorization\\": \\"[redacted]\\"}'),
     ("请求头是Authorization: Basic hunter2==", "请求头是Authorization: [redacted]"),
+    ("Authorization: OAuth2 hunter2 and go on", "Authorization: [redacted] and go on"),
+    ("Authorization: Bearer `hunter2` and go on", "Authorization: [redacted]` and go on"),
+    ("with --pass = hunter2 now", "with --pass = [redacted] now"), ("uid=me;pwd=hunter2", "uid=me;pwd=[redacted]"),
     ("用mysql -uroot -phunter2 登录", "用mysql -uroot -p[redacted] 登录"), ("out\\nmysql -phunter2 x", "out\\nmysql -p[redacted] x"),
     ("用curl -U me:hunter2 x", "用curl -U me:[redacted] x"), ("curl -u :hunter2 x", "curl -u :[redacted] x"),
     ("DB_PASS=int$hunter2 make", "DB_PASS=[redacted] make"), ("MYSQL_PWD=true.hunter2 x", "MYSQL_PWD=[redacted] x"),
@@ -86,7 +89,8 @@ def test_names_schemes_and_chinese_beside_a_command(text, left):
 
 @pytest.mark.parametrize("text", [
     "GET /cb?password=[redacted]&token=hunter2secret", "password=[redacted]hunter2pass", "--password [redacted]hunter2",
-    '-u "me:[redacted] hunter2"', "--password hunter2:[redacted]", 'password="[redacted] hunter2"', "password=[redacted]，token=hunter2real"])
+    '-u "me:[redacted] hunter2"', "--password hunter2:[redacted]", 'password="[redacted] hunter2"', "password=[redacted]，token=hunter2real",
+    "password=[redacted],hunter2secret", '-u "me:[redacted], hunter2"'])
 def test_a_mask_that_was_there_hides_nothing_beside_it(text):
     assert PASS not in transcript.redact_words(text) and PASS not in transcript.redact("x " + text, *transcript.COMMAND_SECRETS)
 
@@ -95,7 +99,9 @@ def test_a_mask_that_was_there_hides_nothing_beside_it(text):
     "mysql with docker run -p 3306:3306 mysql:8", "mysql first then mkdir -p data/db", "docker run -u 1000:1000 img",
     "./app -url=https://h/page", "chrome --user-data-dir=C:\\Users\\x", "add --token handling to it", "(the --token option).",
     "the --token option，然后", "ssh://git@github.com/x", '["https://a.com","x@y.z"]', "git push -u origin a:b", "run mysql -p and type it",
-    "Authorization: required for all", "password=[redacted]，然后修复"])
+    "Authorization: required for all", "password=[redacted]，然后修复", "docker run --user=1000:1000 img", "./scan -u=https://h/page",
+    "run `docker run -u 1000:1000`", "用 docker run -u 1000:1000，然后重启", "mysql：docker run -p 3306:3306，然后", "PWD=/home/me/proj make",
+    "docker run -u $(id -u):$(id -g) img"])
 def test_what_only_looks_like_one_stays(text):
     assert transcript.redact_words(text) == text
 
