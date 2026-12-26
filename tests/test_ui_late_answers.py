@@ -168,20 +168,38 @@ def test_the_next_reply_waits_until_the_first_has_ended(page):
     b.wait_for("text('#saybox').includes('the second')")
 
 
-def test_a_reply_that_did_not_get_there_is_still_shown(page):
+def test_a_reply_that_did_not_get_there_is_shown_until_it_is_put_away(page):
     b = reply(page)
     b.evaluate("write('#saytext', 'the second'); held[1].no('the board is locked'); true")
     b.wait_for("text('#saybox').includes('the board is locked') && text('#saybox').includes('the first')")
-    b.evaluate("write('#saytext', 'the second, longer'); true")
-    assert "the first" in b.evaluate("text('#saybox')") and b.evaluate("document.querySelector('#saytext').value") == "the second, longer"
+    b.evaluate("write('#saytext', 'the second, longer'); press('[data-do=say-prep]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("held[2].ok({nonce: 'two', to: 'claude', reply_to: 1, thread: 'x', cmd: 'ccx reply'}); true")
+    b.wait_for("text('#saybox').includes('the second, longer')")
+    assert "the first" in b.evaluate("text('#saybox')")
+    b.evaluate("press('[data-do=say-drop]'); true")
+    assert "the first" not in b.evaluate("text('#saybox')") and "the second, longer" in b.evaluate("text('#saybox')")
 
 
-def test_a_reply_that_did_not_get_there_is_said_on_another_page(page):
+def test_a_reply_that_did_not_get_there_is_said_on_another_page_and_kept(page):
     b = reply(page)
-    b.evaluate("location.hash = '#/all'; true")
+    b.evaluate("window.back = location.hash; write('#saytext', 'the second'); location.hash = '#/all'; true")
     b.wait_for("!document.querySelector('#saytext')")
     b.evaluate("held[1].no('the board is locked'); true")
     b.wait_for("text('#main').includes('the board is locked')")
+    b.evaluate("location.hash = back; true")
+    b.wait_for("text('#saybox').includes('the first') && document.querySelector('#saytext').value === 'the second'")
+
+
+def test_a_failure_waits_until_the_page_may_be_drawn(page):
+    """The home page is not redrawn while the chat box there has the focus."""
+    b = confirmed(page)
+    b.evaluate("location.hash = '#/'; true")
+    b.wait_for("!!document.querySelector('#chat-input')")
+    b.evaluate("document.querySelector('#chat-input').focus(); Date.real = Date.now; held[2].no('B went wrong'); new Promise(r => setTimeout(r, 100))")
+    assert "B went wrong" not in b.evaluate("text('#main')")
+    b.evaluate("Date.now = () => Date.real() + 60000; document.querySelector('#chat-input').blur(); true")          # a minute later
+    b.wait_for("text('#main').includes('B went wrong')")
 
 
 def test_a_reply_that_begins_with_an_empty_line_leaves_the_box_too(page):

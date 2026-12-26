@@ -246,13 +246,13 @@ class Does:
                 self.reads.seen.note_came(f.job.id, "stop", source(caller))
         try:
             said = self._stop_all() if first and a.get("all") else self._stop_each(now, bool(a.get("project") or a.get("all")), before["lists"])
-            left = {**{rid: x for rid, x in before.get("left", {}).items() if self._still_there(rid, x)}, **self._left_behind(said, good)}
-            if first and left:
-                before["left"] = left
-                note(before)
             still, new = self._not_by_itself(before["off"], first and bool(a.get("all")))
             if new:                                        # ccx goes on with those right now
                 said |= self._stop_runs([*new.values()])
+            left = {**{rid: x for rid, x in before.get("left", {}).items() if self._still_there(rid, x)}, **self._left_behind(said, good)}
+            if left != before.get("left", {}):
+                before["left"] = left
+                note(before)
             if before.get("waiting", {}) is None:          # it could not be read then
                 before["waiting"] = self._waiting(a)
                 note(before)
@@ -289,6 +289,8 @@ class Does:
                 out["stopping"].append(jid)
             else:
                 got = said.get(f.rec["run_id"], {}) if f else {}
+                if not f or f.rec["run_id"] not in left:   # of this round it is not known; what is left is of another
+                    both.add(jid)
                 out["failed"].append({"job": jid, "why": clean(got.get("why")) or self._say("not_stopped", a),
                                       **({"yourself": clean(got["hint"])} if got.get("hint") else {})})
         whose, rows = {rid: jid for jid, f in after.items() for rid in f.job.ids}, {}
@@ -314,7 +316,7 @@ class Does:
     def _still_there(self, rid: str, x: dict) -> bool:
         """The same stop, sent again: does what it left still run? Only looked at; what runs on another computer is not."""
         try:
-            if ledger.read_record(self.p.runs / rid / "run.json").get("host") not in (None, socket.gethostname()):
+            if ledger.load_run(self.p, rid).get("host") not in (None, socket.gethostname()):
                 return True
         except (OSError, ValueError):
             pass

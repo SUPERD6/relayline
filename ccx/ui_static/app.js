@@ -374,9 +374,9 @@
   function banner() {
     const demo = D && D.demo ? `<div class="banner demo">${t("demo_banner")}</div>` : "";    /* U6: always, on every page */
     if (SNAP) return demo + `<div class="banner snap">${t("snap_banner", {at: clock(D.generated)})}</div>`;
-    if (OFFLINE) return demo + `<div class="banner">${t("offline_banner")}</div>`;
-    if (FLASH && Date.now() - FLASH.at < 20000) return demo + `<div class="banner ${FLASH.ok ? "ok" : ""}" role="status">${FLASH.html}</div>`;
-    return demo;
+    if (FLASH && !FLASH.at) FLASH.at = Date.now();             /* its time runs from when it is on the page */
+    return demo + (OFFLINE ? `<div class="banner">${t("offline_banner")}</div>` : "")
+      + (FLASH && Date.now() - FLASH.at < 20000 ? `<div class="banner ${FLASH.ok ? "ok" : ""}" role="status">${FLASH.html}</div>` : "");
   }
 
   /* ---------- P2-10: the home page, one project on one map ----------
@@ -612,7 +612,7 @@
       const seen = ACT === a && [...document.querySelectorAll("[data-actbox]")].some(n => n.dataset.actbox === a.key);
       if (seen) { Object.assign(a, {stage: "err", msg: e.message}); paintAct(); return; }
       if (ACT === a) ACT = null;                                /* its box is not on the screen (any more): said at the top */
-      FLASH = {at: Date.now(), ok: false, html: t(a.label) + " — " + t("act_failed", {e: e.message || ""})}; render();
+      FLASH = {ok: false, html: t(a.label) + " — " + t("act_failed", {e: e.message || ""})}; render();
       return;
     }
     /* a background job that starts no agent (q accept): no run appears on the chart; its answer is in its log */
@@ -621,7 +621,7 @@
       : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
       : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
     if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
-    FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
+    FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
     try { await refresh(); } catch (e) { /* it ran all the same; the next poll shows it */ }
     if (r.ok && !a.spends) moveOn(where(a.key).piece);
     render();
@@ -709,7 +709,7 @@
      reply goes through the same two steps as a button: prepare (the server answers what it will write and a nonce),
      then a second click writes it once, as the person, via ui. It is a message on the board, never a command. */
   let CONV = null, CONVKEY = "", CONVSIG = "", CONVBUSY = false, CONVERR = "", SAY = null;
-  const DRAFT = {};
+  const DRAFT = {}, UNSENT = {};          /* being written; did not get there, until the person puts it away */
   function convs() { return (D && D.conversations) || []; }
   function convTodos() { const out = []; for (const c of convs()) for (const x of c.todos || []) out.push({c, x}); return out; }
   function convHref(pid, th) { return "#/conv/" + encodeURIComponent(pid) + (th ? "/" + encodeURIComponent(th) : ""); }
@@ -747,10 +747,14 @@
     return `<h2>${open ? esc(x.thread) : `<a href="${convHref(pid, x.key)}">${esc(x.thread)}</a>`} <span class="cost">${t("conv_msgs", {n: x.n})} · ${clock(x.last)}</span>${flags}</h2>`;
   }
   function sayBox(key) {
+    return (UNSENT[key] || []).map(s => `<div class="k"><span class="warn">${t("conv_unsent", {e: s.msg || ""})}</span></div><pre class="says btext mono">${esc(s.text)}</pre>`).join("")
+      + (UNSENT[key] ? `<div class="acts"><button class="btn" data-do="say-drop">${t("conv_drop")}</button></div>` : "") + sayNow(key);
+  }
+  function sayNow(key) {
     if (!SAY || SAY.key !== key) return "";
     const cancel = `<button class="btn" data-do="say-cancel">${t("act_cancel")}</button>`;
     if (SAY.stage === "busy") return `<div class="k">${t("act_busy")}</div>`;
-    if (SAY.stage === "err") return `<div class="k"><span class="warn">${t("act_failed", {e: SAY.msg || ""})}</span></div>${SAY.lost ? `<pre class="says btext mono">${esc(SAY.text)}</pre>` : ""}<div class="acts">${cancel}</div>`;
+    if (SAY.stage === "err") return `<div class="k"><span class="warn">${t("act_failed", {e: SAY.msg || ""})}</span></div><div class="acts">${cancel}</div>`;
     return `<div class="k">${t("conv_will", {to: toName(SAY.to), thread: SAY.thread, id: SAY.id})}</div><pre class="says btext mono">${esc(SAY.text)}</pre>`
       + `<p class="cost">${t("conv_not_run")} <code class="mono">${esc(SAY.cmd || "")}</code></p>`
       + `<div class="acts"><button class="btn primary" data-do="say-run">${t("conv_send")}</button>${cancel}</div>`;
@@ -819,8 +823,8 @@
     const s = SAY; s.stage = "busy"; s.sent = true; paintSay();
     try {
       const r = await post("/api/say/run", {nonce: s.nonce});
-      FLASH = {at: Date.now(), ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
-      SAY = null;
+      FLASH = {ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
+      SAY = null; paintSay();
       if (DRAFT[s.key] === s.text) {                           /* what was written while it was on its way is the next one */
         delete DRAFT[s.key];
         const ta = $("saytext"); if (ta && ta.dataset.saykey === s.key) ta.value = "";
@@ -828,10 +832,11 @@
       try { await refresh(); } catch (e) { /* the next poll */ }
       const rt = route().r; if (rt[0] === "conv") { try { await loadConv(rt[1]); } catch (e) { /* the next poll */ } }
       render();
-    } catch (e) {                                              /* the box has the next text already: this one is shown, not lost */
-      Object.assign(s, {stage: "err", msg: e.message, lost: DRAFT[s.key] !== s.text});
-      const ta = $("saytext");
-      if (ta && ta.dataset.saykey === s.key) paintSay(); else { FLASH = {at: Date.now(), ok: false, html: t("conv_reply") + " " + t("act_failed", {e: e.message || ""})}; render(); }
+    } catch (e) {
+      const ta = $("saytext"), here = ta && ta.dataset.saykey === s.key;
+      Object.assign(s, {stage: "err", msg: e.message});
+      if (DRAFT[s.key] !== s.text) { (UNSENT[s.key] = UNSENT[s.key] || []).push(s); SAY = null; }      /* the box has the next text already */
+      if (here) paintSay(); else { FLASH = {ok: false, html: t("conv_reply_to", {to: toName(s.to), id: s.id}) + " — " + t("act_failed", {e: e.message || ""})}; render(); }
     }
   }
 
@@ -1537,6 +1542,7 @@
     if (el.dataset.do === "tok-refresh") { for (const k in LEADC) delete LEADC[k]; wantTok(true); return; }
     if (el.dataset.do === "say-prep") { prepSay(); return; }
     if (el.dataset.do === "say-run") { runSay(); return; }
+    if (el.dataset.do === "say-drop") { const ta = $("saytext"); if (ta) { delete UNSENT[ta.dataset.saykey]; paintSay(); } return; }
     if (el.dataset.do === "say-cancel") { SAY = null; paintSay(); return; }
     if (el.dataset.sug !== undefined) { if (!SNAP && !el.disabled) decideSug(el.dataset.sug, el.dataset.ok === "1"); return; }
     if (el.dataset.do === "act-cancel") { ACT = null; paintAct(); return; }
@@ -1606,7 +1612,7 @@
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
       DRAFT[key] = e.target.value;
       const n = $("saycount"); if (n) n.textContent = t("conv_chars", {n: e.target.value.length, m: max});
-      if (SAY && SAY.key === key && SAY.stage !== "busy" && !SAY.lost && SAY.text !== e.target.value) { SAY = null; paintSay(); }
+      if (SAY && SAY.key === key && SAY.stage !== "busy" && SAY.text !== e.target.value) { SAY = null; paintSay(); }
     }
   });
   document.addEventListener("toggle", (e) => {
@@ -1675,7 +1681,7 @@
       const rt = route().r;
       if (rt[0] === "runs") changed = (await loadRuns(rt[1], true)) || changed;
       if (rt[0] === "conv" && rt[1] && !SNAP) { try { changed = (await loadConv(rt[1])) || changed; } catch (e) { /* shown on the page */ } }
-      if (changed) { render(); announce(); } else patchLive();
+      if (changed || (FLASH && !FLASH.at)) { render(); announce(); } else patchLive();
     } catch (e) {
       if (!OFFLINE && Date.now() - lastOk > 8000) { OFFLINE = true; render(); }
     }

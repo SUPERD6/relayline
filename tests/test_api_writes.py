@@ -181,6 +181,14 @@ class TestStop(Writes):
             self.ask("go_on", job=jid, seen=row["rev"], request_id="more")
             last = self.api.free[0].reads._now("en")["facts"][jid].rec["run_id"]
             self.assertNotEqual(last, jid)
+            until = time.time() + 40                       # stopped while it gets ready, it would only be `stopping`
+            while not ledger.load_run(self.p, last).get("pid") and time.time() < until:
+                time.sleep(0.1)
+        unsure = {**self.left(last, kid.pid), "why": "Not sure that it exited.", "left_running": {"pid": kid.pid}}
+        with mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": [self.left(jid, kid.pid), unsure]}):
+            got = self.ask("stop", all=True, request_id="unsure")               # the round at work may go on: both are said
+        self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
+        self.assertTrue(got["failed"][0]["why"].startswith("Not sure that it exited.") and f"bash ({kid.pid})" in got["failed"][0]["why"], got)
         for which in ([jid], [jid, last]):
             def some_left(p, wait):
                 got = real(p, wait)
@@ -192,6 +200,19 @@ class TestStop(Writes):
                 self.assertEqual(got["failed"][0]["why"].count(str(kid.pid)), 1)
                 self.ended(jid)
                 self.assertEqual(self.ask("stop", all=True, request_id=f"a{len(which)}"), got)
+
+    def test_a_round_that_ends_while_it_is_stopped_has_left_nothing(self):
+        """`stop` names the AI's own number as long as it has not seen it end."""
+        real = stop.stop_all
+        with writes(**HANGS):
+            jid = self.begin()
+
+        def slow(p, wait):
+            real(p, 20)
+            return {"stopped": [], "stop_unknown": [{**self.left(jid, os.getpid()), "requested": True, "left_running": {"pid": os.getpid()}}]}
+        with mock.patch.object(stop, "stop_all", slow):
+            got = self.ask("stop", all=True, request_id="1")
+        self.assertEqual((got["stopped"] + got["stopping"], got["failed"]), ([jid], []))
 
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
