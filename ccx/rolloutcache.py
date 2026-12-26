@@ -22,7 +22,7 @@ from .agents.codex_log import SESSION_MARKS
 from .agents.rollout_codex import RolloutFolder
 from .jsonfile import atomic_json
 
-FOLD_VERSION = 4          # v3 took usage it could not read for 0 (#1564)
+FOLD_VERSION = 5          # v4 left out requests without a running total, and a counter that began again at zero
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
 NEEDLES = SESSION_MARKS
 RETRY_TRIES = 3           # a file that timed out or crashed the decoder is tried again this many times in a row,
@@ -84,6 +84,7 @@ def _fold(res: zstdlines.RolloutResult) -> dict:
     try:
         for line in res.lines:
             folder.feed(line)
+        folder.close()
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError, RecursionError):
         return _fail("bad_record")           # JSON, but not the shape Codex writes: this file only
     rec = {"status": res.status, "why": res.why, "events": folder.events, "quota": folder.quota}

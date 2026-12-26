@@ -3,6 +3,7 @@ legs other agents did (`ccx run --after`, `--carry-on`). The caps `--max-usd` an
 a run that goes on with one starts from here."""
 from __future__ import annotations
 
+import bisect
 import math
 import sys
 
@@ -176,6 +177,39 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     while more := {n: r for n, r in others.items() if n not in found and up[n] in found}:
         found.update(more)
     return found, first_ones
+
+
+def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
+    """{the run a job began with: the ledger rows of all of it, its reviews too}, in the order they began. For looking at many
+    jobs that are over: it reads a record only of a run that goes on with another, once."""
+    by_id, came, talks = ledger.runs_by_id(rows), {}, {}
+    for r in sorted(by_id.values(), key=when):
+        for sid in r["sessions"] if isinstance(r.get("sessions"), list) else ():
+            if isinstance(sid, str):
+                talks.setdefault(sid, []).append(when(r))
+    for rid, r in by_id.items():
+        def last(session) -> str | None:            # as _last_id, without going through the ledger for each
+            before = talks.get(session, []) if isinstance(session, str) else []
+            at = bisect.bisect_left(before, when(r))        # noqa: B023 — used in this round only
+            return before[at - 1][2] if at else None
+        if str(r.get("label") or "").startswith("review:"):
+            came[rid] = r["label"][7:]
+        elif r.get("resume_chain") or r.get("carried_on"):
+            try:
+                rec = _load(p, rid)
+                came[rid] = _up(rec) or last(_carried(rec)) if rec else happened.after(p.runs / rid) or last(r.get("carried_on"))
+            except Exception:  # noqa: BLE001 — an odd old record: its conversation tells
+                came[rid] = None
+            came[rid] = came[rid] or last(r.get("session_id"))
+    out: dict[str, list[dict]] = {}
+    for r in sorted(by_id.values(), key=when):
+        rid = r["run_id"]
+        at, seen = rid, set()
+        while came.get(at) in by_id and at not in seen:
+            seen.add(at)
+            at = came[at]
+        out.setdefault(at, []).append(r)
+    return out
 
 
 def past_damaged(p, found: dict, up: list[str]) -> dict:
