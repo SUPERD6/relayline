@@ -268,7 +268,7 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
         return None, None, None
     return None, after, (f"run {after} worked in the same worktree after it, and "
                          + ("its records do not say for which piece" if after in unclear else "this piece was worked on again after that" if there
-                            else "what this piece had left there was not committed by then")
+                            else "what this piece had left is not there as a commit of its own")
                          + ", so ccx cannot take in the one without the other (同一个副本里后来又做过别的活，分不开): look at that run's changes too. When they "
                          f"are right, `ccx verify {after} --ok 1`, and accept this again; else merge what you want by hand, and then `{_by_hand_said(it)}`")
 
@@ -438,10 +438,13 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
                 f"`{_by_hand_said(it)}`")
 
     keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
-    other = _piece_before(p, root, chain, tip, landing=landing and bool(sha))
+    # with keys it does not land now: to take its commits back would take back those of a piece before it that is not in
+    other = _piece_before(p, root, chain, tip, landing=bool(keys) or landing and bool(sha))
     if other:
-        return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
-                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
+        return ((f"{keys[0]}. Before that: " if keys else "")
+                + f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
+                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand"
+                + (", the earlier piece and those files with it" if keys else "") + f". {by_hand()}")
     if keys:
         return f"{'. '.join(keys)}. After that, `{_by_hand_said(it)}`"
     meet = _meet(root, tip, own)
