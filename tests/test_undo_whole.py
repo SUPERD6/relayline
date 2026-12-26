@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -191,12 +192,15 @@ def without_end(proj, run, *keys):
     note = proj.runs / run / "undo.json"
     snap = json.loads(note.read_text(encoding="utf-8"))
     for k in keys:
-        snap.pop(k)
+        if k == "gone":                                                     # git cleaned up what the run left
+            snap["end_index"] = snap["after"]["tree"] = "1" * 40
+        else:
+            snap.pop(k)
     note.write_text(json.dumps(snap), encoding="utf-8")
 
 
 @pytest.mark.parametrize("then", ["", "out"])
-@pytest.mark.parametrize("keys", [["end_index"], ["end_index", "end_ts", "end_stamps"], ["after"]])
+@pytest.mark.parametrize("keys", [["end_index"], ["end_index", "end_ts", "end_stamps"], ["after"], ["gone"]])
 def test_a_repository_whose_end_is_not_on_record_is_never_moved(proj, then, keys):  # noqa: F811
     """A run of an older ccx, and one that was killed."""
     proj.put({"sub/x.txt": b"mine\n"})
@@ -237,6 +241,15 @@ def test_a_repository_that_you_gave_to_git_before_the_run_stays(proj, does):  # 
     was = proj.git("ls-files", "-s", "sub")
     assert was and undo(proj, run, "--apply")[1]["applied"] is True
     assert (proj.work / "sub/x").read_bytes() == b"mine\n" and proj.git("ls-files", "-s", "sub") == was and not (proj.work / "new.py").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a name that is not text")
+def test_a_repository_with_a_name_that_is_not_text_does_not_stop_the_undo(proj):  # noqa: F811
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    odd = os.fsencode(proj.work) + b"/r\xff"
+    os.mkdir(odd)
+    subprocess.run(["git", "init", "-q"], cwd=odd, check=True)
+    assert undo(proj, run, "--apply")[1]["applied"] is True and os.path.isdir(odd) and (proj.work / "a.txt").read_text() == "one\n"
 
 
 def test_a_repository_from_before_the_run_that_you_gave_to_git_after_it_stays_so(proj):  # noqa: F811
