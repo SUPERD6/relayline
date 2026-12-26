@@ -226,9 +226,12 @@ class TestAccept(OwnEnv):
 
         def in_the_project():
             return ".env" in git(self.work, "log", "--name-only", "--format=").split() or (self.work / ".env").exists()
-        self.assertIn(".env", self.stopped(q2))
+        why = self.stopped(q2)
+        self.assertIn("settle that one first", why)
+        self.assertNotIn("reset --soft", why)                # that would undo the commits of `q` too
         out, code = self.take(q)                             # as it ended: the later piece's commit stays out
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertEqual(out["accepted"][0]["not_with_it"], self.item(q2)["run"])
         self.assertFalse(in_the_project())
         why = self.stopped(q2)
         self.assertIn(".env", why)
@@ -238,6 +241,24 @@ class TestAccept(OwnEnv):
         out, code = self.take(q2)
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q2]), out)
         self.assertFalse(in_the_project())
+
+    def test_the_first_of_two_pieces_has_it(self):
+        """Its own steps, one after the other, lead on: both come in without the file once the later run is right too."""
+        q, wt = self.one(commit_it)
+        q2 = self.another(q, "continued", lambda wt: None)
+        why = self.stopped(q)
+        git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
+        out, code = self.take(q)
+        self.assertEqual(code, 2, out)
+        run = self.item(q2)["run"]
+        self.assertIn("not there as a commit of its own", out["refused"][0]["why"])
+        self.assertIn(f"`ccx verify {run} --ok 1`", out["refused"][0]["why"])
+        f = self.p.runs / run / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}), encoding="utf-8")
+        out, code = self.take(q)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
+        self.assertFalse((self.work / ".env").exists())
 
     def test_an_earlier_piece_you_rejected_does_not_hide_it(self):
         q, wt = self.one()
