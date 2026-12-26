@@ -1383,7 +1383,7 @@ def left_as_it_was(cwd: Path, snap: dict | None) -> bool | None:
         if not after:
             return None
         now = tree_state(cwd) or {}
-        was, had, has = (_names_of(s.get("untracked")) or set() for s in (snap, after, now))
+        was, had, has = (_known(s.get("untracked")) for s in (snap, after, now))
         gone = had - has
         if gone and has <= had and not gone & was and after.get("tree") and now.get("tree"):       # new files of the run that git
             # tracks now: a commit alone changes no file. One that was there before the run is not compared below

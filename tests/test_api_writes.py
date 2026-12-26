@@ -874,9 +874,11 @@ class TestAccept(Writes):
         self.assertEqual([x["path"] for x in self.ask("job", id=row["id"])["files"]], ["b.py", "c.py"])
         text = self.ask("text", id=row["id"], what="diff")["text"]
         self.assertEqual(("b.py" in text, "c.py" in text), (True, True))
-        real = apijobs.handdown.files_of                         # of one round it cannot be told what it changed: nothing is left out
-        with mock.patch.object(apijobs.handdown, "files_of", lambda p, r, root: ([], None) if r["run_id"] == row["id"] else real(p, r, root)):
-            text = self.ask("text", id=row["id"], what="diff")["text"]
+        file = max(self.p.runs.glob("*/undo.json"))              # how the last round left the copy cannot be told: nothing is left out
+        whole = file.read_bytes()
+        file.write_text(json.dumps({k: v for k, v in json.loads(whole).items() if k != "after"}), encoding="utf-8")
+        text = self.ask("text", id=row["id"], what="diff")["text"]
+        file.write_bytes(whole)
         self.assertEqual(("b.py" in text, "not known how" in text), (True, True))
         row = self.goes_on(row, "", "2", mode="read")
         self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("write", "no", True))       # a question about it: the job is still one that changed files
