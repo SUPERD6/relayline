@@ -24,7 +24,7 @@ FREE = "open('.gitignore','w').write('.ccx/\\n'); "
 CASES = {"no longer ignored": (FREE + "open('notes.txt','w').write('theirs')", "notes.txt", "notes.txt"),
          "still ignored": ("import subprocess as s; open('notes.txt','w').write('theirs'); s.run(['git','add','-f','notes.txt'])", "notes.txt", "notes.txt"),
          "a folder of that name": (FREE + "import os; os.mkdir('build'); open('build/x','w').write('theirs')", "build", "build"),
-         "a file for a folder": (FREE + "open('out','w').write('theirs')", "out/mine.txt", "out/mine.txt"),
+         "a file for a folder": (FREE + "open('out','w').write('theirs')", "out/mine.txt", "out/"),
          "never ignored": ("open('new.txt','w').write('theirs')", "new.txt", "new.txt")}
 MINE = b"mine\r\nand only here\n"
 
@@ -334,7 +334,31 @@ def test_the_way_out_of_a_merge_that_somebody_amended_names_it_too(tmp_path):
     (repo / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
     put(repo, "out/notes.txt")
     said = accept._by_hand(repo, "work", head, prev)
-    assert said.index("out/notes.txt: move them away first") < said.index("revert"), said
+    assert said.index("out/: move them away first") < said.index("revert"), said
+
+
+def test_all_that_goes_with_a_folder_is_named(tmp_path):
+    """Whoever moves only the first one away loses the others in the next step."""
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    (repo / "out").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+
+    def change():
+        (repo / "out").unlink()
+        (repo / "out").mkdir()
+        (repo / "out" / "a").write_text("a", encoding="utf-8")
+    side(repo, change)
+    prev = git(repo, "rev-parse", "HEAD")
+    head = autonomy.merge_branch(repo, "side", "m")["head"]
+    for n in ("out/b", "out/c", "out/d/1", "out/d/2"):
+        put(repo, n)
+    (repo / ".git" / "info" / "exclude").write_text("out/\n", encoding="utf-8")
+    assert inway.by_tree(repo, head, prev) == ["out/b", "out/c", "out/d/"]
+    git(repo, "rm", "-q", "--cached", "out/a")
+    git(repo, "commit", "-qm", "not git's")                # what git left over lies among the person's own then
+    said = accept._by_hand(repo, "work", head, prev)
+    assert "out/: move them away first" in said, said
 
 
 def test_what_git_left_over_is_only_to_be_deleted(tmp_path):

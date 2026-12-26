@@ -1097,11 +1097,11 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
     mixed = not still and _mixed(root, ref, head, prev)
     there = inway.by_tree(root, head, prev) if still or mixed else []
-    if there is None or (there := [x for x in there if x not in (*back, *over)]):        # those are also in a commit
+    if there is None or (there := [x for x in there if x not in (*back, *over) or (root / x).is_symlink()]):       # else in a commit too
         say.append(f"git writes over these, which it does not have, when it takes the merge out: {_few(there)}: move them away first "
                    "(这些没进 git，撤的时候会被盖掉，先移走)" if there else "look yourself whether a file that is not in git lies where "
                    "taking the merge out puts one back (先看看有没有没进 git 的文件会被盖掉)")
-        own = [x for x in own if x not in (there or ())]
+        over, own = ([x for x in some if x not in (there or ())] for some in (over, own))
     if own:
         say.append(f"somebody's own changes, not from this merge: {_few(own)}: commit them or copy them away first "
                    "(这些是别人自己的改动，先提交或拷走)")

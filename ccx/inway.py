@@ -111,7 +111,7 @@ def _there(top: Path, new: dict[str, str]) -> list[str]:
                                  for x in spelled.get(n.casefold(), ()))
     out = {b for b in above if not its(b)}
     for n, folder in found.items():
-        out |= _first_not(top, n, its) if folder else set() if its(n) else {n}
+        out |= _not_gits(top, n, its) if folder else set() if its(n) else {n}
     return sorted(out)
 
 
@@ -132,10 +132,12 @@ def _folder(top: Path, n: str) -> bool:
     return bool(st) and stat.S_ISDIR(st.st_mode) and not blocked_parents(top, [n + "/."], strict=True)
 
 
-def _first_not(top: Path, folder: str, its) -> set[str]:
-    """One file in this folder that is not git's, or none: the folder goes when a file is to take its place."""
+def _not_gits(top: Path, folder: str, its) -> set[str]:
+    """All in this folder that is not git's, which goes when a file is to take the folder's place. Nothing there is git's: "folder/"."""
+    out, whole = set(), True
     for x in sorted(os.listdir(undo_path(top / folder))):
         n = f"{folder}/{x}"
-        if other := _first_not(top, n, its) if _folder(top, n) else set() if its(n) else {n}:
-            return other
-    return set()
+        got = _not_gits(top, n, its) if _folder(top, n) else set() if its(n) else {n}
+        out |= got
+        whole = whole and bool(got) and got <= {n, n + "/"}
+    return {folder + "/"} if whole and out else out
