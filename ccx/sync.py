@@ -4,7 +4,8 @@
            (Windows) / symlink (else). Edit once, both see it.
   memory : Claude  -> ~/.claude/CLAUDE.md block that @imports MEMORY.md (live)
            Codex   -> <CODEX_HOME>/AGENTS.md block with MEMORY.md inlined
-                      (re-rendered on `ccx mem compact` / `ccx sync`)
+                      (re-rendered on `ccx mem compact` / `ccx sync`. A snapshot change from
+                       `ccx mem add --supersedes` refreshes existing blocks only.)
   hooks  : SessionStart in both tools runs `ccx mem delta --as <tool>`
            (prints only the other side's new entries; usually nothing)
   plugin : where the relayline plugin is enabled it brings the bundled skills (and in Claude
@@ -297,7 +298,7 @@ def located_only() -> list[tuple[str, str]]:
     return out
 
 
-def sync_memory(p: Paths, plan: Plan) -> None:
+def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
     if p.snapshot_external:
         # the tools already load this snapshot themselves (e.g. a shared AGENTS.md); writing blocks into
         # their instruction files would duplicate it or break the setup that loads it
@@ -326,13 +327,15 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if ad.can_lead and ad.support == "official" and not find_bin(ad.name):
             plan.actions.append(f"(skip) memory: {ad.name} not installed")
     for agent, cf in memory_targets():
+        old = cf.read_text(encoding="utf-8") if cf.exists() else ""
+        if existing_only and END.format(id="memory") not in old.partition(BEGIN.format(id="memory"))[2]:
+            continue  # never add a missing block, including after uninstall
         if agent in IMPORTS:
             body = claude_memory_block(p)
         else:      # snapshot may not exist yet in dry-run; render what it will be
             from .lead_slim import minimal_context_on
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
-        old = cf.read_text(encoding="utf-8") if cf.exists() else ""
         new = upsert_block(old, "memory", body)
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
