@@ -792,6 +792,19 @@ class TestAccept(Writes):
         self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
         done = self.ask("confirm", token=ask["token"])["done"]["job"]
         self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["in_folder"], done["undone"]), (False, False, "no", True))
+        # they come in again together, or that is finished first
+        self.cut("undo", job=row["id"], seen=done["rev"], back=True, request_id="7")
+        half = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((half["can"], self.api.call("undo", {"job": row["id"], "seen": half["rev"], "request_id": "8"}, ME)["error"]["code"]), (["accept"], "cannot"))
+        got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="9")["done"]["job"]
+        self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), got["in_folder"]), ("y = 2", "z = 3", "yes"))
+        # cut off on the way out: the question names the files of both
+        self.cut("confirm", token=self.ask("undo", job=row["id"], seen=got["rev"], request_id="10")["done"]["confirm"]["token"])
+        half = self.ask("job", id=row["id"])["job"]
+        ask = self.ask("undo", job=row["id"], seen=half["rev"], request_id="11")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["undone"]), (False, False, True))
         # an older ccx took only the last round out, and left it at that
         note = self.p.runs / self.rounds()[-2] / filemoves.TAKEN
         note.write_text(json.dumps({**json.loads(note.read_text("utf-8")), "in": True}), encoding="utf-8")

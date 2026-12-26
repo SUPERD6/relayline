@@ -2477,7 +2477,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **All of it or nothing.** `ccx undo` never takes back a part of a run. A file that you or a later run changed again in *other lines* is no
   obstacle: only what this run did is taken out of it, every later line stays, and `joined` names such files (nobody has checked that what stays still
   works without it; run your tests). When it was changed again in the same line or the one right next to it, when a file the run made was written in
-  since, when it is no text or has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
+  since, when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
   nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
   stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already; what it could not, it names (exit code 3). When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
