@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
-from .decisions import describe
+from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
@@ -499,7 +499,7 @@ class Reads:
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
+                         options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
         # what is no run and no piece: `ccx now` and the workbench list the same

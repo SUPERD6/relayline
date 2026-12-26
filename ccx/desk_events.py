@@ -27,7 +27,7 @@ def _decision(entry, summary):
     elif row.get("question"):
         question, command = row["question"], row["answer_with"].replace('"..."', "<text>")
     elif entry.parent and row["status"] == "asks":
-        question = entry.parent.get("text")
+        question = viewdata.said(entry.parent.get("text"))
         mid = row["message_id"]
         if "reply" in row["actions"] and type(mid) is int and mid > 0:
             command = f"ccx reply {mid} <text> --cwd <cwd>"

@@ -1429,11 +1429,17 @@ class TestAnswer(Writes):
 
     def test_a_question_of_the_queue(self):
         self.ccx("q", "add", "pager", "--brief", "fix the pager")
-        r = self.ccx("q", "hold", "q1", "--question", "Which one?", "--options", "old,new")
+        r = self.ccx("q", "hold", "q1", "--question", "Which one?", "--options", "old,new,the conflict")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         need, = self.ask("look")["needs"]
-        self.assertEqual(([o["key"] for o in need["options"]], need.get("in_words")), (["old", "new"], None))
+        self.assertEqual(([o["key"] for o in need["options"]], need.get("in_words")), (["old", "new", "the conflict"], None))
         self.no("cannot", "answer", need=need["id"], say="neither", request_id="0")
+        got = self.api.call("answer", {"need": need["id"], "say": "neither", "request_id": "0b"}, ME)
+        self.assertEqual(got["error"]["next"], need["yourself"])
+        with mock.patch("ccx.decisions.decide", side_effect=ValueError("answer_conflict")):          # another answer came first
+            got = self.api.call("answer", {"need": need["id"], "option": "new", "request_id": "0c"}, ME)
+        self.assertEqual(got["error"]["code"], "changed")
+        self.assertNotIn("decide", got["error"]["next"])
         self.no("bad_request", "answer", need=need["id"], option="none", request_id="1")
         for _ in range(2):
             self.assertTrue(self.ask("answer", need=need["id"], option="new", request_id="2")["done"]["did"])

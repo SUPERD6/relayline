@@ -722,7 +722,9 @@ class Does:
         try:
             decisions.decide(to[1], to[2], option or " ".join(own.split()))
         except ValueError as exc:
-            raise Refused("changed" if "conflict" in str(exc) else "cannot", self._told(exc, a)) from None
+            if str(exc) == "answer_conflict":              # somebody else answered it just now
+                raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
+            raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")
         q = self.reads.queues[to[1]]
         if list_on.news(to[1]):
