@@ -63,10 +63,10 @@ _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
 _ORDER = re.compile(
-    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s+(?:sure|certain|on|log|me|us)\b)"
+    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s+(?:sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
     r"|" + _POLITE + r"write\b(?!\s+(?:it|this|that|them|up|down|me|us)\b)"
     r"|" + _PLEASE + r"(?:修改(?!历史|记录|内容)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
-    r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))|[^\s,，]{1,10}?(?:[改换][成为]|改[大小快慢长短]))(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
+    r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把)[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
 _WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
 # "the delete button is broken", "删除功能坏了": what goes wrong, not what to do, unless it is to be fixed
 _WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|没用|没刷新|无法|无效|空白|异常|\bdo(?:es)? nothing\b|\bno longer\b|\bcan(?:'t|not)\b", re.I)
@@ -79,13 +79,13 @@ _LOOKS = re.compile(
     r"|" + _PLEASE + r"(?:查|看|瞧|读|翻译|审|检查|分析|解释|说|讲|告诉|评|对比|比较|总结|列|想|调查|诊断|跑|运行|测|试|找|给我|出个|出一)", re.I)
 # wherever it stands: "do a code review of PR 12: fix the login", "把这次的改动检查一下"; not "review" as the last step of a change
 _WONDERS = re.compile(r"\breview|\blook(?:ing)?\s+(?:at|into|over|through)\b|\b(?:a|quick|close|good) look\b|\baudit|\bexplain|\bwalk (?:me|us)\b|\bgo (?:through|over)\b|\bverify\b|\binvestigat|\bdiagnos|\banaly[sz]|"
-                      r"\bunderstand|\bdescribe\b|\bcompare\b|\bsummar|看看|看一|过一[遍下]|看下|看眼|我看|审查|审阅|审一|审下|评审|评估|估一|估算|分析|解释|查一|查下|查查|检查|讲讲|讲一|说说|介绍|描述|梳理|了解|理解|确认|验证|对比|调查|诊断|"
+                      r"\bunderstand|出来|列[一下成个]|整理|归类|汇总|统计|数一|告诉我|[讲说念发找列读]给|\bdescribe\b|\bcompare\b|\bsummar|看看|看一|过一[遍下]|看下|看眼|我看|审查|审阅|审一|审下|评审|评估|估一|估算|分析|解释|查一|查下|查查|检查|讲讲|讲一|说说|介绍|描述|梳理|了解|理解|确认|验证|对比|调查|诊断|"
                       r"\bwhy\b|\b(?:tell|show|give) me\b|\blet me know\b|\bfind out\b|\breproduc|\bdo you think\b|\bhow to\b|为什么|怎么|如何|原因|复现|怎样", re.I)
 # a check as the last step of a change: "…, then run the tests", 「…，最后检查一下」
 _LAST = re.compile(r"(?:最后(?!一?[个次份处])|(?:做|改|写|修)(?:完|好)(?:之?后|了)?)[^,，。;；:：!！?？\n]*(?=[,，。;；!！?？\n]|$)"
                    r"|(?<!go ahead )\b(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\b[^,.;:!?\n]*(?=[,.;!?\n]|$)", re.I)
 # "PR 12: fix the login", "这个改动：修复登录": what follows the colon is its title, not an order
-_TITLED = re.compile(r"\b(?:PRs?|pull requests?|MRs?|merge requests?|issues?|tickets?|commits?|diffs?|patch|(?:this|these|that|the|my|last|latest) changes?|bugs?)\b|(?<![a-z])PR(?![a-z])|提交|(?:[这那]|最近|刚才|昨天|今天|我)[^,，]{0,3}(?:改动|修改|变更)|合并请求|议题|工单|补丁", re.I)
+_TITLED = re.compile(r"\b(?:PRs?|pull requests?|MRs?|merge requests?|issues?|tickets?|commits?|diffs?|patch|branch|(?<!small )(?<!quick )(?<!tiny )(?<!simple )changes?|bugs?)\b|(?<![a-z])PR(?![a-z])|提交|(?<!小)(?:改动|修改|变更)|分支(?!上)|合并请求|议题|工单|补丁", re.I)
 _MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?\s*$", re.I)
 # "make a page", "做个网页": something that is built can only be meant as a change; "做个网站安全检查" is to look
 _BUILD = re.compile(
@@ -95,9 +95,9 @@ _BUILD = re.compile(
 # what is asked for is a text for the person, and what is only talked about
 _TELLS = re.compile(
     r"\b(?:summar(?:y|ies)|plans?|reports?|recommendations?|suggestions?|proposals?|analysis|overview|explanation|description|review|notes?|list|table|diagram|design|answer|"
-    r"decision|comparison|estimate|options?|findings|thoughts|conclusions?|message|issue(?!\s*#?\d))\b|总结|方案|报告|计划|建议|清单|表格|说明|介绍|分析|对比|评审|意见|思路|笔记|大纲|流程图|提交信息|提交说明|写[^,，]{0,6}邮件|周报|日报|讲清|讲一[下讲]|结论|发现", re.I)
+    r"decision|comparison|estimate|options?|findings|ideas?|candidates?|verification|thoughts|conclusions?|message|issue(?!\s*#?\d))\b|总结|方案|报告|计划|建议|清单|表格|说明|介绍|分析|对比|评审|意见|思路|笔记|大纲|流程图|[段句]话|成本|诗|提交信息|提交说明|写[^,，]*邮件|周报|日报|讲清|讲一[下讲]|结论|发现", re.I)
 _ASKED = re.compile(r"^\s*(?:should|shall|(?:can|could|may|might|would|will|do|does|did) (?!you\b)|is|are|was|were|has|have)\b"
-                    r"|\bwhether\b|要不要|该不该|是否|会不会|是不是|有没有|能不能(?!帮)|可不可以(?!帮)|吗|什么|哪[里些个儿]?|多少|多久|([\u4e00-\u9fff])不\1|好还是|还是[^,，]*[好呢]\s*$", re.I)
+                    r"|\bwhether\b|要不要|该不该|是否|会不会|是不是|有没有|能不能(?!帮)|可不可以(?!帮)|吗|什么|哪[里些个儿]?|多[少久大长快]|几[个处次天]|([\u4e00-\u9fff])不\1|还是(?![改把报没不有会很出打卡要换])|[改换删加修][^,，]*还是", re.I)
 _REQUEST = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b|帮我|帮忙|麻烦|请", re.I)
 _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|如何|怎样", re.I)
 
@@ -137,10 +137,11 @@ def _orders(t: str) -> bool:
                 continue
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
             m = _ORDER.match(c) or _BUILD.match(c)
-            named, in_title = bool(_TITLED.search(c)), titled and bool(m)   # "PR 12: add login and fix logout": all of it is the title
-            if titled and not mends:
-                continue
+            named, in_title = bool(_TITLED.search(c)), titled and (in_title or bool(m))   # "PR 12: add login and fix logout": all of it is the title
             told = _TELLS.search(c, m.start() if m else 0)
+            if titled and not mends:
+                talk = talk or bool(told or _HOW.search(c))
+                continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
             if m and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
                 return True
