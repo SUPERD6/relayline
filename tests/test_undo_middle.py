@@ -127,6 +127,59 @@ def test_line_ends_the_run_changed_everywhere_go_back(proj, start, end):  # noqa
     assert code == 0 and (proj.work / "a.txt").read_bytes() == was.replace(b"line 30" + start, b"mine" + start), out
 
 
+def test_line_ends_of_lines_that_nobody_touched_stay_beside_the_same_line_again(proj):  # noqa: F811
+    was = b"".join(b"l%d\r\n" % i for i in range(10)) + b"\r\nc\r\nd\r\ne\r\n"
+    proj.git("config", "core.autocrlf", "true")
+    proj.put({"a.txt": was})
+    proj.git("commit", "-qam", "start")
+    run = write(proj, "f = open('a.txt','rb').read(); open('a.txt','wb').write(f.replace(b'l9\\r\\n', b'l9\\r\\n\\nX\\n'))")
+    (proj.work / "a.txt").write_bytes((proj.work / "a.txt").read_bytes().replace(b"e\r\n", b"E\r\n"))
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == was.replace(b"e\r\n", b"E\r\n"), out
+
+
+@pytest.mark.parametrize("auto", ["true", "false"])
+def test_a_line_that_comes_back_has_the_line_end_it_had(proj, auto):  # noqa: F811
+    """In a file with both kinds, of which the line had the rarer one."""
+    was = LINES.replace(b"\n", b"\r\n").replace(b"line 10\r\n", b"line 10\n")
+    proj.git("config", "core.autocrlf", auto)
+    proj.put({"a.txt": was})
+    proj.git("commit", "-qam", "start")
+    (proj.work / "a.txt").write_bytes(was)
+    run = write(proj, sets("a.txt", 10, b"two\r\n"))
+    person(proj.work, "a.txt", 30, b"mine\r\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == was.replace(b"line 30\r\n", b"mine\r\n"), out
+
+
+def test_the_right_to_run_goes_back_and_from_the_index_too(proj):  # noqa: F811
+    if os.name == "nt":
+        pytest.skip("no such right")
+    proj.put({"a.txt": LINES})
+    proj.git("commit", "-qam", "start")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; import os; os.chmod('a.txt', 0o755)")
+    proj.git("commit", "-qam", "all of it")
+    person(proj.work, "a.txt", 30, b"mine\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and not os.access(proj.work / "a.txt", os.X_OK) and proj.git("ls-files", "-s", "a.txt").startswith("100644 "), out
+
+
+def test_a_text_that_a_filter_keeps_out_of_git_is_not_kept_in_it(proj):  # noqa: F811
+    """And one whose text was not kept at the right moment is not guessed at."""
+    proj.commit({".gitattributes": "conf.yml filter=secret\n"})
+    proj.put({"conf.yml": b"in the clear\n", "notes.md": LINES})
+    run = write(proj, "open('conf.yml','a').write('more in the clear\\n'); " + sets("notes.md", 10, b"two\n"))
+    note = proj.runs / run / "undo.json"
+    snap = json.loads(note.read_text("utf-8"))
+    assert list(snap["end_texts"]) == ["notes.md"]
+    said = proj.git("cat-file", "--batch-check=%(objectname)", "--batch-all-objects").split()
+    assert not [x for x in said if "more in the clear" in subprocess.run(["git", "cat-file", "-p", x], cwd=proj.work, capture_output=True, text=True, errors="replace").stdout]
+    person(proj.work, "notes.md", 30, b"mine\n")
+    snap["end_marks"]["notes.md"] = "sha256 " + "0" * 64
+    note.write_text(json.dumps(snap), encoding="utf-8")
+    refused(proj, run, "notes.md")
+
+
 def test_what_was_staged_goes_from_the_index_too(proj):  # noqa: F811
     proj.put({"a.txt": LINES})
     proj.git("commit", "-qam", "start")
@@ -283,6 +336,34 @@ def test_a_kill_while_both_go_can_be_finished_or_turned_round(tmp_path, at, then
     assert [filemoves.taken(x.p, r)["in"] for r in x.runs] == [then == "in"] * 2
 
 
+@pytest.mark.parametrize("only_ends", [False, True])
+def test_the_page_gives_the_line_ends_back_too(tmp_path, only_ends):
+    def job(d):
+        (d / "a.txt").write_bytes((d / "a.txt").read_bytes().replace(b"\n", b"\r\n"))
+        if not only_ends:
+            person(d, "a.txt", 10, b"two\r\n")
+    x = Jobs(tmp_path, job)
+    before = x.files()
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\r\n")
+    assert filemoves.also_changed(x.p, x.runs[-1], []) == ["a.txt"]
+    assert x.move(False) == 1 and x.files() == {**before, "a.txt": before["a.txt"].replace(b"line 25\n", b"mine\n")}
+    assert not (x.p.runs / x.runs[-1]["run_id"] / filemoves.MOVING).exists()
+
+
+def test_the_page_does_not_guess_either_where_the_project_merges_in_its_own_way(tmp_path):
+    x = Jobs(tmp_path, edits(3, b"one\n"))
+    x.take()
+    (x.work / ".git/info").mkdir(exist_ok=True)
+    (x.work / ".git/info/attributes").write_text("a.txt -merge\n", encoding="utf-8")
+    person(x.work, "a.txt", 25, b"mine\n")
+    now = x.files()
+    for ask in (lambda: filemoves.also_changed(x.p, x.runs[-1], []), lambda: x.move(False)):
+        with pytest.raises(swap.Cannot, match="a.txt"):
+            ask()
+    assert x.files() == now
+
+
 def test_git_merged_the_first_round(tmp_path):
     x = Jobs(tmp_path, edits(3, b"one\n"))
     x.take()
@@ -299,7 +380,9 @@ def test_git_merged_the_first_round(tmp_path):
     (b"a\nB\nc\n", b"a\nB\nC\n", b"a\nb\nc\n", None),
     (b"a\nb\n", b"a\nb\nmine\n", b"a\n", None),                                          # both at the end
     (b"a\nB\nc\nd", b"a\nB\nc\nD", b"a\nb\nc\nd", b"a\nb\nc\nD"),                        # no line end at the end
-    (b"a\r\nB\r\nc\r\nd\r\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n", b"a\r\nb\r\nc\r\nD\r\n"),
+    (b"a\r\nB\r\nc\r\nd\r\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n", b"a\nb\nc\nD\n"),    # it gave all of them other ends
+    (b"a\nB\nc\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n", b"a\r\nb\r\nc\r\nD\r\n"),    # somebody else did
+    (b"a\nB\nc\nd\n", b"a\nB\nc\nD\r\n", b"a\r\nb\r\nc\r\nd\r\n", None),                     # both did, not the same
     (b"a\nB\n", b"a\nb\n", b"a\nb\n", b"a\nb\n"),                                        # out already
     (b"a\0B\n", b"a\0B\nc\n", b"a\0b\n", None)])
 def test_the_join(left, now, before, want):

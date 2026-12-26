@@ -16,12 +16,13 @@ from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
 from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, stillthere, stop, viewdata,
-               waitlist, workspace)
+               waitlist, workspace, without)
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
 from .runroot import in_folder
+from .swap import few
 from .wholejob import only_looked
 
 GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
@@ -505,7 +506,9 @@ class Does:
             twice = f.came_in is None                                  # what git merged the first time is under it
             raise Refused("cannot", self._say("undo_twice" if twice else "no_undo", a))
         if f.copy:
-            return dict.fromkeys((*UNDO_LISTS, *SAID), [])
+            with self._moving(a):
+                others = filemoves.also_changed(self.p, f.work, (f.came_in or [])[1:])
+            return {**dict.fromkeys((*UNDO_LISTS, *SAID), []), **({"joined_note": without.note(few(others))} if others else {})}
         from .ui import undo_preview
         try:
             got = undo_preview(self.p, f.work["run_id"], full=True)

@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -101,10 +102,21 @@ def names_in(p, rounds: list[dict]) -> list[str]:
     return sorted({n for r in rounds for n, *_ in taken(p, r).get("items") or []})
 
 
-def _planned(p, d: Path, top: Path, rounds: list[dict], into: bool, leave: set[str], cut: bool) -> tuple[list[tuple], set[str], set[str]]:
+def also_changed(p, rec: dict, older: list[dict]) -> list[str]:
+    """What others changed since in the files that `move_taken` would take out: of these only this job's part goes. Cannot when one
+    does not fit. Nothing is moved."""
+    state, d = taken(p, rec), p.runs / rec["run_id"]
+    if "to" in state:                                      # cut off: that is finished first
+        return []
+    rounds = [(d, state.get("items") or []), *((p.runs / r["run_id"], taken(p, r).get("items") or []) for r in older)]
+    with tempfile.TemporaryDirectory(prefix="ccx-look-") as work:
+        return sorted(_planned(Path(work), _top(Path(worktree_repo(rec["cwd"]) or "")), rounds, False, set(state.get("left") or []), False)[1])
+
+
+def _planned(work: Path, top: Path, rounds: list[tuple], into: bool, leave: set[str], cut: bool) -> tuple[list[tuple], set[str], set[str]]:
     """(the moves as ccx/swap.py takes them, the names of those with others' changes in them too, of those that stay) for these
-    rounds one after the other, [(folder, items)]. `leave`: what stays when it does not fit; `cut`: anything does."""
-    moves, joined, stay, work = {}, set(), set(), d / MOVING
+    rounds one after the other, [(folder, items)]. `leave`: what stays when it does not fit; `cut`: anything does. `work`: where new texts are made."""
+    moves, joined, stay, own = {}, set(), set(), None
     for at, items in rounds:
         for i, (n, was, now) in enumerate(items):
             here, there = ((was, at / WAS / str(i)), (now, at / NOW / str(i)))[::1 if into else -1]
@@ -115,7 +127,9 @@ def _planned(p, d: Path, top: Path, rounds: list[dict], into: bool, leave: set[s
             if is_now == here[0]:
                 moves[n] = (*first, *there)
             elif is_now != there[0]:
-                made = None if cut else without.fit((is_now, text), here, there, work / f"{at.name}-{i}")
+                if own is None:
+                    own = _own_way(top, sorted({n for _, items in rounds for n, *_ in items}))
+                made = None if cut or n in own or n in stay else without.fit((is_now, text), here, there, work / f"{at.name}-{i}")
                 if made:
                     joined.add(n)
                     moves[n] = (n, *(first[1:] if first[2] != top / n else (is_now, made[0])), *made[1:])
@@ -123,7 +137,14 @@ def _planned(p, d: Path, top: Path, rounds: list[dict], into: bool, leave: set[s
                     stay.add(n)
                 else:
                     raise Cannot("changed since in the same place, or in the way: " + n)
-    return [m for n, m in moves.items() if n not in stay], joined, stay
+    return [m for n, m in moves.items() if n not in stay], joined - stay, stay
+
+
+def _own_way(top: Path, names: list[str]) -> set[str]:
+    try:
+        return without.own_way(top, names)
+    except subprocess.CalledProcessError as exc:
+        raise Cannot(f"git check-attr failed: {exc.stderr.decode('utf-8', 'replace').strip()[:200]}") from None
 
 
 def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | None = None) -> None:
@@ -142,7 +163,7 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     else:
         rounds = [(d, state["items"]), *((at, note["items"]) for at, note in others)]
         shutil.rmtree(d / MOVING, ignore_errors=True)
-        moves, joined, stay = _planned(p, d, top, rounds[::-1] if into else rounds, into, set(state.get("left") or []), cut)
+        moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set(state.get("left") or []), cut)
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],
@@ -162,6 +183,7 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
             atomic_json(at / TAKEN, {**note, "in": into, "moved": time.time()})
         atomic_json(d / TAKEN, {**kept, "in": into, **({"left": left} if left else {}), **({"joined": sorted(joined)} if joined else {}),
                                 **({"moved": time.time()} if "moved" in state or not into else {})})
+        shutil.rmtree(d / MOVING, ignore_errors=True)
 
 
 @contextlib.contextmanager
