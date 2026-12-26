@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import holds, landing, ledger, nested, without
+from . import holds, landing, ledger, nested, undoback, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
 from .jsonfile import atomic_json, read_json
 from .logfile import replace
@@ -258,6 +258,7 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
+    edited += undoback.written_since(copy, [n for n in new if n in there and n not in texts and n not in edited], [snap])   # too big to read then
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     if edited:
@@ -423,12 +424,20 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
 # ---- after `ccx undo` ----
 
 def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
-    """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`."""
-    kept, left = set(out.get("backed_up") or []), set(out.get("not_restored") or [])
-    atomic_json(p.runs / run_id / "back.json", {
+    """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`. How the copies are comes last: they are read
+    for it, and one that cannot be read, or a ccx that ends meanwhile, leaves a note as good as an older one's."""
+    kept, left, copies = set(out.get("backed_up") or []), set(out.get("not_restored") or []), Path(out.get("moved_to") or "")
+    f, note = p.runs / run_id / "back.json", {
         "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
-        "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}})
+        "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}}
+    atomic_json(f, note)
+    are = {}
+    for n in (*(n for n, (have, _) in note["put_back"].items() if have), *out["move_aside"]):
+        with contextlib.suppress(OSError):
+            are[n] = print_of(copies / n)
+    with contextlib.suppress(OSError):
+        atomic_json(f, {**note, "copies_are": are})
 
 
 def _undo_note(p, run_id: str) -> dict:
@@ -463,6 +472,9 @@ def bring_back(p, run_id: str) -> int:
                 moves.append((name, was, old, to, copies / name))
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
+        if edited := [n for n, _, _, to, _ in moves if n in kept and to != (note.get("copies_are") or {}).get(n, to)]:      # no word of it: an older ccx
+            raise Cannot(f"these copies were changed after the undo, so nothing was brought back: {few(edited)}. All copies are in {copies}: copy what "
+                         "you want into the project yourself", "undo_copy_edited", files=few(edited), at=copies)
         swap(repo, moves)
         with _afterwards():
             for rid in (*note["with"], run_id):

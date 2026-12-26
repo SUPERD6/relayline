@@ -21,6 +21,7 @@ from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
 from .assessment import review_word
+from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
@@ -646,6 +647,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     its record with where it came from (`max_usd_from`) for `ccx resume`.
     What `ccx resume w-...` needs is written to the pipeline's folder at the start and the end of every stage."""
     from .workspace import full_tree
+    refuse_unless_every_line_runs(check)
     wid = "w-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     folder = p.state / "ways" / wid
     folder.mkdir(parents=True, exist_ok=True)

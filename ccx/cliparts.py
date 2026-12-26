@@ -177,6 +177,7 @@ class Outcome:
     slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
     tree_job: str = ""          # why a stop may have missed a program it started (Windows: runners._AgentJob); "" = none
     left_running: list = field(default_factory=list)    # not Windows: what it started that a stop did not reach (runners.still_at_work)
+    was_under: dict = field(default_factory=dict)       # never written: all that ran under it when it was stopped (runners.look_under)
 
     def logged_out(self) -> None:
         """The CLI's own error is a refused login (`login_refused` above). That is what this run ended with, whatever else is

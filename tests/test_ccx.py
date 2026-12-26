@@ -868,6 +868,40 @@ class TestProjectLayer(Env):
         self.assertEqual(self.ccx("mem", "delta", "--as", "codex").stdout, "", "second session: nothing new")
         self.assertEqual(self.ccx("mem", "delta", "--as", "claude").stdout, "", "own entry is not echoed")
 
+    def test_what_is_given_twice_on_one_day_is_kept_twice(self):
+        """Two texts without a name, two files of one name: each line in the journal names the file that has its text."""
+        given = {}
+        for n, text in enumerate(("first text", "second text", "third text")):
+            r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "inbox", f"note {n}", "--by", "claude"], input=text, cwd=self.work,
+                               env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            given[f"note {n}"] = (json.loads(r.stdout)["saved"], text)
+            mail = self.work / str(n) / "mail.v1.eml"
+            mail.parent.mkdir()
+            mail.write_text(f"mail {n}", encoding="utf-8")
+            r = self.ccx("inbox", f"mail {n}", "--file", str(mail), "--by", "claude")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            given[f"mail {n}"] = (json.loads(r.stdout)["saved"], f"mail {n}")
+        said = self.ccx("mem", "delta", "--as", "codex").stdout
+        for note, (saved, text) in given.items():
+            self.assertEqual((self.work / saved).read_text(encoding="utf-8"), text)
+            self.assertIn(f"{note} (original: {saved})", said)
+        self.assertEqual(sorted({Path(f).name[10:] for f, _ in given.values()}),
+                         ["-mail.v1-2.eml", "-mail.v1-3.eml", "-mail.v1.eml", "-note-2.md", "-note-3.md", "-note.md"])
+
+    def test_what_is_given_at_the_same_moment_is_all_kept(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from ccx import project
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda n: project.inbox_add(self.work, None, f"n{n}", by="claude", text=f"text {n}")["saved"], range(24)))
+        self.assertEqual([(self.work / f).read_text(encoding="utf-8") for f in got], [f"text {n}" for n in range(24)])
+
+    def test_a_file_that_cannot_be_read_leaves_no_empty_one(self):
+        from ccx import project
+        with self.assertRaises(OSError):
+            project.inbox_add(self.work, self.work / "not-there.txt", "x", by="claude")
+        self.assertEqual(list((self.work / ".ccx" / "inbox").iterdir()), [])
+
     def test_project_mem_add_and_compact_into_context(self):
         self.ccx("mem", "add", "decided: use parquet not csv", "--project", "--by", "codex", "--topic", "decisions")
         self.assertIn("parquet", self.ccx("mem", "delta", "--as", "claude").stdout)

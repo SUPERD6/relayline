@@ -35,7 +35,7 @@ import dispatch_eval as DE
 import baseline_arms as BL
 import baseline_tasks as BT
 import long_environment as LE
-from common import ROOT, append_jsonl, read_jsonl
+from common import ROOT, append_jsonl, may_change, read_jsonl
 from ccx.cliparts import match_hint
 
 ARMS = ("self", "ccxlong")
@@ -793,6 +793,7 @@ class Episode:
         reset_repo(self.iso.repo, material["tar"], self.native, key.endswith("-" + DE.ARM2), task.get("stubs"),
                    task.get("stub_version"))
         (self.iso.hub / "ccx").mkdir(parents=True)
+        may_change(self.iso.repo, self.iso.hub)
         if BL.in_baseline(a):
             BL.configure_hub(self.iso.hub, arm)      # lead.route_map for ccxroute, before PF.prepare renders its home
         self.arm = key.rsplit("-", 1)[-1]
@@ -881,6 +882,7 @@ class Episode:
     def step(self, u: dict, task: dict, material: dict, a, cap: float) -> dict:
         reset_repo(self.iso.repo, material["tar"], self.native, self.arm == DE.ARM2, task.get("stubs"),
                    task.get("stub_version"))
+        may_change(self.iso.repo, self.iso.hub)
         row = {**u, "session_id": self.sid, "reference_commit": task["commit"], "repo": task["repo"],
                **(BT.row_fields(task) if getattr(a, "split", None) == BT.SPLIT else {}),
                "env_clean": False, "ok": None, "usd": None, "cost_complete": False,

@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest  # noqa: E402
 from test_projects import run_ccx, run_env  # noqa: E402
 
-from ccx import grants, queue as wq  # noqa: E402
+from ccx import cli, grants, queue as wq  # noqa: E402
+from ccx.commands.delegation import dispatch_op  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 
@@ -263,6 +264,21 @@ def test_a_run_grant_does_not_pass_a_queue_run(tmp_path):                # case 
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--cwd", str(d))
     refused(out, "mismatch")
     assert len(calls(tmp_path)) == 1 and rows()[gid]["state"] == "approved"
+
+
+@pytest.mark.parametrize("amount", [[], ["--max-usd", "2"]])
+def test_a_queue_grant_is_for_the_amount_it_was_given_for(tmp_path, amount):
+    l0()
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    line = ["q", "run", "--max", "1", "--from", "claude"]
+    a = cli.parse([*line, *amount, "--cwd", str(d)])
+    gid = issue(dispatch_op(a, d))
+    code, out = run_ccx(env, *line, "--max-usd", "900", "--grant", gid, "--cwd", str(d))
+    refused(out, "mismatch")
+    assert calls(tmp_path) == [] and rows()[gid]["state"] == "approved"
+    code, out = run_ccx(env, *line, *amount, "--grant", gid, "--cwd", str(d))
+    assert len(calls(tmp_path)) == 1, out
 
 
 def test_an_expired_grant_is_refused(tmp_path):

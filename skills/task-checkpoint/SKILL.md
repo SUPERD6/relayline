@@ -67,7 +67,8 @@ session-start hook you get a `[ccx: <tool>'s session in this folder ...]` notice
 
 - Step status + who/when + session id → `plan.json`, append-only `progress.jsonl` (fsync'd).
 - Code state at each `done` → `git stash create` snapshot kept under `refs/checkpoints/...`
-  (does not touch your branch, index or files).
+  (does not touch your branch, index or files), taken of the worktree you are in. If git could not save it, the
+  command says so and the step has no snapshot.
 - Its git calls switch off `core.fsmonitor` and the repo's hooks (`GIT_CONFIG_*` entries, #782), so a task folder
   that brings its own `.git/config` or hooks cannot make `init` / `done` / `snap` run a program. git older than 2.31
   ignores those variables and would still run them. Not covered: `filter.<name>.clean` drivers (#765).

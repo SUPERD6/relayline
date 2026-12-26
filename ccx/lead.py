@@ -65,12 +65,27 @@ def lead_identity(env=None, cfg: dict | None = None) -> str:
     return "user"
 
 
+def _terminal(stream) -> bool:
+    """`isatty`, but not the empty device of Windows, which says that it is one."""
+    if stream is None or not stream.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    import ctypes
+    import msvcrt
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (OSError, ValueError, TypeError):                # no file of the system's behind it
+        return True
+    return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(ctypes.c_ulong())))
+
+
 def a_person() -> bool:
     """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
     env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
     return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
             and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
-            and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+            and not int(env.get("CCX_DEPTH") or 0) and _terminal(sys.stdin))
 
 
 def caused_by() -> str:

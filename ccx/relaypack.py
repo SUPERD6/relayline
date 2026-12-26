@@ -5,7 +5,7 @@ stop, a new lead, `ccx_run after=...`). One shape for all of them, so nobody wri
 reads, at most LIMIT characters. Read-only: no file is written, and what cannot be read is left out, never an error.
 
 The files come from git, not from what the last agent says it did. Its words (summary, next step), the reviewer's
-and the check's output are quoted as data, with secrets masked (transcript.redact), on one line each or behind a
+and the check's output are quoted as data, with secrets masked (transcript.redact_words), on one line each or behind a
 `| ` margin so they cannot pass for a heading of this packet."""
 from __future__ import annotations
 
@@ -38,16 +38,16 @@ def _plain(text) -> str:
 
 def _line(text, size: int, tail: bool = False) -> str:
     """Someone else's words on one line: secrets masked, line breaks gone, cut to `size` (`tail`: the end is kept)."""
-    from .transcript import redact
-    s = " ".join(redact(_plain(text)).split())
+    from .transcript import redact_words
+    s = " ".join(redact_words(_plain(text)).split())
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
 
 
 def _block(text, size: int, tail: bool = False) -> str:
-    from .transcript import redact
-    s = redact(_plain(text)).replace("\r\n", "\n").strip()
+    from .transcript import redact_words
+    s = redact_words(_plain(text)).replace("\r\n", "\n").strip()
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
@@ -132,12 +132,23 @@ def _broken(raw: bytes) -> bool:
     return False
 
 
-def _state(kind: str | None, record: dict) -> str:
+# what a run that ended by itself says of the task when that is not "done"
+NOT_DONE = {"reported blocked": "it says it could not do it", "reported partial": "it says only a part is done",
+            "reported failed": "it says it did not work", "check failed": "the check of its work did not pass",
+            "check broken": "the check of its work could not run"}
+
+
+def _state(kind: str | None, record: dict, check: dict) -> str:
     if kind in ("quota", "capacity"):
         return kind
     if kind in ("user_stopped", "interrupted") or record.get("state") in ("stopped", "interrupted"):
         return "stopped"
-    if record.get("state") == "finished" and record.get("ok"):
+    if record.get("state") == "finished" and record.get("ok"):         # it gave an answer: what that says is another matter
+        said = f"reported {_dict(record.get('result')).get('status')}"
+        if said in NOT_DONE:
+            return said
+        if check.get("passed") is False:
+            return "check broken" if check.get("broken") or check.get("status") == "check_broken" else "check failed"
         return "finished"
     return "unknown" if record.get("state") == "running" and not kind else "failed"
 
@@ -154,10 +165,11 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     result = _dict(record.get("result"))
     pack: dict = {"v": VERSION, "job": record.get("task_id") or record.get("run_id")}
     why = last.get("error") or record.get("error")
+    check = _dict(check if check is not None else record.get("check"))
     pack["from"] = {k: v for k, v in {
         "run": record.get("run_id"), "agent": last.get("agent") or record.get("agent") or record.get("to"),
         "model": last.get("model") or record.get("model"),
-        "state": _state(last.get("kind") or record.get("kind"), record),
+        "state": _state(last.get("kind") or record.get("kind"), record, check),
         "why": _line(why, SIZES["why"])}.items() if v}
     text = task if task is not None else task_text(p, record)
     if text:
@@ -178,13 +190,13 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
             pack["changed_more"] = len(names) - FILES
     if record.get("state") == "running" and (left := still_left(record)):         # they were looked for just now
         pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left[:FILES]]
-    check = _dict(check if check is not None else record.get("check"))
     if check.get("cmd"):
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
         if check.get("passed") is False and check.get("tail"):
             pack["check"]["tail"] = _block(check["tail"], SIZES["tail"], tail=True)
-        if check.get("stale"):
-            pack["check"]["stale"] = True
+        for k in ("stale", "none_ran"):
+            if check.get(k):
+                pack["check"][k] = True
     rv = review_of(whole(p, record))
     issues = rv.get("issues_full") or rv.get("issues")
     if rv.get("verdict") not in (None, "not-run", "skipped"):
@@ -195,6 +207,9 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     for key, value in (("said", said or result.get("summary")), ("next", result.get("next_step"))):
         if value and str(value).strip():
             pack[key] = _line(value, SIZES[key], tail=bool(said) and key == "said")
+    asks = result.get("open_questions")
+    if pack["from"].get("state") in NOT_DONE and isinstance(asks, list) and asks:
+        pack["open"] = [_line(x, SIZES["issue"]) for x in asks[:ISSUES]]
     if spent_usd is None:
         spent_usd = sum(a.get("ae_usd") or 0 for a in attempts) or None
     if spent_usd is not None:
@@ -214,9 +229,10 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     then the task, which `more` still leads to); what is left out is said."""
     frm, where = _dict(pack.get("from")), _dict(pack.get("where"))
     who = " ".join(str(frm[k]) for k in ("agent", "model") if frm.get(k)) or "another agent"
-    done = frm.get("state") == "finished"
+    done, short = frm.get("state") == "finished", NOT_DONE.get(str(frm.get("state")), "")
     parts: list[tuple[str, str]] = [("head", DONE if done else HEADER)]
-    parts.append(("from", f"{'Done by' if done else 'Stopped'}: {who} ({frm.get('state', 'unknown')})" + (f": {frm['why']}" if frm.get("why") else "")))
+    parts.append(("from", f"{'Done by' if done else 'Not finished by' if short else 'Stopped'}: {who} "
+                          f"({frm.get('state', 'unknown')}{': ' + short if short else ''})" + (f": {frm['why']}" if frm.get("why") else "")))
     if where:
         parts.append(("where", "Folder: " + ", ".join(f"{k} {v}" for k, v in where.items() if k not in ("cwd", "root"))
                       if where.keys() - {"cwd", "root"} else f"Folder: {where.get('cwd', '')}"))
@@ -242,6 +258,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     if check:
         said = {True: "passed", False: "failed"}.get(check.get("passed"), "no result")
         tail = "\n" + "\n".join("| " + x for x in check["tail"].splitlines()) if check.get("tail") else ""
+        said += ", but it ran no test" if check.get("none_ran") else ""
         parts.append(("check", f"Last check ({said}{', before the latest edits' if check.get('stale') else ''}): {check.get('cmd')}" + tail))
     rv = _dict(pack.get("review"))
     if rv:
@@ -249,12 +266,14 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
                       + "".join(f"\n- {x}" for x in rv.get("issues") or [])))
     if pack.get("said"):
         parts.append(("said", f"Its last words: \"{pack['said']}\""))
+    if pack.get("open"):
+        parts.append(("open", "What it left open:" + "".join(f"\n- {x}" for x in pack["open"])))
     if pack.get("next"):
         parts.append(("next", f"Its next step: \"{pack['next']}\""))
     if pack.get("more"):
         parts.append(("more", f"Full record: `{pack['more']}`"))
     dropped = []
-    for name in ("said", "next", "check", "task", "changed"):
+    for name in ("said", "next", "open", "check", "task", "changed"):
         if len("\n".join(t for _, t in parts)) <= limit - 60:
             break
         if any(n == name for n, _ in parts):
@@ -273,7 +292,7 @@ def task_text(p: Paths, prev: dict) -> str | None:
         seen.add(rid)
         try:
             text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             text = ""
         if text.strip():
             return text.strip()

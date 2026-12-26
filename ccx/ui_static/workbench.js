@@ -421,6 +421,7 @@
       big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
         "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
+      held_first:t("以后让 AI 改它的话，在终端输入（只问这一次）：","If AIs may change it from now on, type in a terminal (it is asked once):"),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
       queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
@@ -432,13 +433,14 @@
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
+      held_first:t("有个 AI 想第一次改这个项目的文件","An AI wants to change files in this project for the first time"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
-    box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
-      dom("p","small",say[a.need] || a.do));
+    box.append(span(titles[a.need] || titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
+      ...(a.against ? [dom("p","small",t("对它不利的：","Speaks against it: ")+a.against)] : []),dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
-    if (a.kind === "big") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
+    if (a.kind === "big" || a.need === "held_first") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
     if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
       "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
     return box;
@@ -749,10 +751,11 @@
   function usage(r) {
     const u=r.usage, b=block(t("本次运行","This run"));
     const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
+    const least = (part, v, f) => !part ? f(v) : v ? t("至少 ","at least ")+f(v) : null;       // only a part of it could be read back
     b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),u.seconds==null?null:u.seconds+" s"),
-      line("Tokens",u.tokens?.toLocaleString()),line(t("API 等价费用","API equivalent"),dollars(u.ae_usd)),
+      line("Tokens",least(u.at_least,u.tokens,v=>v?.toLocaleString())),line(t("API 等价费用","API equivalent"),least(u.at_least,u.ae_usd,dollars)),
       dom("p","small",t("只统计本次执行尝试，缺失数据保留未知。等价费用不代表订阅实际扣款。","Own attempts only. Missing readings stay unknown. API equivalents are not subscription charges.")));
-    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",dollars(a.ae_usd)].filter(Boolean).join(" · ")));
+    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",least(a.usage_partial,a.ae_usd,dollars)].filter(Boolean).join(" · ")));
     if (r.chain) {
       b.append(block(t("记录的返工链","Recorded repair chain"),
         line(t("关联运行","Linked runs"),r.chain.runs?.join("\n"),true),line(t("复核次数","Reviews"),r.chain.reviews),
@@ -972,12 +975,13 @@
   async function commit() {
     if (!job || saving) return;
     saving = true;
-    const {preview:p, row:r} = job;
+    const {preview:p, row:r} = job, draft = drafts.get(r.key);
     $("commit").disabled = true; $("cancel").disabled = true;
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      drafts.delete(r.key); notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
+      if (drafts.get(r.key) === draft) drafts.delete(r.key);        // not what was written since
+      notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
       // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.

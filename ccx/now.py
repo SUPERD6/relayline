@@ -119,7 +119,7 @@ def _asked(asks):
     """What waits for the person and is no run or piece (ccx/waiting.py)."""
     for x in asks:
         yield {"source": "ask", "status": "only you" if x["kind"] == "big" else x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
-               "do": x["do"], "at": x["at"]}
+               "do": x["do"], "at": x["at"], **({"against": x["against"]} if x["against"] else {})}
 
 
 def _checkpoints(root, items, reader):
@@ -210,8 +210,8 @@ LATER_S = 600   # a run or PR updated this much after a checkpoint's last entry 
 
 
 def _saved_at(task, folder) -> float | None:
-    """When the checkpoint last recorded progress: its last event's time (`progress.jsonl`). Reading the brief
-    rewrites plan.json without new progress, so its mtime is only the fallback when there is no event."""
+    """When the checkpoint last recorded progress: its last event's time (`progress.jsonl`). An older copy of
+    the skill rewrote plan.json whenever the brief was read, so its mtime is only the fallback when there is no event."""
     try:
         for e in reversed(task.events()):
             if isinstance(ts := e.get("ts"), str):
@@ -255,7 +255,8 @@ def _line(row):
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
     if row["source"] == "ask":     # what to type is not cut: half a line is of no use (ccx/waiting.py made it one line)
-        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {row['do']}"
+        against = f" · speaks against it: {row['against']}" if row.get("against") else ""
+        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])}{against} · you: {row['do']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):

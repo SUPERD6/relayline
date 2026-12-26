@@ -2,18 +2,21 @@
 at each level, and the conditions of the L2 merge. Fake CLIs only, git in temp folders."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import automerge, autonomy, cli, delegate, events, jsonfile, ledger, oslock  # noqa: E402
+from ccx import automerge, autonomy, cli, delegate, events, jsonfile, ledger, onlyperson, oslock, queue as wq, waiting  # noqa: E402
+from ccx.agents import all_adapters  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
@@ -121,6 +124,24 @@ def test_a_scan_says_which_levels_no_project_has_any_more(tmp_path, capsys):
     (group / "desk-pet").rename(group / "pet-two")
     assert cli.main(["projects", "scan", "--root", str(group)]) == 0
     assert json.loads(capsys.readouterr().out)["levels_of_no_project"] == ["desk-pet"]
+
+
+@pytest.mark.parametrize("argv, code, one, all_", [
+    (["--project", "desk-pet", "set", "L2"], 0, "L2", "L1"), (["set", "L2", "--project", "desk-pet"], 0, "L2", "L1"),
+    (["--project", "desk-pet", "set", "L2", "--project", "desk-pet"], 0, "L2", "L1"),
+    (["--project", "notes-site", "set", "L2", "--project", "desk-pet"], 3, "L1", "L1"), (["set", "L2"], 0, "L2", "L2")])
+def test_the_project_may_be_named_before_or_after_the_word_set(tmp_path, capsys, argv, code, one, all_):
+    catalog(tmp_path)
+    assert (cli.main(["autonomy", *argv]) != 0) == (code != 0), capsys.readouterr()
+    assert (level("desk-pet")["level"], level("notes-site")["level"], level()["level"]) == (one, all_, all_)
+
+
+def test_merge_asks_the_project_named_on_either_side():
+    from ccx.commands.autonomy import _which
+    for argv in (["--project", "desk-pet", "merge", "r1"], ["merge", "r1", "--project", "desk-pet"]):
+        a = cli.parse(["autonomy", *argv])
+        _which(a)
+        assert a.project == "desk-pet"
 
 
 def test_setting_a_level_leaves_a_damaged_file_as_it_is(tmp_path):
@@ -776,3 +797,155 @@ def test_a_refusal_for_content_says_what_to_do_next(tmp_path):
     (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
     why = " ".join(automerge.merge(paths(), run_id, L2)["why_not"])
     assert f'git -C "{wt}" status' in why and f"ccx resume {run_id}" in why and "#1071" in why, why
+
+
+def typed(capsys, *argv):
+    code = cli.main([str(x) for x in argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def nobody_leads(monkeypatch):
+    for var in {v for ad in all_adapters() for v in ad.lead_env}:
+        monkeypatch.delenv(var, raising=False)
+
+
+def more_in_record(run_id, **more):
+    f = paths().runs / run_id / "run.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), **more}), encoding="utf-8")
+
+
+def protected_run(tmp_path, **kw):
+    repo, run_id = repo_with_run(tmp_path, branch="main", **kw)
+    more_in_record(run_id, mode="write", asked_in=str(repo))
+    return repo, run_id
+
+
+def on_the_list():
+    rows, bad = onlyperson.waiting(paths())
+    assert not bad
+    return rows
+
+
+def test_a_merge_into_a_protected_branch_that_an_ai_in_the_lead_typed_waits_for_the_person(tmp_path, monkeypatch, capsys):
+    """And the line on their list does it once they typed it."""
+    repo, run_id = protected_run(tmp_path)
+    before = git(repo, "rev-parse", "HEAD")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id)
+    assert code == 2 and "kept_for_the_person" not in out and not on_the_list()       # it only looked
+    for _ in range(2):                                                       # asked again: still one
+        code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+        assert code == 2 and not out["merged"] and out["kept_for_the_person"] is True and any("is protected" in x for x in out["why_not"])
+        (row,) = on_the_list()
+    assert row["what"] == "merge" and row["who"] == "claude" and not row["against"] and "why_not" not in out["next"], (row, out)
+    assert git(repo, "rev-parse", "HEAD") == before and not wq.load(repo)["items"]
+    assert any(row["line"] in str(x) for x in waiting.asks(paths())[0])
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, *shlex.split(row["line"])[1:])
+    assert code == 0 and [x["run"] for x in out["accepted"]] == [run_id], out
+    assert "y2 = 2" in git(repo, "show", "main:a.py") and not on_the_list()
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and "it is in the project already" in out["next"] and not on_the_list(), out
+
+
+def test_what_speaks_against_a_merge_is_on_the_persons_list_too(tmp_path, monkeypatch, capsys):
+    """`ccx q accept` takes in what is named also when the person had stopped it: they have to see that."""
+    repo, run_id = protected_run(tmp_path)
+    more_in_record(run_id, risk="visible")
+    (paths().runs / run_id / "stop.request").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    (row,) = [x for x in waiting.asks(paths())[0] if x["kind"] == "big"]
+    assert out["kept_for_the_person"] is True and "why_not" in out["next"]
+    assert "a stop was requested" in row["against"] and "risk is visible" in row["against"] and "protected" not in row["against"], row
+    monkeypatch.chdir(repo)
+    assert cli.main(["now"]) == 0 and f"speaks against it: {row['against']}" in capsys.readouterr().out
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, "q", "accept", run_id, "--into-protected", "--cwd", repo, "--check", "exit 0")      # by another line
+    assert code == 0 and not on_the_list(), out
+
+
+def test_a_request_goes_when_another_run_of_the_same_work_is_taken_in(tmp_path):
+    p = paths()
+    more = ({"about": "r2"}, {"about": [["r2"]]}, {})                        # a damaged file; one of another kind
+    for n, x in enumerate(({"about": ["r2", "r1"]}, *more)):
+        onlyperson._keep(p, {"id": f"{n}23456789abc", "what": "merge", "line": "ccx q", "said": "ccx q", "folder": "x", "at": time.time(), **x}, "")
+    onlyperson.settled(p, {"r1"})
+    assert [x["id"][0] for x in on_the_list()] == ["1", "2", "3"]
+
+
+def test_an_ai_is_not_told_the_line_when_it_could_not_be_kept(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(onlyperson, "MOST", 0)
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and out["kept_for_the_person"] is False and "--into-protected" not in json.dumps(out) and not on_the_list()
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["no context", "own context"])
+def test_a_piece_of_a_project_in_a_folder_is_taken_in_there(tmp_path, monkeypatch, capsys, own):
+    """The repository has a queue of its own, with a piece of the same name."""
+    repo, run_id = protected_run(tmp_path)
+    sub = repo / "part b"
+    sub.mkdir()
+    if own:
+        (sub / ".ccx").mkdir()
+        (sub / ".ccx" / "context.md").write_text("b", encoding="utf-8")
+    for root in (repo, sub):
+        assert typed(capsys, "q", "add", "add ys", "--brief", "add ys", "--cwd", root)[0] == 0
+    wq.update(sub, "q1", status="done", run=run_id, worktree=json.loads((paths().runs / run_id / "run.json").read_text(encoding="utf-8"))["cwd"])
+    more_in_record(run_id, asked_in=str(sub), label="q:q1")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    (row,) = on_the_list()
+    assert out["kept_for_the_person"] is True and Path(row["folder"]).name == "part b", out
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, *shlex.split(row["line"])[1:])
+    assert code == 0 and wq.load(sub)["items"]["q1"]["merged"] and not wq.load(repo)["items"]["q1"].get("merged"), out
+
+
+def test_what_goes_into_a_linked_worktree_of_the_project_is_said_to_need_a_hand(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path)
+    (repo / ".ccx").mkdir(exist_ok=True)
+    (repo / ".ccx" / "context.md").write_text("x", encoding="utf-8")
+    git(repo, "checkout", "-qb", "other")
+    git(repo, "worktree", "add", "-q", str(linked := tmp_path / "linked"), "main")
+    wt = make_worktree(linked, "20261025-000001-abcd")
+    (paths().runs / "20261025-000001-abcd").mkdir()
+    (wt / "a.py").write_text("x = 2\n", encoding="utf-8")
+    rec = json.loads((paths().runs / run_id / "run.json").read_text(encoding="utf-8"))
+    (paths().runs / "20261025-000001-abcd" / "run.json").write_text(json.dumps(
+        {**rec, "run_id": "20261025-000001-abcd", "cwd": str(wt), "asked_in": str(linked)}), encoding="utf-8")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", "20261025-000001-abcd", "--apply")
+    assert code == 2 and "commit what `git -C" in out["next"] and "merge --no-ff" in out["next"] and not on_the_list(), out
+
+
+def test_a_queue_that_cannot_be_read_leaves_the_refusal_as_it_was(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path)
+    monkeypatch.setattr(wq, "load", mock.Mock(side_effect=wq.QueueUnreadable("another program has it open")))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and any("is protected" in x for x in out["why_not"]) and "cannot tell now" in out["next"] and not on_the_list(), out
+
+
+def test_who_else_types_a_merge_into_a_protected_branch(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path)
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")        # the person: told the line, no need to keep it
+    assert code == 2 and f"`ccx q accept {run_id} --into-protected`" in out["next"] and "kept_for_the_person" not in out and not on_the_list()
+
+
+def test_what_the_person_could_not_take_in_either_is_not_put_on_their_list(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path, check=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and "did not end well" in out["next"] and not on_the_list(), out
+
+
+def test_a_refusal_for_another_reason_stays_as_it_was(tmp_path, monkeypatch, capsys):
+    repo, run_id = repo_with_run(tmp_path, lines=300)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and "next" not in out and not on_the_list(), out

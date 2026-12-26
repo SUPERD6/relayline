@@ -1,8 +1,9 @@
-"""When a dispatched agent's program ends without a result (killed, crashed, gave up): may another vendor's agent go on,
+"""When a dispatched agent's program ends without a result (killed, crashed, gave up, or ended by ccx as it gave no output): may another vendor's agent go on,
 and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something else, the session-start notice about
 another tool's own stopped conversation."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -43,10 +44,33 @@ def stopped_midway(oc) -> bool:
             and oc.exit_code not in (None, 0))
 
 
+def fell_silent(oc) -> bool:
+    """ccx ended it because nothing came from it for `run.stall_minutes`, and it had given no result. One that was still busy
+    when its time was up (`defaults.timeout_sec`) is not this: the job may just be too long, for the next one too."""
+    return bool(oc) and oc.stalled and oc.kind == "timeout" and not oc.result
+
+
+def not_over(oc, ended: tuple, cfg: dict) -> str | None:
+    """Of one that ccx ended itself: why it is not certain that nothing of it is at work any more, so that nobody may edit
+    beside it. None when ccx could look at everything and found nothing."""
+    left, whole = _left_by(*ended, stopped=oc)
+    if left:
+        return why_beside(said_left(left))
+    if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
+        return f"it is not certain that all of it has ended ({doubt})"
+    deep = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1 < int((cfg.get("defaults") or {}).get("max_depth", 1))
+    # a run of its own, and what that left, are none of the programs above
+    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if deep else None
+
+
+def why_beside(left: list[str]) -> str:
+    return f"{', '.join(left)} still runs and may edit the files"
+
+
 def way_on(cfg: dict, agent: str, oc, ephemeral: bool = False) -> str | None:
     """Who is asked to go on after `agent` ended without a result: "crash" = whom defaults.crash_fallback names (it stopped
-    midway), "quota" or "" = as after a quota stop (its CLI said that the login was refused). None: nobody."""
-    if stopped_midway(oc):
+    midway or fell silent), "quota" or "" = as after a quota stop (its CLI said that the login was refused). None: nobody."""
+    if stopped_midway(oc) or fell_silent(oc):
         return "crash" if enabled(cfg, agent) and not ephemeral else None
     return ("quota" if enabled(cfg) else "") if oc and refused_login(oc) else None
 
@@ -73,22 +97,32 @@ def logins(record: dict) -> list[str]:
 
 
 def left_by(pid: int | None, pid_start: str | None, record: dict | None = None,
-            wait: float = WAIT_S) -> list[tuple[int, str, str]]:
+            wait: float | None = None) -> list[tuple[int, str, str]]:
     """Programs the agent that ended last (its recorded pid and start) started that still run after a short wait, (number,
     name, start) each; not on Windows also what the run's earlier tries left, and those in a session of their own. Not
-    those already named for one before it (`note_left`): the job went on beside them. Only named, never ended (on Windows the
-    link to the agent is evidence, not proof)."""
+    those already named for one before it (`note_left`): the job went on beside them. What a stop named for the last one
+    itself is looked for again. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
+    return _left_by(pid, pid_start, record, wait)[0]
+
+
+def _left_by(pid: int | None, pid_start: str | None, record: dict | None = None, wait: float | None = None,
+             stopped=None) -> tuple[list[tuple[int, str, str]], bool]:
+    """`left_by`, and whether ccx could look at everything. A look that did not come to its end is made again: it says of nobody that
+    they have ended. `stopped`: of one that ccx ended, also the ccx commands it ran and all that ran under it then."""
     from .runners import left_others, still_at_work
-    end, record = time.monotonic() + wait, record or {}
-    known = {(n, at) for n, _, at in left_of(attempts_of(record))}
+    end, record, seen = time.monotonic() + (WAIT_S if wait is None else wait), record or {}, {}
+    tries = attempts_of(record)
+    known, own = {(n, at) for n, _, at in left_of(tries[:-1])}, left_of(tries[-1:])
     while True:
-        left = {x[0]: x for x in (*left_others(pid, pid_start), *still_at_work(record.get("run_id"))[0]) if (x[0], x[2]) not in known}
-        if not left or time.monotonic() >= end:
-            return list(left.values())
+        found, whole = still_at_work(record.get("run_id"), stopped.was_under if stopped else None, told=own, every=bool(stopped))
+        left = {x[0]: x for x in (*left_others(pid, pid_start), *found) if (x[0], x[2]) not in known}
+        seen = left if whole else {**seen, **left}
+        if not seen and whole or time.monotonic() >= end:
+            return list(seen.values()), whole
         time.sleep(0.25)
 
 
-def still_running(*ended, wait: float = WAIT_S) -> list[str]:
+def still_running(*ended, wait: float | None = None) -> list[str]:
     """The same in words, for an agent that stopped midway: while there are any, nobody else may edit its files."""
     return said_left(left_by(*ended, wait=wait))
 
@@ -172,20 +206,20 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
         out["left_out"] = ", ".join(left)
     if without:
         out["without"] = ", ".join(without)
-    if still := [*left_by(*ended, wait=0), *still_left(record)]:          # what was just found first
+    if still := list(dict.fromkeys([*left_by(*ended, wait=0), *still_left(record)])):          # what was just found first
         out["running"] = said_left(still)
     return out
 
 
 def keep_prompt(run_dir, text: str) -> str | None:
     """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
-    from .transcript import redact
+    from .transcript import redact_words
     name, n = PROMPT, 1
     while (run_dir / name).exists():             # one file for each that went on
         n += 1
         name = PROMPT.replace(".", f"-{n}.")
     try:
-        (run_dir / name).write_text(redact(text), encoding="utf-8", errors="replace")
+        (run_dir / name).write_text(redact_words(text), encoding="utf-8", errors="replace")
         return name
     except OSError:
         return None
@@ -196,23 +230,37 @@ def without_prompt(move: dict) -> dict:
     return {k: without_prompt(v) if k == "before" and isinstance(v, dict) else v for k, v in move.items() if k != "prompt"}
 
 
-LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "login": "logged out"}
+LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "login": "logged out",
+        "stalled": "stuck without output"}
 
 
 def how_left(x: dict) -> str:
     """One of `hands` that did not end the job, in words."""
-    says = {"quota": " was out of quota", "capacity": "'s model was at capacity", "error": " stopped midway", "login": " was logged out"}
+    says = {"quota": " was out of quota", "capacity": "'s model was at capacity", "error": " stopped midway", "login": " was logged out",
+            "stalled": " was stuck without output"}
     return f"{x['agent']}{says[x['end']]}"
+
+
+def stopped_as(oc) -> dict:
+    """What `record["takeover"]` keeps of how the one before stopped; nothing for one that stopped midway."""
+    return {"logged_out": True} if refused_login(oc) else {"stalled": True} if fell_silent(oc) else {}
+
+
+def how_noted(note: dict) -> str:
+    """The same in words."""
+    end = "login" if note.get("logged_out") else "stalled" if note.get("stalled") else "error"
+    return how_left({"agent": note.get("from"), "end": end})
 
 
 def hands(record: dict) -> list[dict]:
     """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
-    refused for sure}. `hands_before`: those of the run this one goes on from as the same turn (`take_along`)."""
+    refused for sure, "stalled" when ccx ended it because nothing came from it}. `hands_before`: those of the run this one goes on from as the same turn (`take_along`)."""
     before = record.get("hands_before")
     before = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
     out = [{**x, "end": x["end"] if isinstance(x.get("end"), str) else None} for x in before]
     for a in attempts_of(record):
-        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else a.get("kind") if isinstance(a.get("kind"), str) else None,
+        kind = a.get("kind") if isinstance(a.get("kind"), str) else None
+        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else "stalled" if kind == "timeout" and a.get("stalled") else kind,
                "resets_at": a.get("retry_after")}
         if a.get("agent") and out and out[-1]["agent"] == a["agent"]:
             out[-1] = now
@@ -322,7 +370,7 @@ def crowd_not_left(record: dict, why: str) -> None:
 
 
 def nobody_went_on(record: dict, note: dict) -> None:
-    """`note`: {"from", ..., "not_switched"} of an agent that stopped midway or was logged out. The one that had taken over may be the one."""
+    """`note`: {"from", ..., "not_switched"} of an agent that stopped midway, was logged out or was stuck. The one that had taken over may be the one."""
     if (record.get("takeover") or {}).get("to"):
         record["takeover"]["then"] = {**note, "to": None}
     else:
@@ -421,7 +469,7 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
     could work but have no model fit for the job, and why; `takeover`: any agent was asked, not only those a quota stop
     may switch between."""
     if left:
-        return f"{', '.join(left)} still runs and may edit the files"
+        return why_beside(left)
     if no_task:
         return "the task as first given could not be read"
     from .plan import no_switch_reason

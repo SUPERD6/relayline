@@ -8,8 +8,10 @@ import sys
 
 from . import daymoney, happened, ledger, livecap, onlyperson
 from .config import load_config
+from .metering import of_reviews
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
+from .runroot import queue_piece
 
 CAPS = ("max_usd", "max_tokens")
 NEXT = "give a higher cap for the whole job, or do the rest yourself"
@@ -220,15 +222,14 @@ def before(p, prev: dict, job=None) -> dict:
         for k, v in zip(out, (usd, tokens, reads, unknown, unread)):
             out[k] += v
     for rid, rec in found.items():
-        rv = rec.get("review") or {}
         if rows := reviews.get(rid):       # every review there was: the record has the last one, and none that was dropped
-            rec = {**rec, "review": None}
+            rec = {**rec, "review": None, "review_dropped": None}
             for row in rows:
                 u = row.get("usage") or {}
                 add(row.get("ae_usd") or 0, sum(u.get(k) or 0 for k in ("input", "cached", "output")), u.get("cached") or 0,
                     int(ledger.row_cost_unknown(row)), int(ledger.row_usage_unread(row)))
         mine = _tokens(rec)
-        add(_spent(rec), mine["tokens"], mine["cache_reads"], _unknown(rec), _unread(rec) + (0 if rows else int(rv.get("used_unknown") or 0)))
+        add(_spent(rec), mine["tokens"], mine["cache_reads"], _unknown(rec), _unread(rec) + int(of_reviews(rec, "used_unknown")))
         if rid in first_ones:              # what came before it: a pipeline's earlier stages, a run that was cleaned up
             up = first_ones[rid]
             was, usd = rec.get("cap_chain") or {}, rec.get("max_usd_chain") or [0, 0]
@@ -250,17 +251,18 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
-def look(p, prev: dict, caps: dict) -> None:
-    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too."""
-    take_over(p, Request(to="", brief="", **caps), prev)
+def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
+    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
+    the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
+    take_over(p, Request(to="", brief="", handover=after, **caps), prev, ask=ask)
 
 
-def take_over(p, req, prev: dict | None) -> None:
+def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     """Tell a run that goes on with a job what that cost, and keep the caps last named for the job when none is named
     now. Raises JobSpent when one is used up."""
     if not prev:
-        if req.to and (over := over_usual(p, req)):
-            onlyperson.raised_cap(p, " ".join(["ccx run", *over]))
+        if (req.to or ask) and (over := over_usual(p, req)):
+            _raise(p, req, "run", over)
         return
     try:
         job = runs(p, prev)
@@ -281,7 +283,7 @@ def take_over(p, req, prev: dict | None) -> None:
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
     if req.max_usd is None and req.max_tokens is None:
-        return _tell(p, req, prev, raised)
+        return _tell(p, req, prev, raised, ask)
     try:
         cost = before(p, prev, job)
     except Exception as e:  # noqa: BLE001 — an odd old record never fails the run; its receipt says the cap may not hold
@@ -297,7 +299,7 @@ def take_over(p, req, prev: dict | None) -> None:
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
-    _tell(p, req, prev, raised)
+    _tell(p, req, prev, raised, ask)
 
 
 def over_usual(p, req) -> list[str]:
@@ -313,11 +315,20 @@ def over_usual(p, req) -> list[str]:
     return out
 
 
-def _tell(p, req, prev: dict, raised: list[str]) -> None:
-    """The next session's start says that the AI in the lead raised a cap; not for a look (no `to`)."""
-    if raised and req.to:
-        how = "run --carry-on" if not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
-        onlyperson.raised_cap(p, " ".join(["ccx", how, *raised]))
+def _tell(p, req, prev: dict, raised: list[str], ask: bool = False) -> None:
+    """A cap is raised: the person is asked, where that is switched on, and the next session's start says it when the AI in
+    the lead did it; not for a mere look (no `to`)."""
+    if raised and (req.to or ask):
+        how = "run --carry-on" if req.to and not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
+        _raise(p, req, how, raised)
+
+
+def _raise(p, req, how: str, raised: list[str]) -> None:
+    line, amounts = " ".join(["ccx", how, *raised]), " ".join(raised)
+    if req.to:
+        onlyperson.raised_cap(p, line, amounts)
+    else:                                  # before it detaches: the half that does the work tells
+        onlyperson.ask_cap(line, amounts)
 
 
 def more(spent: float, cap: float) -> float:
@@ -329,7 +340,7 @@ def later(p, req, rec: dict, counted: dict) -> None:
     """For a review of `rec`, or the fix round after it, that comes when the job may have gone on (ccx/latereview.py): the
     caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
-    if str(rec.get("label") or "").startswith("q:"):
+    if queue_piece(rec):
         req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
         return
     try:
@@ -341,16 +352,16 @@ def later(p, req, rec: dict, counted: dict) -> None:
     mine = _tokens(counted)
     for k, own in (("chain_usd", _spent(counted)), ("chain_tokens", mine["tokens"]), ("chain_cache_reads", mine["cache_reads"]),
                    ("chain_unknown", _unknown(counted)),
-                   ("chain_unread", _unread(counted) + int((counted.get("review") or {}).get("used_unknown") or 0))):
+                   ("chain_unread", _unread(counted) + int(of_reviews(counted, "used_unknown")))):
         setattr(req, k, max(0, getattr(req, k) - own))
 
 
 def raised(rec: dict) -> list[str]:
     """The option a resume of this run needs because its job has used up its cap: as much again on top. [] when there is
     something left, or no cap."""
-    was, lost = rec.get("cap_chain") or {}, rec.get("review_dropped") or {}
-    usd = (was.get("usd") or 0) + _spent(rec) + (lost.get("usd") or 0)
-    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"] + (lost.get("tokens") or 0)
+    was = rec.get("cap_chain") or {}
+    usd = (was.get("usd") or 0) + _spent(rec)
+    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"]
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:

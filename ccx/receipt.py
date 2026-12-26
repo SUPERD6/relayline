@@ -13,7 +13,7 @@ from .cliparts import left_of
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
-from .metering import cost_words
+from .metering import cost_words, of_reviews, own_usd
 from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before
@@ -51,9 +51,7 @@ UNREAD_NOTE = ("the usage of {n} attempt(s) could not be read (all of it, or a p
 
 
 def _spent(record: dict) -> float:
-    """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
-    (#1140, #1153)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+    return own_usd(record)
 
 
 def _capped(req: Request, record: dict, before: str) -> bool:
@@ -89,7 +87,8 @@ def clock(at) -> str:
 def _tokens(record: dict) -> dict:
     """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
     mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
-    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
+    reviews = (record.get("review") or {}).get("used") or {}, record.get("review_dropped") or {}
+    return {k: v + sum(int(x.get(k) or 0) for x in reviews) for k, v in mine.items()}
 
 
 def _unknown(record: dict) -> int:
@@ -97,7 +96,7 @@ def _unknown(record: dict) -> int:
     (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
     the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
     return (sum(1 for a in ledger.attempts_of(record) if learn.cost_unknown(a))
-            + int((record.get("review") or {}).get("usd_unknown") or 0))
+            + int(of_reviews(record, "usd_unknown")))
 
 
 def _unread(record: dict) -> int:
@@ -162,15 +161,15 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in
-              ("unknown", "partial", "filtered", "basis_changed", "added_to", "written", "edited"))):
+              ("unknown", "partial", "filtered", "may_leave_out", "basis_changed", "added_to", "written", "edited"))):
             level, scope = "independent_verified", covers["files"]
     if (review.get("review_mode") == "tests" and review.get("independent") is True
             and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
-            and not review.get("unknown_reasons")):
+            and not review.get("unknown_reasons") and review.get("status", "done") == "done"):
         level = "independent_verified"
         scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
     return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],
@@ -519,7 +518,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
         on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
-        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
                         f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                         "run; check the work yourself, or go on with "
                         f"`{on} {livecap.flag(m)} "
@@ -529,7 +528,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
                            {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
-        n = (before.get("unknown_attempts") or 0) + unread + int((record.get("review") or {}).get("used_unknown") or 0)
+        n = (before.get("unknown_attempts") or 0) + unread + int(of_reviews(record, "used_unknown"))
         if n and not record.get("pipeline"):      # #1769: the tokens above are then a part, and the cap holds for that
             out["cap_used"]["unknown_attempts"] = n
     unpriced = unpriced_cap(record)
@@ -688,7 +687,7 @@ def _usd(record: dict, res: dict) -> float:
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:
         return cc["ae_usd"]
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+    return _spent({**record, "review": res.get("review")})
 
 
 def _next(record: dict) -> str:

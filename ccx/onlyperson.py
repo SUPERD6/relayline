@@ -4,7 +4,8 @@ project's files, and clearing files or records away.
 A sub-agent ccx started can type any ccx command. The ones in TABLE are not done for it: what it asked for is kept in
 `<hub>/ccx/only-person/<id>.json`, and ccx/waiting.py shows it to the person with the line to type if they agree. A leading
 AI at the person's own terminal cannot be told from the person for certain, so it is not stopped: what it did is written to
-`done.jsonl` there, and the next session's start tells the person (`to_tell`). None of this holds a program that sets out
+`done.jsonl` there, and the next session's start tells the person (`to_tell`). What it asks for and ccx never does for it, a merge
+into a protected branch by `ccx autonomy merge`, waits on the same list (`leave`). None of this holds a program that sets out
 to pass ccx by (docs/threat-model.md).
 
 "yes" is a word said for the person or for the lead who judges the work: it is not kept, and only a sub-agent that is
@@ -77,8 +78,9 @@ TABLE = {
     # the piece keeps the amount; both at once: `through` looks at the yes first
     **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
        for x in ("run", "resume")},
-    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None else _said_yes(a), True),     # a
-    # pipeline: the same
+    # a pipeline: the same. Another job asks for itself, where it starts (`raised_cap`): here only a sub-agent's is kept
+    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None or _over(a) else _said_yes(a),
+                       lambda a: a.run_id.startswith("w-")),
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -95,7 +97,8 @@ TABLE = {
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
     ("fresh", None): (lambda a: a.launch and "write", False),               # the same
-    ("run", None): (_said_yes, False),
+    ("run", None): (lambda a: "cap" if _over(a) else _said_yes(a), False),
+    ("way", None): (lambda a: _over(a) and "cap", False),
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),
@@ -114,7 +117,8 @@ def _raises(a) -> bool:
         now = queue.current_budget(queuerules.root_of(a))
     except (OSError, ValueError):
         return True                                         # what is there cannot be read: rather say it once too often
-    return now is not None and not a.usd <= now
+    a.no_raise = now is None or a.usd <= now                 # it is held to that when it is written (`ccx q budget`)
+    return not a.no_raise
 
 
 def _lifts(a) -> bool:
@@ -128,6 +132,21 @@ def _lifts(a) -> bool:
                      a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
+
+
+def _over(a) -> bool:
+    """Is a cap typed for this job (0: none) above the one the job has, or for a new one above the usual one?"""
+    typed = {k: v for k in ("max_usd", "max_tokens") if isinstance(v := getattr(a, k, None), (int, float))}
+    if not typed or getattr(a, "dry_run", False):
+        return False
+    from . import ledger
+    from .config import load_config, paths
+    try:
+        on = getattr(a, "run_id", None) or getattr(a, "after", None)
+        have = ledger.load_run(paths(), on) if on else load_config(paths()).get("run") or {}
+        return any((cap := have.get(k + "_cap" if on else k)) and not 0 < v <= cap for k, v in typed.items())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False                                        # the command itself says what is wrong there
 
 
 def _later(a) -> bool:
@@ -150,17 +169,63 @@ def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, 
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
 
-def _who() -> str:
+def who_types() -> str:
     """Who typed this: CCX_LEAD can say that an AI did, not that none did (as in lead.a_person)."""
     from .lead import lead_identity
     who = lead_identity()
     return who if who != "user" else lead_identity({k: v for k, v in os.environ.items() if k != "CCX_LEAD"})
 
 
-def raised_cap(p, line: str) -> None:
-    """A job goes on with a higher cap than it had, or begins with one above what is set (jobcost.take_over, over_usual): told
-    as the commands above are. A sub-agent never gets there, it can start no work."""
-    if (who := _who()) != "user":
+def first_change(cwd) -> None:
+    """At a terminal, before a job that may be the first to change files in this project: ask whoever sits there, if it is the
+    person (ccx/firstchange.py). Raises holds.Held without a yes."""
+    from . import firstchange, holds, nested
+    from .config import paths
+    from .lead import a_person
+    if not firstchange.needed(cwd):
+        return
+    here = a_person()
+    said = None if not here and nested.inside_job(paths()) else firstchange.window(cwd)
+    typed = firstchange.yes_typed(cwd) if said is None and here else None
+    if said is None and typed is None:
+        raise holds.Held(firstchange.stop(cwd))
+    if typed is False:
+        raise holds.Held("nothing was started: you did not agree that AIs change files in this project")
+    if said:
+        raise holds.Held(f"{firstchange.stop(cwd)}. The Windows Hello window gave no yes: {said}")
+    firstchange.settle(cwd)
+
+
+CAP_BG = "CCX_CAP_BG"       # to the detached half of `--bg`: the word personcheck.hand_on gave for its line
+
+
+class NoAnswer(ValueError):
+    """The person could not be asked, or did not answer. That is no yes, and no no either: it waits for them (`through`)."""
+
+
+def ask_cap(line: str, amounts: str) -> None:
+    """A job is to go on with a higher cap than it had, or to begin with one above what is set: the Windows Hello window asks
+    first, as for the commands of TABLE, where it is switched on. ValueError without a yes. `line`: what it says there;
+    `amounts`: the caps in it."""
+    from . import personcheck
+    folder = os.getcwd()
+    answer, why = personcheck.check("cap", line.split()[1:], folder)
+    if answer not in ("off", "ok"):
+        raise (ValueError if answer == "no" else NoAnswer)(
+            f"nothing was started: to {WORDS['cap']} (`{line}`), the person has to agree in the Windows Hello window, and "
+            + ("they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why}). An AI tells the "
+            "person and does not try another way")
+    personcheck.passed([CAP_BG], folder, answer == "ok", amounts=amounts)
+
+
+def raised_cap(p, line: str, amounts: str) -> None:
+    """The same where the job starts (jobcost.take_over, over_usual), unless the half of the command that started this one has
+    asked; and told as the commands above are. A sub-agent never gets there, it can start no work."""
+    from . import personcheck
+    before = personcheck.handed_on(p, [CAP_BG], os.getcwd(), CAP_BG)
+    if not before or before.get("amounts") != amounts:
+        ask_cap(line, amounts)
+    if (who := who_types()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
 
@@ -175,6 +240,16 @@ def asked(a) -> tuple[str, bool | str] | None:
 
 def through(a, argv: list[str], run) -> int:
     """`run(a)`, unless this command is the person's and a sub-agent typed it: then it is kept for them and not done."""
+    try:
+        return _through(a, argv, run)
+    except NoAnswer:                                        # from where the job would have started (`ask_cap`)
+        from .config import paths
+        with contextlib.suppress(OSError):
+            _keep(paths(), _request(a, argv, "cap"), "", who_types())
+        raise
+
+
+def _through(a, argv: list[str], run) -> int:
     said = asked(a)
     if not said or getattr(a, "grant", None) is not None:   # a grant is the person's yes: grant_actions.py checks it
         return run(a)
@@ -188,7 +263,7 @@ def through(a, argv: list[str], run) -> int:
         if os.environ.get("CCX_DEPTH"):
             raise
         p = None
-    if what == "yes" or a.cmd == "q" and _said_yes(a):
+    if what == "yes" or a.cmd in ("q", "run", "resume") and _said_yes(a):
         if why := nested.inside_job(p, sure=True) if p else None:
             print(json.dumps({"ok": False, "refused": "only the person", "why": "only the person, or the AI that leads "
                               f"for them, may say yes to work or judge it, and {why}", "next": "do not try another way: "
@@ -216,6 +291,9 @@ def through(a, argv: list[str], run) -> int:
         later = _later(a) if not again else again.get("later") is True
         answer, why = ("ok", "") if again and again["agreed"] else personcheck.check(what, argv, row["folder"], later)
         if answer not in ("off", "ok"):
+            if answer != "no" and p:                        # they were not there: it waits for them
+                with contextlib.suppress(OSError):
+                    _keep(p, row, "", who_types())
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
                                   "they did not" if answer == "no" else "they could not be asked, or nobody answered")
@@ -228,7 +306,7 @@ def through(a, argv: list[str], run) -> int:
         # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
         a.person_agreed = answer == "ok" and not (again or {}).get("by_itself")
         a.agreed_later = later                              # the window said so
-    who = _who() if tell and not again else "user"
+    who = who_types() if tell and not again else "user"
     # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
     begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
     code = None
@@ -251,10 +329,28 @@ def through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
+def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
+    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
+    with what speaks `against` it. False: it could not be."""
+    from types import SimpleNamespace
+    row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
+    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else [])
+    return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
+
+
+def settled(p, runs: set[str]) -> None:
+    """These were taken in, whatever line did it: nothing about them waits any more (`leave`). A run that went on
+    from one after it was asked for is not known here: that request goes by itself after DAYS."""
+    for row in waiting(p)[0]:
+        if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
+            with contextlib.suppress(OSError):
+                _file(p, row["id"]).unlink(missing_ok=True)
+
+
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
-    if (who := _who()) != "user":
+    if (who := who_types()) != "user":
         _note(paths(), {"what": "cap", "short": line}, who, ok)
 
 
@@ -319,8 +415,11 @@ def _file(p, rid: str) -> Path:
     return p.state / FOLDER / f"{rid}.json"
 
 
-def _keep(p, row: dict, why: str) -> bool:
-    """False: it could not be written, or too many wait already."""
+def _keep(p, row: dict, why: str, who: str = "") -> bool:
+    """False: it could not be written, or too many wait already. `who`: the AI in the lead that asked; what the person typed
+    needs no place in their list."""
+    if who == "user":
+        return False
     there = list((p.state / FOLDER).glob("*.json"))         # before reading: one that comes in meanwhile is not old
     have = waiting(p)[0]
     for f in there:
@@ -336,19 +435,20 @@ def _keep(p, row: dict, why: str) -> bool:
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
             rec = ledger.read_record(p.runs / run / "run.json")
             agent = rec.get("agent") or rec.get("to")
-    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""}, cache=False)
+    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else who}, cache=False)
     return _file(p, row["id"]).is_file()
 
 
 def waiting(p) -> tuple[list[dict], int]:
-    """(what sub-agents asked for that waits for the person, how many files could not be read). Reads only."""
+    """(what AIs asked for that waits for the person, how many files could not be read). Reads only."""
     out, bad = [], 0
     for f in sorted((p.state / FOLDER).glob("*.json")):
         try:
             row = json.loads(f.read_text(encoding="utf-8"))
             if not (row["what"] in WORDS and row["id"] == f.stem and isinstance(row["line"], str | None)
                     and (row["line"] is None or _whole(row["line"]))
-                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))):
+                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))
+                    and isinstance(row.get("against", ""), str)):
                 raise ValueError("not a request")
             if time.time() - _then(row["at"]) < DAYS * 86400:
                 out.append(row)

@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from ccx import config, doctor
+from ccx import config, delegate, doctor
+from ccx.commands import install
 
 
 @pytest.fixture
@@ -26,6 +27,34 @@ def test_broken_config_warns_on_stderr_with_place_and_hint(user_cfg, capsys):
     assert "single quotes" in err and "ccx doctor" in err
     config.hub_dir()
     assert capsys.readouterr().err == ""                                    # once per process, not on every call
+
+
+MARK = "\ufeff"
+
+
+@pytest.mark.parametrize("text", [MARK + "hub = '{hub}'\n", "hub = '{hub}'\n"])
+def test_a_mark_an_editor_puts_at_the_start_changes_nothing(user_cfg, tmp_path, text):
+    hub = tmp_path / "mine"
+    user_cfg.parent.mkdir(parents=True, exist_ok=True)
+    user_cfg.write_text(text.format(hub=hub), encoding="utf-8")
+    assert (config.hub_dir(), config.hub_unknown(), install._saved_hub()) == (hub, None, hub.resolve())
+    config.require_hub()
+    assert doctor.config_row(config.Paths(hub))[0] == "ok"
+
+
+@pytest.mark.parametrize("text", [b'hub = "C:\\Users\\x\\hub"\n', b"hub = [1]\n", b"hub = 3\n", b"hub = '/a\n", "hub = '/a'\n".encode("utf-16")])
+def test_nothing_starts_while_it_cannot_be_told_which_hub_is_meant(user_cfg, tmp_path, monkeypatch, text):
+    """Its caps and its settings for safety are not those of the default hub."""
+    user_cfg.parent.mkdir(parents=True, exist_ok=True)
+    user_cfg.write_bytes(text)
+    p = config.Paths(tmp_path / "hub")
+    with pytest.raises(ValueError, match="nothing was started: .*which hub"):
+        delegate.run(delegate.Request(to="codex", brief="x", mode="read", cwd=tmp_path), p)
+    with pytest.raises(ValueError, match="nothing was started: .*which hub"):
+        config.require_hub()
+    assert not p.runs.exists() or not list(p.runs.iterdir())
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))               # said another way: it is known
+    config.require_hub()
 
 
 def test_broken_layout_names_file_line_and_hint(tmp_path, monkeypatch, capsys):

@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import filemoves, swap, workspace
+from ccx import filemoves, swap, untracked, workspace
 from ccx.config import Paths
 
 LINES = "".join(f"line {i}\n" for i in range(30))
@@ -400,3 +400,25 @@ def test_edited_on_top_of_what_came_in(tmp_path, monkeypatch):
     assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == was
     (x.work / "a.txt").write_text(LINES, encoding="utf-8", newline="")
     assert x.take() == 7 and x.files()["a.txt"] == first
+
+
+@pytest.mark.parametrize("stamps", [True, False], ids=["", "an older record"])
+@pytest.mark.parametrize("same_size", [True, False])
+def test_a_file_too_big_to_read_that_was_changed_after_the_job(tmp_path, monkeypatch, same_size, stamps):
+    monkeypatch.setattr(untracked, "MARK_HASH_TOTAL", 10)
+    x = Copy(tmp_path, lambda c: (c / "big.bin").write_bytes(b"1" * 20))
+    note = x.p.runs / x.runs[0]["run_id"] / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    assert "big.bin" not in snap["end_blobs"] and "big.bin" in snap["end_stamps"]
+    if not stamps:
+        del snap["end_stamps"]
+        note.write_text(json.dumps(snap), encoding="utf-8")
+    was, st = x.files(), os.stat(x.copy / "big.bin")
+    (x.copy / "big.bin").write_bytes(b"2" * (20 if same_size else 21))
+    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: big.bin"):
+        x.take()
+    assert x.files() == was
+    (x.copy / "big.bin").write_bytes(b"1" * 20)
+    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert x.take() == 1 and x.files() == {**was, "big.bin": b"1" * 20}
