@@ -131,7 +131,8 @@ def test_what_sh_cannot_read_is_refused(folder, cmd, why):
     ("a\nb\nc", "(a)&& (b)&& (c)"),
     ("a\r\nb\rc\r\n", "(a)&& (b)&& (c)"),
     ("rem a note\na\n:: another\n@REM\n\nb", "(a)&& (b)"),
-    ("remove x\na", "(remove x)&& (a)"),
+    ("remove x\n# a note\na", "(remove x)&& (a)"),
+    ("dir C:\\\na", "(dir C:\\)&& (a)"),
     ("a ^\n  --flag\nb", "(a   --flag)&& (b)"),
     ("a\nb ^", "(a)&& (b)"),
     ("echo hi)\necho (x) ^( \"(\"", '(echo hi^))&& (echo ^(x^) ^( "(")'),
@@ -146,7 +147,8 @@ def test_what_cmd_exe_is_given(cmd, given):
     ('python -c "print(1)\nprint(2)"', "quotation on the next line .line 1"),
     ("set X=1\necho %X%", "fills in %X%"), ('a\nset "Path=x;%PATH%"\nb "%path:~0,3%"', "fills in %path:~0,3%|fills in %path%"),
     ("cd sub\necho %CD%", "fills in %CD%"), ("a\nif %errorlevel% neq 0 exit 1", "fills in %errorlevel%"),
-    ("a & rem b\nc", "`rem` in line 1"), ("rem a\n:: b", "no command"), ("\n \n", "no command"),
+    ("a \\\n  --flag", r"after `\\` .line 1"), ("a &&\nb", "after `&&`"), ("a |\nb", "after `.` .line 1"),
+    ("if exist x (\n  a\n)", "brackets around commands .* .line 1"), ("a & rem b\nc", "`rem` in line 1"), ("rem a\n:: b", "no command"), ("\n \n", "no command"),
 ])
 def test_what_cmd_exe_cannot_do_is_refused(cmd, why):
     with pytest.raises(ValueError, match=why):

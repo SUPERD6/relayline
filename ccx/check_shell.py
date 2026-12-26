@@ -89,7 +89,7 @@ def find_bash(env: dict) -> str | None:
 
 
 _HERE_DOCUMENT = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+)""")
-_REMARK = re.compile(r"[\s@]*(?:rem(?!\w)|::)", re.I)
+_REMARK = re.compile(r"[\s@]*(?:rem(?!\w)|::|#)", re.I)
 _CMD_SETS = re.compile(r"\bset\s+(?:/[ap]\s+)?\"?(\w+)=", re.I)
 _CMD_BLOCK = re.compile(r"[\s@]*(?:if|for)\b|(?:^|[&|(])[\s@]*\(", re.I)      # brackets that group commands
 _CMD_LITERAL = re.compile(r'"[^"]*"|\^.')                                      # what cmd.exe takes as it stands
@@ -183,6 +183,8 @@ def _cmd_parts(text: str) -> list[str]:
         now, line = line.strip(), ""
         if not now or _REMARK.match(now):
             continue
+        if (goes_on := re.search(r"(?:&&|\|| \\)\s*$", plain)) and n < len(lines):
+            raise ValueError(f"cmd.exe does not go on in the next line after `{goes_on[0].strip()}` (line {n}); `^` does that")
         if re.search(r"[&|(][\s@]*rem(?!\w)", plain, re.I):
             raise ValueError(f"cmd.exe would take all that follows `rem` in line {n} for the remark")
         if parts and (early := next((v for v in re.findall(r"%(\w+)(?::[^%]*)?%", now) if v.upper() in was_set), "")):
@@ -191,7 +193,10 @@ def _cmd_parts(text: str) -> list[str]:
         was_set.update(v.upper() for v in _CMD_SETS.findall(now))
         if re.search(r"(?:^|[&|(])[\s@]*(?:cd|chdir|pushd|popd)\b", plain, re.I):
             was_set.add("CD")
-        if not _CMD_BLOCK.search(plain):              # a bracket that is text would end the block each line is put in
+        if _CMD_BLOCK.search(plain):
+            if plain.count("(") != plain.count(")"):
+                raise ValueError(f"cmd.exe needs the brackets around commands on one line (line {n})")
+        else:                                         # a bracket that is text would end the block each line is put in
             now = re.sub(r'("[^"]*"|\^.)|([()])', lambda m: m[1] or "^" + m[2], now)
         parts.append(now)
     return parts
