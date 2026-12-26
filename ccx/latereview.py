@@ -713,7 +713,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
                 owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
-                why = _why(e, named=not str(e))
+                why = _why(e, named=False) or type(e).__name__
     finally:
         if release:
             release()

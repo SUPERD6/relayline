@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from ccx import discuss, latereview, leadview, receipt, transcript, wake
+from ccx import discuss, latereview, leadview, owed, receipt, transcript, wake
 from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
 from ccx.review import downgrade, verdict
@@ -122,6 +122,9 @@ def test_masked_before_it_is_cut():
     assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
     assert KEY[:8] not in latereview._why(ValueError("x" * 275 + " " + KEY)) and latereview._why(ValueError("no disk"), named=False) == "no disk"
+    assert KEY[:8] not in owed.mark("w", "x" * 370 + " " + KEY, [])["error"]
+    late = {**rec, "kind": "review_issues", "review": {**rec["review"], "late": True}, "fix_round_not_started": "x" * 210 + " " + KEY}
+    assert KEY[:8] not in receipt.compact(late)["needs_lead"] and "The person decides" in receipt.compact({**late, "fix_round_not_started": "no"})["needs_lead"]
 
 
 def test_the_lines_for_a_terminal():

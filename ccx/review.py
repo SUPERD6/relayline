@@ -1344,6 +1344,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     from .metering import attempts_of
     from .agents import find_bin, vendor
     from .rungs import split_rung
+    from .transcript import cut
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests
@@ -1587,8 +1588,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
-                                                                 "summary": (rev.get("error") or "")[:300],
-                                                                 "error": (rev.get("error") or "all reviewers failed")[:300]}
+                                                                 "summary": cut(rev.get("error") or "", 300),
+                                                                 "error": cut(rev.get("error") or "all reviewers failed", 300)}
         if v["verdict"] != "not-run":
             break
         if rev.get("git_held") or rev.get("disk_full") or rev.get("offline"):      # #1656, #1876: no other reviewer can start here; what this one said and cost stays
@@ -1603,9 +1604,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                               quota=bool(waits)))       # that one is no failed try
         return
     if spent and v["verdict"] == "not-run":
-        v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
-                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
-                         " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
+        v["error"] = cut(f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
+                         + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
+                            " and no reviewer on another quota may be asked") + f" ({v['error']})", 300)
     if late and v["verdict"] == "not-run" and not rev.get("git_held") and not rev.get("disk_full"):
         out = {x["who"]: x for x in owed.able(p, cfg, [split_rung(x) for x in tried])[1]}
         v.update(owed.mark(why, v["error"].removeprefix("not reviewed: "),
@@ -1641,7 +1642,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 unread += sum(1 for a in attempts if ledger.usage_unread(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
-                    "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
+                    "verdict": "not-run", "error": cut(crev.get("error") or "all reviewers failed", 300)}
                 confirmation = reviewer_receipt(tried[-1], crev)
                 repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
                                   **{f"confirm_{k}": value for k, value in confirmation.items()})

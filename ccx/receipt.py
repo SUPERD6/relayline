@@ -415,8 +415,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
         out["needs_lead"] = cut(f"review_failed: {first}", 300)
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
-        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
-                             f"{record['fix_round_not_started']}. The person decides")[:300]
+        out["needs_lead"] = cut(f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                                f"{record['fix_round_not_started']}. The person decides", 300)
     if left := left_behind(record):
         out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
             f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
