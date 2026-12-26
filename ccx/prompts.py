@@ -290,6 +290,14 @@ ESCALATE = """[ccx escalation {run_id}] The previous attempt ended with status={
 You now run on a stronger model. Re-check the earlier reasoning, finish the original task, and return the JSON result."""
 
 
+def still_asked(result: dict | None) -> str:
+    """For the attempt after one that was blocked by a question: without it, it would go on as if nothing had been asked."""
+    asked = (result or {}).get("open_questions") if (result or {}).get("status") == "blocked" else None
+    asked = " | ".join(str(x) for x in (asked if isinstance(asked, list) else [asked]) if str(x or "").strip())
+    return asked and (f"\n\nThe attempt before you asked: {asked[:600]}\nLook for the answer in the project. If only a person can "
+                      "know it, do not guess: end with status blocked and ask it again in open_questions.")
+
+
 # P0-8, [escalate] on_self_checked = "rung": the summary ESCALATE carries when ccx's check passed only on tests the
 # sub-agent wrote or changed in this run (pg1: 18 hidden-test failures behind a passing test_own.py)
 SELF_CHECKED_RETRY = ("ccx's acceptance check passed, but every test it ran was written or changed by you in this run, "

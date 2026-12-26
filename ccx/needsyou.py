@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, livecap, notin, owed, own_files
-from .assessment import late_problems, review_shown
+from . import jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
+from .assessment import files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -24,6 +24,12 @@ def is_test(rec: dict, roots: list[Path]) -> bool:
 LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
               "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
               "then `ccx verify {rid} --ok 1|0`.")
+
+
+def _names(left: dict | None) -> str:
+    """The files that were not in a review (assessment.files_before)."""
+    files = [str(f) for f in (left or {}).get("files") or []]
+    return ", ".join(files[:5]) + (" ..." if len(files) > 5 or (left or {}).get("more") else "") or "?"
 
 
 def _who_rung(rung: str | None) -> str:
@@ -102,6 +108,24 @@ def _used_up(cap: dict) -> list:
             else {"used": "?", "cap": "?"}]
 
 
+def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
+    """What a review found and nobody has settled: `review` of this run, or (`left`) of an earlier run of the same work."""
+    issues = "; ".join(review.get("issues") or [])[:300]
+    return {"kind": "decide", "what": "a_review_open" if left else "a_review_failed",
+            "why": ["w_review_open" if left else "w_review_failed", {"by": _who_rung(review.get("by")), **({"rid": left} if left else {})}],
+            "issues": review.get("issues") or [],
+            # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
+            # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
+            # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
+            # with a note saying so (ccx verify), which starts nothing
+            "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
+                        _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
+                        _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                 "review overruled: the person accepted it"], "good"),
+                        _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                          "handled by hand"])]}
+
+
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
@@ -136,20 +160,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                             _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
                                                   "not needed"])]}
     if kind == "review_failed":
-        issues = "; ".join((rec.get("review") or {}).get("issues") or [])[:300]
-        return {"kind": "decide", "what": "a_review_failed", "why": ["w_review_failed", {"by": _who_rung(
-            (rec.get("review") or {}).get("by"))}],
-                "issues": (rec.get("review") or {}).get("issues") or [],
-                # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
-                # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
-                # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
-                # with a note saying so (ccx verify), which starts nothing
-                "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
-                            _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
-                            _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                     "review overruled: the person accepted it"], "good"),
-                            _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
-                                              "handled by hand"])]}
+        return _found(rid, rec.get("review") or {}, show)
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
@@ -234,11 +245,14 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        review = rec.get("review") or {}
+        if left := open_issues(rec):
+            return _found(rid, left, show, str(left.get("run")))
+        review = review_of(rec)
         seen = review_shown(review)
         waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
-               ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
+               ["w_mutual", {}] if seen == "mutual" else ["w_part", {"files": _names(files_before(rec))}] if seen == "part" else
+               ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
         apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
@@ -365,6 +379,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
+    gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)

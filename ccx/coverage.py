@@ -16,7 +16,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from .assessment import review_shown
+from .assessment import review_of, review_shown
 from .changed import is_test_file
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
@@ -419,7 +419,7 @@ def of_run(record: dict, cwd: Path, snap: dict, edited: list[str], diff: str) ->
 def reviewed_ok(record: dict) -> bool:
     """An ok_self_checked run whose review was told to hold it against the task text, and passed (not downgraded)."""
     rv = record.get("review") or {}
-    return bool(rv.get("self_checked") and review_shown(rv) == "pass")       # #1315: a same-vendor pass is not independent
+    return bool(rv.get("self_checked") and review_shown(review_of(record)) == "pass")       # #1315: a same-vendor pass is not independent
 
 
 def on_self_checked(cfg: dict) -> str:

@@ -28,13 +28,25 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
-_KEY = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-        r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
-        r"|github_pat_[A-Za-z0-9_]{20,}|" + _AT + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
-        r"|(?<![_-])" + _AT + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
-        r"|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)")
+_PLAIN = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|" + _AT + r"A(?:SIA|BIA|CCA)(?=[A-Z]*[0-9])[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
+          r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
+          r"|github_pat_[A-Za-z0-9_]{20,}|" + _AT + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
+          r"|(?<![_-])" + _AT + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
+          # Hugging Face, npm, xAI, Groq; GitLab; Google (a sign-in, what renews it, a client's secret); Bedrock; Z.ai
+          r"|" + _AT + r"(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|" + _AT + r"gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
+          r"|" + _AT + r"ya29\.[A-Za-z0-9_.-]{20,}|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|" + _AT + r"GOCSPX-[A-Za-z0-9_-]{20,}"
+          r"|" + _AT + r"ABSK[A-Za-z0-9+/]{40,}={0,2}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
+          # what renews a ChatGPT sign-in: with a digit and a capital, so not a long name in code
+          r"|" + _AT + r"rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,}")
+_PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+_KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
 KEYS = re.compile(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
-_SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{{6,}}|\b[0-9a-f]{{40,}}\b)")
+# KEYS for what a program printed: a private key that is only begun takes what can belong to it, not all that follows
+_PRINTED_KEYS = re.compile(_PLAIN + "|" + _PEM + r"(?:[\s\S]{0,10000}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\\[nr]|[\w+/=:,\s-])*)")
+# the secret half of an AWS key has no look of its own, only its name and its length
+_AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
+_SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{{6,}}|\b[0-9a-f]{{40,}}\b"
+                     r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
 # a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
 VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
 _SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
@@ -43,7 +55,7 @@ _NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
 COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
     r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
     + _NAMED,
-    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _NAMED,
+    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED,
     r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
     # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
     r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
@@ -61,6 +73,12 @@ _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instruc
 
 def redact(text: str, *more: re.Pattern) -> str:
     return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+
+
+def without_keys(text: str) -> str:
+    """What a program printed, for someone who has to work with it: only what looks like a key is taken out. A commit's
+    number stays, and so does what is merely called a token (`assert token == 'abc'`), unlike with `redact`."""
+    return redacted(text, _PRINTED_KEYS, _AWS_SECRET)
 
 
 def redacted(text: str, *kinds: re.Pattern) -> str:

@@ -85,10 +85,11 @@ class Request:
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
+    asks_person: bool = False       # the brief says that ccx asks the person (nod.ASK_HINT): a question ends the run
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # task_so_far as checked for a granted resume without a session
-    whole_task: str | None = None       # what a review goes by when `brief` was written by ccx (go_on.py)
+    whole_task: str | None = None       # what a review goes by when `brief` is not all of it (delegate.asked_here)
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that

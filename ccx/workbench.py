@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import notin, waiting, workbench_history, workspace
-from .assessment import assess
+from .assessment import assess, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
 
@@ -315,7 +315,7 @@ class Entry:
                  "text": _text(m.get("text"), viewdata.CONV_MSG_CHARS)} for m in messages],
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
-        result, review = _dict(rec.get("result")), _dict(rec.get("review"))
+        result, review = _dict(rec.get("result")), review_of(rec)
         verdict = self.verdict or {}
         related = []
         for other in entries.values():

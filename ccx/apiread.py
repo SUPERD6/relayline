@@ -12,11 +12,12 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -53,9 +54,21 @@ class Refused(Exception):
         self.code, self.then = code, then
 
 
+# Two versions of ccx may answer at once (a page that was open during an update). They make a row in two ways, so each would find
+# all rows of the other changed, for ever (#2029): each way has digests and numbers of its own. Read when this file is loaded.
+def _form() -> str:
+    files = sorted([*Path(__file__).parent.rglob("*.py"), apispec.FILE])
+    return hashlib.sha256(repr([(str(f), s.st_size, s.st_mtime_ns) for f in files for s in (f.stat(),)]).encode()).hexdigest()[:8]
+
+
+FORM = _form()
+FORMS = 4                       # kept; an older one that comes back finds every row changed once
+
+
 class Seen:
     """The digest each part of the answers had when it was last read, and a number that goes up with every change. One file
     for all callers, so none of them has to remember anything but its `upto`."""
+    form = FORM
 
     def __init__(self, p):
         self.file, self.patience = p.state / "api.db", 10.0          # seconds, when another process writes to it
@@ -83,7 +96,7 @@ class Seen:
         db = sqlite3.connect(self.file, timeout=self.patience, isolation_level=None)
         try:
             for table in ("store (id TEXT)", "went_on (run TEXT PRIMARY KEY, after TEXT)", "came (job TEXT, call TEXT, at REAL, came TEXT)",
-                          "seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))", *more):
+                          "noted (form TEXT, kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(form, kind, key))", *more):
                 db.execute(f"CREATE TABLE IF NOT EXISTS {table}")
         except BaseException:                              # left open, Windows would let nobody move or delete the file
             db.close()
@@ -101,7 +114,7 @@ class Seen:
         with closing(self._db()) as db:
             for begin in ("BEGIN", "BEGIN IMMEDIATE"):     # most often nothing changed, and then nobody is kept waiting
                 db.execute(begin)
-                old = {(kind, k): (d, at) for kind, k, d, at in db.execute("SELECT kind, key, digest, at FROM seen")}
+                old = {(kind, k): (d, at) for kind, k, d, at in db.execute("SELECT kind, key, digest, at FROM noted WHERE form=?", (self.form,))}
                 changed = [x for x in new if old.get(x, ("",))[0] != new[x][1]]
                 gone = [x for x in old if x[0] in whole and x not in new and old[x][0]]
                 if not changed and not gone or begin != "BEGIN":
@@ -110,22 +123,28 @@ class Seen:
             now = time.time()
             if (changed or gone) and not db.execute("SELECT id FROM store").fetchone():
                 db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
-            for x in (*changed, *gone):
-                db.execute("INSERT OR REPLACE INTO seen SELECT ?,?,?,?,coalesce(max(n),0)+1,? FROM seen", (*x, *new.get(x, (None, "")), now))
-            store = (db.execute("SELECT id FROM store").fetchone() or ("0",))[0]
-            last = db.execute("SELECT coalesce(max(n),0) FROM seen").fetchone()[0]
+            n = db.execute("SELECT coalesce(max(n), 0) FROM noted").fetchone()[0]
+            db.executemany("INSERT OR REPLACE INTO noted VALUES (?,?,?,?,?,?,?)",
+                           [(self.form, *x, *new.get(x, (None, "")), n + i, now) for i, x in enumerate((*changed, *gone), 1)])
+            if changed and not old:
+                db.execute("DELETE FROM noted WHERE form NOT IN (SELECT form FROM noted GROUP BY form ORDER BY max(at) DESC, max(n) DESC LIMIT ?)", (FORMS,))
+            store, _, last = self._stands(db).partition(".")
             news = None
             if since is not None:
                 of, _, n = str(since).partition(".")
-                if n.isdecimal() and len(n) <= 15 and of == store and int(n) <= last:
-                    news = db.execute("SELECT kind, key, n FROM seen WHERE n>? ORDER BY n", (int(n),)).fetchall()
+                if n.isdecimal() and len(n) <= 15 and of == store and int(n) <= int(last):
+                    news = db.execute("SELECT kind, key, n FROM noted WHERE form=? AND n>? ORDER BY n", (self.form, int(n))).fetchall()
             db.execute("COMMIT")
             return {x: now if x in changed else old[x][1] for x in new}, f"{store}.{last}", news
+
+    def _stands(self, db) -> str:
+        store, n = db.execute("SELECT (SELECT id FROM store), coalesce(max(n), 0) FROM noted WHERE form=?", (self.form,)).fetchone()
+        return f"{store}-{self.form}.{n}" if store else f"0.{n}"
 
     def upto(self) -> str:
         """The number everything stands at, as it was last noted by anybody."""
         with closing(self._db()) as db:
-            return "{}.{}".format(*db.execute("SELECT coalesce((SELECT id FROM store), '0'), coalesce(max(n), 0) FROM seen").fetchone())
+            return self._stands(db)
 
     def came(self) -> dict[str, dict[str, list]]:
         """{job: {call: [(when, where from)]}}: what was asked for through this interface."""
@@ -170,10 +189,12 @@ class Caller:
 class Shared:
     """What those who answer at the same time tell each other."""
 
-    def __init__(self):
+    def __init__(self, here: Path | None = None):
         self.turn = threading.Lock()                       # of those who wait for news one looks, for all of them
         self.looked = 0.0                                  # when the last look at everything began, once it is over
         self.agents: dict = {"at": -1e9, "ended": None, "rows": {}}        # rows: {language: what `available` said}, all of the same moment
+        self.here: Path | None = here                      # the project the page was opened in
+        self.found: dict[str, tuple[Path, bool]] = {}      # folders a sentence named that no scan has seen, and whether each looks like a project
 
 
 class Reads:
@@ -182,6 +203,8 @@ class Reads:
     def __init__(self, p, *, does=(), shared: Shared | None = None):
         self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
         self.p, self.rd, self.seen, self.shared = p, Reader(p, keep_last=False), Seen(p), shared or Shared()
+        self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
+        self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
         self.does = set(does)                              # does: the calls whose buttons are named
 
@@ -290,7 +313,7 @@ class Reads:
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
-                 for part, value in everything.items() if part in PARTS}
+                 for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
             at, everything["upto"], everything["news"] = self.seen.note(
@@ -324,9 +347,33 @@ class Reads:
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
                 named[pid] = str(e.get("name") or "")
-        return sorted((kept({"id": pid, "name": line(named.get(pid) or root.name, 80) or str(root), "folder": str(root),
-                             "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
+        here = self.shared.here and viewdata.project_key(self.shared.here)
+        self.guessed = {pid for pid, (root, marked) in self.shared.found.items() if not marked and pid not in (here, *roots) and not projects.is_one(root)}
+        known = {*roots}
+        for root in (*([self.shared.here] if here else []), *(root for root, _ in self.shared.found.values())):
+            if root.is_dir():
+                roots.setdefault(viewdata.project_key(root), root)
+        names = {pid: line(named.get(pid) or root.name, 80) or str(root) for pid, root in roots.items()}
+        self.listed = {pid: names[pid] for pid in known}
+        for longer in (lambda root: line(f"{root.parent.name}/{root.name}", 80), str):       # two with one name cannot be told apart by it
+            often = Counter(x.casefold() for x in names.values())
+            names = {pid: longer(roots[pid]) if often[x.casefold()] > 1 else x for pid, x in names.items()}
+        return sorted((kept({"id": pid, "name": names[pid], "folder": str(root),
+                             "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0), "here": pid == here or None})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
+
+    def _same_for_all(self, rows: list[dict]) -> list[dict]:
+        """The projects as every ccx on this computer lists them, for the digest: where this page was opened and what was named in
+        it are its own, and two open pages would find each other's changed for ever."""
+        return sorted(({**{k: v for k, v in x.items() if k != "here"}, "name": self.listed[x["id"]]} for x in rows if x["id"] in self.listed), key=lambda x: x["id"])
+
+    def look_for(self, text: str, rows: dict) -> bool:
+        """Does the text name a folder that is no known project yet? From now on it is one of the projects."""
+        cfg = self.cfg()
+        roots = projects.configured_roots(cfg) or [str(r) for r in projects.load(self.p).get("roots") or []]
+        new = self._try("projects", lambda: projects.named_new(text, roots, [Path(x["folder"]) for x in rows.values()], projects.excluded(cfg)), [])
+        self.shared.found.update({viewdata.project_key(root): (root, marked) for root, marked in new})
+        return bool(new)
 
     def used_up(self, agent: str) -> bool:
         """Whether it has no quota left, as the rows of `_agents` were last read."""

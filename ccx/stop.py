@@ -28,7 +28,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
-from .assessment import review_word, task_program
+from .assessment import review_of, review_word, task_program
 from .cliparts import left_of
 from .config import Paths
 from .jsonfile import atomic_json
@@ -921,7 +921,7 @@ def stopped_hint(record: dict) -> str:
     """#848: the receipt's hint for a run `ccx stop` ended: the check's result as it stood, and what to do next. A
     passed check is not redone: the person looks at the work first (the stop only kept the review and fix round away)."""
     rid, state = record["run_id"], stop_check_state(record)
-    verdict = review_word(record.get("review"))
+    verdict = review_word(review_of(record))
     seen = f"; the review said {verdict}" if verdict != "none" else ""
     if state.startswith("passed"):
         said = "had passed" if state == "passed" else state
