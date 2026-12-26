@@ -763,13 +763,14 @@ def look_under(pid: int | None) -> tuple[dict[int, tuple], bool]:
 
 
 def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
-                  wait: float = 0.0) -> tuple[list[tuple[int, str, str]], bool]:
+                  wait: float = 0.0, every: bool = False) -> tuple[list[tuple[int, str, str]], bool]:
     """What a run's sub-agent started that still runs after it was ended, (number, program name, start as UTC text) each,
     and whether ccx could look at all of them: the programs with this run in the environment they were started with
     (CCX_PARENT_RUN, which every sub-agent has), those of `before` (`under`) and those of `told`, an earlier answer. ccx
     only names them. Not what is left in `group`, which was just killed, and nothing of a ccx among them: not itself, what it
     started, nor what shares its process group (the shell and the `| tail` around a `ccx run`). `wait`: how long they get
-    to end. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
+    to end. `every`: a ccx, and what is its, too: `ccx sum -- <tests>` that the
+    agent ran may still change files. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
     before is not found."""
     if os.name == "nt":
         return [], True
@@ -785,7 +786,7 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
             mine, ccx = before.get(pid) == x.start or (pid, x.started) in told, False
             with contextlib.suppress(OSError, ValueError):      # another user's (sudo), or gone
                 argv, env = _words_of(pid)
-                mine, ccx = mine or bool(run_id) and mark in env, _is_ccx(argv)
+                mine, ccx = mine or bool(run_id) and mark in env, not every and _is_ccx(argv)
             if mine:
                 yield pid, x, ccx
 

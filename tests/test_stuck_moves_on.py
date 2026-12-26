@@ -229,6 +229,25 @@ def test_a_look_before_the_stop_that_was_cut_short_leaves_it_in_doubt(tmp_path):
         assert oc.stalled and bool(oc.tree_job) is not whole, oc
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_command_it_ran_through_ccx_counts_too(tmp_path):
+    """`ccx sum -- <tests>` in a session of its own; a list of what an agent left names no ccx."""
+    (tmp_path / "ccx.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import time; print(1, flush=True); time.sleep(60)'])\n",
+                                     encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "ccx.py", "sum"], cwd=tmp_path, env={**os.environ, "CCX_PARENT_RUN": "r-sum"}, stdout=subprocess.PIPE,
+                         start_new_session=True)
+    ended = (None, None, {"run_id": "r-sum", "attempts": [{"agent": "claude"}]})
+    try:
+        p.stdout.readline()
+        with mock.patch.object(takeover_run, "WAIT_S", 0):
+            assert f"({p.pid})" in takeover_run.not_over(silent(), ended, {})
+            assert takeover_run.still_running(*ended) == []
+    finally:
+        os.killpg(p.pid, 9)
+        p.wait()
+        p.stdout.close()
+
+
 def test_one_that_may_have_delegated_is_never_over_for_certain(monkeypatch):
     rec = {"run_id": "r1", "attempts": [{"agent": "claude"}]}
     for depth, deepest, sure in (("", 1, True), ("", 2, False), ("1", 2, True), ("1", 3, False)):      # how deep ccx is itself, how deep it may go
