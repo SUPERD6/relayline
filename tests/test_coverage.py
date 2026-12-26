@@ -108,8 +108,14 @@ class TestSummarize(unittest.TestCase):
             self.assertNotIn("left_out", cv.summarize("pytest tests", self.root, self.root, [], []), file)
             (self.root / file).unlink()
         (self.root / "tests/conftest.py").write_text("collect_ignore = ['test_b.py']\n", encoding="utf-8")
-        self.assertEqual(cv.summarize("pytest tests/sub", self.root, self.root, [], [])["filtered"], ["collect_ignore in tests/conftest.py"])
+        c = cv.summarize("pytest tests/sub", self.root, self.root, [], [])
+        self.assertEqual((c["may_leave_out"], "filtered" in c), (["tests/conftest.py"], False))
+        self.assertIn("a list in tests/conftest.py may leave some out", cv.text(c))
+        self.assertEqual(evidence({"check": {"passed": True, "covers": c}})["evidence_level"], "unverified")
         (self.root / "tests/conftest.py").unlink()
+        (self.root / "tests/sub/pytest.ini").write_text("[pytest]\naddopts = --ignore=tests/sub/test_c.py\n", encoding="utf-8")
+        self.assertEqual(cv.summarize("pytest tests/sub", self.root, self.root, [], [])["left_out"], ["tests/sub/test_c.py"])       # its own settings
+        self.assertNotIn("left_out", cv.summarize("pytest tests", self.root, self.root, [], []))
 
     def test_a_file_that_is_left_out_was_not_run(self):
         whole = cv.summarize("pytest tests", self.root, self.root, [], [])
@@ -121,7 +127,12 @@ class TestSummarize(unittest.TestCase):
             self.assertNotIn(name, c["files"])
             self.assertNotIn("edited", c)
             self.assertIn(f"without {name}", cv.text(c))
-        c = cv.summarize("pytest --ignore=tests tests", self.root, self.root, [], [])
+        # what the command names is run although it is left out: pytest 9.1.1 does so
+        for cmd in ("pytest --ignore=tests tests", "pytest --ignore=tests tests/test_a.py", "pytest --ignore-glob='*_a.py' tests/test_a.py::test_x"):
+            self.assertNotIn("left_out", cv.summarize(cmd, self.root, self.root, [], []), cmd)
+        c = cv.summarize("pytest --ignore=tests/sub tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])
+        self.assertTrue(c["own_tests_only"], c)
+        c = cv.summarize("pytest --ignore-glob='*.py' tests", self.root, self.root, [], [])
         self.assertEqual(c["files"], [])
         self.assertEqual(evidence({"check": {"passed": True, "covers": c}})["evidence_level"], "unverified")
 

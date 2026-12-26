@@ -1,7 +1,9 @@
 """A run in one folder of a repository: its review is given everything that changed in the repository, and is told by
 name what it is not given."""
+import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -140,6 +142,54 @@ def test_a_pass_is_in_doubt_when_nobody_can_say_whose_the_unseen_file_is(repo, t
     put(repo, "shared/new.py", "made = 1\n")
     _, said = reviewed(tmp_path, monkeypatch, repo, snap, claimed)
     assert "shared/new.py" in said["notes"][0] and review_status({"review": {**said, "independent": True}}) == whole
+
+
+def test_no_review_when_git_cannot_list_the_new_files_beside(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    real = changed._said
+
+    def said(cwd, *args, **kw):
+        if args[0] == "ls-files" and Path(cwd) == Path(snap["repo"]):
+            kw["failed"].append("git ls-files: no")
+            return b""
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(changed, "_said", said)
+    monkeypatch.setattr("ccx.workspace.run_snapshot", lambda *a, **k: snap)
+    p = Paths(tmp_path / "hub")
+    (p.runs / "r1").mkdir(parents=True)
+    rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / "sub"), "review": None,
+           "result": {"status": "done", "summary": "s", "files_changed": ["a.py"]}}
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=repo / "sub", review="on"), p, {}, rec, repo / "sub",
+                      p.runs / "r1", run_agent=lambda *a: pytest.fail("a reviewer was asked"))
+    assert (rec["review"]["verdict"], rec["review"]["error"]) == ("not-run", "git ls-files: no")
+
+
+def test_an_earlier_round_without_a_list_keeps_it_in_doubt(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "shared/new.py", "made = 1\n")
+    for before, whole in (({"files_changed": ["b.py"]}, "passed"), ({}, "unknown"), (None, "unknown")):
+        runs = Paths(tmp_path / str(before) / "hub").runs
+        (runs / "r0").mkdir(parents=True)
+        if before is not None:
+            (runs / "r0/run.json").write_text(json.dumps({"run_id": "r0", "result": before}), encoding="utf-8")
+        _, said = reviewed(tmp_path / str(before), monkeypatch, repo, snap, ["a.py"], resumed_from="r0")
+        assert review_status({"review": {**said, "independent": True}}) == whole, before
+
+
+def test_a_run_started_through_a_link_names_files_by_it(repo, tmp_path, monkeypatch):
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(repo, target_is_directory=True)
+        (repo / "sub/way").symlink_to(repo / "shared", target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    snap = undo_snapshot(link / "sub")
+    for name in ("one", "two", "three"):
+        put(repo, f"shared/{name}.py", f"made_{name} = 1\n")
+    text, _ = reviewed(tmp_path, monkeypatch, link, snap, [f"{link}/shared/one.py", "way/two.py", f"{link}/sub/../shared/three.py"])
+    assert all(f"+made_{name} = 1" in text for name in ("one", "two", "three")), text
 
 
 def test_the_run_s_own_folder_comes_first(repo):

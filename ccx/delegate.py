@@ -3475,7 +3475,8 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
         diff = changes(cwd, snap)[1]
         covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
                                                         edited_tests(diff), coverage.new_tests(diff),
-                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff))
+                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
+                                                        nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))
                 if independent else coverage.self_checked(covers))
     except Exception:  # noqa: BLE001 — an unknown check basis cannot accept the cheap attempt

@@ -194,8 +194,9 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
         if check.get("passed") is False and check.get("tail"):
             pack["check"]["tail"] = _block(check["tail"], SIZES["tail"], tail=True)
-        if check.get("stale"):
-            pack["check"]["stale"] = True
+        for k in ("stale", "none_ran"):
+            if check.get(k):
+                pack["check"][k] = True
     rv = review_of(whole(p, record))
     issues = rv.get("issues_full") or rv.get("issues")
     if rv.get("verdict") not in (None, "not-run", "skipped"):
@@ -257,6 +258,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     if check:
         said = {True: "passed", False: "failed"}.get(check.get("passed"), "no result")
         tail = "\n" + "\n".join("| " + x for x in check["tail"].splitlines()) if check.get("tail") else ""
+        said += ", but it ran no test" if check.get("none_ran") else ""
         parts.append(("check", f"Last check ({said}{', before the latest edits' if check.get('stale') else ''}): {check.get('cmd')}" + tail))
     rv = _dict(pack.get("review"))
     if rv:

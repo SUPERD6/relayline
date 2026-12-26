@@ -391,6 +391,11 @@ class TestRun(AdapterEnv):
         self.assertIn("Last check (failed, before the latest edits)", prompt)
         self.assertIn("| two rows short", prompt)
 
+    def test_the_packet_says_that_the_check_ran_no_test(self):
+        pack = relaypack.build(Paths(self.hub), {"run_id": "r1", "result": {}}, self.repo, task="t",
+                               check={"cmd": "pytest --collect-only", "passed": True, "none_ran": "it lists the tests"})
+        self.assertIn("Last check (passed, but it ran no test): pytest --collect-only", relaypack.render(pack))
+
     def test_without_git_it_says_the_changes_cannot_be_read(self):
         plain = self.tmp2 / "plain"
         plain.mkdir()

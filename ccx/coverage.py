@@ -164,6 +164,15 @@ _SETTINGS = (("pytest.toml", ("pytest",), True), (".pytest.toml", ("pytest",), T
              ("setup.cfg", ("tool:pytest",), False))
 
 
+def _common(cwd: Path, words: list[str]) -> Path:
+    """The folder from which pytest looks for its settings: the one that holds all it is given."""
+    given = [f if f.is_dir() else f.parent for w in words if (f := cwd / w.split("::")[0]).exists()]
+    try:
+        return Path(os.path.commonpath([f.resolve() for f in given])) if given else cwd
+    except ValueError:                        # two drives
+        return cwd
+
+
 def addopts(folder: Path, top: Path) -> list[str]:
     """The options pytest's settings file adds to each run in `folder`: the first one from there up to `top`."""
     folder, top = folder.resolve(), top.resolve()
@@ -190,9 +199,10 @@ def addopts(folder: Path, top: Path) -> list[str]:
     return []
 
 
-def asked(cmd: str, settings: Callable[[str], list[str]] | None = None) -> Asked:
+def asked(cmd: str, settings: Callable[[str, list[str]], list[str]] | None = None) -> Asked:
     """What the command's pytest / unittest runs are told to do, as far as the command says it. A `cd DIR` before one
-    makes its paths DIR/... `settings`: gives what pytest's settings add in such a folder ("" is where the check runs)."""
+    makes its paths DIR/... `settings`: gives what pytest's settings add to a run in such a folder ("" is where the check
+    runs) with such words."""
     out: list[str] = []
     filters: list[str] = []
     left_out: list[tuple[str, str]] = []
@@ -221,7 +231,7 @@ def asked(cmd: str, settings: Callable[[str], list[str]] | None = None) -> Asked
                 break
         else:
             if kind == "pytest" and settings:
-                given += _options(kind, settings(base))[0]
+                given += _options(kind, settings(base, words))[0]
         if any(opt in _NO_RUN[kind] for opt, _ in given):
             lists += 1
             continue
@@ -382,17 +392,19 @@ def covered(tgts: list[str], cwd: Path, repo: Path, pattern: str | None = None) 
     return files, dirs, complete
 
 
-def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path) -> list[str]:
-    """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening."""
+def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str]) -> list[str]:
+    """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening. What the command names itself
+    (`tgts`) is run all the same, a folder with what is not left out below it."""
     def plain(p: object) -> str:
         return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
     paths = {plain(cwd / x) for opt, x in left_out if opt == "--ignore"}
     globs = [plain(cwd / x) for opt, x in left_out if opt == "--ignore-glob"]
-    out = []
+    named, out = {plain(cwd / t.split("::")[0]) for t in tgts}, []
     for f in files:
         full = plain(repo / f)
-        above = [full, *(full.rsplit("/", i)[0] for i in range(1, f.count("/") + 1))]
-        if any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above):
+        above = [full, *(full.rsplit("/", i)[0] for i in range(1, full.count("/")))]
+        starts = [i for i, x in enumerate(above) if x in named] or [f.count("/") + 1]
+        if all(any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above[:i]) for i in starts):
             out.append(f)
     return out
 
@@ -405,7 +417,7 @@ def _conftest_ignores(files: list[str], repo: Path) -> list[str]:
     for name in (posixpath.join(d, "conftest.py") for d in sorted(folders)[:200]):
         try:
             if re.search(r"^\s*collect_ignore(_glob)?\b", (repo / name).read_text(encoding="utf-8", errors="replace"), re.M):
-                out.append(f"collect_ignore in {name}")
+                out.append(name)
         except OSError:
             continue
     return out
@@ -488,12 +500,12 @@ NOT_PYTHON = "not a pytest / unittest command: which tests it ran is not known"
 def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[str],
               added: list[str] | None = None, rewritten: list[str] | None = None,
               named: list[str] | None = None, nothing: str = "") -> dict:
-    """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?, "left_out"?,
+    """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?, "left_out"?, "may_leave_out"?,
     "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why,
     "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
-    r = asked(cmd, lambda base: addopts(cwd / base, repo))
+    r = asked(cmd, lambda base, words: addopts(_common(cwd / base, words), repo))
     if nothing := nothing or none_ran(cmd):
         return {"unknown": nothing, "none_ran": True}
     if not r.runs or r.unsure:
@@ -505,9 +517,8 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
-    gone = _ignored(files, r.left_out, cwd, repo) if r.left_out else []
+    gone = _ignored(files, r.left_out, cwd, repo, tgts) if r.left_out else []
     files = [f for f in files if f not in gone]
-    filters += _conftest_ignores(files, repo)
     keys, away = {_key(f) for f in files}, {_key(f) for f in gone}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 
@@ -530,6 +541,8 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         out["left_out"] = gone[:SHOWN]     # --ignore: in the folder, and not run
     if filters:
         out["filtered"] = filters[:3]      # -k / -m / --deselect / a node id: only part of those files ran
+    if lists := _conftest_ignores(files, repo):
+        out["may_leave_out"] = lists[:3]   # conftest.py files: which of those files, only pytest can tell
     if ed:
         out["edited"] = ed
         out["basis_changed"] = True        # the check passed on tests the sub-agent changed: its own yardstick
@@ -613,6 +626,8 @@ def text(cov: dict | None, limit: int = 3) -> str:
         out += f" (only {', '.join(cov['filtered'][:2])})"
     if cov.get("left_out"):
         out += f" (without {', '.join(cov['left_out'][:2])}{', ...' if len(cov['left_out']) > 2 else ''})"
+    if cov.get("may_leave_out"):
+        out += f" (a list in {', '.join(cov['may_leave_out'][:2])} may leave some out)"
     if cov.get("basis_changed"):
         out += f" | basis changed: {', '.join((cov.get('edited') or ['a test'])[:limit])} edited by the sub-agent"
     if cov.get("added_to"):

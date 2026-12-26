@@ -825,6 +825,8 @@ def _covers_line(covers: dict | None) -> str:
         out += f" Only the tests selected by {', '.join(f'`{x}`' for x in covers['filtered'][:3])} ran."
     if covers.get("left_out"):
         out += f" It was told to leave out: {_named(covers['left_out'])}."
+    if covers.get("may_leave_out"):
+        out += f" Some of them may not have run: {_named(covers['may_leave_out'])} has a list of what to leave out."
     if covers.get("own_tests_only"):
         out += " Every one of them was written by the agent in this change."
     elif covers.get("written"):
@@ -912,28 +914,30 @@ def _unclaimed(files: list[str], said: set[str]) -> list[str]:
 def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     """(what this run and those it continues say they changed; False when an earlier attempt of another may have changed
     more, see not_named)."""
-    said, alone = _own_words(p, record)
+    said, alone, _ = _own_words(p, record)
     return {_norm(x) for x in said}, alone
 
 
-def _own_words(p: Paths, record: dict) -> tuple[set[str], bool]:
-    """_said_changed, the names as they were written."""
+def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
+    """_said_changed, the names as they were written; and whether each of those runs gave its list."""
     said: set[str] = set()
+    listed = True
     rec: dict | None = record
     for _ in range(5):                                       # as far back as workspace.run_snapshot goes
         if not rec:
             break
-        said |= {str(x) for x in (rec.get("result") or {}).get("files_changed") or []}
+        names = (rec.get("result") or {}).get("files_changed")
+        said, listed = said | {str(x) for x in names or []}, listed and names is not None
         tries = rec.get("attempts") or []
         if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
                != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
-            return said, False
+            return said, False, False
         parent = rec.get("resumed_from")
         try:
             rec = ledger.load_run(p, parent) if parent else None
         except (OSError, ValueError):
             break
-    return said, True
+    return said, True, listed and not rec
 
 
 def _named_beside(p: Paths, record: dict, cwd: Path, snap: dict | None, files: list[str]) -> list[str]:
@@ -942,9 +946,20 @@ def _named_beside(p: Paths, record: dict, cwd: Path, snap: dict | None, files: l
     if not files:
         return []
     top, here = os.path.realpath(snap["repo"]), os.path.realpath(cwd)
+    # as it was given these folders, where a link leads to them
+    given = {os.path.abspath(x) for x in (cwd, record.get("cwd") or cwd, snap["repo"])}
+    given |= {x[:-len(end)] for x in given if (end := here[len(top):]) and os.path.normcase(x).endswith(os.path.normcase(end))}
 
     def full(folder: str, name: str) -> str:
-        return os.path.normcase(os.path.normpath(os.path.join(folder, name)))
+        """A name from an AI is looked up on the disk only inside the repository: `//host/x` is not opened."""
+        at = os.path.normpath(os.path.join(folder, name))
+        for g in given:
+            if os.path.normcase(at).startswith(os.path.normcase(g) + os.sep):
+                at = os.path.realpath(g) + at[len(g):]
+                break
+        if os.path.normcase(at).startswith(os.path.normcase(top) + os.sep):
+            at = os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
+        return os.path.normcase(at)
     known = {full(top, f): f for f in files}
     words = {x.replace("\\", "/") for x in _own_words(p, record)[0]}
     own = {known.get(full(here, x)) for x in words}
@@ -1624,7 +1639,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
-    _unseen(record["review"], not_shown, res.get("files_changed") is not None and _own_words(p, record)[1])
+    _unseen(record["review"], not_shown, _own_words(p, record)[2])
     name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked

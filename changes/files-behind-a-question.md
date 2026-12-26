@@ -1,4 +1,3 @@
-### Fixed
 - A question about work that changes files, which then waits for an answer or runs out of quota: the page no longer says
   "Got it" for a button that takes the files, also when you had accepted them in their copy before you asked. It says what the button takes, shows what the review found, and the verdict goes to
   the work, not to the question. Accepting the files also drops the question; a word on the question alone (`ccx verify`) takes nothing.
