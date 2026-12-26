@@ -334,9 +334,9 @@ def leave(p, what: str, folder, argv: list[str], about: list[str], against: list
     with what speaks `against` it. False: it could not be."""
     from types import SimpleNamespace
 
-    from .transcript import redact_words
+    from .transcript import redact_agreed
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
-    said = [printed.one_line(redact_words(x, commits=True), 160) for x in against[:5]]
+    said = [printed.one_line(redact_agreed(x), 160) for x in against[:5]]
     said += [f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else []
     return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
 

@@ -96,6 +96,12 @@ def test_what_speaks_against_a_request_is_masked_before_it_is_cut(repo, state, m
     onlyperson._keep(p, {**row, "against": "x" * 875 + secret}, "")                 # as another version may have written it
     shown = json.dumps(asks(), default=str)
     assert "x --password" in shown and "hunter2" not in shown and "correct" not in shown
+    said, commit = "`check credentials: hunter2x`", "ab12" * 10
+    assert onlyperson.leave(p, "merge", repo, ["q", "accept", "r1", "--into-protected"], ["r1"], [said, f"not {commit}"])
+    kept = onlyperson.waiting(p)[0][0]["against"]
+    assert "hunter2x" not in kept and commit in kept, kept
+    onlyperson._keep(p, {**row, "against": said}, "")
+    assert "hunter2x" not in json.dumps(asks(), default=str)
 
 
 def test_the_same_three_on_the_card_both_pages_and_in_the_count(repo, state):

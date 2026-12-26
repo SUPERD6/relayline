@@ -68,9 +68,9 @@ def _about(path: Path, home: Path) -> bool:
 
 
 def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
-    from .transcript import redact_words
-    title, why, against = (printed.one_line(redact_words(str(x or ""), commits=True), n)          # before the cut
-                           for x, n in ((title, 300), (why, 300), (more.get("against"), 900)))
+    from .transcript import redact_agreed, redact_words
+    title, why = (printed.one_line(redact_words(str(x or ""), commits=True), 300) for x in (title, why))    # before the cut
+    against = printed.one_line(redact_agreed(str(more.get("against") or "")), 900)                          # a check's line, say
     row = {"id": rid, "title": title, "why": why, "do": do, "cmd": None,
            "look_at": None, "of": None, "url": None, "who": None, **more, "against": against or None}
     return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
