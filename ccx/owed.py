@@ -59,7 +59,7 @@ def _not_fixed(record: dict) -> bool:
     if not (record.get("first_review") or {}).get("late") or record.get("dismissed") or verdict and not verdict.get("soft"):
         return False
     done = record.get("ok") and receipt_ok(record) and (record.get("result") or {}).get("status") == "done"
-    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped"))
+    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped", "part"))     # "part": the fix is what it saw
 
 
 def unsettled(p: Paths, record: dict) -> str:
@@ -216,8 +216,7 @@ def parts(p: Paths, record: dict, prev: dict | None, end: str) -> list[dict] | N
     from .workspace import run_snapshot
     out: list[dict] = []
     if record.get("prior_writers") or record.get("writer_history_incomplete"):
-        # only when this run began with the very files that one left: undo.json compares new files by name alone, and a
-        # run that was cut off never said how it left them
+        # only when this run began with the very files that one left: a run that was cut off never said in its undo.json how it left them
         last = _wrote_last(p, prev) or {}
         if ((run_snapshot(p, record) or {}).get("chain_from") and last.get("written_end")
                 and last["written_end"] == record.get("began_tree")):

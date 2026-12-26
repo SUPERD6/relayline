@@ -64,7 +64,7 @@ def test_an_ignored_file_that_loosening_gitignore_made_untracked_is_not_moved_as
     end(repo, p, run_dir, [".gitignore", "new.txt"])
     dry = undo(p, RID)
     assert dry["move_aside"] == ["new.txt"] and dry["restore"] == [".gitignore"]
-    assert dry["left_ignored"] == [secret] and "ignored by git when the run started" in dry["warning"]
+    assert dry["left_ignored"] == [secret] and "or did when the run started" in dry["warning"]
     out = undo(p, RID, apply=True)
     assert out["applied"] and read(repo / secret) == "token\n" and not (repo / "new.txt").exists()
     assert read(trash(repo) / "new.txt") == "the run's own new file\n" and not (trash(repo) / secret).exists()
@@ -151,15 +151,15 @@ def test_when_the_start_rules_cannot_be_read_nothing_is_moved(env, monkeypatch):
     assert read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n" and out["applied"]
 
 
-def test_the_page_sends_it_to_the_terminal_and_says_partly_undone_afterwards(env):
+def test_the_page_names_it_first_and_says_partly_undone_afterwards(env):
     repo, p, run_dir = env
     committed_ignore(repo, "secret.env\n")
     write(repo / "secret.env", "token\n")
     start(repo, run_dir)
     drop_rule(repo)
     end(repo, p, run_dir, [".gitignore"])
-    with pytest.raises(LookupError, match="git ignored when the run started.*secret.env"):
-        ui.undo_preview(p, RID)
+    said = ui.undo_preview(p, RID)
+    assert said["restore"] == [".gitignore"] and "left as they are" in said["not_checked"] and "secret.env" in said["not_checked"]
     undo(p, RID, apply=True)
     rec = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     pc = ui.piece_of_run(ui.Reader(p), {**rec, "mode": "write"}, None, 2e9, "t")

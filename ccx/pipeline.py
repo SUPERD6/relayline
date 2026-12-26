@@ -27,6 +27,7 @@ from .pipeline_lock import _Lock
 from .printed import file_name
 from .review_task import name_edit_of_run, rules_edited, rules_of_run
 from .rungs import split_rung
+from .wholejob import its_own
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
 MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}      # by the kind, not configurable
@@ -767,16 +768,23 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
     `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
     trees are the whole repository whatever folder the pipeline runs in, and thousands of names would not fit on a
-    command line; the whole diff is taken and those files' sections dropped."""
+    command line; the whole diff is taken and those files' sections dropped. So are those of files that look like they
+    hold a key, which are named instead (changed.KEY_FILE)."""
+    from .changed import key_file_notes, key_files, plain
     from .workspace import _git
     try:
+        keys = key_files(cwd, before, after)
+        if keys is None:
+            return None
         # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
-        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
-                        "--src-prefix=a/", "--dst-prefix=b/", before, after)
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative",
+                        "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None
     if rc != 0:
         return None
+    theirs, leave_out = {*leave_out}, [*leave_out, *(plain(n) for pair in keys for n in pair if n)]
+    keys = [pair for pair in keys if not {plain(n) for n in pair if n} <= theirs]
     if not leave_out:
         return text
     drop = set()
@@ -790,7 +798,7 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
             on = line not in drop
         if on:
             keep.append(line)
-    return "\n".join(keep)
+    return key_file_notes(keys) + "\n".join(keep)
 
 
 def _c_quote(name: str) -> str:
@@ -914,6 +922,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if max_usd:
             req.update(max_usd=max_usd, usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
+        if name == "build (fix)":
+            req["pipeline"]["run"] = rid             # a run somebody else sends on from it has the rest of this too
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
             # run is the stage's, what changed between two of its runs was done by hand, and a run whose end was
@@ -1070,9 +1080,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                     f"{', '.join(_few(got['unclear']))}"]
         both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
         if both:
-            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
-                                "is (it changed after the run ended) and says so in its preview: take the stage's part "
-                                "of it back by hand")
+            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` of this stage changes nothing while "
+                                "that is so (all of a run or nothing), and says so in its preview: take the stage's part "
+                                "back by hand")
         same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
         if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
@@ -1223,6 +1233,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
+        elif v["verdict"] == "pass" and its_own(build):
+            build["pipeline"]["passed"] = True            # for whoever goes on from it: what it was sent to fix is fixed
+            now = ledger.look_record(p.runs / build["run_id"] / "run.json")[0]      # somebody may have judged it meanwhile
+            _save_record(p, {**(now or build), "pipeline": build["pipeline"]})
         save()
         return v
 

@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, verdicts, workbench)
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nested, nod, owed, paidreview,
+                 queuecopy, quota, review, runners, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -1386,6 +1386,27 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(len(self.reviews()), 1)
 
 
+    def test_the_background_look_is_no_part_of_the_job_beside_it(self):
+        """The command that asked for it goes on with work of its own: here this process."""
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        rid = time.strftime("%Y%m%d-%H%M%S-long")
+        (self.p.runs / rid).mkdir()
+        me = {"pid": os.getpid(), "start": runners.proc_start(os.getpid()), "host": socket.gethostname(), "clock": runners.clock_base()}
+        (self.p.runs / rid / "run.json").write_text(json.dumps({
+            "run_id": rid, "state": "running", "host": me["host"], "started_by": me, "ccx_pid": me["pid"], "ccx_start": me["start"],
+            "cwd": self.tmp.name, "ts": time.time()}), encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != latereview.OFF}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(latereview.kick(self.p))
+        end = time.monotonic() + 60
+        while owed.ids(self.p) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(self.rec(rec["run_id"])["review"]["verdict"], "pass", self.rec(rec["run_id"])["review"])
+        with mock.patch.dict(os.environ, {**env, nested.CHECK: str(self.p.hub)}, clear=True):          # a check asks for none
+            self.assertTrue(latereview.agent_around(self.p))
+
+
 class TestTwoCompaniesWroteIt(Late):
     def bring_back(self, *agents):
         time.sleep(0.01)
@@ -1472,13 +1493,14 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("codex", {"files": {"two.py": TWO}})
         self.quota("claude", 1.0)
         second = self.rec(self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")["run_id"])
-        self.assertTrue(json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))["chain_from"])
+        snap = json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))
+        self.assertEqual("chain_from" in snap, cut_off or not edit)          # else it is a work of its own, by Codex alone
         self.assertTrue(owed.is_owed(second), second["review"])
         return second["written"]
 
     def test_who_wrote_what_is_not_guessed_when_somebody_edited_in_between(self):
         self.assertEqual(len(self.on_top_of(edit=False)), 2)
-        self.assertIsNone(self.on_top_of())                              # a new file: undo.json has its name only
+        self.assertEqual([x["agent"] for x in self.on_top_of()], ["codex"])
         self.assertIsNone(self.on_top_of(cut_off=True))
         self.assertIsNone(self.on_top_of(cut_off=True, edit=False))
 
@@ -1488,7 +1510,7 @@ class TestTwoCompaniesWroteIt(Late):
         (self.repo / "two.py").write_text(TWO + "# somebody else's\n", encoding="utf-8")
         self.steps("claude", {"files": {"three.py": "three = 3\n"}})
         later = self.rec(self.j("resume", rec["run_id"], "--review", "on", "write three.py too")["run_id"])
-        self.assertEqual((owed.is_owed(later), later["written"]), (True, None))
+        self.assertEqual((owed.is_owed(later), [x["agent"] for x in later["written"]]), (True, ["claude"]))       # its own part alone
 
     def test_nor_when_somebody_edits_while_it_is_reviewed(self):
         rec = {"run_id": "a", "written_end": "as the agent left it", "attempts": [{"agent": "codex", "vendor": "openai", "ok": True}]}

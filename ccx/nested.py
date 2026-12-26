@@ -4,9 +4,13 @@
 its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a
 parent's parent and so on, that a running job's record names. When the tree, or the record of a job that may be running,
 cannot be read, or the line of parents does not show which side of a running job this process is on, the answer is
-"maybe", never "no"."""
+"maybe", never "no".
+
+A check that ccx runs (workspace.run_check) starts code a sub-agent wrote, also when no job is at work any more: what it
+starts counts as part of a job, too (`checking`)."""
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -15,11 +19,14 @@ import time
 from pathlib import Path
 
 from . import ledger, runners
+from .jsonfile import atomic_json
 from .recover import STALE_SEC
 
 WINDOWS, LINUX = os.name == "nt", sys.platform.startswith("linux")
 DAYS = 3                    # a job still running after this long is not looked for
 QUIET = STALE_SEC           # seconds without a file written in its folder: that job ended (a live one writes `beat`)
+CHECK = "CCX_IN_CHECK"
+IN_CHECK = "a check that ccx runs started this command"
 LATER = 2                   # seconds: see _began_after
 UNREADABLE = (OSError, ValueError, RecursionError)          # what reading a record raises: refused, or damaged
 
@@ -160,7 +167,7 @@ def _unclear(rec: dict) -> bool:
     if table is None or me not in table or LINUX and not _own_proc():
         return True
     back = float("inf")                                     # how far the clock may have been set back since: not known
-    if type(then) in (int, float) and then == then:
+    if type(then) in (int, float) and abs(then) < 1e15:       # nan: neither
         back = then - (min(runners.clock_base(), runners.CLOCK_BASE_AT_START) if WINDOWS else runners.clock_base())
         back = back if back > 1 else 0.0                    # (elsewhere the base also moves when the machine sleeps)
     line = _line(table, me)
@@ -194,6 +201,38 @@ def _unclear(rec: dict) -> bool:
     return LINUX and _adopter() not in line[top + 1:]       # elsewhere only 1 is given any
 
 
+@contextlib.contextmanager
+def checking(p, env: dict):
+    """While this process runs a check with `env`: what that starts is marked as part of a check, there and by a note under
+    this process's number."""
+    env[CHECK], note = str(p.hub), p.state / "checks" / f"{os.getpid()}-{os.urandom(4).hex()}.json"
+    try:
+        with contextlib.suppress(OSError):
+            if p.state.is_dir():
+                note.parent.mkdir(exist_ok=True)
+                atomic_json(note, {"pid": os.getpid(), "start": runners.proc_start(os.getpid()), "host": socket.gethostname(),
+                                   "clock": runners.clock_base()})
+        yield
+    finally:
+        for _ in range(50):
+            try:
+                note.unlink(missing_ok=True)
+                break
+            except OSError:                                 # Windows: another ccx reads it just now
+                time.sleep(.02)
+
+
+def _in_check(p, ups: dict, mine: str | None, here: str) -> bool:
+    for f in (p.state / "checks").glob("*.json"):
+        with contextlib.suppress(*UNREADABLE, AttributeError):      # one that is just being taken away
+            by = ledger.read_record(f)
+            if (where := _starter(by, ups, mine, here)) == "above":
+                return True
+            if where == "gone":                             # that ccx was ended by force
+                f.unlink()
+    return False
+
+
 def look(p) -> tuple[list[dict], list[str]]:
     """(the records of the running jobs, what could not be read and may be a running job too)"""
     since, out, unread = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), [], []
@@ -217,8 +256,20 @@ def look(p) -> tuple[list[dict], list[str]]:
                 unread.append(f"the record of job {name}")
             continue
         if rec.get("state") == "running":
-            out.append(rec)
+            out.append({**rec, "run_id": name})             # the folder's name, whatever a damaged record says
     return out, unread
+
+
+def _at_work(rec: dict, agent: int | None, folder: Path) -> bool:
+    """May this job's ccx or its sub-agent still be there? What a damaged record does not tell is asked of its folder."""
+    for there in (lambda: runners.ccx_alive(rec), lambda: runners.pid_alive(agent) and runners.same_process(agent, rec.get("pid_start"))):
+        try:
+            if there():
+                return True
+        except (ValueError, TypeError, OverflowError):
+            if moving(folder):
+                return True
+    return False
 
 
 def moving(folder: Path) -> bool:
@@ -271,18 +322,22 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
         deep = True
     if deep or os.environ.get("CCX_ROLE") == "subagent":
         return "this AI is doing a job ccx gave it"
+    if os.environ.get(CHECK) == str(p.hub):
+        return IN_CHECK
     ups = ancestors()
     if ups is None:
         return None if sure else ("ccx cannot tell here whether this AI is itself doing a ccx job (the process list is "
                                   "not readable)")
     mine, here = runners.proc_start(os.getpid()), socket.gethostname()
+    if _in_check(p, ups, mine, here):
+        return IN_CHECK
     sessions = {_session(n) for n in (os.getpid(), *ups)} - {None}
     jobs, unread = look(p)
     unclear = far = None
     for rec in jobs:
         by = rec.get("started_by")
         if not rec.get("ccx_pid") and isinstance(by, dict):
-            where, folder = _starter(by, ups, mine, here), p.runs / str(rec.get("run_id"))
+            where, folder = _starter(by, ups, mine, here), p.runs / rec["run_id"]
             if where == "above":
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
             # held back only while a sub-agent may be at work: one that has started has spoken, and its folder moves
@@ -304,10 +359,13 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
         same = runners.same_process(agent, rec.get("pid_start"))
         if agent in sessions and same:                      # a sub-agent always begins a session
             return f"this AI is doing the ccx job {rec.get('run_id')}"
-        at_work = runners.ccx_alive(rec) or runners.pid_alive(agent) and same
+        if lasting or unclear:
+            continue
+        folder = p.runs / rec["run_id"]
+        at_work = _at_work(rec, agent, folder)
         if LINUX and not at_work and not _own_proc():       # the record's numbers mean nothing here: ask its folder
-            at_work = moving(p.runs / str(rec.get("run_id")))
-        if at_work and not (lasting or unclear) and _unclear(rec):
+            at_work = moving(folder)
+        if at_work and _unclear(rec):
             unclear = str(rec.get("run_id"))
     if far and not sure:
         return f"ccx cannot tell here whether this AI is itself doing the ccx job {far} (another container)"

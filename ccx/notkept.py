@@ -78,13 +78,14 @@ def touched(first: dict) -> tuple[list[dict], list[str]]:
     return out, unknown
 
 
-def not_back(runs: list[Path], between: list[str], told: set[str], tracked, lost: list[str] = ()) -> dict[str, str]:
+def not_back(runs: list[Path], between: list[str], told: set[str], tracked, lost: list[str] = ()) -> tuple[dict[str, str], list[str]]:
     """For an undo of these runs, first to last: `cannot_undo`, the files it does not put back because there is no copy of
     how they were, and `not_checked`, those of which nobody can tell. Compared with the start of the first run, not with
     what was said when a run ended. The list of a later run adds only what can have appeared since: the names `between`
     two runs, and those git ignores (in a folder without git the list does not say which those are); any other was made by a
     run before it, or the first start has a copy of it. `told`: the undo says something of these itself. `tracked()`: the names git has a version of from before the runs.
-    `lost`: files that the runs changed, and whose copy is not to be had."""
+    `lost`: files that the runs changed, and whose copy is not to be had.
+    -> (what to say, the names of `cannot_undo`)"""
     rows, unknown, more, seen, no_list = [], [], 0, set(), {}               # no_list: {why: [run]}
     try:
         for run_dir in runs:
@@ -103,9 +104,10 @@ def not_back(runs: list[Path], between: list[str], told: set[str], tracked, lost
             more = max(more, first.get("not_saved_more") or 0)
         told = told | set(tracked() if rows or unknown else ())
         rows, unknown = [r for r in rows if r["path"] not in told], [n for n in unknown if n not in told]
-        names = named(rows + [{"path": n, "why": "no copy to be read"} for n in lost if n not in {r["path"] for r in rows}])
+        rows += [{"path": n, "why": "no copy that can be used"} for n in lost if n not in {r["path"] for r in rows}]
+        names = named(rows)
     except (OSError, ValueError, KeyError, TypeError) as e:
-        return {"not_checked": f"which files had no copy cannot be read ({type(e).__name__}: {e}) (没有副本的是哪些，读不出来)"}
+        return {"not_checked": f"which files had no copy cannot be read ({type(e).__name__}: {e}) (没有副本的是哪些，读不出来)"}, []
     more = [f"{more} more whose names were not written down"] if more else []
     unsure = [*([f"no copy was kept, and ccx cannot tell whether they are as before the run: "
                  f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)}"] if unknown or more else []),
@@ -113,4 +115,4 @@ def not_back(runs: list[Path], between: list[str], told: set[str], tracked, lost
                 "else is not as before" for why, ids in no_list.items())]
     return {**({"cannot_undo": f"not as before the run and not put back, for no copy was kept: {names} "
                                "(和开工前不一样了，没有副本，放不回去)"} if names else {}),
-            **({"not_checked": f"{'; '.join(unsure)} (没有副本，也看不出动没动)"} if unsure else {})}
+            **({"not_checked": f"{'; '.join(unsure)} (没有副本，也看不出动没动)"} if unsure else {})}, [r["path"] for r in rows]

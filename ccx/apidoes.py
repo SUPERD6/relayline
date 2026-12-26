@@ -22,6 +22,7 @@ from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
 from .runroot import in_folder
+from .wholejob import only_looked
 
 GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
 YES_FOR = 600                # seconds a yes can be given after it was asked for
@@ -157,13 +158,17 @@ class Does:
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
-            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or rec.get("mode") or "read"}
+            # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
+            # broke off, it is the work that goes on
+            last = f.job.last
+            as_was = last if not only_looked(last) and (f.asks() or not a.get("say")) else f.work
+            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
-            elif args["mode"] != rec.get("mode"):          # another mode is a new session; the same one goes on in it
+            elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
-            if rec.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
+            if f.work.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
             if a.get("reviewer") and args["mode"] == "write":
@@ -357,7 +362,7 @@ class Does:
             f, key, words = self._decide(a, caller, begun)
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
-            out["done"]["say"] += self._say("taken_unreviewed", a)
+            out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
         return self._stayed(out, f, a) if key == "taken_in" else out
 
     def _stayed(self, out: dict, f: Facts, a: dict) -> dict:
@@ -390,7 +395,7 @@ class Does:
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
-            got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
+            got = self._ccx(f, caller, "verify", f.judged, "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
             if got.get("error") or got.get("refused"):
                 raise Refused("cannot", clean(got.get("error") or got.get("why") or got["refused"]))
         except Refused as exc:

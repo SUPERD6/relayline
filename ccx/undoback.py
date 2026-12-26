@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -12,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import keptgit, lineends, notkept, swap, without
-from .gitpaths import _readable, unquoted
+from .gitpaths import _readable, remove_tree, unquoted
 from .keyfiles import is_key
 from .osproc import git_exe
 from .runners import real_objects
@@ -36,6 +35,17 @@ def far(repo: Path) -> Path:
 
 # ---- files the run made ----
 
+def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
+    """{name: [size, write time]} of these untracked files that are not in `read`, which has what was in the others."""
+    out = {}
+    for n in map(unquoted, filter(_readable, names)):
+        if n not in read and not n.endswith("/") and not n.startswith(".ccx/"):
+            with suppress(OSError, ValueError):
+                st = os.lstat(undo_path(repo / n))
+                out[n] = [st.st_size, st.st_mtime_ns]
+    return out
+
+
 def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     """Those of these files, which the run made and git did not track when it ended, that somebody wrote in since. `ends`: the
     undo.json of the runs that ended last."""
@@ -43,40 +53,22 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     now = blobs(repo, [n for n in names if any(n in b for b, _ in was)])
     out = []
     for n in names:
-        if n.endswith("/"):                         # a repository of its own: git has only its name
-            if stamps := [ts for _, ts in was if isinstance(ts, (int, float))]:
-                out += [n] if _written_inside(far(repo) / n, max(stamps)) else []
+        if n.endswith("/"):                         # a repository of its own, which undo never moves
             continue
         known = [b[n] for b, _ in was if n in b]
         if known:
             if now.get(n) not in known:
                 out.append(n)
             continue
-        stamps = [ts for _, ts in was if isinstance(ts, (int, float))]       # too big to be read then, or a link: by its time
+        # too big to be read then, one too many, or a link: by its size and time; a run of an older ccx has only the time it ended
+        known, ended = [s[n] for e in ends if n in (s := e.get("end_stamps") or {})], [ts for _, ts in was if isinstance(ts, (int, float))]
         try:
-            if stamps and os.lstat(undo_path(repo / n)).st_mtime > max(stamps):
+            st = os.lstat(undo_path(repo / n))
+            if [st.st_size, st.st_mtime_ns] not in known if known else ended and st.st_mtime > max(ended):
                 out.append(n)
         except OSError:
             continue
     return out
-
-
-def _written_inside(folder: Path, ts: float) -> bool:
-    """Is there a file in it that was written, put there or committed after that moment? True when that cannot be told."""
-    def bad(e: OSError):
-        raise e
-    try:
-        for top, dirs, files in os.walk(folder, onerror=bad):
-            if ".git" in dirs:                      # `git status` alone writes in there
-                dirs.remove(".git")
-                files += [x for x in (os.path.join(".git", "logs", "HEAD"),) if os.path.lexists(os.path.join(top, x))]
-            for x in files:
-                st = os.lstat(os.path.join(top, x))
-                if max(st.st_mtime, st.st_ctime) > ts:
-                    return True
-    except OSError:
-        return True
-    return False
 
 
 # ---- files that were there before the run, which git does not track ----
@@ -197,6 +189,8 @@ def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None 
                 got[n] = sha.hexdigest() + ("+x" if os.name != "nt" and mode == b"100755" else "")
                 if target:
                     _mode(target, repo / n, mode == b"100755")
+                    if isinstance(mark, list):      # an earlier run knows it by that time
+                        os.utime(target, ns=(mark[1], mark[1]))
     return got, [n for n in ours if n not in got]
 
 
@@ -299,11 +293,11 @@ class Join:
 
 
 class Back:
-    """Files that undo writes back itself, all or none, before git does its part; `undo_it` when git then does not."""
+    """Files that undo writes back itself, all or none, before git does its part."""
 
     def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], joined: dict[str, tuple], work: Path, copies: Path):
         self.repo, self.copies, self.done = repo, copies, False
-        shutil.rmtree(work, ignore_errors=True)
+        clear(work)
         work.mkdir()
         got, lost = fetch(repo, ours, work)
         if lost:
@@ -315,11 +309,18 @@ class Back:
             self.moves.append((n, was, far(copies) / n, to, new))
 
     def do(self) -> None:
-        swap.swap(far(self.repo), self.moves, f"in {self.copies}")
-        self.done = True
+        self.done = True                            # or some of it: each is looked at before it goes back
+        try:
+            swap.swap(far(self.repo), self.moves, f"in {self.copies}")
+        except swap.Cannot:
+            self.done = False
+            raise
 
-    def undo_it(self) -> None:
-        swap.swap(far(self.repo), [(n, to, new, was, old) for n, was, old, to, new in self.moves], f"in {self.copies}")
+
+def clear(work: Path) -> None:
+    """Away with the folder that `Back` wrote its files in; on Windows one that is read-only goes too."""
+    if os.path.lexists(work):
+        remove_tree(work)
 
 
 # ---- all or nothing ----
@@ -342,7 +343,8 @@ class Steps:
         self.repo, self.base, self.copies, self.index, self.loose = repo, base, copies, index, loose
         self.was = {n: swap.print_of(far(repo) / n) or None for n in tracked}
         self.to = {n: b"%s %s 0" % row for n, row in _rows(repo, base, tracked).items()}       # their entries after a checkout
-        self.entries, self.unstage, self.unstaged, self.moved, self.joined = index(), unstage, False, [], joined or {}
+        self.entries, self.unstage, self.moved, self.joined = index(), unstage, [], joined or {}
+        self.git_wrote = self.unstaged = False                     # or was about to
 
     def join_index(self) -> None:
         if self.joined:
@@ -353,7 +355,8 @@ class Steps:
 
     def _write_index(self, rows: dict[str, list[str]]) -> None:
         size = max((len(x.split()[1]) for each in (self.entries or rows).values() for x in each), default=40)
-        said = [x for n, entries in rows.items() for x in (f"0 {'0' * size}\t{n}\0", *(f"{e}\t{n}\0" for e in entries))]
+        said = [f"0 {'0' * size}\t{n}\0" for n in rows]                 # all of them out first: `d` cannot come in beside `d/a`
+        said += [f"{e}\t{n}\0" for n, entries in rows.items() for e in entries]
         _git(self.repo, "update-index", "-z", "--index-info", data=b"".join(map(os.fsencode, said)))
 
     def back(self, move) -> list[str]:
@@ -362,10 +365,11 @@ class Steps:
         left, repo, copies = [], far(self.repo), far(self.copies)
         for n in self.moved:
             try:
-                move(self.copies / n, self.repo / n)
+                if os.path.lexists(undo_path(self.copies / n)):        # else it did not get that far
+                    move(self.copies / n, self.repo / n)
             except OSError:
                 left.append(n)
-        for n, was in self.was.items():
+        for n, was in self.was.items() if self.git_wrote else ():
             f = repo / n
             try:
                 if (swap.print_of(f) or None) == was:
@@ -381,10 +385,7 @@ class Steps:
             except OSError:
                 left.append(n)
         if self.loose and self.loose.done:
-            try:
-                self.loose.undo_it()
-            except (swap.Cannot, swap.Halfway, OSError):
-                left += [n for n, was, *_ in self.loose.moves if (swap.print_of(repo / n) or None) != was]
+            left += swap.put_back(repo, self.loose.moves)
         return left if self._index_back() else [*left, "the git index"]
 
     def _gits(self, n: str) -> bool:
@@ -405,9 +406,12 @@ class Steps:
         def ours() -> list[str] | None:
             """The entries that are as undo made them, and were not so before."""
             now = self.index()
-            made = {**{n: [os.fsdecode(x)] for n, x in self.to.items()}, **{n: [x] for n, x in self.joined.items()},
-                    **(dict.fromkeys(self.unstage) if self.unstaged else {})}
+            made = {**{n: [os.fsdecode(x)] for n, x in self.to.items()}, **{n: [x] for n, x in self.joined.items()}, **dict.fromkeys(out)}
             return None if now is None else [n for n, x in made.items() if now.get(n) != self.entries.get(n) and now.get(n) == x]
+        if not self.git_wrote:
+            return True
+        above = {up.as_posix() for n in self.to for up in Path(n).parents}       # the checkout of `d/a` takes `d` out by itself
+        out = [n for n in self.unstage if self.unstaged or n in above or any(up.as_posix() in self.to for up in Path(n).parents)]
         if self.entries is None or (names := ours()) is None:
             return False
         if not names:

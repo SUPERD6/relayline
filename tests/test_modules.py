@@ -535,7 +535,9 @@ class TestOnAndOff(Env):
         f = next(iter(ledger.record_files(p)))
         rec = json.loads(f.read_text(encoding="utf-8"))
         part = {k: v for k, v in rec["day_part"].items() if k not in ("lost", "over", "till")}
-        rec.update(state="running", attempts=[], ccx_pid=os.getpid(), ccx_start=runners.proc_start(os.getpid()), day_part={**part, "held": True})
+        other = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)       # its ccx: not above what this test starts
+        self.addCleanup(lambda: (other.kill(), other.communicate()))
+        rec.update(state="running", attempts=[], ccx_pid=other.pid, ccx_start=runners.proc_start(other.pid), day_part={**part, "held": True})
         f.write_text(json.dumps(rec), encoding="utf-8")
         r = self.ccx(*self.RUN, "--model", "some-model")                     # it took half of the day, and can count as all of it
         self.assertIn("held by " + rec["run_id"], r.stdout + r.stderr)

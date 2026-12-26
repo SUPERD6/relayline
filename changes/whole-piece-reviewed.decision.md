@@ -1,0 +1,2 @@
+| 2026-12-26 | One place says how far a whole job is reviewed; every surface asks it | 整件活审到哪一步只在一处判断，各个出口都问它 | Each surface read the last run alone, so a question or a later part made unreviewed work look done / 各处只看最后一次运行，问一句或接着做一段就显得审过了 | `ccx/wholejob.py`, `ccx/assessment.py` |
+| 2026-12-26 | A review of only the later part stays allowed, but is called `part`, not `passed` | 只审后来那段照旧可以，但写成 `part`，不写「通过」 | The person's edits in between are not the AI's work; what was not seen must be said / 中间人改的不算 AI 的活，没审到的要说出来 | `ccx/assessment.py` |

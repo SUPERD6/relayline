@@ -156,6 +156,9 @@ records = [
     "tidy",
     "uiactions",
     "waitlist",
+    "fixrounds",
+    "notin",
+    "wholejob",
 ]
 # plan, run, check, review, judge, land, undo, hand over
 work = [
@@ -183,7 +186,6 @@ work = [
     "dispatch",
     "envfail",
     "filemoves",
-    "fixrounds",
     "folderhold",
     "whereabouts",
     "whochanged",
@@ -212,7 +214,6 @@ work = [
     "onlyperson",
     "newmodels",
     "notkept",
-    "notin",
     "owed",
     "paidreview",
     "pieces",

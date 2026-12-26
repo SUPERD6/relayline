@@ -8,7 +8,9 @@ import filecmp
 import hashlib
 import os
 import shutil
+import signal
 import stat
+import threading
 from pathlib import Path
 
 from .logfile import replace
@@ -21,6 +23,19 @@ class Cannot(Exception):
 
 class Halfway(Exception):
     """It stopped with some files changed, and they could not all be put back; the words say which."""
+
+
+@contextlib.contextmanager
+def no_stop():
+    """While things are put back, Ctrl+C is not listened to: a second one would leave them half-way."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_DFL if before is None else before)
 
 
 def few(names: list[str]) -> str:
@@ -112,16 +127,17 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
             else:
                 remove(top, top / name)
     except BaseException as exc:
-        left = _put_back(top, [m for m in todo if m[0] in begun])
+        with no_stop():
+            left = put_back(top, [m for m in todo if m[0] in begun])
         if left:
             raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {few(left)}; "
                           f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
         if isinstance(exc, OSError):
-            raise Cannot(f"{exc.strerror or type(exc).__name__}: {begun[-1]}") from exc
+            raise Cannot(f"{exc.strerror or type(exc).__name__}: {name}") from exc
         raise
 
 
-def _put_back(top: Path, moves: list[tuple]) -> list[str]:
+def put_back(top: Path, moves: list[tuple]) -> list[str]:
     """What it was again, where nobody has saved something else since; the names of the others."""
     left = []
     for name, was, old, to, _ in sorted(moves, key=lambda m: m[1] is not None):

@@ -87,9 +87,9 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
-from . import sessions, ui_grants, uiactions
+from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, receipt_ok, review_shown
+from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown
@@ -114,6 +114,7 @@ from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a se
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
+SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
 VERDICTS_TO_KNOW = 30         # verdicts before "how much was saved" is worth a number
@@ -359,7 +360,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
     from .landed import undo
-    from .workspace import chain_running
+    from .workspace import ignored_left, chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -399,16 +400,14 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    ignored = dry.get("left_ignored") or []
-    if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
-        more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
-        raise LookupError("undo would leave files as they are that git ignored when the run started (or that cannot "
-                          f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
-                          f"`ccx undo {run_id}` in a terminal lists everything first")
+    if ignored := dry.get("left_ignored"):    # #1222
+        dry["not_checked"] = ". ".join(filter(None, (dry.get("not_checked"), ignored_left(ignored))))
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
+    if dry.get("apply_blocked"):
+        raise LookupError(dry["apply_blocked"])
     card = judge(p, run_id)
     if card.get("note") == "j_bad_record":
         raise LookupError(_record_unreadable(run_id))
@@ -426,8 +425,6 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
     if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
-        if dry.get("apply_blocked"):
-            raise LookupError(dry["apply_blocked"])
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
@@ -462,14 +459,14 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    act = _act(rec, verdict, now, lv["beat"], rd.p.runs)
+    act = None if wholejob.about_open_work(rd.p, rec) else _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
     if not rec.get("check"):
         skip.append(STEP["check"])
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
-    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual"):
+    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual", "part"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -981,7 +978,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     atts = rec.get("attempts") or []
     c = rec.get("check") or {}
     cov = c.get("covers") or {}
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     check = None
     if c:
         check = {"passed": None if c.get("stopped") else bool(c.get("passed")),
@@ -1642,7 +1639,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
     from .reqstats import run_fields
     d, rec = _run_record(rd, rid)
     check = rec.get("check") or {}
-    review = rec.get("review") or {}
+    review = review_of(rec)
     fixes = []
     try:
         history = json.loads(_run_text(d, "repair-rounds.json")["text"] or "[]")
@@ -1849,11 +1846,18 @@ def judge(p: Paths, run_id: str) -> dict:
             spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
         else:
             out["note"] = "j_untracked_many"
+    from .changed import RAW, key_file_notes, key_files_of, left_out
     with keptgit.kept(snap, index=False):
-        diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
-                                         end_tree, *spec], JUDGE_DIFF_MAX)
+        listed, more, ok = _git_read(repo, ["diff", "-z", *RAW, "-M", base, end_tree], 16_000_000)
+        keys = key_files_of(listed, snap)              # the page hands this diff to a reviewer too: they are only named there
+        diff, cut, ok = (b"", False, False) if more or not ok else _git_read(repo, [
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", base, end_tree,
+            *(spec or ["--", "."] if keys else spec), *left_out(keys)], JUDGE_DIFF_MAX)
     if ok:
-        out["diff"], out["truncated"] = diff.decode("utf-8", errors="replace"), cut
+        keys = [pair for pair in keys if not {n for n in pair if n} <= {*was_untracked}]
+        out["diff"], out["truncated"] = key_file_notes(keys) + diff.decode("utf-8", errors="replace"), cut
+    else:
+        out["note"] = out["note"] or "j_repo_gone"
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
     real = {fold(c["path"]): c["path"] for c in changed}
     skip = {fold(x) for x in was_untracked}
@@ -2046,9 +2050,9 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         out = {"started": True, "pid": proc.pid, "log": str(out_f)}
     else:
         flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
-        try:
+        try:                                         # an undo is never ended half-way
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=90, cwd=str(p.state), env=env, **flags)
+                               errors="replace", timeout=None if argv[1:2] == ["undo"] else 90, cwd=str(p.state), env=env, **flags)
             # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
             err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}
@@ -2386,8 +2390,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, chat: bool = False, parse=None, api=None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None):
         self.p, self.project, self.days = p, project, days
+        self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
@@ -2608,6 +2613,8 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
+                    ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
                     if urlsplit(self.path).path == "/api/workbench/seen":
                         return self._seen()
@@ -3559,6 +3566,13 @@ class UI:
         self.last_beat = now or time.time()
         self.hidden = bool(hidden)
 
+    def woke(self, slept: float) -> None:
+        """The time the computer slept is not held against the page, which could not say anything then either."""
+        now = time.time()                                  # its first word after the sleep may be here already
+        self.started = min(now, self.started + slept)
+        if self.last_beat:
+            self.last_beat = min(now, self.last_beat + slept)
+
     def idle_for(self, now: float | None = None) -> float:
         now = now or time.time()
         return now - (self.last_beat or self.started)
@@ -3575,7 +3589,11 @@ class UI:
     def _watch(self):
         from .latereview import kick
         observed, looked = 0.0, time.time()
+        turn = looked
         while not self._done.wait(1.0):
+            turn, before = time.time(), turn
+            if turn - before > SLEPT_S:
+                self.woke(turn - before)
             with self.lock:
                 self._drop_expired(time.time())
             if not self.workbench and not self.chat and time.time() - observed >= 5:
@@ -3607,9 +3625,19 @@ class UI:
         self.httpd.shutdown()
 
 
+def _to_hand_on(value, key: str = ""):
+    """`value` for a page that may go to someone else: what looks like a key or a password is taken out of every text."""
+    from .transcript import COMMAND_SECRETS, redact
+    if isinstance(value, dict):
+        return {k: _to_hand_on(v, k) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_hand_on(v, key) for v in value]
+    return redact(value, *(COMMAND_SECRETS if key == "cmd" else ())) if isinstance(value, str) else value
+
+
 def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) -> Path:
     """A static snapshot: one HTML file with the page, its strings and the data; no server, no polling."""
-    data = collect(p, project, days)
+    data = _to_hand_on(collect(p, project, days))
     page = _static("index.html").decode("utf-8")
     page = re.sub(r'<script\b[^>]*\bsrc="/panels/[^"]+\.js"[^>]*></script>', "", page)
     css = _static("app.css").decode("utf-8")

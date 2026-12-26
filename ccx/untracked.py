@@ -13,7 +13,7 @@ from . import keptgit
 from .gitpaths import _readable, unquoted, z_names
 from .runners import git_exe, real_objects
 
-MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
+MARKS_MAX = 5000                # untracked files that are read for their mark; the rest are marked by size and write time
 MARK_HASH_BYTES = 1 << 20       # a longer file is marked by size and write time
 MARK_HASH_TOTAL = 32 << 20      # bytes read for all marks together, then size and write time too
 
@@ -135,12 +135,12 @@ def _was_behind(mark) -> bool:
 
 
 def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
-    """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
-    (past MARKS_MAX) is told by its write time alone."""
+    """{name as the record writes it: its _mark, None when nothing can be told about it}. Of more than MARKS_MAX files the rest are
+    not read. (An older ccx left those out: they are told by a later write time alone.)"""
     left, real = MARK_HASH_TOTAL, {n: unquoted(n) for n in names if _readable(n)}
     outside = behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
-    for n in names[:MARKS_MAX]:
+    for i, n in enumerate(names):
         if n not in real or real[n].startswith(".ccx/"):
             continue
         out[n] = None
@@ -150,7 +150,7 @@ def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None
                 out[n] = _mark_behind(f)
                 continue
             size = os.lstat(undo_path(f)).st_size
-            out[n] = _mark(f, size <= left)
+            out[n] = _mark(f, i < MARKS_MAX and size <= left)
         except (OSError, ValueError):
             continue
         left -= size if isinstance(out[n], str) else 0
