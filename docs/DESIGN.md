@@ -83,7 +83,7 @@ mechanism; the content stays on their own machine.
      registered through each tool's own CLI.
    - Every change is a dry run first and is backed up. `ccx uninstall` removes only what ccx added.
    - An existing shared setup is plugged in (external mode) rather than duplicated.
-7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`):
+7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`, `ccx/publish.py`):
    - Tokens are normalized to 4 buckets (fresh, cache write, cache read, output) and priced into API-equivalent USD.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
    - Savings come two ways: a per-run estimate with a CI, and measured A/B samples (off by default).

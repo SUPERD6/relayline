@@ -290,6 +290,7 @@ views = [
     "pagebuttons",
     "quotaview",
     "relay_hint",
+    "publish",
     "report",
     "tokenflow",
     "viewdata",
