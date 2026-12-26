@@ -242,6 +242,22 @@ class TestAQuestionThatStopped(Whole):
                     "by": "claude", "verdict": "issues", "issues": ["[must] x"], "late": True, "at": time.time() + 60}})
                 self.assertEqual(rows()[first]["status"], "rework")
 
+    def test_a_dropped_question_whose_work_is_not_on_the_page(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        asked = self.stopped(first, "blocked")
+        rows = lambda: {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+        for more in ({"result": {"status": "partial", "summary": "half"}}, {"kind": "check_failed", "result": {"status": "done", "summary": "x"}}):
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "ok": False, **more})
+            self.assertNotEqual(rows()[asked]["status"], "history")
+        self.ccx("verify", first, "--ok", "1")
+        long_ago = time.time() - 30 * 86400
+        os.utime(self.p.runs / first / "run.json", (long_ago, long_ago))
+        for more in ({"kind": None, "result": {"status": "partial", "summary": "half"}}, {"kind": "check_failed", "result": {"status": "done", "summary": "x"}}):
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "ok": False, **more})
+            now = rows()
+            self.assertNotIn(first, now)
+            self.assertEqual((now[asked]["status"], now[asked]["actions"]), ("history", []))
+
     def test_a_question_that_was_stopped(self):
         """Nothing waits for the person then, and the button is there all the same: so are the problems."""
         first = self.work_with_problems("--worktree")["run_id"]
