@@ -203,8 +203,8 @@ def _unclear(rec: dict) -> bool:
 
 @contextlib.contextmanager
 def checking(p, env: dict):
-    """While this process runs a check with `env`: that says so, for this hub only (a test may have one of its own), and so
-    does a note under this process's number, for what the check starts with other variables."""
+    """While this process runs a check with `env`: what that starts is marked as part of a check, there and by a note under
+    this process's number."""
     env[CHECK], note = str(p.hub), p.state / "checks" / f"{os.getpid()}-{os.urandom(4).hex()}.json"
     try:
         with contextlib.suppress(OSError):

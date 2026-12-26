@@ -141,7 +141,7 @@ class TestTogether(Day):
                            (("--max-usd", "7", "--usual-cap"), 0.5)):
             with self.subTest(flags):
                 self.fresh()
-                part = self.rec(self.run_by("dsh", *flags)["run_id"])["day_part"]
+                part = self.rec(self.run_by("dsh", *flags, CCX_CAUSED_BY="ai:claude")["run_id"])["day_part"]
                 self.assertEqual((part["usd"], part["with"], part["held"], part["daily_usd"]), (usd, THREE, False, 1))
 
     def test_a_cap_kept_from_the_run_before_counts_as_it_was_given(self):
@@ -151,7 +151,7 @@ class TestTogether(Day):
                                  (("--max-usd", "0"), False, None)):
             with self.subTest(flags):
                 self.fresh()
-                rec = self.rec(self.go("resume", self.run_by("dsh", *flags)["run_id"], "go on")["run_id"])
+                rec = self.rec(self.go("resume", self.run_by("dsh", *flags, CCX_CAUSED_BY="ai:claude")["run_id"], "go on")["run_id"])
                 self.assertEqual((rec.get("max_usd_cap"), rec["day_part"]["usd"] > 0.6), (cap, more))
 
     def test_a_stop_midway_can_go_on(self):

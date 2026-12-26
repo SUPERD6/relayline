@@ -47,6 +47,14 @@ class TestWayMaxUsd(Base):
         told = (self.hub / "ccx" / "only-person" / "done.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(x)["line"] for x in told], ["ccx way --max-usd 0", "ccx way --max-usd 50.0"])
 
+    def test_from_inside_a_job_it_is_refused_before_anything_is_noted(self):
+        self.conf("[run]\nmax_usd = 1\n")
+        r = self.ccx("way", "--preset", "code", "--yes", "--max-usd", "50", "change x to 2", env={**self.env, "CCX_LEAD": "claude", "CCX_DEPTH": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("from inside a sub-agent", r.stdout + r.stderr)
+        self.assertFalse((self.hub / "ccx" / "only-person" / "done.jsonl").exists())
+        self.assertEqual(self.runs(), [])
+
     def test_without_the_option_the_config_cap_is_used_and_said_so(self):
         self.conf("[run]\nmax_usd = 0.001\n")
         out = self.go("change x to 2", code=1)
