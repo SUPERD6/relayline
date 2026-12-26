@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import intake, ledger, onlyperson, pipeline, pipeline_resume, queue as wq
+from ccx import intake, jobcost, ledger, onlyperson, pipeline, pipeline_resume, queue as wq
 from ccx.commands import common, workqueue
 from ccx.config import Paths, load_config, paths
+from ccx.delegate import Request
 from test_list_judged import SUITE, ListEnv, wrote
 from test_nod import DONE
 from test_stop import wait_for
@@ -214,6 +215,45 @@ def test_one_begun_by_an_older_ccx_keeps_the_cap_that_was_typed(tmp_path):
     kid, = wq.add_split(tmp_path, q["items"][one], [{"title": "a", "brief": "a", "deps": []}])
     q = wq.load(tmp_path)
     assert wq.shared_cap(q, q["items"][kid], None) == 5
+
+
+@pytest.mark.parametrize("cap, was, now", [(0, {"max_usd": 0.5}, 0.5), (10, {"max_usd": 1, "cap_share": 5}, 1), (10, {"max_usd": 5, "cap_share": 5}, 10)])
+def test_a_lower_one_typed_under_an_older_ccx_holds(tmp_path, cap, was, now):
+    whole, (one, _) = split(tmp_path)
+    wq.update(tmp_path, whole, max_usd=cap)
+    wq.update(tmp_path, one, **was)
+    q = wq.load(tmp_path)
+    assert wq.shared_cap(q, q["items"][one], None) == now
+
+
+def test_a_higher_cap_for_parts_that_failed_is_seen_too(tmp_path, monkeypatch):
+    whole, (one, two) = split(tmp_path)
+    wq.typed_for_list(tmp_path, 2, None, lambda q, parts: True)
+    wq.update(tmp_path, one, status="done")
+    wq.update(tmp_path, two, status="failed")
+    monkeypatch.setattr("ccx.queuerules.root_of", lambda a: tmp_path)
+    monkeypatch.setattr("ccx.config.load_config", lambda p: {"run": {}})
+    assert [onlyperson._lifts(types.SimpleNamespace(max_usd=x, retry=None)) for x in (20, 0, 2, 1)] == [True, True, False, False]
+
+
+def test_a_part_that_gets_a_cap_of_its_own_from_outside_is_told(tmp_path):
+    _, (one, _) = split(tmp_path, max_usd=2)
+    was = workqueue._money(tmp_path)
+    assert not workqueue._more(was, workqueue._money(tmp_path))
+    wq.update(tmp_path, one, cap_own=True, max_usd=2)
+    assert workqueue._more(was, workqueue._money(tmp_path))
+
+
+@pytest.mark.parametrize("cap, holds", [(None, 2), (0.5, 0.5)])
+def test_a_part_that_goes_on_by_hand_has_its_share_or_the_settings(tmp_path, cap, holds):
+    """Not the cap a person had named for it before a lower one for the list; and `no cap yet` is no cap of 0."""
+    p = Paths(tmp_path)
+    runs = [{"run_id": f"2026122{n}-1", "label": "q:q2", "parent_run": "q-1", "ts": n, "attempts": [], **more} for n, more in (
+        (1, {"caps_given": ["max_usd"], "caps_named": ["max_usd"], "max_usd_cap": 5}), (2, {"caps_given": ["max_usd"], "max_usd_cap": cap}))]
+    req = Request(to="claude", brief="x", cwd=tmp_path, max_usd=2)
+    with patch.object(jobcost, "runs", lambda p, rec: ({r["run_id"]: r for r in runs}, {})):
+        jobcost.take_over(p, req, runs[1])
+    assert req.max_usd == holds
 
 
 def test_the_usual_cap_is_one_for_parts_of_parts_too(tmp_path):

@@ -320,23 +320,23 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path) -> tuple[float, float, dict, float] | None:
+def _money(root: Path) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may); None: that cannot be read. An ended piece too: it can be put back to be done."""
+    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
         q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual)
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
 
 def _more(was, now) -> bool:
     """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
-    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1] or not now[4] <= was[4]
             or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
                    or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
 
@@ -902,8 +902,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
-                    "is held by a part that is still at work: `ccx q run` starts it once that one has ended (`ccx q resume`, "
-                    "when the window that had started it is gone)"}
+                    "is held by a part that is still at work: " + ("`ccx q run` starts it" if "_retry_reason" not in it else
+                    "type this again") + " once that one has ended (`ccx q resume`, when the window that had started it is gone)"}
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             if named == wq.LEAST_CAP:

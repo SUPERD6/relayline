@@ -1512,8 +1512,10 @@ def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = Non
     if (who.get("cap_at") or 0) > at:
         listed = None                                                   # a person gave the piece or the part its own after that
     caps = [x for x in (who.get("max_usd"), listed) if x is not None]
-    while not caps and it["id"] != who["id"]:                         # a list begun by an older ccx, which wrote it only here
-        caps, it = [it["max_usd"]] if it.get("max_usd") is not None else [], q["items"][it["parent"]]
+    while listed is None and first.get("cap_of") is None and it["id"] != who["id"]:      # typed under an older ccx, which wrote
+        if it.get("max_usd") not in (None, it.get("cap_share")):                         # it on each part (or its share, no more)
+            caps.append(it["max_usd"])
+        it = q["items"][it["parent"]]
     return min(filter(None, caps), default=0) if caps else usual
 
 
@@ -1551,12 +1553,17 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))
 
 
+def is_capped(it: dict) -> bool:
+    """Does a cap typed for the list say something about this piece? About a part also when it failed: it is one cap for all."""
+    return it["status"] not in ("done", "split") if it.get("part") else it["status"] not in (*TERMINAL, "split")
+
+
 def typed_for_list(root: Path, typed: float, since: float | None, may) -> None:
     """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
     they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these?"""
     q, left = load(root), {}
     for it in q["items"].values():
-        if it.get("part") and it["status"] not in ("done", "split"):
+        if it.get("part") and is_capped(it):
             left.setdefault(payer(q, it, own=False)["id"], []).append(it)
     for i, parts in left.items():
         if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):

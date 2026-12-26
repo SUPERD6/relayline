@@ -313,9 +313,9 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(owed.ids(self.p), [])
 
     def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
-        for given, cap in ((["max_usd"], None), ([], 3.0)):
+        for given, named, cap in ((["max_usd"], ["max_usd"], None), ([], [], 3.0), (["max_usd"], [], 3.0)):     # the last: a part, no cap to share
             req = Request(to="claude", brief="x", cwd=self.repo)
-            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given}, {})
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given, "caps_named": named}, {})
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
 

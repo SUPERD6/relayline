@@ -127,7 +127,7 @@ def _lifts(a) -> bool:
     try:
         items = (q := queue.load(queuerules.root_of(a)))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        return lifts(q, [one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
+        return lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
                      a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above

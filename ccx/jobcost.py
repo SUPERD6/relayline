@@ -251,6 +251,11 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
+def shared(rec: dict, cap: str) -> bool:
+    """Did the list work this cap out for `rec`, a part of a split piece (queue.may_cost), and nobody named it for that part?"""
+    return bool(queue_piece(rec)) and cap in (rec.get("caps_given") or ()) and cap not in (rec.get("caps_named") or ())
+
+
 def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
     """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
     the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
@@ -274,6 +279,10 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     raised, usual = [], req.usual_cap      # what an MCP connection gives every job is no choice made here
     for k in CAPS:
         named = named_last(job[0], k) if job else None
+        if shared(prev, k):                    # its share of one cap holds until its list starts it again; with none, the settings
+            named, given = prev, [x for x in given if x != k or prev.get(k + "_cap") is not None]
+            if k not in given:
+                continue
         had, now = (named or prev).get(k + "_cap"), getattr(req, k)
         if k in req.caps_named and had and (not now or now > had) and not (usual and k == "max_usd"):
             raised.append(f"--{k.replace('_', '-')} {now or 0}")
@@ -341,7 +350,8 @@ def later(p, req, rec: dict, counted: dict) -> None:
     caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
     if queue_piece(rec):
-        req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
+        req.caps_given = tuple(k for k in rec.get("caps_given") or () if not (            # no limit was named, too: `usual` leaves it alone
+            shared(rec, k) and rec.get(k + "_cap") is None))
         return
     try:
         take_over(p, req, rec)
