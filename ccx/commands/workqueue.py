@@ -900,13 +900,14 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
         named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
         cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
-        if part and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
+        if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
-                    "is held by a part that is still at work: `ccx q run` starts it once that one has ended"}
+                    "is held by a part that is still at work: `ccx q run` starts it once that one has ended (`ccx q resume`, "
+                    "when the window that had started it is gone)"}
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             if named == wq.LEAST_CAP:
-                stop["cap_hit"]["said"] = f"the piece it was split from ({it.get('parent')}) has used up its spending cap"
+                stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
@@ -952,7 +953,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if max_usd is not None:
             note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
         if part:
-            note.update(cap_now=cap or 0, **({} if max_usd is not None or it.get("cap_own") else {"max_usd": named}))
+            note["cap_now"] = cap or 0
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -999,8 +1000,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          **({} if named is None else {"caps_given": ("max_usd",), **(
-                              {} if part and max_usd is None else {"caps_named": ("max_usd",)})}), **kw), p)
+                          caps_given=("max_usd",) if part or named is not None else (),
+                          caps_named=("max_usd",) if named is not None and (max_usd is not None or not part) else (), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -1047,7 +1048,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named}
+            whole = {**it, "cost_usd": fields["cost_usd"]}
             kids = _until_in_reach(lambda: wq.add_split(
                 root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:

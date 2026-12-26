@@ -107,8 +107,9 @@ class TestQueue(QEnv):
             out = self.ccx("q", "run", "--from", "codex", "--once", "--max-usd", named,
                            env={**self.env, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
             kids = self.one(json.loads(out.stdout), i)["split_into"]
+            q = wq.load(self.work)
             for k in kids:
-                self.assertAlmostEqual(self.item(k)["max_usd"], want, places=2 if want else 7, msg=named)
+                self.assertAlmostEqual(wq.may_cost(q, q["items"][k], None), want, places=2 if want else 7, msg=named)
             n = len(list(self.p.runs.iterdir()))
             self.q("run", "--from", "codex")
             self.assertEqual([self.item(k)["status"] for k in kids], ["blocked" if named == TINY else "done"] * 2, named)
@@ -134,7 +135,7 @@ class TestQueue(QEnv):
                 self.q("run", "--from", "codex", "--max-usd", typed)
                 for k in kids:
                     self.assertAlmostEqual(self.ran_with(k), want, places=2)
-                    self.assertEqual((self.item(k)["max_usd"], self.item(k)["status"]), (self.ran_with(k), "done"))
+                    self.assertEqual((self.item(k)["cap_now"], self.item(k)["status"]), (self.ran_with(k), "done"))
 
     def test_the_command_gives_nothing_to_the_parts_of_a_piece_that_used_its_cap(self):
         kids = self.split(TINY)

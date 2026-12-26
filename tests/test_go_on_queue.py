@@ -156,7 +156,7 @@ class TheList(Alarmed):
         for _ in range(2):
             self.limit_is_back()
             self.alarm()
-        self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["max_usd"]) for i in children], [("done", 0.0)] * 2)
+        self.assertEqual([(self.status(i), wq.load(self.work)["items"][i]["cap_now"]) for i in children], [("done", 0.0)] * 2)
 
     def test_a_later_cap_for_all_is_not_undone_by_an_older_one_for_a_piece(self):
         (one, two), _ = self.waiting("--max", "1", "--max-usd", "2", one=[LIMIT, LIMIT, DONE], two=[LIMIT, DONE])

@@ -1492,7 +1492,7 @@ def _unknown(q: dict, it: dict) -> bool:
     return bool(it.get("cost_unknown")) or any(_unknown(q, k) for k in children(q, it["id"]))
 
 
-def _payer(q: dict, it: dict, own: bool = True) -> dict:
+def payer(q: dict, it: dict, own: bool = True) -> dict:
     """Whose cap pays for this part: the piece that was split first, however often its parts were split again; or, with
     `own`, a part on the way there (itself too) that a person gave a cap of its own (`--retry ID --max-usd N`)."""
     while it.get("part") and not (own and it.get("cap_own")) and (up := q["items"].get(it.get("parent") or "")):
@@ -1505,15 +1505,15 @@ def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = Non
     It is the cap of the piece that was split, or the `--max-usd` last typed for the list (`cap_of`, kept on the piece that
     was split first) when that is lower or the piece had none; else `[run] max_usd`. `typed`: as if that were typed for
     the list now, or, when ccx says it again, at `since`."""
-    payer, first = _payer(q, it), _payer(q, it, own=False)
+    who, first = payer(q, it), payer(q, it, own=False)
     listed, at = first.get("cap_of"), first.get("cap_of_at") or 0
     if typed is not None and (since is None or since >= at):
         listed, at = typed, math.inf if since is None else since
-    if payer.get("cap_own") and (payer.get("cap_at") or 0) > at:
-        listed = None                                                   # a person gave this part its own after that
-    caps = [x for x in (payer.get("max_usd"), listed) if x is not None]
-    if not caps and it.get("cap_now") is None and it.get("max_usd"):    # begun by an older ccx, which wrote it only here
-        return it["max_usd"]
+    if (who.get("cap_at") or 0) > at:
+        listed = None                                                   # a person gave the piece or the part its own after that
+    caps = [x for x in (who.get("max_usd"), listed) if x is not None]
+    while not caps and it["id"] != who["id"]:                         # a list begun by an older ccx, which wrote it only here
+        caps, it = [it["max_usd"]] if it.get("max_usd") is not None else [], q["items"][it["parent"]]
     return min(filter(None, caps), default=0) if caps else usual
 
 
@@ -1531,13 +1531,14 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
-    whole, payer = shared_cap(q, it, usual), _payer(q, it)
-    if not whole or payer["id"] == it["id"]:
+    whole, who = shared_cap(q, it, usual), payer(q, it)
+    if not whole or who["id"] == it["id"]:
         return whole
-    own, others = float(it.get("cost_usd") or 0), [k for k in _paid_with(q, payer) if k["id"] != it["id"]]
-    ends = [k for k in others if k.get("cap_own") or not children(q, k["id"])]     # not split itself
-    left = whole - float(payer.get("cost_usd") or 0)
-    even = max(0.0, left) / (len(ends) + 1)
+    parts = list(_paid_with(q, who))
+    split, own, others = {k["parent"] for k in parts}, float(it.get("cost_usd") or 0), [k for k in parts if k["id"] != it["id"]]
+    ends = [k for k in others if k["id"] not in split]
+    left = whole - float(who.get("cost_usd") or 0)
+    even = max(0.0, left) / (len(ends) + sum(bool(k.get("cost_unknown")) for k in others if k["id"] in split) + 1)
     for k in others:
         used = _cost(q, k) if k.get("cap_own") else float(k.get("cost_usd") or 0)
         if k["status"] == "doing":
@@ -1551,13 +1552,13 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
 
 
 def typed_for_list(root: Path, typed: float, since: float | None, may) -> None:
-    """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are still open, where
+    """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
     they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these?"""
-    q, open_parts = load(root), {}
+    q, left = load(root), {}
     for it in q["items"].values():
-        if it.get("part") and it["status"] not in (*TERMINAL, "split"):
-            open_parts.setdefault(_payer(q, it, own=False)["id"], []).append(it)
-    for i, parts in open_parts.items():
+        if it.get("part") and it["status"] not in ("done", "split"):
+            left.setdefault(payer(q, it, own=False)["id"], []).append(it)
+    for i, parts in left.items():
         if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
             update(root, i, cap_of=typed, cap_of_at=time.time() if since is None else since)
 
@@ -1585,9 +1586,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share, cap = (_share(parent.get(k), parent.get("cost_usd"), len(pieces)) for k in ("budget_usd", "max_usd"))
-    if cap == 0 and parent["max_usd"]:             # all of it is used: 0 would be no limit
-        cap = LEAST_CAP
+    share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len(pieces))        # of the cap: worked out at each start, may_cost
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1598,7 +1597,6 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"))
-            it |= {} if cap is None else {"max_usd": cap}         # what it may cost is worked out when it starts: may_cost
             ids.append(it["id"])
             rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",

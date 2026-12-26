@@ -207,8 +207,44 @@ def test_a_cap_for_one_part_is_compared_with_what_it_has_now(tmp_path):
 def test_one_begun_by_an_older_ccx_keeps_the_cap_that_was_typed(tmp_path):
     _, (one, two) = split(tmp_path)
     wq.update(tmp_path, one, max_usd=5)
+    for fields in ({}, {"cap_now": 5, "cost_usd": 1}, {"status": "split"}):          # not begun here, tried again, split again
+        wq.update(tmp_path, one, **fields)
+        q = wq.load(tmp_path)
+        assert [wq.shared_cap(q, q["items"][i], None) for i in (one, two)] == [5, None]
+    kid, = wq.add_split(tmp_path, q["items"][one], [{"title": "a", "brief": "a", "deps": []}])
     q = wq.load(tmp_path)
-    assert [wq.shared_cap(q, q["items"][i], None) for i in (one, two)] == [5, None]
+    assert wq.shared_cap(q, q["items"][kid], None) == 5
+
+
+def test_the_usual_cap_is_one_for_parts_of_parts_too(tmp_path):
+    whole, (one, two) = split(tmp_path)
+    wq.update(tmp_path, whole, cost_usd=1)
+    wq.update(tmp_path, one, status="doing", cap_now=4.5)
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [{"title": x, "brief": x, "deps": []} for x in "ab"], cost_usd=0.5)
+    wq.update(tmp_path, two, status="done", cost_usd=1)
+    q = wq.load(tmp_path)
+    assert [wq.may_cost(q, k, 10) for k in wq.children(q, one)] == [3.75] * 2
+    assert not onlyperson.lifts(q, wq.children(q, one), 5, {"run": {"max_usd": 10}})
+
+
+def test_parts_of_parts_whose_cost_is_not_known_leave_the_last_one_its_share(tmp_path):
+    whole, (one, two) = split(tmp_path)
+    wq.typed_for_list(tmp_path, 8, None, lambda q, parts: True)
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [
+        {"title": x, "brief": x, "deps": [0] if x == "b" else []} for x in "ab"], cost_unknown=True)
+    q = wq.load(tmp_path)
+    a, b = (k["id"] for k in wq.children(q, one))
+    for i in (two, a):
+        wq.update(tmp_path, i, status="done", cost_unknown=True)
+    q = wq.load(tmp_path)
+    assert wq.may_cost(q, q["items"][b], None) == 2
+
+
+def test_a_piece_put_under_a_part_by_hand_does_not_take_its_share(tmp_path):
+    _, (one, two) = split(tmp_path, max_usd=4)
+    wq.add(tmp_path, "more", "more", parent=two)
+    q = wq.load(tmp_path)
+    assert wq.may_cost(q, q["items"][one], None) == 2
 
 
 def test_what_did_not_start_is_not_said_to_go_on(tmp_path):
@@ -223,7 +259,7 @@ class TestTheUsualCap(ListEnv):
         for k in kids:
             wq.update(self.work, k, status="todo")
         (q, items), cfg = self.list(kids), load_config(paths())
-        self.assertLess(max(it["max_usd"] for it in items), 1)
+        self.assertLess(max(it["cap_now"] for it in items), 1)
         self.assertEqual([onlyperson.lifts(q, items, usd, cfg) for usd in (0.7, 1, 1.5, 20, 0)], [False, False, True, True, True])
         told = self.hub / "ccx" / "only-person" / "done.jsonl"
         self.env["CCX_LEAD"] = "claude"                      # an AI types it: the person is told
@@ -291,6 +327,12 @@ class TestTheUsualCap(ListEnv):
             wq.update(self.work, k, status="todo")
         workqueue._keep_typed(types.SimpleNamespace(max_usd=2), self.work, load_config(paths()), None)
         self.assertEqual(self.again(kids), [1, 1])
+
+    def test_a_cap_taken_out_of_the_settings_holds_no_part_any_more(self):
+        kids, _, _ = self.halves()
+        f = self.hub / "ccx" / "tiers.toml"
+        f.write_text(f.read_text(encoding="utf-8").replace("max_usd = 1", "max_usd = 0"), encoding="utf-8")
+        self.assertEqual(self.again(kids), [0, 0])
 
     def test_one_that_waits_for_money_held_by_another_is_not_stopped(self):
         kids, _, _ = self.halves("--max-usd=6")
