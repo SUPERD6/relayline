@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -352,6 +353,11 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     already = user_config_file().exists() and not hub
     where = Path(hub or (str(hub_dir()) if already else w.text("Where should it live?", str(hub_dir())))).expanduser()
     w.say(f"  hub: {where}" + ("  (already set; `ccx setup --hub <path>` to change)" if already else ""))
+    # $CCX_HUB is for this shell: set up as asked, but not made the hub of every later one unless it is named
+    lent = not hub and bool(os.environ.get("CCX_HUB")) and where == hub_dir()
+    if lent:
+        w.say(f'  From CCX_HUB, for as long as that is set; the hub saved in {user_config_file()} is not changed. To save this one: ccx '
+              f'setup --hub "{where}"')
     if hub and _replaces(where):
         w.say(f"  this replaces the hub set before ({_replaces(where)}); nothing in it is moved or deleted")
     if not already:
@@ -359,7 +365,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
               "`ccx init --hub … --snapshot … --external-sync …` instead.")
 
     if not w.yes and not w.interactive:
-        return _plan_only(w, where, agents, logged_out)
+        return _plan_only(w, where, agents, logged_out, lent)
     if (w.yes or w.quick) and hub and _replaces(where):
         # --yes (and the recommended-settings answer) answers every question, so it would switch hubs unasked (as a walkthrough's temp hub once did)
         w.say(f'  Stopped: --yes does not switch hubs. To switch: ccx init --hub "{where}" --force, then ccx setup.')
@@ -370,7 +376,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         w.say("  Stopped. Nothing was changed.")
         return 0
     with contextlib.redirect_stdout(io.StringIO()):
-        info = init_hub(str(where), force=True)    # asked above (not --yes), the line before says what it replaces
+        info = init_hub(None if lent else str(where), force=True)    # asked above (not --yes), the line before says what it replaces
     w.say(f"  done: hub {info['hub']}")
 
     both = all(a in agents for a in leads() if get(a).support == "official")     # Claude Code and Codex
@@ -564,13 +570,13 @@ def _force(where: Path) -> str:
     return " --force" if _replaces(where) else ""
 
 
-def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str]) -> int:
+def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str], lent: bool = False) -> int:
     """Not on a terminal and no --yes (e.g. a Claude Code or Codex Bash tool): show every remaining step as the exact
     command, change nothing. Before, it stopped at step 3 and showed nothing of steps 4-7."""
     w.say("\n  Not on a terminal, so setup changes nothing here. The remaining steps as commands (run them yourself,")
     w.say("  or let your agent run them; `ccx setup` in a terminal of your own asks before each change instead):")
     steps = [*_login_todo(logged_out),
-             f'create the hub skeleton (only adds files): ccx init --hub "{where}"' + _force(where),
+             'create the hub skeleton (only adds files): ccx init' + ("" if lent else f' --hub "{where}"' + _force(where)),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
              "health check: ccx doctor",
@@ -583,6 +589,6 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)
-    w.say(f'  Or accept every step at once: ccx setup --yes --hub "{where}"')
+    w.say("  Or accept every step at once: ccx setup --yes" + ("" if lent else f' --hub "{where}"'))
     w.say("  Nothing was changed.")
     return 0
