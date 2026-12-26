@@ -114,6 +114,21 @@ class TestBgWait(Env):
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(rec["resumed_from"], first["run_id"])
 
+    def test_a_task_from_a_pipe_reaches_the_background_run(self):
+        text = "read-only: explain a.py\n第二行 \"quoted\" $HOME\n"
+        run = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--review", "off", "--mode", "read",
+                       "--bg", "--wait", "90", "-", stdin=text)
+        first = json.loads(run.stdout)
+        self.assertEqual(first["status"], "done", run.stdout + run.stderr)
+        self.assertIn("第二行 \"quoted\" $HOME", self.calls()[-1]["prompt"])
+        r = self.ccx("resume", "--review", "off", "--bg", "--wait", "90", first["run_id"], "-", stdin="再看循环\nand the loop\n")
+        out = json.loads(r.stdout)
+        self.assertEqual(out["status"], "done", r.stdout + r.stderr)
+        self.assertIn("再看循环\nand the loop", self.calls()[-1]["prompt"])
+        for argv in (("run", "--from", "claude", "--to", "codex", "--bg"), ("resume", first["run_id"], "--bg")):
+            self.assertIn("or - to read it from stdin", self.ccx(*argv, stdin="lost?").stdout)      # not asked for: nothing starts
+        self.assertEqual(len(self.calls()), 2)
+
     def test_resume_bg_of_an_unknown_run_fails_before_detaching(self):
         r = self.ccx("resume", "--bg", "20991231-000000-zzzz", "go on")
         self.assertNotEqual(r.returncode, 0)

@@ -105,7 +105,7 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
                     "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
-def _background(argv: list[str], p, procs: list | None = None) -> dict:
+def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -117,7 +117,7 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     log = p.runs / run_id / "bg.log"
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
-    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"})
+    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"}, piped=piped)
     if run_id == given:
         if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
@@ -172,7 +172,7 @@ def _look_at_words(a) -> None:
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
-                   base: dict | None = None) -> int:
+                   base: dict | None = None, piped: str | None = None) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
@@ -180,7 +180,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs)
+    bg = _background(argv, p, procs, piped)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if base:
@@ -806,7 +806,7 @@ def _run_task(a, admission, held) -> int:
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
-        raise ValueError("--bg needs the task as text or --brief-file (stdin is not passed on)")
+        raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
     dry_run = bool(getattr(a, "dry_run", False))
@@ -827,6 +827,7 @@ def _run_task(a, admission, held) -> int:
     except (SessionBusy, ValueError) as e:       # under --bg a finished record too, for whoever waits for it
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
         raise
+    piped = a.brief == ["-"] and not a.brief_file
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
@@ -893,7 +894,7 @@ def _run_task(a, admission, held) -> int:
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a))
+                              base=_bg_base_preview(a), piped=text if piped else None)
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
@@ -1028,7 +1029,7 @@ def _run_task(a, admission, held) -> int:
     if a.bg:
         _look_at_words(a)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a))
+                              base=_bg_base_preview(a), piped=text if piped else None)
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1724,7 +1725,7 @@ def _cmd_resume(a, admission=None) -> int:
         return refused
     if getattr(a, "bg", False):
         if not a.brief and not a.brief_file:
-            raise ValueError("--bg needs the follow-up as text or --brief-file (stdin is not passed on)")
+            raise ValueError("--bg needs the follow-up as text, --brief-file FILE, or - to read it from stdin")
         if a.brief_file:                             # a file that is not there fails here, not in the detached child
             _brief(a)
         _user_task(a)
@@ -1743,7 +1744,7 @@ def _cmd_resume(a, admission=None) -> int:
         jobcost.look(p, prev, caps(a, load_config(p)))
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=_brief(a) if a.brief == ["-"] and not a.brief_file else None)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
