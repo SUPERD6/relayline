@@ -166,17 +166,17 @@ def test_the_page_sends_it_to_the_terminal_and_says_partly_undone_afterwards(env
     assert pc["undo_left"] == {"left_ignored": ["secret.env"], "left_ignored_n": 1}
 
 
-def test_only_a_left_file_and_nothing_else_says_so_instead_of_nothing_to_undo(env):
+def test_a_gitignore_that_was_edited_again_is_left_with_all_the_rest(env):
     repo, p, run_dir = env
     committed_ignore(repo, "secret.env\n")
     write(repo / "secret.env", "token\n")
     start(repo, run_dir)
     drop_rule(repo)
     end(repo, p, run_dir, [".gitignore"])
-    drop_rule(repo, text="# edited again after the run ended\n")     # the .gitignore itself is left as it is then
+    drop_rule(repo, text="# edited again after the run ended\n")
     dry = undo(p, RID)
-    assert dry["restore"] == [] and dry["left_alone"] == [".gitignore"] and dry["left_ignored"] == ["secret.env"]
-    assert "secret.env" in dry["nothing_to_undo"]
+    assert dry["restore"] == dry["move_aside"] == [] and dry["changed_since"] == [".gitignore"]
+    assert undo(p, RID, apply=True)["applied"] is False and read(repo / "secret.env") == "token\n"
 
 
 def test_a_gitignore_the_run_made_in_a_folder_unignores_what_the_start_ignored(env):
@@ -203,7 +203,8 @@ def test_an_untracked_gitignore_the_run_deleted_leaves_what_it_ignored_and_what_
     dry = undo(p, RID)
     assert dry["move_aside"] == [] and sorted(dry["left_ignored"]) == ["new.txt", "secret.env"]
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
+    assert out["applied"] is False and ".gitignore" in out["cannot_undo"]          # no copy of it was kept here: said, not "done"
+    assert read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
 
 
 def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):

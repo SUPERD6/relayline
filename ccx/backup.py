@@ -15,7 +15,7 @@ import tomllib
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import __version__, gitpaths, inplace, keyfiles, modules, oslock, overflow, tighter
+from . import __version__, gitpaths, holds, inplace, keyfiles, modules, oslock, overflow, tighter
 from .config import MODULES, Paths, load_config, module_roots
 from .jsonfile import atomic_json
 from .logfile import loads_line
@@ -35,6 +35,8 @@ GROWS = ("ledger.jsonl", "journal.jsonl")       # as long as they are, they go i
 YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid", "relay.enabled",
        "review.late", "run.go_on", overflow.KEY, "codex_subagent.mcp", "claude_subagent.mcp",
        "claude_subagent.read_project_notes", "review.skip_when_clean", "review.must_needs_repro", "review.context")
+DAY_S = 86400.0                 # another commit of a checkout makes no pack while the last one is younger
+SEEN = 200                      # versions and commits that are remembered
 AGAIN_S = 3600.0                # a pack that failed is tried again then, not at every command
 UNHEARD = "CCX_UNHEARD"         # set for what ccx starts by itself with no output: what the pack lacks would be said to nobody
 MARK = "under-way.json"         # in `folder`: a restore has begun to replace files
@@ -57,7 +59,7 @@ def _state(p: Paths) -> Path:
 
 
 def _had(p: Paths) -> dict:
-    """{"seen": [versions], "last", "pack", "left_out", "failed"}; damaged: as if nothing was noted, so one pack more."""
+    """{"seen": [versions], "last", "pack", "made_at", "left_out", "failed"}; damaged: as if nothing was noted, so one pack more."""
     try:
         got = json.loads(_state(p).read_text(encoding="utf-8"))
         whole = (isinstance(got, dict) and isinstance(got.get("seen", []), list) and isinstance(got.get("failed", {}), dict)
@@ -72,14 +74,38 @@ def folder(p: Paths) -> Path:
 
 
 def this_version() -> str:
-    """The installed ccx: its number and, put there by pip, when: `main` has one number for weeks. A checkout is its
-    number alone, or every pull of somebody working on ccx would make a pack."""
+    """The installed ccx: its number and, put there by pip, when: `main` has one number for weeks. A checkout: its number
+    and commit; without git its number alone."""
     root = Path(__file__).resolve().parents[1]
     try:
         info = root / f"relayline-{__version__}.dist-info"
         return f"{__version__}+{int(info.stat().st_mtime)}"
     except OSError:
-        return __version__
+        return f"{__version__}@{commit}" if (commit := _commit(root)) else __version__
+
+
+def _commit(root: Path) -> str | None:
+    """What is checked out in `root`, read without starting git: every command asks. None: no repository of its own."""
+    try:
+        common, own = holds.follow(root / ".git")
+        at = holds.path_in(own / "HEAD")
+        if at.startswith("ref: "):
+            ref = at[5:]
+            at = (holds.path_in(common / ref) if (common / ref).is_file() else
+                  next((x[:-len(ref) - 1] for x in os.fsdecode((common / "packed-refs").read_bytes()).splitlines()
+                        if x.endswith(f" {ref}")), ""))
+        return at[:12] if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", at) else None
+    except (OSError, ValueError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
+        return None
+
+
+def _covered(had: dict, now: str) -> bool:
+    """Is `now` only another commit of a number that ran from a checkout before, and the last pack there and less than a day
+    old? Somebody who works on ccx has many commits a day, and no pack is ever removed."""
+    number, at, _ = now.partition("@")
+    made = had.get("made_at")
+    return bool(at and any(str(x).startswith(f"{number}@") for x in had.get("seen", ())) and isinstance(made, (int, float)) and 0 <= time.time() - made < DAY_S
+                and isinstance(had.get("pack"), str) and Path(had["pack"]).is_file())
 
 
 def before_upgrade(p: Paths) -> str | None:
@@ -95,8 +121,7 @@ def before_upgrade(p: Paths) -> str | None:
             return said
         if (failed := had.get("failed")) and failed.get("version") == now and 0 <= time.time() - failed["at"] < AGAIN_S:
             return said
-        fresh(p)
-        if lost := _missed(p, _had(p).get("left_out", ())):
+        if fresh(p) and (lost := _missed(p, _had(p).get("left_out", ()))):
             return _and(said, f"the backup before this version's first use is not whole: {lost}")
     except Exception as e:  # noqa: BLE001
         return _and(said, f"ccx could not back up its data before this version's first use, and goes on: {e}")
@@ -121,8 +146,8 @@ def used(p: Paths) -> bool:
 
 
 def fresh(p: Paths) -> str | None:
-    """The pack from before this version's first use, made now if there is none; None: there was nothing to pack, or
-    this ccx may not write here (a sandboxed lead): the next command that may does it."""
+    """The pack from before this version's first use, made now if there is none; None: there was nothing to pack, the last
+    one will do (`_covered`), or this ccx may not write here (a sandboxed lead): the next command that may does it."""
     now = this_version()
     try:
         probe = p.state / f"backup-{os.getpid()}-{os.urandom(4).hex()}.tmp"     # else the lock says at every command that it
@@ -134,6 +159,11 @@ def fresh(p: Paths) -> str | None:
         had = _had(p)
         if now in had.get("seen", ()):
             return had.get("pack")
+        seen = [*had.get("seen", ()), now][-SEEN:]
+        if _covered(had, now):
+            had.pop("failed", None)
+            _note(p, {**had, "seen": seen, "last": now})
+            return None
         made = None
         if used(p):
             # first: where this cannot be written down, every command would try again, or make one more pack
@@ -145,7 +175,7 @@ def fresh(p: Paths) -> str | None:
                 _note(p, {**had, "failed": {"version": now, "at": time.time(), "why": str(e)[:300]}})
                 raise RuntimeError(str(e)) from e
         had.pop("failed", None)
-        _note(p, {**had, "seen": [*had.get("seen", ()), now], "last": now, "pack": made and made["pack"],
+        _note(p, {**had, "seen": seen, "last": now, "pack": made and made["pack"], "made_at": made and time.time(),
                   "left_out": made["about"]["left_out"] if made else []})
         return made and made["pack"]
 
@@ -769,8 +799,8 @@ def status(p: Paths) -> tuple[str, str] | None:
         return "WARN", "`ccx setup --restore` was cut off; the next command of ccx finishes it"
     if failed := had.get("failed"):
         return "WARN", f"the backup before {failed.get('version')} could not be made: {failed.get('why')}"
-    if wanted(p) and used(p) and this_version() not in had.get("seen", ()):
-        return "WARN", f"none from before this version: ccx could not write into {p.state}"
+    if wanted(p) and used(p) and (now := this_version()) not in had.get("seen", ()) and not _covered(had, now):
+        return "WARN", f"none from before this version yet: the next ordinary command that may write into {p.state} makes it"
     if not found:
         return None
     size = sum(_size(f) for f in found) / (1 << 20)

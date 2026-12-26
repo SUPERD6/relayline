@@ -1,4 +1,4 @@
-"""CI runs Windows in parts (#1192): every test file is in exactly one part, and the workflow runs every part."""
+"""CI runs Windows (#1192) and macOS (#2023) in parts: every test file is in exactly one part, and the workflow runs every part."""
 import importlib.util
 import json
 import re
@@ -114,8 +114,10 @@ def test_the_workflow_runs_every_part_of_every_cell():
         for cell, got in parts.items():
             n = int(next(iter(got)).split("/")[1])
             assert got == {f"{i}/{n}" for i in range(1, n + 1)}, cell
-            # Windows whole is what ran into the job's time limit (#1192); the others run it whole
-            assert n >= 2 if cell[0] == "windows-latest" else n == 1, cell
+            # Windows whole ran into the job's time limit (#1192), then so did a half (#2012); macOS whole came near it
+            # (#2023); Linux runs it whole
+            assert n >= {"windows-latest": 3, "macos-latest": 2}.get(cell[0], 1), cell
+            assert n == 1 or cell[0] != "ubuntu-latest", cell
     assert {c[:2] for c in pull} == {("windows-latest", "3.11"), ("ubuntu-latest", "3.13")}
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
@@ -129,3 +131,14 @@ def test_main_has_one_full_run_at_a_time_and_a_started_one_is_not_cancelled():
     assert ("  group: tests-${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && github.sha"
             " || github.ref }}") in settings
     assert "  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in settings
+
+
+def test_a_merge_waits_for_every_job_and_the_time_limit_of_the_tests_stays():
+    """ci-ok is the one required check: a job it does not wait for may be red (test_rust_workspace_1415 runs its script
+    with each of those it does wait for failed). The limit is there for a test that hangs; more tests: more parts."""
+    jobs = re.split(r"(?m)^  (?=[\w-]+:\s*(?:#.*)?$)", WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1])
+    jobs = {job.split(":", 1)[0]: job for job in jobs if job.strip()}
+    needs = re.search(r"(?m)^    needs: \[(.*)\]", jobs["ci-ok"])[1].split(", ")
+    assert "test" in jobs and set(needs) == set(jobs) - {"ci-ok"}
+    assert re.findall(r"(?m)^    timeout-minutes: *(.*?) *(?:#.*)?$", jobs["test"]) == ["120"]
+    assert not [name for name, job in jobs.items() if "continue-on-error" in job]       # it would pass red

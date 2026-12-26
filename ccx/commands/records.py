@@ -5,7 +5,8 @@ import os
 import time
 from pathlib import Path
 
-from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged,
+                workspace)
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -104,7 +105,7 @@ def cmd_undo(a) -> int:
     if a.apply and a.wrong:
         from ..ability import after_verdict
         after_verdict(paths())
-    return 0
+    return workspace.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:
@@ -397,6 +398,8 @@ def cmd_lead(a) -> int:
         from ..lead_slim import minimal_context_on
         if minimal_context_on(p):
             return 0
+        from ..hookbudget import plan
+        plan("long-conversation hint")
         try:
             # the hook's JSON as UTF-8 bytes (a BOM dropped), as `ccx turn` reads it: on Windows sys.stdin decodes
             # with the console code page (GBK etc.), which garbles or rejects a non-ASCII path or prompt. Read here,

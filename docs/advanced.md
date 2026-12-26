@@ -37,7 +37,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | Command | What it is for | Label |
 |---|---|---|
 | `setup` | guided first run: check, hub, init, sync (asks first), doctor, selftest. `--yes`, `--hub` | Shipped |
-| `doctor` | check installs, logins and wiring. `--verbose`, `--codex-lead`, `--backfill-kinds` (one-off, see below) | Shipped |
+| `doctor` | check installs, logins and wiring. `--verbose`, `--codex-lead`, `--person-check` ([Windows Hello](grants.md#person-check-windows-hello), experimental), `--backfill-kinds` (one-off, see below) | Shipped |
 | `doctor --self-check [AGENT]` | run Claude Code and Codex against a pretend service on this computer: options, answers, read-only limit; no login, no quota | Experimental |
 | `doctor --codex-rule` | print a rule that lets a sandboxed Codex lead run ccx outside its sandbox | Experimental (not yet checked on a real run) |
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |

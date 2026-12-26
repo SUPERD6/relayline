@@ -3,9 +3,10 @@ name: tests
 # newest on Linux), plus the package check on Ubuntu. A push to main, a version tag and a run by hand run the full
 # matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands, by its
 # own run or by the next one (see `concurrency`; CONTRIBUTING says who looks at main's run and what a red one means).
-# Windows runs the suite in two parts at once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its
-# 120. Every test job runs one pytest worker per core; the few tests marked `serial` run on their own after that, in the
-# same job.
+# Windows runs the suite in three parts at once (scripts/test_part.py): one job took 95-113 minutes of its 120 (issue
+# #1192), and by December 2026 a part of two took up to 118 and one was cut off (issue #2012). macOS runs it in two: the
+# whole took up to 108 by then (issue #2023). Every test job runs one pytest worker per core; the few tests marked
+# `serial` run on their own after that, in the same job.
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -67,10 +68,10 @@ jobs:
             if [ "$found" = 1 ]; then  # 2: grep itself failed
               rust=false
             fi
-            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/3"},{"os":"windows-latest","python":"3.11","part":"2/3"},{"os":"windows-latest","python":"3.11","part":"3/3"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
-            echo 'test={"os":["ubuntu-latest","macos-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"windows-latest","python":"3.11","part":"1/2"},{"os":"windows-latest","python":"3.11","part":"2/2"},{"os":"windows-latest","python":"3.12","part":"1/2"},{"os":"windows-latest","python":"3.12","part":"2/2"},{"os":"windows-latest","python":"3.13","part":"1/2"},{"os":"windows-latest","python":"3.13","part":"2/2"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"os":["ubuntu-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"macos-latest","python":"3.11","part":"1/2"},{"os":"macos-latest","python":"3.11","part":"2/2"},{"os":"macos-latest","python":"3.12","part":"1/2"},{"os":"macos-latest","python":"3.12","part":"2/2"},{"os":"macos-latest","python":"3.13","part":"1/2"},{"os":"macos-latest","python":"3.13","part":"2/2"},{"os":"windows-latest","python":"3.11","part":"1/3"},{"os":"windows-latest","python":"3.11","part":"2/3"},{"os":"windows-latest","python":"3.11","part":"3/3"},{"os":"windows-latest","python":"3.12","part":"1/3"},{"os":"windows-latest","python":"3.12","part":"2/3"},{"os":"windows-latest","python":"3.12","part":"3/3"},{"os":"windows-latest","python":"3.13","part":"1/3"},{"os":"windows-latest","python":"3.13","part":"2/3"},{"os":"windows-latest","python":"3.13","part":"3/3"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
@@ -83,7 +84,8 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.test) }}
     runs-on: ${{ matrix.os }}
     # a hung test otherwise holds the job for GitHub's default 6 hours (issue #373). Windows needed this much for the
-    # whole suite (issue #1003) before it ran in two parts (issue #1192)
+    # whole suite (issue #1003) before it ran in parts (issue #1192). A part that comes near it again means one part more,
+    # not a higher limit (issue #2012)
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4

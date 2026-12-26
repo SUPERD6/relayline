@@ -179,9 +179,8 @@ def test_a_later_round_that_is_undone_along(proj, notes):  # noqa: F811
                 "resume", first, "--review", "off", "again")
     out, note = undo(proj, first)
     assert out["also_undone"] == [run]
-    assert everything_of(proj) == {**before, "cache.tmp": b"c", **({"notes.txt": b"y"} if notes else {})}
-    assert note["as_before"] is not notes
-    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is not notes
+    assert everything_of(proj) == {**before, "cache.tmp": b"c"} and note["as_before"] is True
+    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is True
 
 
 def test_a_hidden_file_that_is_gone(proj):  # noqa: F811
@@ -390,11 +389,11 @@ def test_an_error_after_git_wrote_the_files_does_not_stop_the_undo(proj, monkeyp
 
 @pytest.mark.parametrize("ours", [True, False])
 def test_a_file_of_the_persons_that_git_does_not_track(proj, ours):  # noqa: F811
-    """`ccx undo` leaves such a file as the run left it: then the folder is not as it was, whatever else was compared."""
+    """`ccx undo` puts such a file back from the copy of the start: then the folder is as it was."""
     start(proj)
     proj.put({"notes.txt": b"mine\n"})
     out, note = undo(proj, write(proj, "open('index.html', 'wb').write(b'x')" + ("; open('notes.txt', 'wb').write(b'y')" if ours else "")))
-    assert note["not_compared"] == [] and note["as_before"] is not ours
+    assert note["not_compared"] == [] and note["as_before"] is True and (proj.work / "notes.txt").read_bytes() == b"mine\n"
 
 
 def test_a_program_of_the_projects_writes_the_file(proj):  # noqa: F811

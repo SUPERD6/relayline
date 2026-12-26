@@ -496,7 +496,8 @@ class Does:
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not f.can_undo:
-            raise Refused("cannot", self._say("no_undo", a))
+            twice = f.copy and f.copy.get("in") and f.copy["files"]             # what it brought in the first time is under it
+            raise Refused("cannot", self._say("undo_twice" if twice else "no_undo", a))
         if f.copy:
             return dict.fromkeys((*UNDO_LISTS, *NOT_BACK), [])
         from .ui import undo_preview

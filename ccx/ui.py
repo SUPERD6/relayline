@@ -390,15 +390,12 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
+    if dry.get("changed_since"):
+        raise LookupError(dry["apply_blocked"])
     if dry.get("also_undone"):                # #890: the page would undo more than the run it shows
         raise LookupError(f"undo would also undo run(s) {', '.join(dry['also_undone'])}, which went on from this one. "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    left = dry.get("left_alone") or []
-    if left:                                  # #833: the confirm box has no place to say what stays: terminal
-        more = f" and {len(left) - 5} more" if len(left) > 5 else ""
-        raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
-                          f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
-    if hidden := dry.get("hidden_from_git"):  # nor for these
+    if hidden := dry.get("hidden_from_git"):  # the confirm box has no place to say what stays: terminal
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
@@ -420,7 +417,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []))}       # git shows no change in the latter
+    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []), *(dry.get("untracked") or []))}    # git shows no change in these
     touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:
@@ -2729,7 +2726,8 @@ class UI:
                         return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
                     if e.code == "outcome_unknown":
                         return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
-                    return self._send(403, json.dumps({"error": e.code}).encode())
+                    no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
+                    return self._send(403, json.dumps({"error": e.code, **no}).encode())
                 except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:

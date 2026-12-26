@@ -124,6 +124,19 @@ class JobsEnv(AdapterEnv):
                 out.append(d.parent.name)
         return out
 
+    def _over(self, rid):
+        """Its process has ended too: until then it holds its task, and the same task sent again is not started (#1983)."""
+        until = time.time() + 60
+
+        def going():
+            if rid in self._going():                       # also while it has no record yet
+                return True
+            rec = ledger.look_record(Paths(self.hub).runs / rid / "run.json")[0] or {}       # begun by hand: no bg.pid
+            return runners.ccx_alive(rec) and not runners.unreaped(rec["ccx_pid"])
+        while (still := going()) and time.time() < until:
+            time.sleep(0.05)
+        self.assertFalse(still, f"{rid} has not ended")
+
     def client(self, level="write", *flags, actor="claude", **env):
         c = Client([*SERVER, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
                    {**self.env, **env})
@@ -134,11 +147,16 @@ class JobsEnv(AdapterEnv):
         for _ in range(4):
             out = c.call("show", id=rid, wait=50)
             if out["state"] != "running":
+                self._over(rid)
                 return out
         raise AssertionError(out)
 
     def runs(self):
-        return [r for r in ledger.rows(Paths(self.hub)) if not r.get("type") and not str(r.get("label")).startswith("review:")]
+        """The ids of the jobs that were started, reviews left out: by their folders, as the line in the ledger comes a moment
+        after the record that says the job has ended (#2003), and one just started has none yet."""
+        ids = {f.parent.name for name in ("run.json", "bg.log") for f in Paths(self.hub).runs.glob("*/" + name)}
+        return sorted(i for i in ids if not str((ledger.look_record(Paths(self.hub).runs / i / "run.json")[0] or {}).get("label"))
+                      .startswith("review:"))
 
 
 class TestJobs(JobsEnv):
@@ -322,6 +340,7 @@ class TestJobs(JobsEnv):
             got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)
             self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
             self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
+            self._over(byhand)
             again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
             self.assertEqual(again["state"], "running", again)
         self.assertNotEqual(again["id"], byhand)
@@ -688,10 +707,10 @@ class TestJobs(JobsEnv):
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
             with mock.patch.object(mcp_jobs.Jobs, "_ccx", stop), self.assertRaisesRegex(Rejected, "cancelled"):
                 jobs.run(ask, cancel)
-            wait_for("ledger row", self.runs)
-            rid, = (r["run_id"] for r in self.runs())
+            rid, = self.runs()
+            self._over(rid)
             self.assertEqual(jobs.run(ask, threading.Event())["id"], rid)
-        self.assertEqual([r["run_id"] for r in self.runs()], [rid])
+        self.assertEqual(self.runs(), [rid])
 
     def test_a_fix_round_is_told_as_part_of_its_job(self):
         jobs, was = self._jobs(), time.time() - 300
@@ -1182,11 +1201,10 @@ class TestJobs(JobsEnv):
 
             def meanwhile(mode, last):                                     # withdrawn while the second call is let through
                 b.call("ccx_decide", {"id": rid2, "decision": "stop"})
-            before = len(self.runs())
             with mock.patch.object(a, "_consent", side_effect=meanwhile):
                 out = a.call("ccx_run", second)
             self.assertEqual((out["id"], out["state"]), (rid2, "stopped"))
-            self.assertEqual(len(self.runs()), before)
+            self.assertEqual(self.runs(), [rid])                           # the second was never started
 
     def test_what_is_put_off_late_finds_the_job_that_was_started(self):
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -1329,9 +1347,7 @@ class TestJobs(JobsEnv):
                     out = jobs.call("ccx_run", ask)
                     rid = out["id"]
                     self.assertEqual(rid, first["id"] if waited else rid)
-                    until = time.time() + 30
-                    while jobs._live(rid) and time.time() < until:
-                        time.sleep(0.05)
+                    self._over(rid)
                     began = time.time()
                     seen = [jobs.call("ccx_show", {"id": rid, "wait": 20})] + ([out] if told is at_once else [])
                     if named:
@@ -1364,9 +1380,7 @@ class TestJobs(JobsEnv):
 
         def stopped(jobs, **more):
             rid = jobs.call("ccx_run", {**ask, **more})["id"]
-            until = time.time() + 30
-            while jobs._live(rid) and time.time() < until:
-                time.sleep(0.05)
+            self._over(rid)
             self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "needs the person")
             return rid
         with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
@@ -1397,9 +1411,7 @@ class TestJobs(JobsEnv):
             jobs = self._jobs()
 
             def over(rid):
-                until = time.time() + 30
-                while jobs._live(rid) and time.time() < until:
-                    time.sleep(0.05)
+                self._over(rid)
                 return jobs.call("ccx_show", {"id": rid})
             for more in ({"request_id": "r"}, {}):
                 hooks.unlink(missing_ok=True)
@@ -2014,7 +2026,7 @@ class TestJobs(JobsEnv):
         time.sleep(0.3)
         c.send(method="notifications/cancelled", params={"requestId": gone})
         until, again = time.time() + 90, {}
-        while time.time() < until and not again.get("id"):
+        while time.time() < until and (not again.get("id") or again.get("same_as")):      # it still ends, and holds its task
             time.sleep(0.3)
             reply = c.answer(c.begin("run", task="add half.py", to="codex", request_id="r"))["result"]
             again = json.loads(reply["content"][0]["text"])
@@ -2026,6 +2038,44 @@ class TestJobs(JobsEnv):
             time.sleep(0.3)                                                # it may answer before it has a record
         self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
+
+    def test_a_start_is_either_answered_or_stopped(self):
+        """Also when the cancel comes after the start looked for it for the last time. Once answered, its job goes on."""
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "60"}, clear=True):
+            jobs, sent = self._jobs(), []
+            api = mcp_handoff.Endpoint(None, jobs)
+            api.legacy, api.ready = mcp_handoff.LEGACY[0], True
+            calls, handle = mcp_handoff.Calls(api, sent.append), api.handle
+
+            def cancel(n):
+                calls.take({"method": "notifications/cancelled", "params": {"requestId": n}})
+
+            def late(msg, event):
+                out = handle(msg, event)
+                cancel(msg["id"])
+                return out
+
+            def start(n, name):
+                calls.take({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "ccx_run", "arguments": {
+                    "task": f"add {name}.py", "to": "codex", "mode": "read", "request_id": name}}})
+                until = time.monotonic() + 60
+                while calls.open:
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.05)
+                return jobs.call("ccx_show", {"request_id": name})["id"]
+            with mock.patch.object(api, "handle", late):
+                rid = start(1, "one")
+            self._over(rid)
+            self.assertTrue((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            self.assertEqual(sent, [])
+            rid = start(2, "two")
+            cancel(2)                                                       # its answer is out
+            with mock.patch.object(api, "handle", late):
+                self.assertEqual(start(3, "two"), rid)                      # this call only asked for it again
+            self.assertEqual(([x["id"] for x in sent], rid in self._going()), ([2], True))
+            self.assertFalse((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            jobs.call("ccx_decide", {"id": rid, "decision": "stop"})
+            self._over(rid)
 
     def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
         """`ccx stop` may answer before the run has ended (still preparing, or a slow machine), or not at all."""
@@ -2048,9 +2098,7 @@ class TestJobs(JobsEnv):
                     with self.assertRaisesRegex(Rejected, "being stopped"):
                         jobs.run(a, threading.Event())
                     real(jobs, *asked[0])
-                until = time.time() + 60
-                while jobs._live(rid) and time.time() < until:
-                    time.sleep(0.2)
+                self._over(rid)
                 with self.assertRaisesRegex(Rejected, "used for another call"):       # it did run: not free for another task
                     jobs.run({**a, "task": "something else"}, threading.Event())
                 again = jobs.run(a, threading.Event())
@@ -2058,6 +2106,7 @@ class TestJobs(JobsEnv):
                     self.assertEqual(again["state"], "running", again)
                     self.assertNotEqual(again["id"], rid)
                     real(jobs, "stop", again["id"], "--wait", "10")
+                    self._over(again["id"])
                 else:                                                      # its work is there: not done a second time
                     self.assertEqual((again["id"], again["state"], again["repeated"]), (rid, "done", True))
 

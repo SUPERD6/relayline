@@ -91,7 +91,11 @@ def test_an_edit_between_two_runs_is_not_said_to_be_the_second_ones(proj):
     rec = proj.give(put("n.txt", "n\n"), "make n")
     one = rec["run_id"]
     (Path(rec["cwd"]) / "n.txt").write_text("by hand\n")
+    snap = json.loads(was := (undo := proj.runs / one / "undo.json").read_text(encoding="utf-8"))
+    del snap["end_blobs"], snap["end_ts"]                                       # as an earlier ccx wrote it: it cannot be seen that somebody was at it
+    undo.write_text(json.dumps(snap), encoding="utf-8")
     two = proj.give(put("a.txt", "two\n"), "and a", after=one)["run_id"]
+    undo.write_text(was, encoding="utf-8")
     assert runs(show(proj, "n.txt")) == [([one], True)]
     (proj.runs / two / "events.jsonl").unlink()
     first, second = (who._Run(proj.runs / x, {}, notin.snapshot(proj.runs / x)).read() for x in (one, two))
@@ -99,6 +103,19 @@ def test_an_edit_between_two_runs_is_not_said_to_be_the_second_ones(proj):
     asked.want(*first.trees(), *second.trees())
     asked.ask(proj.work)
     assert second.changed(asked, "n.txt", first) == (True, [who.BETWEEN]), "no copy from right before it"
+
+
+def test_an_edit_between_two_runs_is_known_to_be_nobodys(proj):
+    rec = proj.give(put("n.txt", "n\n"), "make n")
+    (Path(rec["cwd"]) / "n.txt").write_text("by hand\n")
+    two = proj.give(put("a.txt", "two\n"), "and a", after=rec["run_id"])["run_id"]
+    assert runs(show(proj, "n.txt")) == [([rec["run_id"]], True)]
+    (proj.runs / two / "events.jsonl").unlink()
+    second = who._Run(proj.runs / two, {}, notin.snapshot(proj.runs / two)).read()
+    asked = who._Asked("n.txt")
+    asked.want(*second.trees())
+    asked.ask(proj.work)
+    assert second.changed(asked, "n.txt", None) == (False, []), "it was as it found it"
 
 
 def test_in_the_project_folder_itself_it_is_a_maybe(proj):

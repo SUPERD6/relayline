@@ -425,10 +425,12 @@ def test_a_follow_up_that_was_turned_down_changes_nothing_of_the_undo(home, monk
         delegate.run(delegate.Request(brief="more", to="codex", mode="write", cwd=home.work, resume_run=one["run_id"]), Paths(home.hub))
     assert len(list(home.runs.iterdir())) == 2
     home.put({"a.py": b"mine", "d.py": b"mine"})
-    said = home.undo(one["run_id"])
-    assert "also reverts" not in said, said
-    now = everything(home.work)
-    assert "c.py" not in now and now["a.py"] == now["d.py"] == b"mine", said
+    said, now = home.undo(one["run_id"]), everything(home.work)
+    assert "changed_since" in said and "also reverts" not in said, said
+    assert now["c.py"] == b"agent" and now["a.py"] == now["d.py"] == b"mine", said
+    home.put({"a.py": b"agent"})
+    said, now = home.undo(one["run_id"]), everything(home.work)
+    assert "c.py" not in now and now["a.py"] == FILES["a.py"] and now["d.py"] == b"mine", said
 
 
 def test_the_check_the_pages_and_an_approval_see_the_run(home):
@@ -501,9 +503,8 @@ def test_a_file_that_grew_too_large_and_that_the_person_then_changed_is_theirs(h
     rec, r = home.run_it(f"open('a.py','wb').write(b'x' * {sn.BIG_BYTES + 1}); open('pic.bin','wb').write(b'2')")
     with (home.work / "a.py").open("ab") as f:
         f.write(b"mine")
-    said = home.undo(rec["run_id"])
-    now = everything(home.work)
-    assert now["a.py"].endswith(b"mine") and "left_alone" in said and now["pic.bin"] == FILES["pic.bin"], said
+    said, now = home.undo(rec["run_id"]), everything(home.work)
+    assert now["a.py"].endswith(b"mine") and "changed_since" in said and now["pic.bin"] == b"2", said
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a link may need rights there")

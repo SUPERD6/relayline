@@ -75,7 +75,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
 
 ## 提交 PR
 
-PR 只跑两格（Windows 3.11，测试文件分成两半同时跑，见 `scripts/test_part.py`；Ubuntu 3.13），全矩阵在合进 main 之后才跑。维护者会看 main 上那次运行（`gh run list --branch main --workflow tests -L 3`）；main 变红时，先修好或者撤回那个 PR，再合别的。改到和平台有关的代码（路径、进程、信号、worktree、编码）的 PR，合并前先跑一次全矩阵：`gh workflow run tests --ref <分支>`。
+PR 只跑两格（Windows 3.11，测试文件分成三份同时跑，见 `scripts/test_part.py`；Ubuntu 3.13），全矩阵在合进 main 之后才跑。维护者会看 main 上那次运行（`gh run list --branch main --workflow tests -L 3`）；main 变红时，先修好或者撤回那个 PR，再合别的。改到和平台有关的代码（路径、进程、信号、worktree、编码）的 PR，合并前先跑一次全矩阵：`gh workflow run tests --ref <分支>`。
 
 main 上同一时间只跑一套全矩阵。已经开始的不会被取消；排在后面的合并只留最新一次的运行，其余显示 `cancelled`。所以 main 变红时，上次全绿之后的每次合并都可能是原因：
 

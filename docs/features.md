@@ -18,7 +18,7 @@ with `ccx config set`, or leave it unset to follow the browser.
 
 The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
 Select a project and describe a read-only task to see commands for Codex and Claude.
-While [person checks](grants.md#dashboard-experimental) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+While the [person check](grants.md#person-check-windows-hello) is unavailable, sensitive actions are copy-only and budgets cannot increase.
 For a new task or board reply, the page checks the project folder with the local server before showing commands.
 The check sends only the project ID and, for a reply, the message number. If the folder or reply target cannot be
 confirmed, the draft stays on the open page without a command. Check the folder again in the terminal before
@@ -343,9 +343,8 @@ far, tokens when known) with its stop button, which asks for the same second cli
 Each to-do on the overview (`#/all`) starts with what you need to do (a coloured chip: your call, check the result, a
 question for you), then the agent's own words, then where it is. A finished write run's card has **Undo this run**
 next to the diff (`ccx undo <id> --apply`: puts back the files from ccx's snapshot, moves new files aside, starts
-nothing, and is not a verdict by itself; while the run, or a run that goes on from it, is running, the button and the terminal command both refuse (#888): `ccx stop` it first (it usually also closes a record whose ccx process is gone; a case it does not is #1045); the confirm box lists the files, and when `ccx undo`'s dry run would also
-put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
-run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
+nothing, and is not a verdict by itself; all of the run or nothing, see "Copies of the files around a write run"; while the run, or a run that goes on from it, is running, the button and the terminal command both refuse (#888): `ccx stop` it first (it usually also closes a record whose ccx process is gone; a case it does not is #1045); the confirm box lists the files, and when `ccx undo`'s dry run would also
+put back files the run did not change, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; it also refuses, and names the files, when what the run changed was changed again since; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files that were not put back or not moved aside (an older ccx could leave more), or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
 page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
@@ -977,9 +976,14 @@ block at a session start (off by default: a start's notes are already capped at 
 **Hooks never hold up a turn.** The session-start hook (`ccx mem delta`) and the per-turn hook (`ccx turn`) stop at
 `[hooks] timeout_s` (default 2 s; `ccx config set hooks.timeout_s N`, at least 1, 0 = no limit): the hook checkpoints complete
 hints between steps, skips later steps when its budget is exhausted, and exits 0. A stuck read still triggers the
-hard deadline, which emits the last complete checkpoint (nothing if none exists) and logs one line to
-`ccx/hook-timeouts.jsonl` (command, seconds, the step it was in). `ccx doctor` shows the hard-timeout count over
-7 days. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
+hard deadline, which emits the last complete checkpoint (nothing if none exists). Both ways of running out of time log
+one line to `ccx/hook-timeouts.jsonl`: the command, for which tool (`as`), seconds, the step it was in, the parts it left out
+(`left_out`; such a part may have had nothing to say) and whether the hook noticed it by itself (`by_itself`). `ccx doctor`
+shows their count over 7 days, and for the last one the parts left out. What a start or a turn says (memory
+and project notes, board messages, finished runs, changes of the shared document, the other tools' work) is marked as seen
+only once it is in the saved output, so a hook that is cut off repeats it next time instead of losing it (or
+another conversation of the same tool has said it by then). What a turn cannot mark, because the file is locked or cannot be
+written, waits for a later turn, so it is not said every turn. Session-start archival runs in a detached, windowless worker; overlapping workers use an OS lock and skip
 busy work. Its failure does not affect hook output. The two steps at the end of a start that read the whole history
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
 (#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is
@@ -1542,7 +1546,8 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
   within 200 pieces (40 old pieces; about 3 in 20 with several hundred); one that fails 30 % instead of 10 % is caught
   within 60 pieces in about 6 of 10 cases (20 old pieces) to 8 of 10 (40).
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
-  that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
+  that list can be put in use, and only you add one to it. An AI that ccx started cannot run `ccx models use` or `ccx models back`; when the AI you lead with
+  does, the next session's start tells you.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
   model (`ccx plan size --rung` does not know a new one); `[review] tests_model` and the stages of your presets, where
   you named a model yourself.
@@ -2448,8 +2453,16 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 
 - A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
   room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
-- At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
-  alone what *you* changed after the run.
+- At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` can still tell
+  what *you* changed after the run.
+- **All of it or nothing.** `ccx undo` never takes back a part of a run. When a file the run changed or made was changed again since, by you or
+  by a later run, or one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
+  nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When a later
+  run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
+  refuse: they stay as they are (`left_alone`). A new file of the run that you only gave to git since (`git add`, a commit) with the same text
+  goes along; one that you wrote in does not. `--wrong` is about the work, not the files: it is recorded even so.
+- Two kinds of files are named and do not stop the rest, for they would make the undo impossible for good: those ccx has no copy of
+  (`cannot_undo`: one that looks like it holds a key, one over 20 MB) and those git was told not to look at (`hidden_from_git`). Exit code 2 as well.
 - `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
   project (`ccx q accept` or `ccx autonomy merge`, by itself or along with a later run of the same copy), `ccx undo RUN --apply`
   takes it out of the project instead: one new commit on the branch it was put into takes back all that this merge brought,
@@ -2479,8 +2492,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   the terminal. Not seen on Windows: a file with CRLF that got LF in only some lines, by a program that then gave it its old time back.
   Only an undo in the project folder or in a copy works like that. When merged work is taken out of the project with a new
   commit (see above), git writes the files.
-- `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
-  the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
+- A file that was there before the run and that git does not track is put back from that copy too, also when the run deleted it
+  (`untracked`). What was there is kept in `.ccx/undo/<run>/` first. To fetch one of them alone by hand, save what is
   there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's
   top folder. Where git changes line ends, the bytes as they were are in the copy's second tree, `exact` in
   `events.jsonl`: try that one first.
@@ -2525,7 +2538,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 As shipped, a write run in a folder without git starts all the same and cannot be undone. With
 `ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
 project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
-and leaves alone what you changed after the run. Experimental, checked with fake CLIs on Linux only.
+and touches nothing when you changed the same files after the run. Experimental, checked with fake CLIs on Linux only.
 
 - Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
   there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
@@ -2593,6 +2606,8 @@ implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+An AI that ccx started cannot run `ccx roles set` or `ccx roles unset`; when the AI you lead with does, the next session's
+start tells you.
 
 **A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
 adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`

@@ -1,0 +1,137 @@
+"""Several files changed together: every one is looked at first, then all are changed, and what goes wrong half-way is put back.
+For what comes into the project at the person's word (ccx/filemoves.py) and what `ccx undo` writes itself (ccx/undoback.py)."""
+from __future__ import annotations
+
+import contextlib
+import errno
+import filecmp
+import hashlib
+import os
+import shutil
+import stat
+from pathlib import Path
+
+from .logfile import replace
+from .untracked import behind_link
+
+
+class Cannot(Exception):
+    """Nothing was changed; the words say why."""
+
+
+class Halfway(Exception):
+    """It stopped with some files changed, and they could not all be put back; the words say which."""
+
+
+def few(names: list[str]) -> str:
+    return ", ".join(names[:5]) + ("\u2026" if len(names) > 5 else "")
+
+
+def print_of(f: Path) -> str | None:
+    """What is at this place: None when nothing is, "" when it is neither a file nor a link."""
+    try:
+        st = os.lstat(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return "link " + os.readlink(f)
+    if not stat.S_ISREG(st.st_mode):
+        return ""
+    with f.open("rb") as text:
+        return hashlib.file_digest(text, "sha256").hexdigest() + ("+x" if os.name != "nt" and st.st_mode & 0o100 else "")
+
+
+def copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def remove(top: Path, f: Path) -> None:
+    """The file, and the folders that are empty without it, as git does."""
+    f.unlink(missing_ok=True)
+    for folder in f.parents:
+        if folder == top:
+            break
+        try:
+            folder.rmdir()
+        except OSError:
+            break
+
+
+def beside(target: Path) -> Path:
+    return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
+
+
+def place(src: Path, target: Path) -> None:
+    if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `swap` looked
+        for folder, _, _ in os.walk(target, topdown=False):
+            os.rmdir(folder)
+    new = beside(target)
+    try:
+        copy_file(src, new)
+        if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
+            raise OSError(errno.EIO, "what was written is not what was kept")
+        replace(new, target)
+    finally:
+        with contextlib.suppress(OSError):
+            new.unlink()
+
+
+def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
+    """moves: (name, what is there, a copy of that, what is to be there, a copy of that) for each file. A file that is as it
+    is to be already is one that a call which was cut off had done. `kept`: where the copies are, for the words when it fails."""
+    def in_way(name: str) -> bool:
+        """A folder where a file goes, with something in it that does not go away, or a file where a folder has to be."""
+        for up in Path(name).parents:
+            if str(up) != "." and os.path.lexists(top / up) and not (top / up).is_dir() and up.as_posix() not in gone:
+                return True
+        if print_of(top / name) != "":
+            return False
+        return not (top / name).is_dir() or any((Path(at) / x).relative_to(top).as_posix() not in gone
+                                                for at, folders, files in os.walk(top / name)
+                                                for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
+    gone = {n for n, _, _, to, _ in moves if to is None}
+    now = {n: print_of(top / n) or None for n, *_ in moves}
+    linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
+    if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
+        raise Cannot("changed since, or in the way: " + few(other))
+    todo = [m for m in moves if now[m[0]] != m[3]]
+    if lost := [n for n, was, old, to, new in todo if was and print_of(old) != was or to and print_of(new) != to]:
+        raise Cannot(f"the copy of {lost[0]} is not there any more")
+    for name in now:                                       # one that was killed while it wrote a file left this
+        with contextlib.suppress(OSError):
+            beside(top / name).unlink()
+    begun = []
+    try:
+        for name, _, _, to, new in sorted(todo, key=lambda m: m[3] is not None):       # what goes away first
+            if (print_of(top / name) or None) != now[name]:                              # saved while the others were moved
+                raise Cannot("changed since: " + name)
+            begun.append(name)
+            if to:
+                place(new, top / name)
+            else:
+                remove(top, top / name)
+    except BaseException as exc:
+        left = _put_back(top, [m for m in todo if m[0] in begun])
+        if left:
+            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {few(left)}; "
+                          f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
+        if isinstance(exc, OSError):
+            raise Cannot(f"{exc.strerror or type(exc).__name__}: {begun[-1]}") from exc
+        raise
+
+
+def _put_back(top: Path, moves: list[tuple]) -> list[str]:
+    """What it was again, where nobody has saved something else since; the names of the others."""
+    left = []
+    for name, was, old, to, _ in sorted(moves, key=lambda m: m[1] is not None):
+        try:
+            if (there := print_of(top / name) or None) == was:
+                continue
+            if there != to:
+                left.append(name)
+            else:
+                place(old, top / name) if was else remove(top, top / name)
+        except OSError:
+            left.append(name)
+    return left

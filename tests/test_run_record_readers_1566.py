@@ -7,6 +7,8 @@ import ast
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -668,7 +670,8 @@ def _parsers_in(tree: ast.AST) -> set[str]:
 def file_parsers(source: str) -> set[str]:
     """The functions of a module that parse the file they are given: whoever hands them a run.json parses it."""
     tree = ast.parse(source)
-    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, _parsers_in(tree))
+    parsers = _parsers_in(tree)                                 # once: it reads the whole module
+    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, parsers)
             and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open") for n in ast.walk(f))}
 
 
@@ -733,3 +736,10 @@ def test_what_another_thread_waits_is_not_counted(tmp_path):
     finally:
         done.set()
         t.join(30)
+
+
+def test_what_subprocess_waits_for_a_program_is_not_counted(tmp_path):
+    """One that has said all it has to say, and ends a moment later."""
+    with refused(tmp_path / "run.json") as seen:
+        r = subprocess.run([sys.executable, "-c", "import os, time; os.close(1); os.close(2); time.sleep(0.5)"], capture_output=True, timeout=60)
+    assert r.returncode == 0 and seen.waited == 0

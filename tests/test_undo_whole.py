@@ -1,0 +1,195 @@
+"""`ccx undo` takes back the whole of a run or nothing: never half of it, never what somebody did in the same file later, and a
+file that git does not track is put back like any other. Real git, the real command line, fake sub-agents."""
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+
+from ccx import filemoves, ui  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from test_accept_run import proj  # noqa: E402,F401
+from test_folders_no_git import everything, home  # noqa: E402,F401
+from test_undo_exact import FLIP, everything_of, write  # noqa: E402,F401
+
+RUN = ("run", "--to", "codex", "--mode", "write", "--no-escalate", "--review", "off", "do it")
+SECRET = b"KEY=" + b"x" * 8 + b"\n"
+
+
+def undo(proj, run, *args):
+    r = proj.ccx("undo", run, *args)
+    assert r.stdout, r.stderr
+    return r.returncode, json.loads(r.stdout)
+
+
+def refused(proj, run, *names):
+    """Asked to, it changes nothing at all, says which files are in the way and ends with 2; the page says the same."""
+    def kept():
+        return sorted((proj.work / ".ccx/undo").rglob("*"))
+    was, status, copies = everything_of(proj), proj.git("status", "--porcelain"), kept()
+    code, look = undo(proj, run)
+    assert (code, look["applied"], look["restore"], look["move_aside"]) == (0, False, [], []) and all(n in look["apply_blocked"] for n in names)
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and out["applied"] is False and "nothing was changed" in out["refused"] and out["changed_since"] == sorted(names), out
+    assert not (proj.runs / run / "undone.json").exists()
+    assert everything_of(proj) == was and proj.git("status", "--porcelain") == status and kept() == copies
+    with pytest.raises(LookupError, match=names[0].replace(".", r"\.")):
+        ui.undo_preview(Paths(proj.hub), run)
+
+
+def undone(proj, run, before):
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"] is True and "refused" not in out, out
+    assert everything_of(proj) == before
+    return out
+
+
+# ---- a file the run made ----
+
+@pytest.mark.parametrize("then", ["", "add", "commit"])
+def test_what_somebody_wrote_in_a_file_the_run_made_stays(proj, then):  # noqa: F811
+    run = write(proj, "open('app.py','w').write('v1\\n'); open('a.txt','w').write('two\\n')")
+    proj.put({"app.py": b"v1\nan hour of mine\n"})
+    if then:
+        proj.git("add", "app.py")
+    if then == "commit":
+        proj.git("commit", "-qm", "mine", "app.py")
+    refused(proj, run, "app.py")
+
+
+@pytest.mark.parametrize("then", ["add", "commit"])
+def test_a_file_the_run_made_that_was_only_committed_since_goes(proj, then):  # noqa: F811
+    before = everything_of(proj)
+    run = write(proj, "open('app.py','w').write('v1\\n')")
+    proj.git("add", "app.py")
+    if then == "commit":
+        proj.git("commit", "-qm", "it is good")
+    out = undone(proj, run, before)
+    assert out["move_aside"] == ["app.py"] and (Path(out["moved_to"]) / "app.py").read_bytes().split() == [b"v1"]
+
+
+def test_a_second_undo_leaves_a_new_file_of_the_same_name(proj):  # noqa: F811
+    before = everything_of(proj)
+    run = write(proj, "open('app.py','w').write('v1\\n'); open('a.txt','w').write('two\\n')")
+    undone(proj, run, before)
+    proj.put({"app.py": b"my own\n", "a.txt": b"mine\n"})
+    mine = everything_of(proj)
+    code, out = undo(proj, run, "--apply")
+    assert (code, out["applied"]) == (0, False) and "undone already" in out["nothing_to_undo"] and out["changed_since"] == ["a.txt", "app.py"]
+    assert everything_of(proj) == mine
+
+
+def test_going_on_after_the_person_wrote_in_it_is_a_work_of_its_own(proj):  # noqa: F811
+    first = write(proj, "open('app.py','w').write('v1\\n')")
+    proj.put({"app.py": b"v1\nmine\n"})
+    mine = everything_of(proj)
+    second = write(proj, "open('app.py','a').write('v2\\n')", "resume", first, "--review", "off", "more")
+    undone(proj, second, mine)
+    refused(proj, first, "app.py")
+
+
+def test_going_on_with_nothing_in_between_is_undone_together(proj):  # noqa: F811
+    before = everything_of(proj)
+    first = write(proj, "open('app.py','w').write('v1\\n')")
+    second = write(proj, "open('app.py','a').write('v2\\n')", "resume", first, "--review", "off", "more")
+    undone(proj, second, before)
+
+
+# ---- files that were there before, and are not in git ----
+
+LOOSE = {"notes.txt": b"my\nnotes\n", "win.txt": b"one\r\ntwo\r\n", "pic.bin": bytes(range(256)) * 5, "\u7b14\u8bb0/a b.txt": b"no end"}
+SPOIL = "import os\nopen('notes.txt','w').write('gone wrong'); os.remove('win.txt'); os.remove('pic.bin'); open('\u7b14\u8bb0/a b.txt','a').write('!')"
+
+
+@pytest.mark.parametrize("autocrlf", ["true", "false"])
+def test_untracked_files_that_were_spoiled_or_deleted_are_put_back(proj, autocrlf):  # noqa: F811
+    proj.git("config", "core.autocrlf", autocrlf)
+    proj.put(LOOSE)
+    before = everything_of(proj)
+    run = write(proj, SPOIL + "; open('new.txt','w').write('n')")
+    after = everything_of(proj)
+    code, look = undo(proj, run)
+    assert code == 0 and look["restore"] == sorted(LOOSE) and look["move_aside"] == ["new.txt"] and everything_of(proj) == after
+    page = ui.undo_preview(Paths(proj.hub), run)
+    assert page["restore"] == sorted(LOOSE)
+    out = undone(proj, run, before)
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert note["as_before"] is True and (Path(out["moved_to"]) / "notes.txt").read_bytes() == b"gone wrong"
+    p = Paths(proj.hub)
+    filemoves.note_undo(p, run, out, proj.work)                          # as the page does
+    filemoves.bring_back(p, run)
+    assert everything_of(proj) == after
+
+
+def test_the_work_of_another_run_that_git_does_not_track_yet(proj):  # noqa: F811
+    write(proj, "open('app.py','w').write('good\\n')")
+    good = everything_of(proj)
+    second = write(proj, "open('app.py','w').write('BROKEN')")
+    undone(proj, second, good)
+
+
+def test_an_untracked_file_that_was_changed_again_since(proj):  # noqa: F811
+    proj.put(LOOSE)
+    run = write(proj, SPOIL)
+    proj.put({"notes.txt": b"mine again\n"})
+    refused(proj, run, "notes.txt")
+
+
+def test_an_untracked_file_that_the_person_put_back_already(proj):  # noqa: F811
+    proj.put(LOOSE)
+    before = everything_of(proj)
+    run = write(proj, SPOIL)
+    proj.put({"notes.txt": LOOSE["notes.txt"]})
+    assert "notes.txt" not in undone(proj, run, before)["restore"]
+
+
+@pytest.mark.parametrize("then", ["add", "commit"])
+def test_an_untracked_file_that_was_given_to_git_since(proj, then):  # noqa: F811
+    proj.put(LOOSE)
+    before = everything_of(proj)
+    run = write(proj, SPOIL)
+    proj.git("add", "notes.txt")
+    if then == "commit":
+        proj.git("commit", "-qm", "notes")
+    undone(proj, run, before)
+    assert proj.git("status", "--porcelain", "--", "notes.txt") == ("M notes.txt" if then == "commit" else "?? notes.txt")      # .git() strips
+
+
+def test_a_link_that_git_does_not_track(proj):  # noqa: F811
+    try:
+        os.symlink("a.txt", proj.work / "link")
+    except OSError:
+        pytest.skip("no links here")
+    run = write(proj, "import os\nos.remove('link'); open('link','w').write('x')")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"] and os.readlink(proj.work / "link") == "a.txt"
+
+
+def test_a_file_without_a_copy_is_named_and_never_called_nothing(proj):  # noqa: F811
+    proj.put({".env": SECRET})
+    run = write(proj, "open('.env','a').write('more')")
+    was = everything_of(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and out["applied"] is False and ".env" in out["cannot_undo"] and ".env" in out["refused"]
+    assert everything_of(proj) == was and not (proj.runs / run / "undone.json").exists()
+
+
+# ---- several works in the project folder, one after another ----
+
+def test_the_same_line_changed_again(proj):  # noqa: F811
+    first = write(proj, "open('a.txt','w').write('A\\n'); open('h.py','w').write('h\\n')")
+    write(proj, "open('a.txt','w').write('B\\n')")
+    refused(proj, first, "a.txt")
+
+
+def test_what_others_did_elsewhere_stays_and_is_no_reason_to_refuse(proj):  # noqa: F811
+    proj.commit({"b.txt": "b\n", "c.txt": "c\n"})
+    run = write(proj, "open('a.txt','w').write('A\\n'); open('h.py','w').write('h\\n')")
+    write(proj, "open('b.txt','w').write('B\\n'); open('new.txt','w').write('n\\n')")
+    os.remove(proj.work / "c.txt")                                       # by the person, on purpose
+    after = everything_of(proj)
+    assert ui.undo_preview(Paths(proj.hub), run)["restore"] == ["a.txt"]
+    undone(proj, run, {**{k: v for k, v in after.items() if k != "h.py"}, "a.txt": b"one\n" if b"\r" not in after["b.txt"] else b"one\r\n"})

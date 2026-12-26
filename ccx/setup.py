@@ -453,17 +453,28 @@ def _paid_unseen(agents: list[str]) -> tuple[dict, list]:
 
 def ask_paid(w: Wizard, agents: list[str]) -> None:
     """What ccx cannot read the person looks at once; until then it counts as on (ccx/overflow.py)."""
-    from . import overflow
+    from types import SimpleNamespace
+
+    from . import onlyperson, overflow
     from .agents import get
     from .lang import say
     from .settings import set_setting
     cfg, unseen = _paid_unseen(agents)
+    said = {}
     for a in unseen:
         word = w.text(say("setup_paid_ask", paths(), agent=get(a).display(), where=get(a).paid_where), "").strip().lower()
         if word in ("on", "off"):
-            said = {**overflow.said(cfg), a: word}
-            set_setting(paths(), overflow.KEY, ";".join(f"{k}={v}" for k, v in said.items()))
-            cfg.setdefault("quota", {})["paid_overflow"] = [f"{k}={v}" for k, v in said.items()]
+            said[a] = word
+    if not said:
+        return
+    value = ";".join(f"{k}={v}" for k, v in {**overflow.said(cfg), **said}.items())
+
+    def write(row) -> int:
+        set_setting(paths(), row.key, row.value)
+        return 0
+    # as `ccx config set` typed in a terminal: the same rules for who may, who is told and who is asked
+    row = SimpleNamespace(cmd="config", config_cmd="set", key=overflow.KEY, value=value)
+    onlyperson.through(row, ["config", "set", row.key, row.value], write)
 
 
 def paid_todo(agents: list[str]) -> list[str]:
@@ -499,8 +510,8 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
 def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
     """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
     from . import backup, onlyperson
-    from .config import load_config
-    from .settings import SETTINGS
+    from .lang import say
+    from .restored import left_for_you, plain
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
     p, path = paths(), Path(pack).expanduser().resolve()
@@ -518,7 +529,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     for what, some in (("skills", gives["skills"]), ("MCP servers", gives["servers"]), ("settings that change", gives["settings"]),
                        ("the command that links skills", [gives["command"]] if gives["command"] else [])):
         if some:
-            w.say(f"    {what}: " + _plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
+            w.say(f"    {what}: " + plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
     if not w.ask("Put it back?"):
         w.say("  Nothing was changed.")
         return onlyperson.LOOKED
@@ -530,53 +541,11 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
         w.say(f"  copies of what had changed meanwhile, or of a rewriting once cut off: {got['later']}")
     if got["notes_changed"]:
         w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
-    todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
-    roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
-    roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
-    todo += [f"{_plain(r)} is in your settings (projects.roots) and not on this computer" for r in roots if not _there(r)]
-    todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    def said(was) -> str:
-        return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
-    todo += [f"{_plain(key)} would be {said(was)} by the backup, which was not taken over: what "
-             "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
-             "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
-             for key, was in got["yes_not_taken"]]
-    unset, here = ("no settings file here that could be read had it", "here, as far as that could be read") if got["unread"] else (
-        "it was not set here", "here")
-    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ("
-             + (f"{unset}; ccx ships with {'none' if was is None else said(was)}). `ccx config set {key} ...` if you want it otherwise" if key in SETTINGS
-                else f"{'it was ' * (was is not None)}{said(was)} {here}). Look whether you want it so")
-             for key, v, was in got["came"]]
-    todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
-             f"{got['aside']}" for f in got["unread"]]
-    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
-             "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
-    todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
-             "where it is asked for",
-             "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
-    w.say("  Left for you:")
-    for i, t in enumerate(todo, 1):
+    out = [ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False]
+    w.say("  " + say("back_head", p))
+    for i, t in enumerate(left_for_you(p, got, {a: login_hint(a) for a in out}), 1):
         w.say(f"    {i}. {t}")
     return 0
-
-
-_NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
-           "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
-           "twice": "another file has the same name in other capitals; copy it yourself",
-           "unread": "it could not be read; copy it yourself",
-           "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
-
-
-def _there(folder: str) -> bool:
-    try:
-        return Path(folder).expanduser().exists()
-    except (OSError, ValueError, RuntimeError):         # closed to this user, no path here, or the home of somebody unknown
-        return False
-
-
-def _plain(text: str) -> str:
-    """Of a pack, for the terminal: no control characters."""
-    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def _replaces(where: Path) -> str | None:

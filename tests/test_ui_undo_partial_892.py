@@ -42,7 +42,10 @@ def finished(env, later=False):
 
 def test_a_partial_undo_is_said_to_be_partial_and_names_the_files(env):
     repo, p, run_dir = finished(env, later=True)
-    assert undo(p, RID, apply=True)["left_alone"] == ["mine.py"]
+    out = undo(p, RID, apply=True)                                       # now it is all or nothing: the page says no "undone"
+    assert out["applied"] is False and out["changed_since"] == ["mine.py"] and "undone" not in piece(p, run_dir)
+    (run_dir / "undone.json").write_text(json.dumps({"ts": 5.0, "wrong": False, "not_undone": ["mine.py"]}),
+                                         encoding="utf-8")               # what an earlier version of ccx wrote of a part
     pc = piece(p, run_dir)
     assert pc["undone"] and pc["undo_left"] == {"not_undone": ["mine.py"], "not_undone_n": 1}
     assert not offers_undo(pc) and "undo_unreadable" not in pc
