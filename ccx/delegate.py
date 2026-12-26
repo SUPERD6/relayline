@@ -1171,6 +1171,34 @@ def _asked_before(req: Request, p: Paths, prev: dict) -> tuple[bool, str | None]
     return not req.continued, task
 
 
+def _start_beat(run_dir: Path, beat: threading.Event) -> None:
+    """The heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
+    written), a stale one tells the run is gone. Started with the record (#1050): what follows in `run` (undo snapshot, the
+    check baseline) can take longer than recover.STALE_SEC, and a record with no sign of life is closed by the sweep
+    and `ccx stop`; `beat` is set by _with_beat on every way out of `run`."""
+    def _beat():
+        while True:
+            try:
+                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
+            except OSError:
+                pass
+            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
+                return
+    threading.Thread(target=_beat, name=f"ccx-beat-{run_dir.name}", daemon=True).start()
+
+
+def _first_snapshot(p: Paths, record: dict, cwd: Path, goes_on_from: str | None) -> dict | None:
+    """A fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
+    from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
+    chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
+    Only while nobody else touched the tree between the links (no commit, no edit): otherwise, and for a
+    board message answered in the session, the run takes a fresh snapshot of its own (chain_snapshot)."""
+    try:
+        return chain_snapshot(p, record, cwd, goes_on_from) if goes_on_from else undo_snapshot(cwd)
+    except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
+        return None
+
+
 def _asked_now(words: str, task: str, fix_round: bool) -> str:
     """A follow-up's own words under the task as first given, which they may hold (as whole lines): it is not said twice."""
     return ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
@@ -2055,19 +2083,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not (run_dir / "stop.request").exists():
             atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
 
-    # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
-    # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the
-    # check baseline) can take longer than recover.STALE_SEC, and a record with no sign of life is closed by the sweep
-    # and `ccx stop`; `beat` is set by _with_beat on every way out of this function
-    def _beat():
-        while True:
-            try:
-                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
-            except OSError:
-                pass
-            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
-                return
-    threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
+    _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
     # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
     git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
@@ -2083,16 +2099,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
-        # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
-        # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
-        # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
-        # Only while nobody else touched the tree between the links (no commit, no edit): otherwise, and for a
-        # board message answered in the session, the run takes a fresh snapshot of its own (chain_snapshot).
-        try:
-            snap = (chain_snapshot(p, record, cwd, req.resume_run) if prev and not cont and not req.side_message
-                    else undo_snapshot(cwd))
-        except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
-            snap = None
+        snap = _first_snapshot(p, record, cwd, req.resume_run if prev and not cont and not req.side_message else None)
         if snap:
             # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
