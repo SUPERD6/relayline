@@ -1,9 +1,9 @@
 """#2037, Linux and macOS: a command in a session of its own is in no process group that a stop reaches. The sub-agent's CLI is
 asked to end first, so that it can end such commands itself; what still runs then is named, never ended, and the run is not
 called stopped. Stand-ins only; every process ended here is one whose number a test recorded itself."""
+import contextvars
 import json
 import os
-import contextvars
 import secrets
 import signal
 import subprocess
@@ -302,12 +302,13 @@ class TestStopSaysSo(StopEnv):
 
     def test_many_are_stopped_side_by_side(self):
         """Not one after the other, each waited for: the last would work on meanwhile. One that started another waits for
-        it: its end takes the other's ccx along, before that has closed its record."""
-        runs = {"a-2037": None, "b-2037": "a-2037", "c-2037": "b-2037", "d-2037": None, "e-2037": None}
+        it: its end takes the other's ccx along, before that has closed its record. One that is being reviewed waits for
+        its reviewer, which has no parent."""
+        runs = {"a-2037": None, "b-2037": "a-2037", "c-2037": "b-2037", "d-2037": None, "e-2037": None, "f-2037": None}
         for rid, parent in runs.items():
             self.run_dir(rid).mkdir(parents=True)
             ledger.write_record(self.run_dir(rid), {"run_id": rid, "to": "codex", "state": "running", "attempts": [],
-                                                    "ts": 1, "parent_run": parent})
+                                                    "ts": 1, "parent_run": parent, **({"label": "review:f-2037"} if rid == "e-2037" else {})})
         together, ended = threading.Barrier(3, timeout=20), []
 
         asker = contextvars.ContextVar("asker", default="")
@@ -322,7 +323,8 @@ class TestStopSaysSo(StopEnv):
         with mock.patch.object(stop_mod, "_single", side_effect=single):
             out = stop_mod.stop_all(Paths(self.hub), 0)
         self.assertEqual({r["run_id"] for r in out["stopped"]}, set(runs))
-        self.assertEqual((set(ended[:3]), ended[3:]), ({"c-2037", "d-2037", "e-2037"}, ["b-2037", "a-2037"]))
+        self.assertEqual((set(ended[:3]), set(ended[3:])), ({"c-2037", "d-2037", "e-2037"}, {"b-2037", "a-2037", "f-2037"}))
+        self.assertLess(ended.index("b-2037"), ended.index("a-2037"))
 
     def test_its_own_ccx_gone(self):
         rid, pid = self.begin("leaves")

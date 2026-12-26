@@ -564,7 +564,10 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
     if os.name != "nt" and len(order) > 1:
         # Each gets its time to end, so they are stopped side by side: the last one would work on through all the others'.
         # Not a run that started another of them: its end takes the other's ccx along, before that has closed its record.
+        # Nor one that is being reviewed: it cannot close before its reviewer has.
         above = {a for rid in order for a in _ancestors(p, rid) if a != rid}
+        labels = [(ledger.look_record(p.runs / rid / "run.json")[0] or {}).get("label") for rid in order if rid not in queues]
+        above |= {x[7:] for x in labels if isinstance(x, str) and x.startswith("review:")}
         side = [rid for rid in order if rid not in queues and rid not in above]
     rows: dict[str, dict] = {}
     if side:
