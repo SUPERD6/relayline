@@ -35,6 +35,7 @@
 程序调用传 `Request.user_task`；回放从收据经隔离任务文件传入该字段，不再只依赖实现者 brief。
 
 审查员拿到临时源码副本，其中没有 Git 历史、`.ccx`、项目指令或实现者测试。
+看名字或所在文件夹像密钥、密码的文件（`ccx/keyfiles.py`）也不复制，会告诉审查员少了哪几个：只因为缺它而失败的测试不算问题。
 它在 `checks/` 写独立 Python unittest，在工作目录根部的 `manifest.json` 写文件名和任务原文引句。
 兼容此前有歧义的 `checks/manifest.json`，但仅在根部 manifest 不存在时回退。
 引句必须在规范化空白和标点（含 Markdown 反引号）后仍为原文子串；不接受改写、修改词语或数字、
@@ -47,7 +48,7 @@ ccx 在独立 Python 进程里实际执行。断言失败或测试方法内抛�
 测试源码和真实输出保留在运行目录 `review-tests/`，不进入实现改动；账本不存测试源码。
 `run.json` 新增 `review_test_mode="tests"`，`review` 中新增 `review_mode`、
 `tests_written`（收集到的测试用例数）、`tests_run`（扣除跳过后的执行数）、
-`tests_failed`（断言失败、运行时异常，以及标了 `expectedFailure` 的用例，不管结果如何：这个标记会把审查者找到的毛病藏起来，#1433）、`unknown_reasons`、`independent` 和测试文件/输出证据路径。
+`tests_failed`（断言失败、运行时异常，以及标了 `expectedFailure` 的用例，不管结果如何：这个标记会把审查者找到的毛病藏起来，#1433）、`unknown_reasons`、`independent`、`left_out`（没复制的密钥类文件，有才写；结果是 Unknown 时原因里也写）和测试文件/输出证据路径。
 **已有顶层 `review_mode` 仍表示 auto/on/off 触发策略**，供续跑使用。
 Unknown 是新的审查结果，收据有 `needs_lead` 提示，既不是 pass，也不新增拦截退出码。
 执行超时或机器可读的结果丢失时，计数写 `null`，不把未知数量写成 0。

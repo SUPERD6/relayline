@@ -32,7 +32,8 @@ Programmatic callers pass `Request.user_task`; replay carries the receipt's orig
 through its clean-room job and Request instead of relying on the worker brief.
 
 The reviewer gets a temporary source copy without Git history, `.ccx`, instructions or
-the implementer's test files. It writes Python `unittest` files in `checks/` and a
+the implementer's test files. Files that by their name or folder may hold a key or a password (`ccx/keyfiles.py`) are
+not copied either; the reviewer is told which ones, so that a test that fails only for want of one is no issue. It writes Python `unittest` files in `checks/` and a
 root-level `manifest.json` containing filenames and task quotes. The legacy ambiguous
 `checks/manifest.json` location is accepted only when the root manifest is absent.
 Quotes must be task substrings after collapsing whitespace and removing punctuation
@@ -53,7 +54,8 @@ implementation's diff. The ledger does not contain test source. `run.json` adds
 `review_test_mode="tests"`; `review` adds `review_mode`, `tests_written` (collected test
 cases), `tests_run` (executed cases excluding skips), `tests_failed` (assertion failures, runtime exceptions,
 and tests marked `expectedFailure`, whichever way they end: such a mark would hide a defect the reviewer found, #1433),
-`unknown_reasons`, `independent`, and evidence file/output paths. The **existing top-level
+`unknown_reasons`, `independent`, `left_out` (the key files that were not copied, when there are any; also named in the
+reason of an Unknown), and evidence file/output paths. The **existing top-level
 `review_mode` remains the auto/on/off trigger**, used by resume. Unknown is a new review
 verdict with a `needs_lead` cue, not pass and not an additional blocking exit code.
 Counts are `null` if execution timed out or the machine-readable result was lost.
