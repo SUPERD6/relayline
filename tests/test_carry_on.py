@@ -1694,7 +1694,7 @@ class TestTheReceiptOfOneThatDied(Case):
         from ccx.receipt import _midway
         from ccx.request import Request
         rec = {"attempts": [{"agent": "codex"}], "cwd": str(self.cwd), "mode": "write"}
-        with mock.patch.object(takeover_run, "still_running", lambda *a, **k: ["node (77)"]):
+        with mock.patch.object(takeover_run, "left_by", lambda *a, **k: [(77, "node", "")]):
             got = takeover_run.by_hand(Request(to="codex", brief="x", worktree=True), rec, SimpleNamespace(exit_code=9), SID,
                                        lambda: "claude", (1, "then"))
         self.assertIn("once node (77) has ended", (hint := _midway("r1", got, False)["hint"]))
