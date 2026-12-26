@@ -1170,7 +1170,7 @@ def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref
     git does not have lies where the merge would write, or that cannot be told: then git was not started}"""
     from . import inway
     _, prev = _git(repo, "rev-parse", "HEAD")
-    there = inway.by_merge(repo, prev, ref or branch)
+    there = inway.by_merge(repo, ref or branch)
     if there is None or there:
         return {"merged": False, "prev": prev, "head": prev, "conflicts": [], "in_way": there or [], "error": in_way(there)}
     rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)

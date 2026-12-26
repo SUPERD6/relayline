@@ -1038,8 +1038,6 @@ def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple
     held = None if here else _held(root, target, ref)
     if held or now != head:
         return held or f"{target} is not at {head[:12]} any more", _moved(root, target, ref, head)
-    if here and (there := inway.by_tree(root, head, prev)) != []:     # made since, where the merge had removed a file
-        return autonomy.in_way(there), _moved(root, target, ref, head)
     rc, msg = autonomy._git(root, "update-ref", "-m", f"ccx q accept: take {head[:12]} back", ref, prev, head)
     if rc != 0:
         return msg[-300:], _moved(root, target, ref, head)
@@ -1049,13 +1047,16 @@ def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple
     on = here + _look(root, ref)[0]
     if on == 2 or on and _index_still(root, head, prev) & _names(root, "diff-index", "--cached", "--name-only", "HEAD"):
         # submodule.recurse off: `git merge` did not update submodules either
-        rc, msg = autonomy._git(root, "-c", "submodule.recurse=false", "read-tree", "-m", "-u", head, prev)
+        there = inway.by_tree(root, head, prev)                 # made since, where the merge had removed a file
+        rc, msg = autonomy._git(root, "-c", "submodule.recurse=false", "read-tree", "-m", "-u", head, prev) if there == [] else (1, (
+            f"a file is to be put back where something lies that is not in git, and that is never written over: {_few(there)} "
+            "(要放回文件的地方有没进 git 的东西，不能盖掉)" if there else "git cannot tell which files that would write (git 说不出会写哪些文件)"))
         if rc != 0:
             at = prev
             if _look(root, ref) == (True, prev):                # the branch goes back to its files
                 if autonomy._git(root, "update-ref", "-m", "ccx q accept: not taken back", ref, head, prev)[0] == 0:
                     at = head
-            return msg[-300:], _moved(root, target, ref, at)
+            return msg if there != [] else msg[-300:], _moved(root, target, ref, at)
     mixed = _mixed(root, ref, head, prev)
     why = f"a commit made on {target} at that moment has changes of this piece in it: {_few(mixed)}" if mixed else None
     return why, _moved(root, target, ref, prev)
@@ -1093,6 +1094,11 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
                 "rebase, take them out yourself if you do not want them (先做完或放弃那次 rebase，再让项目回到这个分支上重跑；"
                 "rebase 完这一块的改动仍在分支里，不想要就自己撤)")
     back, over, own = _sort_files(root, head, prev)
+    if (there := inway.by_tree(root, head, prev)) != []:
+        say.append(f"git writes over these, which it does not have, when it takes the merge out: {_few(there)}: move them away first "
+                   "(这些没进 git，撤的时候会被盖掉，先移走)" if there else "look yourself whether a file that is not in git lies where "
+                   "taking the merge out puts one back (先看看有没有没进 git 的文件会被盖掉)")
+        own = [x for x in own if x not in (there or ())]
     if own:
         say.append(f"somebody's own changes, not from this merge: {_few(own)}: commit them or copy them away first "
                    "(这些是别人自己的改动，先提交或拷走)")
