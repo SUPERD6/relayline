@@ -549,7 +549,7 @@ ccx 认识的一个项目。
 | `review` | `word:review` | 审查 |
 | `spent` | `money` | 到现在花了多少，审查和它自带的小帮手都算 |
 | `cap` | `usd`, 可能没有 | 花费上限 |
-| `changed_at` | `time`, 可能没有 | 这一行最近一次变的时间 |
+| `changed_at` | `time`, 可能没有 | ccx 最近一次发现这一行变了的时间。第一次看，或更新 ccx 后第一次看，可能每一行都算变过；要知道活什么时候做完，看 `ended_at` |
 | `started_at` | `time`, 可能没有 | 开始时间 |
 | `ended_at` | `time`, 可能没有 | 结束时间 |
 | `step` | `text`, 可能没有 | 现在在干什么，从记录里拼的一句话，不另问 AI |
