@@ -443,7 +443,7 @@ def test_what_it_says_of_a_file_saved_since_is_enough_to_go_on(tmp_path, monkeyp
     with pytest.raises(swap.Cannot, match="saved since it was cut off: " + saved) as said:
         x.take()
     assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
-    without, there = re.search(r"without the job \([^)]*\): (.*); with it \([^)]*\): (.*)$", str(said.value)).groups()
+    without, there = re.search("without the job: (.*); with it: (.*)$", str(said.value)).groups()
     at = without if which == "without" else there
     if at == filemoves.NO_FILE:
         (x.work / saved).unlink()

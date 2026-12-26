@@ -15,15 +15,16 @@ import threading
 import time
 from pathlib import Path
 
+from .lang import Keyed
 from .logfile import replace, to_disk
 from .untracked import behind_link
 
 
-class Cannot(Exception):
+class Cannot(Keyed):
     """Nothing was changed; the words say why."""
 
 
-class Halfway(Exception):
+class Halfway(Keyed):
     """It stopped with some files changed, and they could not all be put back; the words say which."""
 
 
@@ -122,7 +123,7 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
     the one that was moved, so that is looked at once more."""
     old, to, also = aside(target), print_of(new) if new else None, ""
     if os.path.lexists(old):
-        raise Cannot(_holds(old, target.name))
+        raise _holds(old, target.name)
     try:
         if was is None:
             return put(new, target)
@@ -150,8 +151,8 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
         raise
 
 
-def _holds(old: Path, name: str) -> str:
-    return f"{old} holds what was in {name} as an earlier call was stopped: look at it and move it away first"
+def _holds(old: Path, name: str) -> Cannot:
+    return Cannot(f"{old} holds what was in {name} as an earlier call was stopped: look at it and move it away first", "holds_older", old=old, file=name)
 
 
 def _gone(old: Path) -> None:
@@ -175,7 +176,7 @@ def recover(top: Path, names: dict[str, tuple], strict: bool = True) -> None:
             elif (held := print_of(old)) in known or held == print_of(top / name):
                 _gone(old)
             elif strict:
-                raise Cannot(_holds(old, name))
+                raise _holds(old, name)
 
 
 def place(src: Path, target: Path, was: str | None) -> None:
