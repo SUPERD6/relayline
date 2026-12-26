@@ -137,8 +137,9 @@ def main() -> int:
                 except OSError:
                     raise SystemExit(f"could not put the new site at {out} ({e}), nor the old one back: it is at {old}") from e
             raise
+        shutil.rmtree(old, ignore_errors=True)
         if old.exists():
-            shutil.rmtree(old)
+            print(f"the new site is in place; what is left of the old one can be removed: {old}", file=sys.stderr)
     print("built", out, "->", sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()))
     return 0
 

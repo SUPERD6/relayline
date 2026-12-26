@@ -356,8 +356,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     # $CCX_HUB is for this shell: set up as asked, but not made the hub of every later one unless it is named
     lent = not hub and bool(os.environ.get("CCX_HUB")) and where == hub_dir()
     if lent:
-        w.say(f'  From CCX_HUB: it is not saved as your hub. What step 4 writes for the tools names this one all the same, until `ccx sync '
-              f'--apply` runs without CCX_HUB. To save this one: ccx setup --hub "{where}"')
+        w.say(f'  From CCX_HUB: it is not saved as your hub, but what is wired into the tools (`ccx sync --apply`) names it all the '
+              f'same: the memory block, links to skills of this hub, its MCP servers. To save this one: ccx setup --hub "{where}"')
     if hub and _replaces(where):
         w.say(f"  this replaces the hub set before ({_replaces(where)}); nothing in it is moved or deleted")
     if not already:
