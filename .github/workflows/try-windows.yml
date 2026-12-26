@@ -1,4 +1,4 @@
-# Not for main: a one-time look at how cmd.exe goes through several commands.
+# Not for main: the tests of checks with several lines, on the systems the cloud machine is not.
 name: try-windows
 on:
   push:
@@ -7,9 +7,12 @@ permissions:
   contents: read
 jobs:
   test:
-    name: windows
-    runs-on: windows-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       PYTHONUTF8: "1"
     steps:
@@ -17,4 +20,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python try_cmd.py
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -n 4 tests/test_check_lines.py tests/test_check_shell.py tests/test_bash_form.py
