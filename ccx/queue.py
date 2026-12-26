@@ -1764,6 +1764,7 @@ SPLIT_HINT = ("If this piece is clearly too big to finish well in one go, don't 
 
 
 def tree(q: dict) -> list[str]:
+    from .transcript import redact_words
     items = q["items"]
     lines = []
 
@@ -1778,7 +1779,7 @@ def tree(q: dict) -> list[str]:
         elif (it["status"] == "done" and it.get("worktree") and not it.get("merged")
               and (it.get("verdict") is not True or awaiting_merge(it))):
             who += f"  (unmerged: {it.get('branch') or it['worktree']})"
-        lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {it['title']}{deps}{who}")
+        lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {redact_words(it['title'], commits=True)}{deps}{who}")
         for k in children(q, i):
             walk(k["id"], depth + 1)
     for i in q["order"]:
