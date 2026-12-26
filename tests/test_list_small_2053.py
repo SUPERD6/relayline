@@ -368,7 +368,7 @@ class TestTheAnswerGoesToTheRightOne(ListEnv):
 
 HEAD = "-----BEGIN {}PRIVATE KEY-----"
 PREFIXES = ["", "E       ", "+", "   12 | ", "    12\t", "> ", "\t", "key: ", "[2026-12-26 10:00:00] ", "2026-12-26T10:00:00.1234567Z ", "stdout: ",
-            "web-1  | ", "ERROR "]
+            "web-1  | ", "ERROR ", "Error: ", "[Worker] ", "Out | ", "12: "]
 
 
 def lines_of(size, width, seed=1):
@@ -427,10 +427,19 @@ def test_a_key_in_code_on_one_line_and_in_narrow_lines():
                  f"{HEAD.format('')},{','.join(lines)}",
                  f"{HEAD.format('')} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF {' '.join(lines)} was not accepted"):
         assert not shown(lines, without_keys(text)), without_keys(text)
+    for name in ("L{}: ", "Task{}: ", "L{} | "):         # another one before each line, and a blank line first
+        rows = [name.format(i + 10) + x for i, x in enumerate([HEAD.format(""), "", *lines])]
+        assert not shown(lines, without_keys("\n".join(rows))), without_keys("\n".join(rows))
     for before in PREFIXES:
         lines = lines_of(148, 24)
         left = without_keys("\n".join(before + x for x in [HEAD.format(""), *lines]))
         assert not shown(lines, left), left
+
+
+def test_the_words_after_a_key_that_is_not_there_stay():
+    """After its first line, indented as it is, the first word may be a short key's; what follows is what the program said."""
+    left = without_keys("  " + HEAD.format("") + "\n  Done\n  Retrying\n  Failed\n  Stopped")
+    assert left.endswith("  Retrying\n  Failed\n  Stopped"), left
 
 
 def test_a_long_text_takes_no_time():
