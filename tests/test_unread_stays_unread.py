@@ -218,3 +218,44 @@ def test_old_comments_and_bad_or_missing_parents(tmp_path, monkeypatch):
     comments.append(comment("b", 9))  # a plain message from an old client still answers the thread
     assert board.sync(root, "o/board", "a", force=True)["pulled"] == 1
     assert board.waiting_on_person(board.entries(root), {}) == []
+
+
+def test_the_full_note_is_named_so_that_it_is_found_from_a_subfolder(tmp_path):
+    root = folder(tmp_path / "a project")
+    memory.add(project.ProjectPaths(root), "start-here " + "x" * 3000 + " the-tail", "claude")
+    text = board.turn_text(root, "codex")
+    assert "#1" in text and (root / ".ccx" / "journal.jsonl").as_posix() in text.replace("\\", "/")
+
+
+def test_a_note_gets_its_turn_when_every_turn_brings_a_long_message(tmp_path):
+    root = folder(tmp_path)
+    memory.add(project.ProjectPaths(root), "the-note " + "x" * 300, "claude")
+    seen = ""
+    for i in range(4):
+        board.post(root, "user", "codex", f"message-{i} " + "y" * 1130)
+        seen += board.turn_text(root, "codex")
+    assert "the-note" in seen
+
+
+def test_a_newer_place_of_an_older_ccx_wins_over_the_remembered_start(tmp_path):
+    root = folder(tmp_path)
+    for i in range(1, 11):
+        board.post(root, "user", "all", f"broadcast-{i}")
+    (root / ".ccx" / "board.cursors.json").write_text(
+        json.dumps({"codex": 10, "codex:b": 10, "start:codex:b": 6}), encoding="utf-8")
+    assert board.read(root, "codex:b") == []
+
+
+def test_half_a_character_from_another_computer_does_not_cost_a_turn(tmp_path, monkeypatch):
+    root = folder(tmp_path)
+    board.post(root, "user", "codex", "here")
+    bad = '<!-- ccx:board host=b id=1 -->\n{"from": "claude", "to": "codex", "thread": "t", "text": "half \\ud800 end"}'
+
+    def gh(argv, **kw):
+        out = "https://github.com/o/board/issues/1" if argv[1] == "create" else "[]" if argv[1] == "list" else bad
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+    monkeypatch.setattr(board.ghpriv, "gh", gh)
+    monkeypatch.setattr(board.ghpriv, "comment", lambda *args: None)
+    monkeypatch.setattr(board, "check_repo", lambda *args: None)
+    board.sync(root, "o/board", "a", force=True)
+    assert "half" in board.turn_text(root, "codex").encode("utf-8").decode("utf-8")

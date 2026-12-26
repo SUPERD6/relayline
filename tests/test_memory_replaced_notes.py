@@ -269,3 +269,15 @@ def test_reassertion_is_visible_once_and_either_number_can_retire_it(fold, numbe
         assert [e["seq"] for e in memory.search(p, ["alpha", "beta", "gamma"])] == [4]
     memory.compact(p)
     assert [e["text"] for e in memory.search(p, ["alpha", "beta", "gamma"])] == ["- prefer gamma"]
+
+
+def test_equal_notes_of_an_older_version_leave_together_on_compact():
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+    with memory.open_append(memory._journal(p)) as f:       # as an older ccx wrote them, without `also_supersedes`
+        for e in ({"seq": 2, "text": "prefer alpha"}, {"seq": 3, "text": "prefer beta", "supersedes": 1}):
+            f.write(json.dumps({"ts": "2026-12-01T00:00:00", "by": "claude", "topic": "general", **e}) + "\n")
+    memory.compact(p)
+    text = p.memory_index.read_text(encoding="utf-8")
+    assert "prefer beta" in text and "prefer alpha" not in text
