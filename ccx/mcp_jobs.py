@@ -1336,7 +1336,7 @@ class Jobs:
             "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
-            "left_running": left_behind(rec) or None,            # when it was stopped; ccx does not end them
+            "left_running": left_behind(rec) or None,            # after its AI had ended; ccx does not end them
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),

@@ -262,7 +262,7 @@ class TestStopSaysSo(StopEnv):
                  "attempts": [{k: v for k, v in a.items() if k != "left_running"} for a in rec["attempts"]]}
         told = compact(wholejob.carried(asked, rec))
         self.assertEqual((told["kind"], told["work_run"]["run"]), ("user_stopped", rid))
-        self.assertIn(f"programs that run started were still running after it was stopped, ccx does not end them: {pid} (", told["needs_lead"])
+        self.assertIn(f"programs that run started were still running after its AI had ended, ccx does not end them: {pid} (", told["needs_lead"])
         failed = compact({**rec, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["off by one"]}})
         self.assertIn("off by one", failed["needs_lead"])
         self.assertIn(f"{pid} (", failed["needs_lead"])
@@ -271,7 +271,7 @@ class TestStopSaysSo(StopEnv):
         with mock.patch.object(runners, "still_at_work", return_value=([], False)):        # it could not look at all of them
             self.assertTrue(guardrails._at_work(p, rec, p.runs / rid))
         rec["attempts"][-1].pop("left_running")
-        self.assertNotIn("still running after it was stopped", compact(rec).get("needs_lead") or "")
+        self.assertNotIn("still running after its AI had ended", compact(rec).get("needs_lead") or "")
         # asked again it does not say that there is nothing, until that is so
         self.assertEqual(self.said(rid, code=2)["left_running"]["others"][0]["pid"], pid)
         clean_up(self.work / "late.pid")

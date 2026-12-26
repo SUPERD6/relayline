@@ -178,7 +178,7 @@ def evidence(record: dict) -> dict:
 
 
 def left_behind(record: dict) -> list[str]:
-    """What a stop of this run did not reach (runners.still_at_work), or of the work it was asked about (wholejob.carried)."""
+    """What still ran after an agent of this run had ended (cliparts.left_of), or of the work it was asked about (wholejob.carried)."""
     left = left_of([*ledger.attempts_of(record), *(record.get("work_left") or [])])
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
@@ -418,7 +418,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              f"{record['fix_round_not_started']}. The person decides")[:300]
     if left := left_behind(record):
         out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
-            f"programs {'that run' if record.get('work_run') else 'it'} started were still running after it was stopped, ccx does "
+            f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
             f"not end them: {', '.join(left)}. Look at them first: they may still change files")
     if left := open_issues(record):                # found in an earlier run of the same work (ccx/wholejob.py)
         out["open_issues"] = {k: left.get(k) for k in ("run", "by", "issues")}

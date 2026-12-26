@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from .cliparts import left_rows
 from .metering import attempts_of
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
@@ -71,16 +72,34 @@ def logins(record: dict) -> list[str]:
     return [f"{ag} looks logged out: {how_to_log_in(ag)}" for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "login")]
 
 
-def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:
-    """Programs the stopped agent (its recorded pid and start) started that still run after a short wait: then nobody
-    else may edit its files. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
-    from .runners import left_others
+def left_by(pid: int | None, pid_start: str | None, run_id: str | None = None,
+            wait: float = WAIT_S) -> list[tuple[int, str, str]]:
+    """Programs the agent that ended (its recorded pid and start) started that still run after a short wait, (number, name,
+    start) each, those in a session of their own included. Only named, never ended (on Windows the link to the agent is
+    evidence, not proof)."""
+    from .runners import left_others, still_at_work
     end = time.monotonic() + wait
     while True:
-        left = left_others(pid, pid_start)
+        left = {x[0]: x for x in (*still_at_work(run_id)[0], *left_others(pid, pid_start))}
         if not left or time.monotonic() >= end:
-            return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
+            return list(left.values())
         time.sleep(0.25)
+
+
+def still_running(*ended, wait: float = WAIT_S) -> list[str]:
+    """The same in words, for an agent that stopped midway: while there are any, nobody else may edit its files."""
+    return said_left(left_by(*ended, wait=wait))
+
+
+def said_left(left) -> list[str]:
+    return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
+
+
+def note_left(record: dict, ended: tuple) -> None:
+    """Another agent is to go on after a limit: what the one before left running goes on its attempt, for the relay packet,
+    the receipt and the clean-up. It keeps nobody from going on: a server that was meant to stay would hold up the job."""
+    if left := left_by(*ended):
+        record["attempts"][-1]["left_running"] = left_rows(left)
 
 
 def _arg(s: str) -> str | None:
@@ -111,7 +130,7 @@ def _given(req) -> tuple[list[tuple[str, str]], list[str], list[str]]:
             [k for k, v in without.items() if v])
 
 
-def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None, None)) -> dict:
+def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None, None, None)) -> dict:
     """The agent's program ended without a result and nobody went on: the whole command that lets `to()` do so, for the
     receipt, or `why` there is none."""
     from . import takeover

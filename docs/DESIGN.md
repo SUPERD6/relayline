@@ -37,7 +37,7 @@ mechanism; the content stays on their own machine.
      - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on from the files as they are (`takeover` in the result), picked among those that can take work now
-       (`ccx/available.py`). Not while something it started still runs. In a fix round a tool of the vendor that reviewed the job
+       (`ccx/available.py`). Not while something it started still runs (after a limit it goes on, and is told what does). In a fix round a tool of the vendor that reviewed the job
        comes last; when it does go on, `review_void` says that its review counts no more, and so when the review does not say who did it.
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
        last words; 4000 characters at most), also after a quota stop with the setting off;
