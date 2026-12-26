@@ -174,6 +174,17 @@ def missing_usage(usage: dict) -> str:
     return "" if wrote and took else "part" if wrote or took else "all"
 
 
+def as_said(outcome, partial: bool) -> tuple[dict, bool]:
+    """(what an attempt used as far as it is known, {} for nothing known; whether a part of it is missing)."""
+    usage = outcome.usage
+    gap = missing_usage(usage) if outcome.ok and usage else ""       # #1564: it answered, so a 0 is no count
+    if outcome.usage_short and gap != "all":
+        gap = "part" if any(usage.values()) else "all"
+    if gap == "all":        # one that ran out of quota or its login on the way did something: not the $0 of one refused at once
+        return {}, partial or outcome.usage_short and outcome.kind in REFUSED_ON_THE_SPOT
+    return usage, partial or bool(gap)
+
+
 def cost_words(usd: float, unknown, about: str = "") -> str:
     """A cost for a person: "$0.0026", "$0.0026 + unknown" when a part of it is not known (`unknown`: how many, or
     whether), "unknown" when none of it is: never $0.0000 for that (#1564)."""

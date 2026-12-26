@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, counts, usage_dict
 from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
@@ -50,9 +50,9 @@ def parse_gemini(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         elif t == "result":
             status, stats = ev.get("status"), ev.get("stats") or {}
             if ev.get("error"):
-                errors.append(str((ev["error"] or {}).get("message", "")))
-    prompt_tok, cached = int(stats.get("input_tokens", 0) or 0), int(stats.get("cached", 0) or 0)
-    out.usage = usage_dict(fresh=max(0, prompt_tok - cached), cached=cached, out=stats.get("output_tokens", 0) or 0)
+                errors.append(str(ev["error"].get("message", "") if isinstance(ev["error"], dict) else ev["error"]))
+    (prompt_tok, cached, made, _), whole = counts(stats, "input_tokens", "cached", "output_tokens", "input")
+    out.usage, out.usage_short = usage_dict(fresh=max(0, prompt_tok - cached), cached=cached, out=made), not whole
     out.raw_text = "".join(text)
     out.result = _json_from_text(out.raw_text)
     out.ok = rc == 0 and status != "error" and out.result is not None
