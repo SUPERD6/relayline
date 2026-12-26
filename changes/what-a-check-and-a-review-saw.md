@@ -4,7 +4,7 @@
   such a pass counts as in doubt; the same when an earlier round of the work did not say.
 - A check that ran no test at all is no proof: the receipt says that no test ran, the queue leaves the piece to you,
   and nothing is learned from it. Tests that an option or the settings of pytest leave out are not listed as run; when a `conftest.py` has a list of what to leave out,
-  the evidence counts as unverified.
+  the receipt says that some may not have run.
 - A test file that was given a name or a place by which it may not run any more counts as an edited test.
 - `ccx` merging by itself (autonomy L2) looks at the run's record once more right before the merge, and a verdict given
   meanwhile holds: rejected, put aside, checked again or stopped work is not merged.

@@ -11,6 +11,7 @@ from ccx import changed, delegate, review
 from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
+from ccx.receipt import evidence
 from ccx.workspace import undo_snapshot
 
 
@@ -180,6 +181,24 @@ def test_an_earlier_round_without_a_list_keeps_it_in_doubt(repo, tmp_path, monke
             (folder / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         _, said = reviewed(tmp_path / str(n), monkeypatch, repo, snap, ["a.py"], resumed_from="old0")
         assert review_status({"review": {**said, "independent": True}}) == whole, before
+
+
+def test_the_reviewer_that_runs_tests_is_held_to_it_too(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "shared/new.py", "made = 1\n")
+    monkeypatch.setattr("ccx.workspace.run_snapshot", lambda *a, **k: snap)
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
+    monkeypatch.setattr("ccx.review_tests.run_review", lambda req, p, cfg, record, *a, **k: record.update(
+        review={"verdict": "pass", "independent": True, "review_mode": "tests", "tests_run": 1}))
+    for claimed, whole, level in ((["a.py"], "passed", "independent_verified"), (None, "unknown", "unverified")):
+        p = Paths(tmp_path / str(whole))
+        (p.runs / "r1").mkdir(parents=True)
+        rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / "sub"), "review": None,
+               "result": {"status": "done", "summary": "s", "files_changed": claimed}}
+        review.review_run(Request(to="codex", brief="b", mode="write", cwd=repo / "sub", review="on"), p, {"review": {"mode": "tests"}},
+                          rec, repo / "sub", p.runs / "r1", run_agent=None)
+        assert (review_status(rec), evidence(rec)["evidence_level"]) == (whole, level), rec["review"]
 
 
 def test_a_check_that_ran_none_of_the_run_s_own_tests_is_not_their_proof(repo, tmp_path, monkeypatch):

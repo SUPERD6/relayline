@@ -543,7 +543,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the
    pytest / unittest command names (folders expanded; "not known" for other commands), adds `(only -k …)` when a
-   filter or a node id runs part of them, and flags `basis changed` when the sub-agent edited one of them or a
+   filter or a node id runs part of them, `(without …)` for what `--ignore` leaves out and `(a list in … may leave some
+   out)` for a `conftest.py` with `collect_ignore`, and flags `basis changed` when the sub-agent edited one of them or a
    `conftest.py` above them, "tests added by the sub-agent in …" when it only added tests to one, and "written by
    the sub-agent" / "only tests the sub-agent wrote" for new test files. It is shown in the result, the recap line,
    `ccx show` and the ledger. When every test file the check ran was written or changed by the sub-agent in that

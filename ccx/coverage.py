@@ -392,21 +392,23 @@ def covered(tgts: list[str], cwd: Path, repo: Path, pattern: str | None = None) 
     return files, dirs, complete
 
 
-def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str]) -> list[str]:
+def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str]) -> dict[str, bool]:
     """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening. What the command names itself
-    (`tgts`) is run all the same, a folder with what is not left out below it; what lies in another folder that it names
-    goes by that folder (pytest 9.1.1)."""
+    (`tgts`) is run all the same, a folder with what is not left out below it. What lies in another folder that it names
+    goes by that folder (pytest 9.1.1), but True only when each name leaves it out: `--keep-duplicates` or a second
+    pytest in the command may have run it."""
     def plain(p: object) -> str:
         return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
     paths = {plain(cwd / x) for opt, x in left_out if opt == "--ignore"}
     globs = [plain(cwd / x) for opt, x in left_out if opt == "--ignore-glob"]
-    named, out = {plain(cwd / t.split("::")[0]) for t in tgts}, []
+    named, out = {plain(cwd / t.split("::")[0]) for t in tgts}, {}
     for f in files:
         full = plain(repo / f)
         above = [full, *(full.rsplit("/", i)[0] for i in range(1, full.count("/")))]
-        start = max((i for i, x in enumerate(above) if x in named), default=f.count("/") + 1)
-        if any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above[:start]):
-            out.append(f)
+        starts = [i for i, x in enumerate(above) if x in named] or [f.count("/") + 1]
+        first = next((i for i, x in enumerate(above) if x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs)), len(above))
+        if first < max(starts):
+            out[f] = first < min(starts)
     return out
 
 
@@ -518,9 +520,9 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
-    gone = _ignored(files, r.left_out, cwd, repo, tgts) if r.left_out else []
+    gone = _ignored(files, r.left_out, cwd, repo, tgts) if r.left_out else {}
     files = [f for f in files if f not in gone]
-    keys, away = {_key(f) for f in files}, {_key(f) for f in gone}
+    keys, away = {_key(f) for f in files}, {_key(f) for f, surely in gone.items() if surely}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 
     def inside(f: str) -> bool:
@@ -539,7 +541,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     if not complete:
         out["partial"] = True              # a big folder outside git: the walk stopped, n_files is a floor
     if gone:
-        out["left_out"] = gone[:SHOWN]     # --ignore: in the folder, and not run
+        out["left_out"] = [*gone][:SHOWN]  # --ignore: in the folder, and not run
     if filters:
         out["filtered"] = filters[:3]      # -k / -m / --deselect / a node id: only part of those files ran
     if lists := _conftest_ignores(files, repo):

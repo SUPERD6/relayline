@@ -170,7 +170,7 @@ def evidence(record: dict) -> dict:
             level, scope = "independent_verified", covers["files"]
     if (review.get("review_mode") == "tests" and review.get("independent") is True
             and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
-            and not review.get("unknown_reasons")):
+            and not review.get("unknown_reasons") and review.get("status", "done") == "done"):
         level = "independent_verified"
         scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
     return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],

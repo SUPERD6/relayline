@@ -132,6 +132,11 @@ class TestSummarize(unittest.TestCase):
             self.assertNotIn("left_out", cv.summarize(cmd, self.root, self.root, [], []), cmd)
         for cmd in ("tests tests/sub/test_c.py", "tests/sub/test_c.py::test_x tests", "tests tests/sub"):       # one lies in the other
             self.assertEqual(cv.summarize("pytest --ignore=tests/sub " + cmd, self.root, self.root, [], [])["left_out"], ["tests/sub/test_c.py"], cmd)
+        # two runs in one command are taken together: whether it ran is not sure, so an edit of it still counts
+        c = cv.summarize("pytest --ignore=tests/sub tests && pytest tests/sub/test_c.py", self.root, self.root, ["tests/sub/test_c.py"], [])
+        self.assertEqual((c["left_out"], c["basis_changed"]), (["tests/sub/test_c.py"], True))
+        c = cv.summarize("pytest --ignore=tests/sub tests", self.root, self.root, ["tests/sub/test_c.py"], [])
+        self.assertNotIn("basis_changed", c)
         c = cv.summarize("pytest --ignore=tests/sub tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])
         self.assertTrue(c["own_tests_only"], c)
         c = cv.summarize("pytest --ignore-glob='*.py' tests", self.root, self.root, [], [])

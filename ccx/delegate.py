@@ -1692,7 +1692,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         prev_for_settings = prev
     if prev_for_settings:
-        req.cwd = Path(prev["cwd"])
+        req.cwd = req.cwd if os.path.realpath(req.cwd) == os.path.realpath(prev["cwd"]) else Path(prev["cwd"])     # as written: a link
         if not next_leg:                         # who does the next leg, how and in which mode was said with it
             req.to = prev["to"]
             req.mode = prev["mode"]
