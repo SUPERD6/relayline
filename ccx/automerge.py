@@ -271,14 +271,15 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # The branch, its tip and the cleanliness were looked at at the top, before the checks and the commit (which can
     # take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
     # merged, and the commit stays on the run's branch.
-    moved = autonomy.project_moved(repo, target, head0)
+    moved, stays = autonomy.project_moved(repo, target, head0), f"the commit {sha[:12]} stays on {branch}: {autonomy._retry(run_id)}"
     if moved:
-        return {**out, "can_merge": False,
-                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {autonomy._retry(run_id)}"]}
+        return {**out, "can_merge": False, "why_not": [f"{moved}; {stays}"]}
     m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
+    if "in_way" in m:
+        return {**out, "can_merge": False, "why_not": [f"{m['error']}; {stays}"]}
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {autonomy._failed(m)}"]}
-    # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
+    # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way and the
     # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
     # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
     where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old)

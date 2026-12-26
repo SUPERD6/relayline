@@ -1,5 +1,6 @@
 """What lies in the project folder and is not in git is never written over when work goes in: ccx says no and touches nothing.
 Real git, the real command line, fake sub-agents."""
+import json
 import os
 import subprocess
 import sys
@@ -82,9 +83,20 @@ def test_both_ways_in_go_through_the_same_look(tmp_path):
     put(repo, "notes.txt")
     out = autonomy.merge_branch(repo, "side", "m")
     assert (out["merged"], out["in_way"], out["conflicts"]) == (False, ["notes.txt"], []) and (repo / "notes.txt").read_bytes() == MINE
-    with mock.patch.object(inway, "_git_z", return_value=(128, [])):                    # git does not say: then nothing is written
+    with mock.patch.object(inway, "_run", side_effect=inway._Unknown):                    # git does not say: then nothing is written
         out = autonomy.merge_branch(repo, "side", "m")
     assert (out["merged"], out["in_way"]) == (False, []) and "cannot tell" in out["error"] and (repo / "notes.txt").read_bytes() == MINE
+
+
+def git_is(old):
+    """A git before 2.38, which cannot work a merge out beforehand; or this one, which has to: then nothing is worked out by hand."""
+    real = inway._run
+
+    def run(at, *args, **how):
+        if args[0] == "merge-tree":
+            raise inway._Unknown
+        return real(at, *args, **how)
+    return mock.patch.object(inway, "_run", run) if old else mock.patch.object(inway, "_by_hand", side_effect=AssertionError)
 
 
 def side(repo, change):
@@ -115,7 +127,9 @@ def test_what_is_gits_is_not_in_the_way(tmp_path):
         git(repo, "mv", "Name.txt", "name.txt")
         (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
     side(repo, change)
-    assert inway.by_merge(repo, "work", "side") == []
+    for old_git in (False, True):
+        with git_is(old_git):
+            assert inway.by_merge(repo, "side") == []
     assert autonomy.merge_branch(repo, "side", "m")["merged"] is True
     assert (repo / "f" / "y").is_file() and (repo / "d").is_file() and "name.txt" in os.listdir(repo)
 
@@ -129,9 +143,8 @@ def test_the_project_is_a_folder_of_a_bigger_repository(tmp_path, old_git):
     git(repo, "commit", "-qm", "sub")
     side(repo, lambda: (repo / "sub" / "说明.txt").write_text("theirs", encoding="utf-8"))
     put(repo, "sub/说明.txt")
-    real = inway._git_z
-    with mock.patch.object(inway, "_git_z", lambda at, *a: (129, []) if old_git and a[0] == "merge-tree" else real(at, *a)):
-        assert inway.by_merge(repo / "sub", "work", "side") == ["sub/说明.txt"]
+    with git_is(old_git):
+        assert inway.by_merge(repo / "sub", "side") == ["sub/说明.txt"]
 
 
 def test_a_merge_that_stops_with_a_conflict_writes_over_nothing_either(tmp_path):
@@ -147,6 +160,142 @@ def test_a_merge_that_stops_with_a_conflict_writes_over_nothing_either(tmp_path)
     put(repo, "notes.txt")
     out = autonomy.merge_branch(repo, "side", "m")
     assert out["in_way"] == ["notes.txt"] and (repo / "notes.txt").read_bytes() == MINE and git(repo, "status", "--porcelain") == ""
+
+
+def kept(repo, name, old_git):
+    """The merge of `side` is refused because of this file, which stays."""
+    put(repo, name)
+    head = git(repo, "rev-parse", "HEAD")
+    with git_is(old_git):
+        out = autonomy.merge_branch(repo, "side", "m")
+    assert name in out["in_way"], out
+    assert (repo / name).read_bytes() == MINE and git(repo, "rev-parse", "HEAD") == head and git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_file_that_the_project_no_longer_tracks_and_the_work_changed(tmp_path, old_git):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    (repo / "conf.json").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+    side(repo, lambda: (repo / "conf.json").write_text("theirs", encoding="utf-8"))
+    git(repo, "rm", "-q", "--cached", "conf.json")
+    (repo / ".gitignore").write_text("conf.json\n", encoding="utf-8")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-qm", "ours alone")
+    kept(repo, "conf.json", old_git)
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+@pytest.mark.parametrize("to", ["new", "deep/old", "new/old"])
+def test_a_new_file_that_git_moves_along_with_its_folder(tmp_path, old_git, to):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    git(repo, "config", "merge.directoryRenames", "true")
+    (repo / "old").mkdir()
+    for n in "123":
+        (repo / "old" / n).write_text(f"{n}\n" * 9, encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+    side(repo, lambda: (repo / "old" / "notes.txt").write_text("theirs", encoding="utf-8"))
+    (repo / to).parent.mkdir(exist_ok=True)
+    git(repo, "mv", "old", "aside")
+    (repo / to).parent.mkdir(exist_ok=True)
+    git(repo, "mv", "aside", to)
+    git(repo, "commit", "-qm", "ours moved")
+    (repo / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
+    kept(repo, f"{to}/notes.txt", old_git)
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_the_name_that_git_gives_one_side_of_a_conflict(tmp_path, old_git):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    (repo / "c").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+
+    def change():
+        (repo / "c").unlink()
+        (repo / "c").mkdir()
+        (repo / "c" / "x").write_text("2", encoding="utf-8")
+    side(repo, change)
+    (repo / "c").write_text("ours", encoding="utf-8")
+    git(repo, "commit", "-qam", "ours")
+    (repo / ".git" / "info" / "exclude").write_text("c~HEAD\n", encoding="utf-8")
+    kept(repo, "c~HEAD", old_git)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems have no names that are no text")
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_name_that_is_no_utf8(tmp_path, old_git):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    name = os.fsdecode(b"\xe9.txt")
+    side(repo, lambda: (repo / name).write_text("theirs", encoding="utf-8"))
+    (repo / ".git" / "info" / "exclude").write_text("*.txt\n", encoding="utf-8")
+    put(repo, name)
+    with git_is(old_git):
+        out = autonomy.merge_branch(repo, "side", "m")
+    assert out["in_way"] == ["\ufffd.txt"] and json.dumps(out, ensure_ascii=False).encode() and (repo / name).read_bytes() == MINE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link takes a right there")
+def test_a_link_where_a_folder_is_to_be(tmp_path):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+
+    def change():
+        (repo / "data").mkdir()
+        (repo / "data" / "x").write_text("theirs", encoding="utf-8")
+    side(repo, change)
+    (tmp_path / "far").mkdir()
+    (repo / "data").symlink_to(tmp_path / "far")
+    (repo / ".git" / "info" / "exclude").write_text("data\n", encoding="utf-8")
+    assert autonomy.merge_branch(repo, "side", "m")["in_way"] == ["data"] and (repo / "data").is_symlink()
+
+
+def test_a_repository_of_its_own_stays_where_it_is_and_is_not_in_the_way(tmp_path):
+    """Git leaves the folder of a submodule alone, when one comes in and when a merge that took one out is taken back."""
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    inner = repo / "inner"
+    inner.mkdir()
+    git(inner, "init", "-q")
+    (inner / "x").write_text("1", encoding="utf-8")
+    git(inner, "add", ".")
+    git(inner, "commit", "-qm", "inner")
+    git(repo, "switch", "-qc", "side")
+    git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "inner")
+    git(repo, "commit", "-qm", "side")
+    git(repo, "switch", "-q", "work")
+    assert (inner / "x").is_file()
+    prev = git(repo, "rev-parse", "HEAD")
+    head = autonomy.merge_branch(repo, "side", "m")["head"]
+    assert head != prev and (inner / "x").read_text(encoding="utf-8") == "1"
+    git(repo, "switch", "-qc", "none")
+    git(repo, "rm", "-q", "--cached", "inner")
+    git(repo, "commit", "-qm", "out")
+    assert inway.by_tree(repo, "HEAD", head) == []
+
+
+def test_a_check_that_fails_after_it_made_what_the_merge_had_removed(proj):  # noqa: F811
+    """The merge cannot be taken back without losing that file, so it stays, is not accepted, and the way out names the file first."""
+    proj.commit({"notes.txt": "old\n", "a.txt": "one\n"})
+    run = proj.give("import os; os.remove('notes.txt'); open('.gitignore','a').write('notes.txt\\n')", "no notes")["run_id"]
+    before = proj.git("rev-parse", "HEAD")
+    check = f'"{sys.executable}" -c "open(\'notes.txt\',\'wb\').write({MINE!r}); raise SystemExit(1)"'
+    out = proj.accept(run, "--check", check, code=2)
+    row = out["rollback_failed"][0]
+    assert (proj.work / "notes.txt").read_bytes() == MINE and proj.git("rev-parse", "HEAD") != before
+    assert "notes.txt" in row["why"] and "never written over" in row["why"] and "nothing was touched" not in row["why"], row
+    said = json.dumps(out, ensure_ascii=False)
+    assert said.index("move them away first") < said.index("take the merge out"), said
+
+
+def test_the_others_of_a_batch_go_on(proj):  # noqa: F811
+    proj.commit({".gitignore": RULES})
+    one = proj.give(CASES["no longer ignored"][0], "make notes")["run_id"]
+    two = proj.give("open('a.txt','w').write('two\\n')", "change a")["run_id"]
+    put(proj.work, "notes.txt")
+    out = proj.accept(one, two, code=2)
+    assert len(out["refused"]) == 1 and (proj.work / "a.txt").read_text(encoding="utf-8") == "two\n", out
+    assert (proj.work / "notes.txt").read_bytes() == MINE
 
 
 def test_taking_a_merge_back_writes_over_nothing_that_was_made_since(tmp_path):
