@@ -268,6 +268,18 @@ def flipped(repo: Path, base: str, run_dir: Path) -> tuple[dict[str, list[int]],
             sure and all(state for *_, state in rows))
 
 
+def were(repo: Path, base: str, names: list[str], run_dir: Path) -> dict[str, bytes]:
+    """{name: its bytes on disk when the run of `run_dir` began} of those files of `base` of which that is known."""
+    if keptgit.active() or not names:
+        return {}
+    try:
+        then = _Then(repo, base, names, run_dir)
+        return {rel: was for rel, text, texts in then.each([n for n in names if n in then.known])
+                if text is not None and (was := then.was(rel, text, texts)) is not None}
+    except FAILS:
+        return {}
+
+
 def _hidden(repo: Path) -> set[str]:
     """The files that git was told to take for unchanged, without a look (assume-unchanged, skip-worktree)."""
     return {os.fsdecode(row[2:]) for row in _git(repo, "ls-files", "-v", "-z", "--full-name").split(b"\0")
