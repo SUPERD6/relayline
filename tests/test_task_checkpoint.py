@@ -149,17 +149,38 @@ class TestWorktrees(TestCheckpoint):  # reuses setUp; only its own test is new
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("was not saved", r.stderr)
         self.assertEqual((self.plan(tid)["steps"][0]["status"], self.plan(tid)["steps"][0]["snapshot"]), ("done", None))
+        # nothing uncommitted: the commit is the state, whether or not it gets a name
+        subprocess.run(["git", "checkout", "-q", "a.py"], cwd=self.repo, check=True)
+        lock.with_name("step-2.lock").write_text("")
+        self.cp("done", tid, "2")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.plan(tid)["steps"][1]["snapshot"], head)
+
+    def test_a_worktree_of_a_bare_repository(self):
+        top = Path(self.tmp.name) / "top"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(top / "repo.git")], check=True, capture_output=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "side", str(top / "wt")], cwd=top / "repo.git", check=True, capture_output=True)
+        (top / "wt" / "a.py").write_text("x = 'side'\n")
+        env = {**self.env, "CHECKPOINT_ROOT": str(top)}
+        run = lambda *a: subprocess.run([sys.executable, str(SCRIPT), *a], cwd=top / "wt", env=env, capture_output=True, text=True)  # noqa: E731
+        tid = run("init", "--title", "bare", "--step", "x").stdout.strip()
+        r = run("done", tid, "1")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        got = subprocess.run(["git", "show", f"refs/checkpoints/{tid}/step-1:a.py"], cwd=top / "wt", capture_output=True, text=True)
+        self.assertEqual(got.stdout, "x = 'side'\n")
 
 
 class TestTwoAtOnce(TestCheckpoint):
     def test_steps_done_at_the_same_time_all_count(self):
         n = 12
+        (self.repo / "a.py").write_text("x = 7\n")              # git takes the index for a moment to save that
         tid = self.cp("init", "--title", "many", *[x for i in range(n) for x in ("--step", f"s{i}")])
         said = [subprocess.Popen([sys.executable, str(SCRIPT), "done", tid, str(i + 1), "--note", f"n{i}"], cwd=self.repo, env=self.env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(n)]
         for x in said:
             self.assertEqual((x.communicate(timeout=60)[1], x.returncode), ("", 0))
         self.assertEqual([(s["status"], s["note"]) for s in self.plan(tid)["steps"]], [("done", f"n{i}") for i in range(n)])
+        self.assertTrue(all(s["snapshot"] for s in self.plan(tid)["steps"]))
         self.assertEqual([f for f in os.listdir(self.repo / ".ccx" / "tasks" / tid) if f.endswith(".tmp")], [])
 
     def test_reading_writes_nothing(self):

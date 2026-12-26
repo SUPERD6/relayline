@@ -84,7 +84,7 @@ def _git(*args, cwd: Path) -> tuple[int, str]:
 
 def root() -> Path:
     if _SAID.get()[0]:
-        return Path(_SAID.get()[0]).resolve()
+        return Path(_SAID.get()[0]).expanduser().resolve()
     if os.environ.get("CHECKPOINT_ROOT"):
         return Path(os.environ["CHECKPOINT_ROOT"]).expanduser().resolve()
     # all git worktrees of one repo share the MAIN worktree's task folder
@@ -97,14 +97,17 @@ def root() -> Path:
 
 def work_folder(r: Path) -> Path:
     """Where the code of the task is worked on: the folder we are in, when it is of the same repository as `r` (another
-    worktree of it), else `r`."""
+    worktree of it) or of the bare one that lies in `r`, else `r`."""
     here = Path(_SAID.get()[1] or Path.cwd())
 
-    def common(d: Path) -> str:
+    def common(d: Path) -> Path | None:
         rc, out = _git("rev-parse", "--git-common-dir", cwd=d)
-        return os.path.normcase(os.path.realpath(d / out)) if rc == 0 and out else ""
-    there = common(here)
-    return here if there and there == common(r) else r
+        return d / out if rc == 0 and out else None
+    ours, its = common(here), common(r)
+    try:
+        return here if ours and (os.path.samefile(ours, its) if its else os.path.samefile(ours.resolve().parent, r)) else r
+    except OSError:
+        return r
 
 
 def tasks_dir(r: Path | None = None) -> Path:
@@ -143,6 +146,10 @@ def _os_lock(f, unlock: bool = False) -> None:
         fcntl.flock(f, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+class Busy(SystemExit):
+    """Another process held the task for the whole wait; nothing was written."""
+
+
 @contextmanager
 def changing(tid: str, wait: float = 10.0):
     """The task as it is now, and nobody else changes it until this is over. The system lets go of the lock when its holder
@@ -161,7 +168,7 @@ def changing(tid: str, wait: float = 10.0):
                           file=sys.stderr)
                     break
                 if time.monotonic() >= end:
-                    raise SystemExit(f"task {tid} is being changed by another process; nothing was written, try again") from None
+                    raise Busy(f"task {tid} is being changed by another process; nothing was written, try again") from None
                 time.sleep(0.02)
         try:
             yield Task(tid, before.r)
@@ -241,20 +248,27 @@ class Task:
     def snapshot(self, label: str) -> str | None:
         """Snapshot the working tree as a commit object; never touches branch/index/files. None when there is none: outside
         git, and, said on stderr, when git could not make or keep it."""
-        rc, _ = _git("rev-parse", "--is-inside-work-tree", cwd=self.r)
-        if rc != 0:
-            return None
         at = work_folder(self.r)
-        rc, sha = _git("stash", "create", f"checkpoint {self.id} {label}", cwd=at)
-        if rc == 0 and not sha:
-            rc, sha = _git("rev-parse", "HEAD", cwd=at)       # clean tree: HEAD is the state
+        rc, _ = _git("rev-parse", "--is-inside-work-tree", cwd=at)
+        if rc != 0 and not any((d / ".git").exists() for d in (at.resolve(), *at.resolve().parents)):
+            return None
+        end = time.monotonic() + 3
+        while rc == 0:
+            rc, sha = _git("stash", "create", f"checkpoint {self.id} {label}", cwd=at)
+            if rc == 0 or time.monotonic() >= end or _git("rev-parse", "HEAD", cwd=at)[0] != 0:
+                break
+            rc = 0                       # another git may have the index at this moment
+            time.sleep(0.2)
+        clean = rc == 0 and not sha
+        if clean:
+            rc, sha = _git("rev-parse", "HEAD", cwd=at)       # HEAD is the state
         if rc == 0:
             rc, _ = _git("update-ref", f"refs/checkpoints/{self.id}/{label}", sha, cwd=at)
-        if rc != 0:
-            print(f"task-checkpoint: the code in {at} was not saved with this step (git refused); its files are as they were",
-                  file=sys.stderr)
-            return None
-        return sha
+            if rc == 0 or clean:                              # a commit of the branch is kept without a name of ours
+                return sha
+        print(f"task-checkpoint: the code in {at} was not saved with this step (git refused); its files are as they were",
+              file=sys.stderr)
+        return None
 
 
 # ------------------------------------------------------------------ derived state

@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -1011,21 +1011,26 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
     in one ccx (`ccx batch`), so the project is handed over, not put into the environment; an older copy of the script in
     the hub knows only that, and is asked by one after another."""
     cp = module(p, "checkpoint")
-    said = os.environ.get("CHECKPOINT_ROOT")
-    root = said or str(cp_root(cwd))
-    with suppress(SystemExit):
+
+    def root() -> str:                      # the one the person named, if any
+        return os.environ.get("CHECKPOINT_ROOT") or str(cp_root(cwd))
+    try:
         if "root" in inspect.signature(cp.main).parameters:
-            cp.main(list(args), root=root, folder=str(cwd))
+            cp.main(list(args), root=root(), folder=str(cwd))
             return
-        with _ONE_ROOT:
+        with _ONE_ROOT:                     # nor is it read while another one's stands there
+            said = os.environ.get("CHECKPOINT_ROOT")
             try:
-                os.environ["CHECKPOINT_ROOT"] = root
+                os.environ["CHECKPOINT_ROOT"] = root()
                 cp.main(list(args))
             finally:
                 if said is None:
                     os.environ.pop("CHECKPOINT_ROOT", None)
                 else:
                     os.environ["CHECKPOINT_ROOT"] = said
+    except SystemExit as e:
+        if type(e).__name__ == "Busy":
+            print(f"ccx: not noted in the checkpoint: {e}", file=sys.stderr, flush=True)
 
 
 def cp_root(cwd: Path) -> Path:
