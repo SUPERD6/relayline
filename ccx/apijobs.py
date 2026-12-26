@@ -254,7 +254,8 @@ class Facts:
         """Did the person say what becomes of it? A question asked of work that was turned down has its own answer to wait for."""
         if self.beside and said(self.rec) is not None:
             return True
-        return bool(self.verdict) and not (self.beside and (when(self.verdict.get("ts")) or 0) < (when(self.rec.get("ts")) or 0))
+        said_at, asked_at = (_ts(t) if isinstance(t, str) else t for t in (_dict(self.verdict).get("ts"), self.rec.get("ts")))
+        return bool(self.verdict) and not (self.beside and ledger.is_finite_num(said_at) and ledger.is_finite_num(asked_at) and said_at < asked_at)
 
     def _merges(self, landed: set, tips: dict) -> list[tuple[str, str, dict | None]]:
         """[(run, the run whose merge that was, None | {commit, ts})] of the rounds that git merged into the project, the newest first; with
