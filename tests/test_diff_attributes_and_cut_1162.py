@@ -175,7 +175,7 @@ def git_fails(monkeypatch, word, how):
     real = subprocess.run
 
     def run(argv, *a, **k):
-        if word in argv and "--name-only" not in argv:
+        if word in argv and "--raw" not in argv:
             if how == "timeout":
                 raise subprocess.TimeoutExpired(argv, 30)
             return subprocess.CompletedProcess(argv, 128, *(("", "fatal: no") if k.get("text") else (b"", b"fatal: no")))
@@ -261,7 +261,7 @@ def test_control_characters_in_the_reason_become_spaces(tmp_path, monkeypatch, c
     real = subprocess.run
 
     def run(argv, *a, **k):
-        if "diff" in argv and "--name-only" not in argv:
+        if "diff" in argv and "--raw" not in argv:
             return subprocess.CompletedProcess(argv, 128, "", f"fatal:{odd}[31m no")
         return real(argv, *a, **k)
     monkeypatch.setattr(changed.subprocess, "run", run)

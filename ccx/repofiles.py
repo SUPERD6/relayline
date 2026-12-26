@@ -32,7 +32,7 @@ from . import agents, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
 from .lang import current, say
-from .transcript import redact
+from .transcript import COMMAND_SECRETS, redact
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
 MAX_BYTES = 8_000_000           # of one file
@@ -429,10 +429,11 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 # --- the question before a start ------------------------------------------------------------------------------------
 
 def shown(text: str, most: int = 60) -> str:
-    """Text out of a repository, safe to print in one line."""
+    """Text out of a repository, safe to print in one line and to keep in a record: a key in it is taken out, also one
+    that only the option before it tells."""
     flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
                    if c.isspace() or not unicodedata.category(c).startswith("C"))
-    flat = " ".join(flat.split())
+    flat = redact(" ".join(flat.split()), *COMMAND_SECRETS)
     return flat if len(flat) <= most else flat[:most - 1] + "…"
 
 

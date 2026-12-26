@@ -15,6 +15,7 @@ from . import own_files
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
+KEY_ROOM = 12_000                       # read past what is kept, for a key that the cut would go through
 BASELINE_FAILED = "check_baseline_failed"
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -23,7 +24,8 @@ def failed_cases(output: str, code: int) -> list[str] | None:
     """Only complete pytest short summaries identify cases; other formats remain Unknown.
 
     Requiring the summary's counts avoids treating a partial / interrupted list as complete.
-    An equal exit code alone never proves equal failures.
+    An equal exit code alone never proves equal failures. Names that hold what looks like a key are Unknown too: they are
+    not kept as they are, and without it two of them may look like one.
     """
     if code == 0:
         return []
@@ -54,15 +56,20 @@ def failed_cases(output: str, code: int) -> list[str] | None:
             found = re.findall(r"(\d+) (failed|errors?)\b", line)
             if found:
                 counts = sum(int(n) for n, _ in found)
-    return sorted(set(cases)) if counts and counts == len(cases) == len(set(cases)) and counts <= 1000 else None
+    if not counts or not counts == len(cases) == len(set(cases)) or counts > 1000:
+        return None
+    from .transcript import without_keys
+    return sorted(cases) if all(without_keys(x) == x for x in cases) else None
 
 
 def save_logs(out: dict, stdout: str, stderr: str, directory: Path, name: str) -> None:
-    """Add bounded log paths without changing the old exit/passed/tail fields."""
+    """Add bounded log paths without changing the old exit/passed/tail fields. What looks like a key is not kept."""
+    from .transcript import without_keys
     for stream, value in (("stdout", stdout), ("stderr", stderr)):
         data = value.encode("utf-8", errors="replace")
         target = directory / f"{name}.{stream}.log"
-        target.write_bytes(data[:LOG_BYTES].decode("utf-8", errors="ignore").encode("utf-8"))
+        kept = without_keys(data[:LOG_BYTES + KEY_ROOM].decode("utf-8", errors="ignore")).encode("utf-8")
+        target.write_bytes(kept[:LOG_BYTES].decode("utf-8", errors="ignore").encode("utf-8"))
         out[f"{stream}_path"] = str(target)
         out[f"{stream}_truncated"] = len(data) > LOG_BYTES
 
