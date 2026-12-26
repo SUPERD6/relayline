@@ -12,6 +12,7 @@ from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
 from .queueruns import asked_to_stop, item_runs, runner
+from .osproc import pid_alive
 
 
 def root_of(a) -> Path:
@@ -83,15 +84,16 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
 
 def refuse_at_work(root: Path, it: dict) -> None:
     """No verdict on a piece while an AI works on it: what waits on it would start before the work is there, and the result
-    would no longer be written down. One whose `ccx q run` was cut off can be settled by hand."""
+    would no longer be written down. One whose `ccx q run` was cut off can be settled by hand, also while a program that its AI
+    left behind still runs."""
     if it["status"] != "doing":
         return
     from .recover import left_running
-    from .runners import ccx_alive
+    from .runners import ccx_alive, unreaped
     p, i = paths(), it["id"]
     runs = item_runs(p, root, it)
-    if not (runner(root) or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and left_running(r, p.runs / r["run_id"])
-                                for r in runs)):
+    if not (runner(root) or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and pid_alive(r["pid"])
+                                and not unreaped(r["pid"]) and left_running(r, p.runs / r["run_id"]) for r in runs)):
         return
     run = runs[-1]["run_id"] if runs else it.get("live")
     raise ValueError(f"{i} is at work now, so it has no result to judge yet; nothing was recorded. Wait until it has ended"
