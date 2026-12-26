@@ -52,7 +52,8 @@ def sessions(p, hours: float = 24.0, unread: list | None = None, compressed: boo
 def request_usd(p, agent: str, model: str | None, usage: dict) -> float | None:
     """The price of one request, by its own length (some models take more for a long one); None: not known."""
     from . import learn
-    return learn.price_usd(p, agent, model or "", usage, requests=[usage])
+    usd = learn.price_usd(p, agent, model or "", usage, requests=[usage])
+    return usd if any(usage.values()) else 0.0          # an API error's line names no model, and used nothing
 
 
 def advice(s: dict, threshold: int = THRESHOLD) -> str:

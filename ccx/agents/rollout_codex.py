@@ -41,8 +41,8 @@ class RolloutFolder:
     Usage = growth of the session's running total within the file. Summing the last requests double counts: Codex
     repeats these lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier history into the new
     file — those copied lines are older than the file's own session_meta and only set the baseline. A session whose first
-    own total is below that baseline counts from zero. A turn that was cut short has its requests in the file, but no
-    running total after them: `close`, once the whole file was fed, adds what the requests come to on top of the totals.
+    own total is below that baseline counts from zero. Codex writes each request before the total that has it in, and a
+    turn that was cut short leaves requests without one: those count by themselves, each at its own time (`_settle`).
 
     `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
     running total that made up for it or None]; from -inf to inf for a line without a time. `in_gap` says for
@@ -57,9 +57,8 @@ class RolloutFolder:
         self.gaps: list[list] = []
         self.gap: list | None = None      # the one since the last running total
         self.copied = False               # the last running total was the inherited history's
-        # what this session itself used: by its running totals (then by all, see `close`), by its requests one by one
-        self.own, self.asked = ({"input": 0, "cached": 0, "output": 0} for _ in range(2))
-        self.asked_at = None
+        self.own = {"input": 0, "cached": 0, "output": 0}      # what this session itself used
+        self.asked: list[tuple] = []      # (time, model, usage) of its requests since its last running total
         self.lost_base = False            # ... in the inherited history: where this session's own usage starts is unknown
 
     def feed(self, line: str) -> None:
@@ -67,7 +66,8 @@ class RolloutFolder:
             e = loads_deep_safe(line)
         except ValueError:
             return
-        pl = e.get("payload") or {}
+        if not isinstance(e, dict) or not isinstance(pl := e.get("payload") or {}, dict):
+            return                        # JSON, but no record: the file's other lines still count (#1156)
         typ = e.get("type")
         t = _ts(e.get("timestamp"))
         if typ == "session_meta":
@@ -82,10 +82,12 @@ class RolloutFolder:
             self.parent = codex_parent(pl)
         elif (model := codex_log.turn_model(e)) is not None:
             self.model = model or "?"
-        elif used := codex_log.request(e):
+        elif (used := codex_log.request(e)) is not None:
             if self.start is None or t is None or t >= self.start:
-                self.asked = {k: n + used[k] for k, n in self.asked.items()}
-                self.asked_at = t
+                if used:
+                    self.asked.append((t, self.model, used))
+                else:
+                    self._unread(t)
         elif typ == "event_msg" and (count := codex_log.token_count(pl)):
             cur, last = count
             if t is not None and (self.quota_since is None or t >= self.quota_since):
@@ -95,10 +97,7 @@ class RolloutFolder:
                         self.quota.append((t, win, minutes if known(minutes) else None, used, resets if known(resets) else None))
             inherited = self.start is not None and t is not None and t < self.start
             if cur == {} or (cur is None and last == {}):
-                if self.gap is None:
-                    self.gap = [float("inf"), float("-inf"), None]
-                    self.gaps.append(self.gap)
-                self.gap[:2] = [float("-inf"), float("inf")] if t is None else [min(self.gap[0], t), max(self.gap[1], t)]
+                self._unread(t)
                 self.lost_base |= inherited
                 return
             if cur is not None:
@@ -122,21 +121,34 @@ class RolloutFolder:
             if inherited:
                 return                        # inherited history: baseline only
             d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
-            if any(v < 0 for v in d.values()) or not any(d.values()):
-                return                        # repeat line, or counter reset: nothing new
-            self._used(t, d)
+            if any(d.values()):               # else a repeated line: nothing new
+                self._settle(t, d)
 
-    def _used(self, t: float | None, d: dict) -> None:
-        self.own = {k: n + d[k] for k, n in self.own.items()}
-        if t is not None:
-            self.events.append((t, self.sid, self.parent, self.model, max(0, d["input"] - d["cached"]), d["cached"],
-                                d["output"]))
+    def _unread(self, t: float | None) -> None:
+        if self.gap is None:
+            self.gap = [float("inf"), float("-inf"), None]
+            self.gaps.append(self.gap)
+        self.gap[:2] = [float("-inf"), float("inf")] if t is None else [min(self.gap[0], t), max(self.gap[1], t)]
+
+    def _settle(self, t: float | None, d: dict) -> None:
+        """Count the growth `d` of the running total and the requests before it, once: all but the last request, the one
+        this total was written for, as they are, the rest at the total's time. Requests that come to more than the
+        growth are not all in it (or the counter went back): they count by themselves."""
+        rows = self.asked
+        if all(n >= sum(used[k] for _, _, used in rows) for k, n in d.items()):
+            rows = rows[:-1]
+            rows.append((t, self.model, {k: n - sum(used[k] for _, _, used in rows) for k, n in d.items()}))
+        for at, model, used in rows:
+            self.own = {k: n + used[k] for k, n in self.own.items()}
+            if at is not None and any(used.values()):
+                self.events.append((at, self.sid, self.parent, model, max(0, used["input"] - used["cached"]),
+                                    used["cached"], used["output"]))
+        self.asked = []
 
     def close(self) -> "RolloutFolder":
-        """Once the whole file was fed (see above). Each request is in one of the two counts or in both, so the larger
-        one holds, never their sum."""
-        if self.asked["input"] + self.asked["output"] > self.own["input"] + self.own["output"]:
-            self._used(self.asked_at, {k: max(0, n - self.own[k]) for k, n in self.asked.items()})
+        """Once the whole file was fed: the requests after the last running total."""
+        if self.asked:
+            self._settle(None, {"input": -1, "cached": 0, "output": 0})
         return self
 
 

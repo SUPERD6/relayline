@@ -117,7 +117,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     """The lead's own usage from start to end, or only in these windows of it (a turn in two counts once). "unmeasured"
     says why it could not be read or priced (e.g. the conversation's files are gone): such a run is shown but left out
     of the comparison."""
-    from . import learn, sessions, usage
+    from . import sessions, usage
     from .agents.codex_log import UNKNOWN_FORM
     skipped: list = []
     unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
@@ -137,18 +137,18 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
                 "unmeasured": f"{why}: lead conversation {session}"}
     tok, usd, n = 0, 0.0, 0
-    from .context import turn_tokens
+    from .context import request_usd, turn_tokens
     for e in evs:
         if not any(a <= e["ts"] <= b for a, b in windows):
             continue
         if session and session not in (e.get("session"), e.get("parent")):
             continue                       # this conversation and its own built-in helpers only
         used = turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
-        price = learn.price_usd(p, agent, e.get("model") or "", e["usage"])
-        if price is None and used:         # as $0 it would make handing over look cheaper
+        price = request_usd(p, agent, e.get("model"), e["usage"])
+        if price is None:                  # as $0 it would make handing over look cheaper
             return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
                     "unmeasured": f"no price for {agent}:{e.get('model') or 'unknown'}: lead conversation {session}"}
-        tok, usd = tok + used, usd + (price or 0.0)
+        tok, usd = tok + used, usd + price
         n += 1
     if session and n == 0 and not sessions.has_session(agent, session, compressed):
         # No turns and no session file of this lead at all, asked of its own reader (e.g. its Codex date folder was
@@ -209,8 +209,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
                           compressed, memo=memo, windows=windows) if spans else
                     {"tokens": 0, "usd": 0.0, "unmeasured": "no start time in its ledger row"})
             work = [x for x in job if not str(x.get("label") or "").startswith("review:")]
-            said = [verdicts[x["run_id"]] for x in work if x["run_id"] in verdicts]
-            v = max(said, key=lambda x: float(x.get("ts") or 0)) if said else None       # the lead judges the last round
+            v = next((verdicts[x["run_id"]] for x in reversed(work) if x["run_id"] in verdicts), None)    # the last round's
             ok = v["ok"] if v else (work[-1].get("status") == "done")
             out.append({"arm": "delegated", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),
                         "lead_tokens": lead["tokens"], "lead_usd": lead["usd"],
@@ -226,7 +225,9 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
         elif r.get("type") == "trialtag" and r.get("trial") == t["id"]:
             out.append({k: r.get(k) for k in ("arm", "bucket", "lead_tokens", "lead_usd", "sub_usd", "minutes",
                                               "agent", "session")}
-                       | ({"unmeasured": r["unmeasured"]} if r.get("unmeasured") else {})
+                       | ({"unmeasured": r["unmeasured"]} if r.get("unmeasured") else
+                          {"unmeasured": "no price for its model when it was tagged"}       # a row of an older ccx
+                          if r.get("lead_tokens") and not r.get("lead_usd") else {})
                        | {"ok": bool(r.get("ok")), "judged": "none" if r.get("ok") is None else "lead"})
     return out
 
@@ -235,8 +236,8 @@ def session_cost(p: Paths, session: str, since: float | None = None, until: floa
                  home=None) -> dict:
     """Everything one Claude conversation spent in a window: its own turns and every built-in helper or
     workflow agent it started."""
-    from . import learn, usage
-    from .context import turn_tokens
+    from . import usage
+    from .context import request_usd, turn_tokens
     evs = [e for e in usage.claude_session_events(session, home)
            if (since is None or e["ts"] >= since) and (until is None or e["ts"] <= until)]
     if not evs:
@@ -245,8 +246,8 @@ def session_cost(p: Paths, session: str, since: float | None = None, until: floa
     helpers, workflows = set(), set()
     for e in evs:
         tok = turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
-        usd = learn.price_usd(p, "claude", e.get("model") or "", e["usage"])
-        if usd is None and tok:            # as $0 it would look cheaper than it was
+        usd = request_usd(p, "claude", e.get("model"), e["usage"])
+        if usd is None:                    # as $0 it would look cheaper than it was
             c["unmeasured"] = f"no price for claude:{e.get('model') or 'unknown'}: conversation {session}"
         usd = usd or 0.0
         side = "sub" if e.get("role") == "builtin" else "lead"

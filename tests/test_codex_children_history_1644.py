@@ -76,7 +76,8 @@ def _request(ago, used, cached, out):
 ])
 def test_requests_without_a_total_after_them_count_once(fake, rows, own):
     asked = [_request(60, 100, 10, 20), _request(32, 11000, 5000, 200), _request(22, 8000, 4000, 145)]
-    assert _write(*rows, bad=asked) == {CHILD: dict(zip(("input", "cached", "output"), own))}
+    asked += [tokens(time.time() - ago, *n) for ago, *n in rows]                # a request is written before its total
+    assert _write(bad=sorted(asked, key=lambda r: r["timestamp"])) == {CHILD: dict(zip(("input", "cached", "output"), own))}
     events, _ = usage.codex_events(time.time() - 90, set())
     assert [sum(e["usage"][k] for e in events) for k in KEYS] == [own[0] - own[1], own[1], own[2]]
 
@@ -85,3 +86,29 @@ def test_a_counter_that_began_at_zero_is_not_dropped_from_the_report(fake):
     assert _write((60, 100, 10, 20), (10, 30, 5, 3), (9, 30, 5, 3)) == {CHILD: {"input": 30, "cached": 5, "output": 3}}
     events, _ = usage.codex_events(time.time() - 90, set())
     assert [tuple(e["usage"][k] for k in KEYS) for e in events] == [(25, 5, 3)]
+
+
+def test_a_request_that_was_cut_short_stays_on_its_own_time_and_model(fake):
+    turn = lambda ago, model: {"timestamp": iso(time.time() - ago), "type": "turn_context", "payload": {"model": model}}      # noqa: E731
+    def used():
+        return [(round(time.time() - e["ts"], -1), e["model"], e["usage"]["input_tokens"])
+                for e in usage.codex_events(time.time() - 90, set())[0]]
+    cut = [turn(39, "a"), _request(38, 8000, 0, 0), turn(21, "b"), _request(20, 500, 0, 0)]
+    for total in (8500, 500):                                                   # Codex's next total has it in, or not
+        assert _write(bad=[*cut, tokens(time.time() - 20, total, 0, 0)])[CHILD]["input"] == 8500
+        assert used() == [(40, "a", 8000), (20, "b", 500)]
+    # totals of a Codex that wrote no requests, then a newer one that was cut short; and a total written twice
+    old = [turn(39, "a"), tokens(time.time() - 38, 11_000, 0, 0), tokens(time.time() - 37, 11_000, 0, 0)]
+    assert _write(bad=[*old, _request(20, 8000, 0, 0)])[CHILD]["input"] == 19_000
+    assert used() == [(40, "a", 11_000), (20, "a", 8000)]
+
+
+def test_a_request_in_another_form_is_said_and_an_odd_line_costs_nothing(fake):
+    other = {"timestamp": iso(time.time() - 20), "type": "token_usage_record", "payload": {"usage": {
+        "input_tokens": 5, "completion_tokens": 1}}}
+    odd = [["token_usage_record", "token_count"], {"type": "event_msg", "payload": ["token_count"]}]
+    for more, unread in (([], [CHILD]), ([tokens(time.time() - 10, 30, 5, 3)], [])):      # a total after it says it all
+        _write(bad=[*odd, _request(25, 20, 5, 2), other, *more])
+        got: list = []
+        assert usage.codex_children(PARENT, time.time() - 90, unread=got)[CHILD]["input"] == (30 if more else 20)
+        assert got == unread

@@ -59,10 +59,11 @@ class TestHint(Env):
         self.assertNotIn("$", text)
         e = {"agent": "claude", "role": "lead", "ts": time.time(), "usage": usage.usage_dict(cached=200_000)}
         rows = [{**e, "session": "a", "model": "claude-haiku-5-5"}, {**e, "session": "a", "model": "claude-haiku-5-5"},
-                {**e, "session": "b", "model": "claude-unheard-of-9"}]
+                {**e, "session": "b", "model": "claude-unheard-of-9"},
+                {**e, "session": "a", "model": "<synthetic>", "usage": usage.usage_dict()}]        # an API error's line
         with mock.patch.object(usage, "lead_events", return_value=(rows, [])):
             got = {s["session"]: (s["usd_per_turn"], s["usd_total"]) for s in context.sessions(p)}
-        self.assertEqual(got, {"a": (0.01, 0.02), "b": (None, None)})
+        self.assertEqual(got, {"a": (0.0, 0.02), "b": (None, None)})
 
     def test_a_machine_turn_gets_no_hint_and_does_not_count(self):
         from ccx.board import MARK

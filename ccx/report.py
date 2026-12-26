@@ -10,16 +10,16 @@ Numbers, and how each one is computed (kept simple so anyone can re-derive them)
   Cost per success (CPS)    sub-agent AE$ / runs that ended done (verified when a verdict exists).
   Saving                    measured when a `ccx trial` has enough tasks in both halves (`saving_kind`
                             "measured"): the trial's saving per task (lead's own $ when it did the task minus
-                            lead + sub-agent $ when it delegated) x delegated runs in the window.
+                            lead + sub-agent $ when it delegated) x delegated tasks in the window.
                             Otherwise a MODEL (`saving_kind` "model"), kept in the data for scripts and never
                             shown on the page (P1-4: the page says "not measured yet"): per
-                            delegated run, the task-sized part of the sub-agent's tokens (fresh input + output,
+                            delegated task, the task-sized part of the sub-agent's tokens (fresh input + output,
                             minus the sub-agent's cache reads and writes, ~93k tokens a run in round 2: the run's
                             whole input, mostly cache reads, its fixed prefix re-sent on each of ~5 requests;
                             and for Codex ~20k start-up tokens it reads fresh, STARTUP_FRESH) at the lead's
-                            model price, minus what the sub-agent cost, minus the lead's brief+review overhead
+                            model price, minus what the task cost with its reviews, minus the lead's brief+review overhead
                             (400 output + 1500+1000*b input tokens at the lead's price); 95% CI by bootstrap over
-                            runs. `saving_old_model` keeps the old figure (all the sub-agent's tokens at the lead's
+                            tasks. `saving_old_model` keeps the old figure (all the sub-agent's tokens at the lead's
                             price, start-up included) for comparison; it bounds nothing that was measured. Measured totals so far (rounds 1-5,
                             docs/measured.md) were about even, so the model is never the headline. H11 (2026-10-24,
                             docs/research) measured something else: what the lead saves is the requests it
@@ -298,14 +298,14 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     tasks = []
     held = {rid: bool(v) if (v := data["verdicts"].get(rid)) is not None else e["run"].get("status") == "done"
             for rid, e in sub_runs.items()}
-    for job in jobcost.whole(p, [e["run"] for e in sub_runs.values()]).values():
+    for first, job in jobcost.whole(p, [e["run"] for e in sub_runs.values()]).items():
         ids = [r["run_id"] for r in job]
         work = [rid for rid in ids if not str(sub_runs[rid]["run"].get("label") or "").startswith("review:")]
-        if work and not any(sub_runs[work[0]]["run"].get(k) for k in ("resume_chain", "carried_on")):     # begun earlier: a part
+        if first in work and not any(sub_runs[first]["run"].get(k) for k in ("resume_chain", "carried_on")):     # begun earlier: a part
             # the last round that was judged says it for the task, else how the last one ended
             ok = held[next((rid for rid in reversed(work) if data["verdicts"].get(rid) is not None), work[-1])]
-            tasks.append({"id": work[0], "work": work, "ok": ok, "ae": sum(sub_runs[rid]["ae"] for rid in ids),
-                          "open": any(rid in unsure for rid in ids), "b": _difficulty(sub_runs[work[0]]["run"].get("b"))})
+            tasks.append({"id": first, "work": work, "ok": ok, "ae": sum(sub_runs[rid]["ae"] for rid in ids),
+                          "open": any(rid in unsure for rid in ids), "b": _difficulty(sub_runs[first]["run"].get("b"))})
 
     savings, uppers, saved = [], [], {}
     for task in tasks:
@@ -695,9 +695,9 @@ def render_html(s: dict) -> str:
     days = s["quota_days_series"] if subscription else s["days_series"]
     ci, gap = t.get("saving_ci95"), t.get("runs_cost_open")
     saving_note = (f"95% CI {_usd(ci[0])} … {_usd(ci[1])} · n={t['saving_n']}" if ci else
-                   f"n={t['saving_n']} (CI needs ≥3 runs)")
+                   f"n={t['saving_n']} (CI needs ≥3 tasks)")
     measured = t.get("saving_kind") == "measured"
-    saving_note += (" · measured by ccx trial (per task × delegated runs)" if measured else
+    saving_note += (" · measured by ccx trial (per task × delegated tasks)" if measured else
                     " · a model, not measured; measured totals so far about even (docs/measured.md). The model: the "
                     "task-sized part of the sub-agent's tokens (fresh input + output, minus its start-up) at the lead's price"
                     + (f"; the old model (all its tokens at the lead's price, start-up included) gave "

@@ -1,6 +1,7 @@
 """H11: a formal week-long comparison — balanced halves, both measured the same way (fake CLIs and transcripts)."""
 import json
 import random
+import shutil
 import time
 import unittest
 from pathlib import Path
@@ -107,13 +108,17 @@ class TestTrial(ReportEnv):
         self.assertEqual((one["ok"], one["judged"]), (False, "lead"))
         # rows of an older ccx, whose later rounds kept the trial; and records that are gone or damaged
         rows = [json.loads(x) for x in p.ledger.read_text(encoding="utf-8").splitlines()]
-        p.ledger.write_text("".join(json.dumps({**r, "trial": t["id"]} if r.get("resume_chain") else r) + "\n" for r in rows),
-                            encoding="utf-8")
+        odd = {"run_id": "20260101-000000-odd", "sessions": 5, "ts": "long ago", "status": "done"}     # a damaged row
+        p.ledger.write_text("".join(json.dumps({**r, "trial": t["id"]} if r.get("resume_chain") else r) + "\n"
+                                    for r in [odd, *rows]), encoding="utf-8")
         for rid, text in ((last["run_id"], "null"), (out["run_id"], None), (last["run_id"], None)):
             f = p.runs / rid / "run.json"
             f.write_text(text, encoding="utf-8") if text else f.unlink()
             again, = trial.samples(p, t)
             self.assertEqual((again["sub_usd"], again["judged"]), (one["sub_usd"], "lead"), (rid, text))
+        shutil.rmtree(p.runs)                                                      # old folders cleared away: by the session
+        again, = trial.samples(p, t)
+        self.assertEqual(again["sub_usd"], one["sub_usd"])
         self.assertEqual(trial._counts(p, t)["code:b4"]["delegated"], 1)
 
     def test_a_saving_is_none_once_the_review_counts(self):
