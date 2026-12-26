@@ -370,7 +370,7 @@ def test_queue_and_board_questions_are_data_only(tmp_path, hub, capsys):
     queue.write_text("".join(json.dumps({"ev": "add", "ts": 1, "title": p["id"], "deps": [], **p}) + "\n"
                              for p in pieces), encoding="utf-8")
     message = {"id": 8, "thread": "topic", "from": "claude:some-id", "to": "all",
-               "text": "@person " + "a" * 120 + "?"}
+               "text": "@person " + "Which of the two files is to stay, " * 4 + "the new one?"}
     (folder.parent / "board.jsonl").write_text(json.dumps(message) + "\n", encoding="utf-8")
     before = _files(root)
     rows = poll(capsys, "--seen")["changes"]

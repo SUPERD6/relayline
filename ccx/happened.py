@@ -139,12 +139,17 @@ def note(run_dir: Path, rec: dict | None, kind: str, data: dict, behind: dict) -
                                                     wait=hookbudget.lock_wait(WAIT)))
 
 
+def began(run_dir: Path) -> dict:
+    """What was written down when this run began (`facts`), for when its record does not say. {}: nothing."""
+    try:
+        return _dict(next((r for r in events.read(run_dir)[0] if r["kind"] == "start"), {}).get("data"))
+    except OSError:
+        return {}
+
+
 def after(run_dir: Path) -> str | None:
     """The run that this one went on from in the same job, for when its record does not say."""
-    try:
-        first = _dict(next((r for r in events.read(run_dir)[0] if r["kind"] == "start"), {}).get("data"))
-    except OSError:
-        return None
+    first = began(run_dir)
     came = None if first.get("new_task") else first.get("after")
     return came if isinstance(came, str) and Path(came).name == came else None
 

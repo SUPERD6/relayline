@@ -22,9 +22,26 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
 from .config import loads_deep_safe
 from .osproc import git_exe
+
+
+class _Later:
+    """A pattern, compiled when it is first used. All of them take 0.1 s, and ccx loads this module at every message the
+    person sends, mostly with nothing to mask (#1379)."""
+
+    def __init__(self, pattern: str, flags: int = 0):
+        self._how = pattern, flags
+
+    @cached_property
+    def _made(self) -> re.Pattern:
+        return re.compile(*self._how)
+
+    def __getattr__(self, name: str):
+        return getattr(self._made, name)
+
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
@@ -42,7 +59,7 @@ _PLAIN = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9
           r"|" + _AT + r"rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,}")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 _KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
-KEYS = re.compile(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
+KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
@@ -51,15 +68,15 @@ _ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
 _HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
-_KEYS_OF_ONE_LINE = re.compile(_PLAIN)
+_KEYS_OF_ONE_LINE = _Later(_PLAIN)
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
 
 
-def _secret(value: str, commit: str = r"|\b[0-9a-f]{40,}\b") -> re.Pattern:
-    return re.compile(rf"({_KEY}|{_CALLED}(?:{value}){commit}"
-                      r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
+def _secret(value: str, commit: str = r"|\b[0-9a-f]{40,}\b") -> _Later:
+    return _Later(rf"({_KEY}|{_CALLED}(?:{value}){commit}"
+                  r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
 
 
 def _in_quotes(end: str) -> str:
@@ -70,10 +87,10 @@ def _in_quotes(end: str) -> str:
 
 _SECRET = _secret(r"\S{6,}")
 VALUE = _in_quotes("")
-_SECRET_QUOTED = re.compile(_CALLED + VALUE)
+_SECRET_QUOTED = _Later(_CALLED + VALUE)
 _NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
 # secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
-COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
+COMMAND_SECRETS = tuple(_Later(x, re.I) for x in (
     r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
     + _NAMED,
     # looked at from every option, for one before it may have no value (`--no-token --password …`)
@@ -95,7 +112,7 @@ _WORD_END = "`" + _CHINESE
 _NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
 
 
-def _in_words() -> tuple[re.Pattern, ...]:
+def _in_words() -> tuple[_Later, ...]:
     """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
     or `the --token option` is none, and what is around a value stays."""
     end = _WORD_END
@@ -113,7 +130,7 @@ def _in_words() -> tuple[re.Pattern, ...]:
     opens = rf"""(?:["'`*(\u2018\u201c\u3000-\u303f\uff08]|(?!{_NEW_LINE})\\)"""           # quotes and brackets before a value
     auth = rf"""(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
     folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
-    return tuple(re.compile(x, re.I) for x in (
+    return tuple(_Later(x, re.I) for x in (
         folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
         rf"={is_type}{value}",
         rf"{option}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:[ \t]*=(?:[ \t]+{next_word})?|[ \t]+(?!=){next_word}){value})",
@@ -131,7 +148,7 @@ def _in_words() -> tuple[re.Pattern, ...]:
 
 
 _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
-_WORD_SECRETS = (_secret(_ANY_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
 _AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
@@ -153,7 +170,7 @@ _ADDED = (
     r"app[-_]context|personality_spec|model_switch|user_shell_command|turn_aborted|hook_prompt|"
     r"subagent_notification|agent_message_board_notification|codex_internal_context|goal_context|"
     r"skill(?=>\s*<name>)")
-_ADDED_BLOCKS = re.compile(rf"<({_ADDED})(?=[\s>])[^>]*>.*?</\1(?:\s[^>]*)?>", re.S | re.I)
+_ADDED_BLOCKS = _Later(rf"<({_ADDED})(?=[\s>])[^>]*>.*?</\1(?:\s[^>]*)?>", re.S | re.I)
 _CLIENTS = re.compile(r"<(external_[\w.-]+)>(?:(?!</\1>).)*</\1>", re.S)       # a turn of its own that a program using Codex adds
 _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<permissions instructions>",
              "<command-name>", "<local-command-", "<system-reminder>", "Caveat: The messages below were generated by the user while")

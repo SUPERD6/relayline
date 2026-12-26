@@ -450,6 +450,7 @@ class Sample:
         return self._did(_w("收下了。", "Accepted.") if j["taken"] != "no" else _w("记下了：这个不要。", "Noted: not taken."), j)
 
     def _go_on(self, asked: dict) -> dict:
+        self._known(asked)
         j = self._allowed(asked, "go_on")
         if j.get("held") and not asked.get("say"):                    # it was waiting for an answer when it was stopped: it waits again
             return self._did(_w("还是要你先回答。", "It still needs your answer first."), self._touch(j, state="blocked", need=j.pop("held")))
@@ -457,10 +458,10 @@ class Sample:
             reviewer, why = j.get("then") or (None, "small")
             j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=self._git(j), check="not_yet" if j["project"] in TESTED else "missing")
         if (to := asked.get("to")) and to["agent"] != j["by"]["agent"]:
-            new = _by(to["agent"], to.get("model") or next(a["models"][0] for a in self.agents() if a["agent"] == to["agent"]))
+            new = _by(to["agent"], to.get("model") or MODELS[to["agent"]][0][0])
             if (j.get("reviewer") or {}).get("agent") == new["agent"]:
                 j["reviewer"] = j["by"]
-            j.update(by=new, moved={"from": j["by"], "to": new})
+            j.update(by=new, moved={"from": j["by"], "to": new, "named": True, "why": _w("你换的", "you gave it over")})
         return self._did(_w("接着做了。", "It goes on."), self._run(j, asked.get("say")))
 
     @staticmethod

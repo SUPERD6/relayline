@@ -368,7 +368,7 @@
    "zh": "折算金额：是估的，不是账单",
    "fields": {
     "usd": {"type": "usd", "optional": true, "en": "Missing: not known, never 0", "zh": "没有就是不知道，别当成 0"},
-    "unpriced": {"type": "number", "optional": true, "en": "Steps whose cost is not known and not in `usd`", "zh": "有几步不知道价钱、没算进去"}
+    "unpriced": {"type": "number", "optional": true, "en": "Steps whose cost is not known, or not all of it: `usd` has only the part that is", "zh": "有几步的花费不知道或没读全，`usd` 里只有读到的那部分"}
    }
   },
   "quota": {
@@ -768,7 +768,7 @@
     "not_secret": {"type": "flag", "optional": true, "en": "You looked: what was taken for a key is none. Not taken from an AI", "zh": "你看过了，被当成密钥的那段不是密钥。AI 说的不算"},
     "to": {"type": "worker", "optional": true, "en": "Another AI or model; missing: the same one in the same conversation", "zh": "换谁、换哪个模型；不写就是原来那家、原来那段对话"},
     "reviewer": {"type": "worker", "optional": true, "en": "Another reviewer", "zh": "换谁审"},
-    "mode": {"type": "word:mode", "optional": true, "en": "Another mode: read first, then write", "zh": "换成会改文件，或只看：先看后改时用"},
+    "mode": {"type": "word:mode", "optional": true, "en": "Another mode: read first, then write; missing: as the last round when that waits for an answer, or broke off and `say` is missing too; else as the work", "zh": "换成会改文件，或只看：先看后改时用；不写：最近那一轮在等回答，或断了而且也没写 say，就照那一轮；不然照干活的那一轮"},
     "check": {"type": "text", "optional": true, "en": "Another check, by its name", "zh": "换个检查，写它的名字"},
     "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
    },

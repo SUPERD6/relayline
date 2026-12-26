@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
-from .transcript import claude_project_dirs, of_another_folder
+from .transcript import claude_project_dirs, of_another_folder, redact_words
 
 SCHEMA = "ccx.tidy.v1"
 _NAMED_MAX = 20
@@ -137,7 +137,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
                         "ended before it was done or checked, by nobody's wish, and nobody went on with it",
                         "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "ended it")
-                                + f"; then ccx resume {r['run_id']} " + {"answer": '"YOUR ANSWER"', "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
+                                + f"; then ccx resume {r['run_id']} " + {"answer": "--brief-file FILE (FILE: your answer)", "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
                                 + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue
@@ -171,14 +171,15 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
         raise ValueError(f"an entry in it has a form this ccx does not know ({type(e).__name__}: {e})") from e
     for i in q["order"]:
         it = q["items"][i]
+        title = redact_words(str(it.get("title") or ""), commits=True)
         if ask := queue.open_question(it):
-            out.append((i, "decision", f"asks: {ask.get('text') or it.get('title')}"))
+            out.append((i, "decision", f"asks: {ask.get('text') or title}"))
         elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
-            out.append((i, "queue", f"{it.get('title') or i}: is {it.get('status')}"))
+            out.append((i, "queue", f"{title or i}: is {it.get('status')}"))
         elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
             state = "was rejected" if it.get("rejected") else (
                 "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
-            out.append((i, "queue", f"{it.get('title') or i}: {state}"))
+            out.append((i, "queue", f"{title or i}: {state}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):
