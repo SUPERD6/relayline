@@ -501,7 +501,8 @@ def shown_command(words: tuple[str, ...], most: int = 60) -> str:
     starts: dict[str, list] = {}
     for x, start in parts:
         starts.setdefault(x, []).append(start)
-    # a word that the filter itself can make out of another one is left alone: it need not be the one of the key
+    # a word that the filter itself can make out of another one ("[redacted]", a login taken out of an address) is left
+    # alone, here and below: it need not be the one of the key
     of_key = {x: None if None in its else max(its, key=len) for x, its in starts.items()
               if "[redacted]" not in x and "://" not in x}
     others = tuple({x for x, start in parts if start is None})
@@ -513,7 +514,7 @@ def shown_command(words: tuple[str, ...], most: int = 60) -> str:
             met[x] += 1
         elif x not in starts and "://" not in x and "[redacted]" in x:
             rest = x.rpartition("[redacted]")[2]
-            if not any(o.endswith(rest) for o in others):
+            if "@" not in rest and not any(o.endswith(rest) for o in others):
                 x = x.removesuffix(rest)                          # the end of a word of a key
         if start is not None:
             if not start and out and out[-1].endswith("[redacted]"):

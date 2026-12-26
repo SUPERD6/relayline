@@ -456,7 +456,8 @@ def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
 
 
 KEPT = ["./run.sh", "node", "--use-token x", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:", "-p",
-        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example/p?token=x", "y" * 40 + 'token=x"', 'c"']
+        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example/p?token=x", "y" * 40 + 'token=x"', 'c"',
+        'token="b p://x",c@./run.sh', 'token="b p://x"']
 TAKEN = [["--password=q1 q2"], ["--api-key=q1 q2"], ["--header=Authorization: Digest q1 q2"], ['--token=q1 "q2'], ["--secret=q1, q2"],
          ["--credentials", "q1 q2"], ["--authorization", "q1 -p q2"], ["--key", "q1 'q2"], ["--header", "X-Auth-Key: q1 q2"], ["--key=q1,q2"]]
 
@@ -484,7 +485,7 @@ def test_the_words_around_a_key_stay_as_they_were(most):
     ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./x.sh"),
     ("srv", '--key="a b', "z" * 60 + 'token=x"', "./x.sh"), ("mysql", "--key", "a -p b", "-p", "./x.sh"),
     ("srv", "--key", "'a ./x.sh?[redacted] '", "./x.sh?token=abcdefg"), ("srv", "--key", "'a x://h/./x.sh '", 'x://token="a b",c@h/./x.sh'),
-    ("srv", "--key", "a b", 'token=q,x://token="a b",c@h/./x.sh'),
+    ("srv", 'token="a p://q",b@./x.sh', "--key", "a b"), ("srv", "--key", "a b", 'token=q,x://token="a b",c@h/./x.sh'),
     ("srv", '--key="a b', "z" * 100, 'c"', "./x.sh", "--key=p " + "z" * 100 + ' c" q')])
 def test_no_word_is_cut_off_for_what_stands_for_a_key(words):
     assert "./x.sh" in repofiles.shown(" ".join(words)) and "./x.sh" in repofiles.shown_command(words)
