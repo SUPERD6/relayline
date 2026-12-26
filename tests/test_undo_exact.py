@@ -3,6 +3,7 @@ compared. Real git, the real command line, a fake sub-agent."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,8 @@ def everything_of(proj):
 
 
 def write(proj, do=ALL, *args):
+    if "resume" in args:                                     # of two rounds of one second undo counts both ends (`_run_ends`)
+        time.sleep(1 - time.time() % 1)
     rec, r = proj.run_it(do, *(args or RUN))
     assert rec and (rec["ok"] or FLIP in do and rec["kind"] == "no_changes"), r.stdout + r.stderr          # which git does not see
     return rec["run_id"]
