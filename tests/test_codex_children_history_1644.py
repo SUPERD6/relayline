@@ -7,6 +7,7 @@ from ccx import usage
 from test_zstd_usage_904 import UUID, fake, iso, sessions_dir, text, tokens  # noqa: F401 — fake is a fixture
 
 CHILD, PARENT = UUID.format(1), UUID.format(2)
+KEYS = ("input_tokens", "cached_input_tokens", "output_tokens")
 
 
 def _write(*rows, written=40, bad=(), says=...):
@@ -60,3 +61,27 @@ def test_the_same_as_the_events_say(fake):
     u = events[0]["usage"]
     assert kids[CHILD] == {"input": u["input_tokens"] + u["cached_input_tokens"], "cached": u["cached_input_tokens"],
                            "output": u["output_tokens"]}
+
+
+def _request(ago, used, cached, out):
+    return {"timestamp": iso(time.time() - ago), "type": "token_usage_record", "payload": {
+        "thread_id": CHILD, "usage": {"input_tokens": used, "cached_input_tokens": cached, "output_tokens": out}}}
+
+
+@pytest.mark.parametrize("rows, own", [
+    ([], (19000, 9000, 345)),                                                   # stopped before its first total
+    ([(20, 19000, 9000, 345)], (19000, 9000, 345)),                             # the total came: the same, once
+    ([(30, 11000, 5000, 200)], (19000, 9000, 345)),                             # a total, then stopped in a later turn
+    ([(60, 100, 10, 20), (20, 19100, 9010, 365)], (19000, 9000, 345)),          # with its parent's history
+])
+def test_requests_without_a_total_after_them_count_once(fake, rows, own):
+    asked = [_request(60, 100, 10, 20), _request(32, 11000, 5000, 200), _request(22, 8000, 4000, 145)]
+    assert _write(*rows, bad=asked) == {CHILD: dict(zip(("input", "cached", "output"), own))}
+    events, _ = usage.codex_events(time.time() - 90, set())
+    assert [sum(e["usage"][k] for e in events) for k in KEYS] == [own[0] - own[1], own[1], own[2]]
+
+
+def test_a_counter_that_began_at_zero_is_not_dropped_from_the_report(fake):
+    assert _write((60, 100, 10, 20), (10, 30, 5, 3), (9, 30, 5, 3)) == {CHILD: {"input": 30, "cached": 5, "output": 3}}
+    events, _ = usage.codex_events(time.time() - 90, set())
+    assert [tuple(e["usage"][k] for k in KEYS) for e in events] == [(25, 5, 3)]

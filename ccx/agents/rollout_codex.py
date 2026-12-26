@@ -40,7 +40,9 @@ class RolloutFolder:
 
     Usage = growth of the session's running total within the file. Summing the last requests double counts: Codex
     repeats these lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier history into the new
-    file — those copied lines are older than the file's own session_meta and only set the baseline.
+    file — those copied lines are older than the file's own session_meta and only set the baseline. A session whose first
+    own total is below that baseline counts from zero. A turn that was cut short has its requests in the file, but no
+    running total after them: `close`, once the whole file was fed, adds what the requests come to on top of the totals.
 
     `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
     running total that made up for it or None]; from -inf to inf for a line without a time. `in_gap` says for
@@ -54,6 +56,10 @@ class RolloutFolder:
         self.quota: list[tuple] = []
         self.gaps: list[list] = []
         self.gap: list | None = None      # the one since the last running total
+        self.copied = False               # the last running total was the inherited history's
+        # what this session itself used: by its running totals (then by all, see `close`), by its requests one by one
+        self.own, self.asked = ({"input": 0, "cached": 0, "output": 0} for _ in range(2))
+        self.asked_at = None
         self.lost_base = False            # ... in the inherited history: where this session's own usage starts is unknown
 
     def feed(self, line: str) -> None:
@@ -76,6 +82,10 @@ class RolloutFolder:
             self.parent = codex_parent(pl)
         elif (model := codex_log.turn_model(e)) is not None:
             self.model = model or "?"
+        elif used := codex_log.request(e):
+            if self.start is None or t is None or t >= self.start:
+                self.asked = {k: n + used[k] for k, n in self.asked.items()}
+                self.asked_at = t
         elif typ == "event_msg" and (count := codex_log.token_count(pl)):
             cur, last = count
             if t is not None and (self.quota_since is None or t >= self.quota_since):
@@ -106,14 +116,28 @@ class RolloutFolder:
                     return
                 self.last_seen, base = last, self.prev
                 cur = {k: (base or {}).get(k, 0) + v for k, v in last.items()}
-            self.prev = cur
+            if self.copied and not inherited and base and any(cur[k] < base.get(k, 0) for k in cur):
+                base = {}                 # it began at zero, not where the copied history ended
+            self.prev, self.copied = cur, inherited
             if inherited:
                 return                        # inherited history: baseline only
             d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
-            if any(v < 0 for v in d.values()) or not any(d.values()) or t is None:
+            if any(v < 0 for v in d.values()) or not any(d.values()):
                 return                        # repeat line, or counter reset: nothing new
+            self._used(t, d)
+
+    def _used(self, t: float | None, d: dict) -> None:
+        self.own = {k: n + d[k] for k, n in self.own.items()}
+        if t is not None:
             self.events.append((t, self.sid, self.parent, self.model, max(0, d["input"] - d["cached"]), d["cached"],
                                 d["output"]))
+
+    def close(self) -> "RolloutFolder":
+        """Once the whole file was fed (see above). Each request is in one of the two counts or in both, so the larger
+        one holds, never their sum."""
+        if self.asked["input"] + self.asked["output"] > self.own["input"] + self.own["output"]:
+            self._used(self.asked_at, {k: max(0, n - self.own[k]) for k, n in self.asked.items()})
+        return self
 
 
 def in_gap(gaps: list, start: float, end: float = float("inf")) -> bool:

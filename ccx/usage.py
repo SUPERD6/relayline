@@ -305,46 +305,21 @@ def codex_children(parent: str, since: float, home: Path | None = None,
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
     {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
     parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
-    baseline its own usage grows from, as in RolloutFolder (#1644). Unlike there, a counter below that baseline
-    began at zero again and is counted in full. A child whose last total (or its baseline) is in a form
+    baseline its own usage grows from (RolloutFolder, #1644). A child whose last total (or its baseline) is in a form
     ccx cannot read also goes to `unread` (#1564); the result then has what was known before that, or nothing."""
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
             with open(f, encoding="utf-8", errors="replace") as fh:
-                first = loads_deep_safe(fh.readline() or "{}")
-                if codex_parent(first.get("payload") or {}) != parent:
+                if codex_parent(loads_deep_safe(fh.readline() or "{}").get("payload") or {}) != parent:
                     continue
-                meta = first.get("payload") or {}
-                child, start = meta.get("id") or f.stem, _ts(meta.get("timestamp"))
-                start = _ts(first.get("timestamp")) if start is None else start
-                tot, base, lost = None, {}, False
-                for line in fh:
-                    if codex_log.COUNT_MARK not in line:
-                        continue
-                    try:
-                        row = loads_deep_safe(line)
-                        count, at = codex_log.token_count(row.get("payload")), _ts(row.get("timestamp"))
-                    except (ValueError, TypeError, AttributeError, OverflowError):
-                        continue            # one damaged or too deeply nested line: the file's other lines still count (#1156)
-                    if not count or count == (None, None):
-                        continue
-                    new = count[0] or None              # None: used, but how much is not known
-                    if start is not None and at is not None and at < start:
-                        base = new                      # the parent's
-                        continue
-                    lost = new is None or base is None
-                    if lost:
-                        continue
-                    if any(new[k] < base.get(k, 0) for k in new):
-                        base = {}                       # it counts from zero again: all of it is its own
-                    tot = {k: n - base.get(k, 0) for k, n in new.items()}
+            folder = _codex_fold(f, float("inf"))
         except (OSError, ValueError):
             continue
-        if tot:
-            out[child] = tot
-        if lost and unread is not None:
-            unread.append(child)
+        if any(folder.own.values()):
+            out[folder.sid] = folder.own
+        if unread is not None and any(made_up is None for _, _, made_up in folder.gaps):
+            unread.append(folder.sid)
     return out
 
 
@@ -368,7 +343,7 @@ def _codex_fold(f: Path, quota_since: float) -> RolloutFolder:
     folder = RolloutFolder(f.stem, quota_since)
     for line in _lines_holding(f.read_bytes(), tuple(m.encode("ascii") for m in codex_log.SESSION_MARKS)):
         folder.feed(line)
-    return folder
+    return folder.close()
 
 
 def _plain_folds(home: Path, since: float, skipped: list | None, found: list | None, memo: dict | None):
