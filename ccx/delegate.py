@@ -143,7 +143,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session). then: the command that
     goes on afterwards, for a run that is not gone on with by `ccx resume` (a queue piece)."""
     from . import sessionguard
-    from .stop import asked, way_on
+    from .stop import asked, queue_piece, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
@@ -168,8 +168,10 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
         from .recover import may_be_left
         busy, left = found
         skip = "".join(f" --not-agent {n}" for n in (not_agent or ()))      # the numbers already looked at, kept
+        piece = queue_piece(prev) if then else None                        # the list would not hear of that resume by itself
         raise SessionBusy(f"run {busy}'s ccx process is gone, and "
                           + may_be_left(left, mine, skip)
+                          + (f", and when that has done the work, `ccx q{piece[0]} done {piece[1]} --ok 1`" if piece else "")
                           + ". Starting another one beside the sub-agent would put two agents to work on the same files.")
     if held:                                # a run of its own is named above, once it has a record
         raise SessionBusy(held)

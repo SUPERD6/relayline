@@ -114,7 +114,7 @@ with a note of what was tried, up to `defaults.queue_failure_limit` times (3), a
 running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and after `ccx q decide` and `ccx q run` it goes on in the same conversation; no stronger model is asked to finish it instead.
 Pieces that change files and have to share the project folder (it has uncommitted changes, or is not in git) take turns, and
-nothing is changed there while a piece that only reads is checked. A
+none of them runs beside a piece that only reads and has a check. A
 usage limit counts as no try, with a yes or without. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited

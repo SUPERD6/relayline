@@ -1,11 +1,12 @@
 """What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_LIST names a JSON file {word: [answer, ...]}. A
 prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
 A message without a word belongs to the piece its conversation began with.
-An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "quota" (the limit is back
-in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
+An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "leave" (a program
+it starts and leaves behind, for so many seconds), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,9 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
         got = dict(answers[min(n, len(answers) - 1)])
         for path, text in got.pop("write", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")
+        if "leave" in got:
+            subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({got.pop('leave')})"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(got.pop("hang", 0))
         for path, text in got.pop("then", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")

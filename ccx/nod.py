@@ -231,7 +231,7 @@ def _reason(rec: dict, error: str | None) -> str:
     check, result = rec.get("check") or {}, _result(rec)
     review = rec.get("review") or {}
     if rec.get("kind") in ("check_failed", "check_broken") or check.get("passed") is False:
-        return NOT_PASSED + _safe(_end(_of_check(check)))
+        return NOT_PASSED + _end(_safe(_of_check(check)))
     if rec.get("kind") in ("review_issues", "review_failed"):
         return "the review found: " + _safe("; ".join(map(str, review.get("issues_full") or review.get("issues") or [])))
     if rec.get("kind") in ("no_answer", "no_changes"):       # its own words say that all is well

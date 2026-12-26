@@ -2,6 +2,9 @@
 lack of strength, pieces that share a folder do not fail each other's check, an AI that is still at work gets no second one
 beside it, a usage limit is no failed try, and why a try came to nothing is what went wrong. Fake AI tools only."""
 import json
+import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -12,12 +15,21 @@ import pytest
 from _own_procs import end_own
 from ccx import ledger, nod, queue as wq
 from ccx.config import load_config, paths
+from ccx.runners import pid_alive
 from test_ccx import ROOT
 from test_nod import DONE, NodEnv
 from test_stop import wait_for
 
 ASKS = {"status": "blocked", "summary": "stuck", "open_questions": ["Which currency do the prices have?"]}
 SUITE = f'"{sys.executable}" -m pytest -q -p no:cacheprovider'
+
+
+def end_group(pid: int) -> None:
+    """What this test's fake AI left behind (tests/fakes/fake_list.py "leave"): in the group of its number."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def wrote(summary="written", **k):
@@ -140,6 +152,38 @@ class TestOneFolder(ListEnv):
     def test_nor_in_lanes(self):
         self.beside_a_check("--lanes", "2")
 
+    def test_a_check_that_began_first_is_not_disturbed_either(self):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(r=[wrote("read", write={}, hang=5)], c=[wrote(write={"test_c.py": "from c import L\n"}, hang=10, then={"c.py": "L = 1\n"})])
+        ids = [self.add("r", "--check", SUITE), self.writes("c")]
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.state(*ids), ["done"] * 2)
+        self.assertEqual(len(self.asked("r")), 1)
+
+    def answered(self, *args):
+        """Both asked something in a folder that was not clean; now it is, and they go on where they began."""
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        (self.work / "mine.py").write_text("1\n", encoding="utf-8")
+        self.answers(a=[ASKS, wrote(write={"test_a.py": "from a import L\n"}, hang=6, then={"a.py": "L = 1\n"})],
+                     b=[ASKS, wrote(write={"test_b.py": "from b import L\n"}, hang=2, then={"b.py": "L = 1\n"})])
+        ids = [self.writes(w, "--check", SUITE) for w in "ab"]
+        self.q("nod")
+        held = self.run_list(0, *args)["held"]
+        for command in (["add", "mine.py"], ["commit", "-qm", "mine"]):
+            subprocess.run(["git", *command], cwd=self.work, env=self.env, check=True, capture_output=True)
+        for i in ids:
+            self.q("decide", held[i]["id"], "--answer", "euro")
+        self.run_list(0, *args)
+        self.assertEqual(self.state(*ids), ["done"] * 2)
+        self.assertEqual([len(self.asked(w)) for w in "ab"], [2, 2])
+
+    def test_two_that_go_on_after_a_commit(self):
+        self.answered()
+
+    def test_and_in_lanes(self):
+        self.answered("--lanes", "2")
+
     def test_a_clean_project_still_gives_each_its_own_copy(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
         self.answers(b=[wrote(write={"b.py": "1\n"}, hang=2)], c=[wrote(write={"c.py": "1\n"}, hang=2)])
@@ -153,10 +197,10 @@ class TestOneFolder(ListEnv):
 class TestStillAtWork(ListEnv):
     """`ccx q run` is gone (its window was closed), the AI it started is not."""
 
-    def cut_off(self, yes=True, ignored=""):
+    def cut_off(self, yes=True, ignored="", **more):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n",
                         ".gitignore": f"__pycache__/\nplan.json\n{ignored}\n"})
-        self.answers(slow=[wrote(write={"half.py": "1\n"}, hang=120), wrote(write={"whole.py": "1\n"})],
+        self.answers(slow=[wrote(write={"half.py": "1\n"}, hang=120, **more), wrote(write={"whole.py": "1\n"})],
                      other=[wrote(write={"other.py": "1\n"})])
         slow = self.writes("slow")
         if yes:
@@ -199,6 +243,20 @@ class TestStillAtWork(ListEnv):
         self.assertIn(slow, next(r for r in out["results"] if r["id"] == other)["skipped"])
         self.goes_on_later(slow, rec, "run")
         self.assertEqual(self.item(other)["status"], "done")
+
+    @pytest.mark.skipif(os.name == "nt", reason="a process group is how what it left is found here")
+    def test_what_only_a_program_it_left_behind_keeps_can_be_finished_as_the_answer_says(self):
+        slow, rec = self.cut_off(leave=120)
+        self.addCleanup(end_group, rec["pid"])
+        os.kill(rec["pid"], signal.SIGKILL)
+        wait_for(lambda: not pid_alive(rec["pid"]), 30)
+        said = self.run_list()["results"][0]["skipped"]
+        self.assertEqual(self.state(slow), ["doing"])
+        go_on, done = re.search(r"`ccx (resume .+? --not-agent \d+)`.* `ccx (q .*?done .+?)`", said).groups()
+        self.j(*go_on.split(), "go on")
+        self.j(*done.split())
+        self.assertEqual(self.state(slow), ["done"])
+        self.assertEqual(len(self.asked("slow")), 2)
 
     def test_in_a_clean_project_the_other_one_gets_its_own_copy(self):
         for lanes in ((), ("--lanes", "2")):
@@ -404,6 +462,13 @@ def test_one_long_line_that_says_it_all():
         f"FAILED t.py::test_a - ValueError: {w * 200}\n1 failed in 0.01s\n")[-800:]}}) for w in ("price ", "disk "))
     assert one["same"] != two["same"]
     assert "price price" in one["why"] and "disk disk" in two["why"]
+
+
+def test_a_secret_in_a_long_line_is_not_cut_out_of_sight():
+    token = "ghp_" + "aB3dE6gH9k" * 4
+    for before in range(190, 250, 6):
+        why = nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": "x" * before + f" {token} refused\n"}})["why"]
+        assert token[:8] not in why, before
 
 
 def test_errors_that_end_alike():

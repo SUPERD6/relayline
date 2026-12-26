@@ -1278,10 +1278,10 @@ def _writes_here(it: dict) -> bool:
 
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
-    unless the new one gets a copy of its own; and nobody writes beside a check of what the folder holds."""
+    unless the new one gets a copy of its own; and no writer starts beside a piece that reads and is checked, or the reverse."""
     writers = any(map(_writes_here, there))
     if _writes_here(it):
-        return any(o.get("check") and not _writer(o) for o in there) or writers and _must_share(root, st)
+        return any(o.get("check") and not _writer(o) for o in there) or writers and (bool(it.get("resume")) or _must_share(root, st))
     return writers and bool(it.get("check")) and not _writer(it)
 
 
@@ -1331,6 +1331,11 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
     return {i: True for i in new}
 
 
+def _own_copy(it: dict, tree: dict[str, bool]) -> bool:
+    """Does it write in a copy of its own? One that goes on in its conversation stays where that is, whatever _place says."""
+    return bool(it.get("worktree") if it.get("resume") else tree.get(it["id"]))
+
+
 def _peers(report, going: list[dict]) -> None:
     """A piece that names what it uses, started beside pieces that name nothing: said as unknown on its own receipt."""
     for it in going:
@@ -1372,9 +1377,10 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates."""
     batch = getattr(a, "approved_batch", None)
     if getattr(a, "retry", None) is None:
-        # those that met a limit last: at the front they could take every place, `q run` after `q run`
-        return sorted((it for it in wq.ready(q, gate) if not batch or batch.allows(it)),
-                      key=lambda it: it.get("resume") == "limit" or bool(it.get("run") and not it.get("failures") and not it.get("resume")))
+        ready = [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
+        # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
+        return ready if batch or nod.standing(q) else sorted(ready, key=lambda it: it.get("resume") == "limit" or bool(
+            it.get("run") and not it.get("failures") and not it.get("resume")))
     i = wq.norm_id(a.retry, q["items"])
     it = q["items"].get(i)
     if batch and it and not batch.allows(it):
@@ -1445,7 +1451,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st)
 
         def step(it, warm):
-            if not standing or tree.get(it["id"]) or not (_writes_here(it) or it.get("check") and not _writer(it)):
+            if not standing or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
             if inside:
                 resources.release(p, claims.get(it["id"]))
@@ -1480,7 +1486,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 resources.release(p, claims.get(it["id"]))
                 return {"id": it["id"], "skipped": "its tool has reached a limit or needs a login"}, None
             got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None), "batch": approved}
-            kw = {"worktree": True} if tree.get(it["id"]) else {}
+            kw = {"worktree": True} if _own_copy(it, tree) else {}
             kw |= _of_command(a)
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
             if got.get("stop"):
@@ -1580,7 +1586,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         started.add(it["id"])
                         got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
                                      "batch": approved}
-                        wt = bool(tree.get(it["id"]))
+                        wt = _own_copy(it, tree)
                         kw = ({"worktree": True} if wt else {}) | _of_command(a)
                         live[ex.submit(copy_context().run, _one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
             first = False
