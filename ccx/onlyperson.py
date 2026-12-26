@@ -287,8 +287,9 @@ def _request(a, argv: list[str], what: str) -> dict:
     line = None if None in parts else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
     said = " ".join(["ccx", *words])
+    from .transcript import redact_words
     return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
-            "line": line, "said": printed.one_line(said, 300), "short": " ".join(["ccx", *short[:8], *(
+            "line": line, "said": printed.one_line(redact_words(said, commits=True), 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
 

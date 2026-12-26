@@ -81,7 +81,8 @@ def test_what_carry_on_gives_the_next_ai():
     ('curl -H Authorization:hunter2 "https://h/page"', 'curl -H Authorization:[redacted] "https://h/page"'),
     ("**Authorization:** Basic hunter2 x", "**Authorization:** [redacted] x"), ("`Authorization`: Basic hunter2", "`Authorization`: [redacted]"),
     ("Authorization: hunter2 \\nContent-Type: json", "Authorization: [redacted] \\nContent-Type: json"),
-    ("UID=sa;PWD=$hunter2;", "UID=sa;PWD=[redacted];"), ("UID=sa; Pwd=/hunter2;", "UID=sa; Pwd=[redacted];"),
+    ("UID=sa;PWD=$hunter2;", "UID=sa;PWD=[redacted];"), ("UID=sa; Pwd=/hunter2;", "UID=sa; Pwd=[redacted];"), ("user=sa pwd=~Hunter2x y", "user=sa pwd=[redacted] y"),
+    ("UID=sa;  Pwd=/hunter2", "UID=sa;  Pwd=[redacted]"), ("pwd=$PASS!hunter2", "pwd=[redacted]"),
     ("Server=db;Pwd=$hunter2;", "Server=db;Pwd=[redacted];"), ("MYSQL_PWD=/hunter2 x", "MYSQL_PWD=[redacted] x"),
     ("with --pass = hunter2 now", "with --pass = [redacted] now"), ("uid=me;pwd=hunter2", "uid=me;pwd=[redacted]"),
     ("用mysql -uroot -phunter2 登录", "用mysql -uroot -p[redacted] 登录"), ("out\\nmysql -phunter2 x", "out\\nmysql -p[redacted] x"),
@@ -116,6 +117,7 @@ def test_what_only_looks_like_one_stays(text):
 def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
+    transcript.redact_words("Authorization: " + "*(" * 4000)
     assert time.process_time() - began < 5
 
 

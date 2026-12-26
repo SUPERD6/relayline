@@ -1296,7 +1296,8 @@ def test_the_cards_mask_a_password_before_the_cut(project, hook):
     queue.update(project, "q1", status="failed", why=said)
     task(project, "move", "failed")
     plan = project / ".ccx" / "tasks" / "move" / "plan.json"
-    plan.write_text(plan.read_text(encoding="utf-8").replace("Migration", "m" + json.dumps(said)[1:-1]), encoding="utf-8")
+    plan.write_text(json.dumps({"id": "move", "title": said, "agent": "claude", "steps": [
+        {"n": 1, "title": "x", "status": "failed", "reason": said}]}), encoding="utf-8")
     set_setting(p, "lead.now_inject", "true")
     for text in (now(project), json.dumps(now(project, "--json"), ensure_ascii=False), hook("mem", "delta")):
         assert "--password [redacted]" in text and not any(w in text for w in ("hunter2", "correct", "horse")), text

@@ -102,8 +102,8 @@ def _in_words() -> tuple[re.Pattern, ...]:
     is_address = r"""\\?["']?(?:[a-z]:[\\/]|(?:[a-z]+=)?[a-z][a-z0-9+.-]*://)"""       # with the rest of a name: `-url=https://…`
     user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
     opens = rf"""(?:["'`*(\u2018\u201c\u3000-\u303f\uff08]|(?!{_NEW_LINE})\\)"""           # quotes and brackets before a value
-    auth = rf"""{opens}*(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
-    folder = r"(?!(?:(?<![a-z_;])(?<!; )|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~|\$\(|(?-i:\$\{?[A-Z_]+\b)|[a-z]:[\\/]))"     # not a password
+    auth = rf"""(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
     return tuple(re.compile(x, re.I) for x in (
         folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
         rf"={is_type}{value}",
@@ -111,7 +111,7 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
+        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{opens}*{auth})?)""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
@@ -120,7 +120,7 @@ def _in_words() -> tuple[re.Pattern, ...]:
 
 _WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
 _WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
-_BUT_COMMITS = (_secret(_WORD, ""), *_WORD_SECRETS[1:])
+_BUT_COMMITS = (_secret(_WORD, r"|\b[0-9a-f]{41,}\b"), *_WORD_SECRETS[1:])
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,

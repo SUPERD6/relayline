@@ -246,7 +246,8 @@ class TestJobs(JobsEnv):
             self.assertIn("--password [redacted]", text)
             for word in ("hunter2", "correct"):
                 self.assertNotIn(word, text)
-        self.assertEqual(mcp_jobs._cut("take over at " + "ab12" * 10, 240, commits=True), "take over at " + "ab12" * 10)
+        self.assertEqual(mcp_jobs._cut("take over at " + "ab12" * 10, 240), "take over at " + "ab12" * 10)     # a commit
+        self.assertEqual(mcp_jobs._cut("sign with " + "ab12" * 16, 240), "sign with [redacted]")
 
     def test_what_a_stopped_job_left_behind_is_named(self):
         rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",

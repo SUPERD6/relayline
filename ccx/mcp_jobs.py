@@ -91,9 +91,9 @@ def check_args(schema: dict, args) -> None:
             raise Rejected(f"{key} must be {rule['minimum']} to {rule['maximum']}")
 
 
-def _cut(value, size: int, commits: bool = False) -> str:
+def _cut(value, size: int) -> str:
     """On one line, with secrets masked, for a cut could leave half of one that nothing knows any more."""
-    text = " ".join(redact_words(str(value or ""), commits).split())
+    text = " ".join(redact_words(str(value or ""), commits=True).split())
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -884,7 +884,7 @@ class Jobs:
         except ValueError:
             out = None
         if not isinstance(out, dict):
-            raise Rejected("ccx: " + (_cut(redact_words((r.stderr or r.stdout).strip())[-400:], 400) or f"ended with {r.returncode}"))
+            raise Rejected("ccx: " + (_cut(redact_words((r.stderr or r.stdout).strip(), commits=True)[-400:], 400) or f"ended with {r.returncode}"))
         return out
 
     def _refused(self, out: dict) -> dict:
@@ -1043,9 +1043,9 @@ class Jobs:
             more, states, notes = len(states) > 10 or len(notes) > 5, states[:10], notes[:5]
         upto = f"{states[-1]['changed'] if states else max(job, 0)}.{notes[-1]['seq'] if notes else max(note, 0)}"
         return {"upto": upto} if not since else _kept({
-            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": r["title"],
+            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": _cut(r["title"], 70),
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
-            "notes": [f"{r['sender']}: {_cut(r['message'], 240, commits=True)}" for r in notes], "upto": upto, "more": more or None})
+            "notes": [f"{r['sender']}: {_cut(r['message'], 240)}" for r in notes], "upto": upto, "more": more or None})
 
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
@@ -1456,7 +1456,7 @@ class Jobs:
                 state = self._still_waiting(r)["state"]
             except Unreadable:                             # of the job it goes on from
                 state = "needs the person"
-            held.append(f"{r['run_id']} {state}: {r['title']}")
+            held.append(f"{r['run_id']} {state}: {_cut(r['title'], 70)}")
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
         jobs = {}
@@ -1469,11 +1469,11 @@ class Jobs:
                     break
                 except DAMAGED:
                     state = "(record cannot be read)"
-            held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
+            held.append(f"{rid} {state} {i.get('worker') or ''}: {_cut(titles.get(rid) or i['title'], 70)}")
         lines = held
         if len(jobs) > 10:
             lines.append(f"and {len(jobs) - 10} more")
-        notes = [f"{r['sender']}: {_cut(r['message'], 240, commits=True)}" for r in rows[:5]]
+        notes = [f"{r['sender']}: {_cut(r['message'], 240)}" for r in rows[:5]]
         return {"jobs": lines, "notes": notes + ([f"and {len(rows) - 5} older ones"] if len(rows) > 5 else [])}
 
     # ---- views and notes ----

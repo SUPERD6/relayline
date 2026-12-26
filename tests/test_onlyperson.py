@@ -844,3 +844,9 @@ def test_a_file_named_by_the_folder_it_was_typed_in_is_in_no_line_to_type():
         for path, shown in (("q.md", False), ("/notes/q.md", True)):
             argv = [*typed, path]
             assert bool(onlyperson._request(parse(argv), argv, "cap")["line"]) is shown
+
+
+def test_what_was_typed_is_masked_before_it_is_cut():
+    argv = ["discuss", "x" * 250 + ' --password "hunter2 correct horse battery staple" ' + "ab12" * 10, "--confirmed"]
+    said = onlyperson._request(cli.build_parser(full=True).parse_args(argv), argv, "cap")["said"]
+    assert "--password [redacted]" in said and "correct" not in said
