@@ -293,8 +293,25 @@ class TestPlan(Calls):
             self.assertEqual(got["ask"]["options"][0]["say"], "bakery")
         got = self.ask("plan", wish=got["wish"], picked=got["ask"]["options"][0]["key"], open=self.pid)
         self.assertEqual(got["plan"]["project"]["name"], "bakery")
-        for word in ("pantry", "tests", "nowhere"):         # not under a root and no mark; never a project's name; not there
+        # made a moment ago beside a project, and still empty: asked about, with the open one to pick too; not one of long ago
+        fresh, old = self.folder("site", mark=None), self.folder("attic", mark=None)
+        os.utime(old, (1e9, 1e9))
+        for i in range(7):
+            self.known(self.folder(f"other{i}"), f"Other{i}")
+        options = [x["say"] for x in self.ask("plan", wish={"task": "在 site 里做个网页"}, open=self.pid)["ask"]["options"]]
+        self.assertEqual((options[0], self.work.name in options[:2], fresh.name), ("site", True, "site"))
+        for word in ("attic", "pantry", "tests", "nowhere"):         # not under a root and no mark; never a project's name; not there
             self.assertEqual(self.ask("plan", wish={"task": f"change the title of {word}"}, open=self.pid)["project"], self.pid)
+
+    def test_two_folders_with_one_name_are_told_apart(self):
+        self.known(self.folder("client", "shop"), "shop")
+        self.folder("shop")
+        options = self.ask("plan", wish={"task": "fix the pager of shop"}, open=self.pid)["ask"]["options"]
+        self.assertEqual({x["say"] for x in options[:2]}, {"client/shop", self.work.parent.name + "/shop"})
+        for x in options[:2]:
+            got = self.ask("plan", wish={"task": "fix the pager of shop"}, picked=x["key"])
+            self.assertEqual(got["plan"]["project"]["name"], x["say"])
+            self.assertEqual(self.ask("plan", wish={"task": f"fix the pager of {x['say']}"})["project"], x["key"])
 
     def test_a_folder_that_was_left_out_or_is_a_worktree_is_no_new_project(self):
         secret = self.folder("roots", "secret")

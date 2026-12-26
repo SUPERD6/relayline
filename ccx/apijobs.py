@@ -574,7 +574,7 @@ class Facts:
             return "told_not_to"
         if self.review in ("passed", "issues"):
             return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else \
-                "no_check" if self.check == "missing" else None
+                "no_check" if review.get("reason") in ("no acceptance command", "only the sub-agent's own check") else None
         return {"not_independent": None if review_status(rec) == "mutual" else "same_company", "skipped": "small"}.get(self.review)
 
     def findings(self) -> list[dict] | None:

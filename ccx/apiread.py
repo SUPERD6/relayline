@@ -12,11 +12,12 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, apijobs, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -55,7 +56,12 @@ class Refused(Exception):
 
 # Two versions of ccx may answer at once (a page that was open during an update). They make a row in two ways, so each would find
 # all rows of the other changed, for ever (#2029): each way has digests and numbers of its own. Read when this file is loaded.
-FORM = hashlib.sha256(b"".join(f.read_bytes() for f in (Path(__file__), Path(apijobs.__file__), apispec.FILE))).hexdigest()[:8]
+def _form() -> str:
+    files = sorted([*Path(__file__).parent.rglob("*.py"), apispec.FILE])
+    return hashlib.sha256(repr([(str(f), s.st_size, s.st_mtime_ns) for f in files for s in (f.stat(),)]).encode()).hexdigest()[:8]
+
+
+FORM = _form()
 FORMS = 4                       # kept; an older one that comes back finds every row changed once
 
 
@@ -118,10 +124,9 @@ class Seen:
             if (changed or gone) and not db.execute("SELECT id FROM store").fetchone():
                 db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
             for x in (*changed, *gone):
-                db.execute("INSERT OR REPLACE INTO noted SELECT ?,?,?,?,?,coalesce(max(n),0)+1,? FROM noted WHERE form=?",
-                           (self.form, *x, *new.get(x, (None, "")), now, self.form))
+                db.execute("INSERT OR REPLACE INTO noted SELECT ?,?,?,?,?,coalesce(max(n),0)+1,? FROM noted", (self.form, *x, *new.get(x, (None, "")), now))
             if changed and not old:
-                db.execute("DELETE FROM noted WHERE form NOT IN (SELECT form FROM noted GROUP BY form ORDER BY max(at) DESC LIMIT ?)", (FORMS,))
+                db.execute("DELETE FROM noted WHERE form NOT IN (SELECT form FROM noted GROUP BY form ORDER BY max(at) DESC, max(n) DESC LIMIT ?)", (FORMS,))
             store, _, last = self._stands(db).partition(".")
             news = None
             if since is not None:
@@ -345,7 +350,12 @@ class Reads:
         for root in (*([self.shared.here] if here else []), *(root for root, _ in self.shared.found.values())):
             if root.is_dir():
                 roots.setdefault(viewdata.project_key(root), root)
-        return sorted((kept({"id": pid, "name": line(named.get(pid) or root.name, 80) or str(root), "folder": str(root),
+        names = {pid: line(named.get(pid) or root.name, 80) or str(root) for pid, root in roots.items()}
+        often = Counter(x.casefold() for x in names.values())
+        for pid, root in roots.items():                    # two folders with one name cannot be told apart by it
+            if often[names[pid].casefold()] > 1:
+                names[pid] = line(f"{root.parent.name}/{root.name}", 80)
+        return sorted((kept({"id": pid, "name": names[pid], "folder": str(root),
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0), "here": pid == here or None})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
 

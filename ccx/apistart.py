@@ -96,6 +96,12 @@ class Starts(Jobs):
         return out
 
 
+def _called(row: dict) -> set[str]:
+    """What people call a project: "shop" also where the list says "client/shop", because another one has that name too."""
+    folder = Path(row["folder"]).name
+    return {row["name"], *([folder] if row["name"].endswith("/" + folder) else [])}
+
+
 class Plans:
     def __init__(self, reads: Reads, checks: dict | None = None):
         self.reads, self.p, self.checks, self.starts = reads, reads.p, dict(checks or {}), {}
@@ -133,7 +139,7 @@ class Plans:
             rows = {x["id"]: x for x in everything["projects"]}
         project = project or self._which(task, a.get("open"), rows)
         if not project:                                    # first, so that every later answer goes back with it
-            return {"wish": wish, "ask": self._ask_project(task, rows, lang)}
+            return {"wish": wish, "ask": self._ask_project(task, rows, lang, a.get("open"))}
         ask = self._unclear(wish, everything["agents"], caller, lang)
         if picked not in (None, *rows):
             if not ask or picked not in [o["key"] for o in ask["options"]]:
@@ -217,7 +223,7 @@ class Plans:
     def _which(self, text: str, open_: str | None, rows: dict) -> str | None:
         """The project the task names, else the one the page has open, else the one the text is clearly about."""
         catalog = {viewdata.project_key(viewdata.shown_project(f)): e for f, e in self.reads.catalog().items()}
-        spots = [(i, j, pid) for pid, x in rows.items() for name in {x["name"], *((catalog.get(pid) or {}).get("aliases") or [])}
+        spots = [(i, j, pid) for pid, x in rows.items() for name in {*_called(x), *((catalog.get(pid) or {}).get("aliases") or [])}
                  for i, j in projects._said_at(str(name), text)]
         said = {pid for i, j, pid in spots                 # "shop" inside "old shop" is not said on its own
                 if not any(x <= i and j <= y and y - x > j - i for x, y, _ in spots)}
@@ -230,11 +236,11 @@ class Plans:
         guess = projects.where({"projects": list(catalog.values())}, text)["pick"]
         return next((pid for pid, e in catalog.items() if guess and e.get("name") == guess and pid in rows), None)
 
-    def _ask_project(self, text: str, rows: dict, lang) -> dict:
+    def _ask_project(self, text: str, rows: dict, lang, open_: str | None = None) -> dict:
         if not rows:                                       # how to add one: nothing here can
             return {**self._need("project", "no_project", [], lang), "yourself": say("api_do_project", self.p, lang=lang)}
-        said = [pid for pid, x in rows.items() if projects._said_at(x["name"], text)]
-        first = [*said, *(pid for pid in rows if pid not in said)][:ASKED]
+        said = [pid for pid, x in rows.items() if any(projects._said_at(name, text) for name in _called(x))]
+        first = list(dict.fromkeys([*said[:ASKED - 1], *([open_] if open_ in rows else []), *said, *rows]))[:ASKED]
         return self._need("project", "project", [{"key": pid, "say": rows[pid]["name"]} for pid in first], lang)
 
     def _line(self, wish: dict, project: dict, agents: list[dict], caller: Caller, lang) -> dict:

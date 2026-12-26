@@ -186,7 +186,9 @@
   function openPick(on, part = "to") { open.pick = on; draw(); if (on) $("pick-" + part)?.querySelector("[aria-pressed=true]")?.focus(); }
 
   /* The project in the box counts only when it was picked by hand, or was in the last answer; else the text may name another. */
-  const where = () => ({project: own ? $("project").value : undefined, open: own ? undefined : $("project").value || undefined});
+  let wanted = "";                 // the project of the last plan: one found a moment ago is not in the list yet
+  const inside = () => $("project").value || wanted;
+  const where = () => ({project: own ? inside() : undefined, open: own ? undefined : inside() || undefined});
   const body = more => ({text: $("say").value, ...where(), ...(Object.keys(pick).length && {wish: pick}), ...more});
   const replan = (w, more) => plan({wish: w, ...(answer?.project && !own && {project: answer.project, open: undefined}), ...more});
   const flag = text => cleared === text && {not_secret: true};
@@ -200,7 +202,7 @@
       const out = await call("plan", {...now, ...flag(now.text)});
       if (mine !== seq) return;
       answer = out; sent = now; beside = {};
-      if (out.project) $("project").value = out.project;
+      if (out.project) $("project").value = wanted = out.project;
     } catch (e) {
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
@@ -219,7 +221,7 @@
     const mine = seq;
     let p = answer;
     if (waiting("box")) return;
-    const moved = own && $("project").value !== p.project;
+    const moved = own && inside() !== p.project;
     if (moved || attached("box").attached?.join() !== sent.attached?.join()) { toast(t("e_replan")); return again(moved ? where() : undefined); }       // not what was planned
     const used = [...bag("box")];
     busy = true; draw();
@@ -311,7 +313,7 @@
   /* When it ended; of one at work, when it last moved; else since when it waits, or when it began. `changed_at` alone will not do: a new version of ccx may notice a change in every job. */
   const age = (j, at = j.ended_at || j.state === "running" && j.changed_at || data.needs.find(n => n.id === j.need)?.since || j.started_at) => at && ago(at);
   const LANES = [["needs_you", "needs"], ["doing", "doing"], ["reviewing", "reviewing"], ["", "broken"], ["ended", "done"]];
-  const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "unreadable"];        // it ended, and not with a result to accept as it is
+  const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "needs_the_person", "unreadable"];        // it ended, and not with a result to accept as it is
   /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
   const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
@@ -425,7 +427,7 @@
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
-    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") ? "" : ".primary"),      // its question comes first
+    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
       can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
@@ -492,7 +494,7 @@
     const w = wish(), set = w.to || w.reviewer || w.no_review;
     $("who").textContent = set ? t("who_set", {who: [w.to ? name(w.to.agent) : t("auto"), w.no_review ? t("no_review") : w.reviewer && t("o_review", {who: name(w.reviewer.agent)})].filter(Boolean).join(zh() ? "，" : ", ")}) : t("who_auto");
     $("who").classList.toggle("set", !!set); $("who").setAttribute("aria-expanded", String(open.pick)); $("pick").hidden = !open.pick;
-    put("project", data.projects.map(p => [p.id, p.name]), () => { const was = $("project").value; return data.projects.map(p => h("option", {value: p.id, selected: was ? p.id === was : !!p.here}, p.name)); });
+    put("project", data.projects.map(p => [p.id, p.name]), () => { const was = inside(); return data.projects.map(p => h("option", {value: p.id, selected: was ? p.id === was : !!p.here}, p.name)); });
     const minute = Math.floor(clock() / 60), stray = confirm && (!confirm.job || confirm.job !== job?.job.id);
     put("agents", [data.agents, data.spend, open.quota], agents);
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
@@ -509,7 +511,7 @@
   let lost = 0;
   function offline(e) {
     lost = e ? lost || clock() : 0; $("offline").hidden = !e;
-    if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : clock() - lost < 20 ? "offline" : "offline_long");
+    if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : e.code !== "net" || clock() - lost < 20 ? "offline" : "offline_long");
   }
   let loads = 0;
   async function load() {

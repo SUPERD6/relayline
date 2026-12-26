@@ -161,6 +161,15 @@ class TestFromASentenceToAResult(Writes):
             b.evaluate("document.querySelector('[data-f=start]').click()")
             b.wait_for("!!document.querySelector('#job [data-f=accept]')")
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+        # a project made since, named once: the box shows it when the list has it, and the next sentence goes there too
+        new = self.work.parent / "newproj"
+        new.mkdir()
+        (new / "AGENTS.md").write_text("x", encoding="utf-8")
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        for text in ("Codex 写，不用审。把 newproj 的标题改掉", "Codex 写，不用审。再把页脚也改了"):
+            b.evaluate(SAY % text)
+            b.wait_for("document.querySelector('[data-f=start]') && document.querySelector('#reply .line b')?.innerText==='newproj'")
+            b.wait_for("document.getElementById('project').selectedOptions[0]?.innerText==='newproj'")
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_a_pasted_screenshot_and_a_dropped_file_reach_the_ai(self):

@@ -28,8 +28,9 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another), one that is picked, or one named in the
-  task. A folder made a moment ago counts too, by its name, when it lies beside the projects ccx knows or under a root in `projects.roots`. When it is not clear which one is
-  meant, the page asks; with no project at all it says how to open one.
+  task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
+  looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
+  meant, the page asks; two with one name are shown as `parent/name`. With no project at all it says how to open one.
 - **Tested, or not:** ccx runs a check only where one is set for that project. The plan says whether there is one. Without one nothing is tested, and
   a change is reviewed even when it is small, up to 20 such reviews a day (`[review] weak_daily`), unless you say "no review".
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its

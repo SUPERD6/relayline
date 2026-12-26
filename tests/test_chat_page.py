@@ -693,7 +693,7 @@ def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypatch):
     row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
-    as_it_is = {"s4": {"state": "failed", "proof": "unfinished"}, "s5": {"in_folder": "no", "files": 1}, "s6": {"state": "stopped", "proof": "unfinished"},
+    as_it_is = {"s4": {"state": "failed", "proof": "unfinished"}, "s5": {"in_folder": "no", "files": 1}, "s6": {"state": "needs_the_person", "proof": "unfinished"},
                 "s3": {"stopping": True}, "s2": {"stopping": True}, "s1": {"need": "n-quota", "state": "failed", "can": ["accept", "go_on"]}}
     more = [{"id": "n-quota", "kind": "out_of_quota", "ask": "Nobody has quota left", "options": [], "job": "s1", "yourself": "type `ccx resume s1`"},
             {"id": "n-in", "kind": "sign_in", "ask": "Sign in", "options": [], "yourself": "codex login"}]
@@ -712,9 +712,10 @@ def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypa
         assert b.evaluate("document.querySelector('.broken .grouphead').innerText").split() == "Stopped or not right yet 2".split()
         assert "not in your project yet" in b.evaluate("document.querySelector('[data-f=s5]').innerText")
         assert "finished first" in b.evaluate("document.querySelector('[data-f=s3]').innerText") and "finished first" not in b.evaluate("document.querySelector('[data-f=s2]').innerText")
-        # nobody had quota: going on is one click here too
+        # nobody had quota: going on is one click here too, and the one to click first
         b.evaluate("document.querySelector('[data-f=s1]').click()")
         b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+        assert b.evaluate("[...document.querySelectorAll('#job .primary')].map(n=>n.dataset.f).join()") == "goon"
         # one thing waits and has no job: "1", not "1 00"
         monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "jobs": [], "needs": more[1:]})
         b.call("Page.reload")
@@ -734,7 +735,11 @@ def test_a_page_whose_ccx_is_gone_says_what_to_do(served, tmp_path, monkeypatch)
         b.evaluate("(()=>{const now=performance.now.bind(performance);window.ahead=0;performance.now=()=>now()+window.ahead;"
                    "window.fetch=async()=>{throw new Error('gone')}})()")
         b.wait_for("document.getElementById('offline').innerText.includes('Trying again')")
-        b.evaluate("window.ahead=30000")
+        # it does answer, only not well: opening the page again would not help
+        b.evaluate("window.ahead=30000;window.gone=window.fetch;window.fetch=async()=>new Response('{}',{status:500})")
+        time.sleep(2)
+        assert "Trying again" in b.evaluate("document.getElementById('offline').innerText")
+        b.evaluate("window.fetch=window.gone")
         b.wait_for("document.getElementById('offline').innerText.includes('open the page again')")
     finally:
         b.close()

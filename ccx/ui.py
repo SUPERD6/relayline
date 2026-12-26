@@ -3562,9 +3562,10 @@ class UI:
 
     def woke(self, slept: float) -> None:
         """The time the computer slept is not held against the page, which could not say anything then either."""
-        self.started += slept
+        now = time.time()                                  # its first word after the sleep may be here already
+        self.started = min(now, self.started + slept)
         if self.last_beat:
-            self.last_beat += slept
+            self.last_beat = min(now, self.last_beat + slept)
 
     def idle_for(self, now: float | None = None) -> float:
         now = now or time.time()

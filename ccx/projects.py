@@ -16,6 +16,7 @@ package name, Chinese names in titles), rule files, state files (STATUS, handoff
 last activity, and what was done lately (latest commit subjects, project journal lines)."""
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
@@ -41,6 +42,7 @@ SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dis
 TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?=[a-z_]*[0-9])[a-z0-9_]{8}", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
+NEW_S = 7 * 86400            # a folder without any mark beside a known project may be a new one for so long after something was put in it
 BESIDE = 40                  # known projects whose neighbours are looked at for a new one that a sentence names
 CJK = re.compile(r"[㐀-鿿豈-﫿]{2,}")
 
@@ -518,16 +520,17 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
             "missing_roots": missing, "projects": projects}
 
 
-def named_new(text: str, roots: list[str], known: list[Path], exclude: list[str]) -> list[tuple[Path, bool]]:
+def named_new(text: str, roots: list[str], known: list[Path], exclude: list[str], now: float | None = None) -> list[tuple[Path, bool]]:
     """Folders the text names that no scan has seen yet: right under a root, or beside a known project. True: it looks like a
-    project. Without a mark it counts only under a root, and the person should be asked. Cheap: folder names are read, no tree."""
+    project. Without a mark it counts only under a root, or beside a project when it is new (often still empty), and the person
+    should be asked. Cheap: folder names are read, no tree."""
     left_out, have = _left_out([*roots, *(str(k.parent) for k in known[:BESIDE])], exclude), {_real(str(k)) for k in known}
     under = {_real(str(_full(r))): _full(r) for r in roots}
     beside = {_real(str(k.parent)): k.parent for k in known[:BESIDE]}
-    out = []
+    out, said, new = [], " ".join(text.casefold().split()), (now or time.time()) - NEW_S
     for key, base in {**beside, **under}.items():
         for name in _names(base)[1]:
-            if name.startswith(".") or name.casefold() in SKIP_DIRS or TEMP_NAME.fullmatch(name) or not _said_at(name, text):
+            if " ".join(name.casefold().split()) not in said or name.startswith(".") or name.casefold() in SKIP_DIRS or TEMP_NAME.fullmatch(name) or not _said_at(name, text):
                 continue
             c = base / name
             real = _real(str(c))
@@ -535,8 +538,9 @@ def named_new(text: str, roots: list[str], known: list[Path], exclude: list[str]
                 continue
             have.add(real)
             marked = bool(_kind(*_names(c), 1))
-            if marked or key in under:
-                out.append((c, marked))
+            with contextlib.suppress(OSError):
+                if marked or key in under or c.stat().st_mtime > new:
+                    out.append((c, marked))
     return out
 
 
