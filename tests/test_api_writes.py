@@ -3,6 +3,7 @@ undo with confirm, answer. None of them acts on what the caller has not seen, an
 import contextlib
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -143,26 +144,44 @@ class TestStop(Writes):
         self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
         self.assertEqual(self.ended(jid)["state"], "stopped")
 
-    def test_what_goes_on_is_told_also_before_the_record_is_closed(self):
-        """On a slow computer the job is still "at work" in its record when the stop is answered."""
-        with writes(**HANGS):
-            jid = self.begin()
-        said = {**self.left(jid, 7), "state": "running", "requested": True}
+    def at_work(self, **more):
+        """The record of a job at work that no ccx looks after: it stays as it is, however fast this computer is."""
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {
+            "run_id": rid, "cwd": str(self.work), "to": "codex", "agent": "codex", "tier": "T2", "first_rung": "codex:gpt-x:low", "mode": "write",
+            "state": "running", "label": f"job {rid}", "caller": "user", "attempts": [], "ts": time.time(), "host": socket.gethostname(),
+            "ccx_pid": os.getpid(), "pid": os.getpid(), **more})
+        (self.p.runs / rid / "beat").touch()
+        (self.p.runs / rid / "stop.request").touch()
+        return rid
 
-        def asked(p, *_):
-            (p.runs / jid / "stop.request").touch()
-            return said
-        def all_asked(p, wait):
-            asked(p)
-            return {"stopped": [], "stop_unknown": [said]}
+    def test_what_goes_on_is_told_also_before_the_record_is_closed(self):
+        """On a slow computer the job is still "at work" in its record when the stop is answered; also when it is asked for again."""
+        jid, kid = self.at_work(), subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        said = {**self.left(jid, kid.pid), "state": "running", "requested": True}
+        over = {"run_id": jid, "stopped": True, "status": "stopped", "state": "running"}
         for which in ({"job": jid}, {"project": self.pid}, {"all": True}):
-            with self.subTest(which), mock.patch.object(stop, "stop_for_cli", asked), mock.patch.object(stop, "stop_all", all_asked):
-                got = self.ask("stop", **which, request_id=str(which))
-                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
-                self.assertIn("bash (7)", got["failed"][0]["why"])
-        (self.p.runs / jid / "stop.request").unlink()
-        self.ask("stop", job=jid, request_id="over")
-        self.ended(jid)
+            for row in (said, over):                       # asked for again, `stop` finds its AI gone and names nothing more
+                with self.subTest(which, again=row is over), mock.patch.object(stop, "stop_for_cli", lambda *_: row), \
+                        mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": [row]}):
+                    got = self.ask("stop", **which, request_id=str(which))
+                    self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
+                    self.assertIn(f"bash ({kid.pid})", got["failed"][0]["why"])
+
+    def test_what_the_fix_round_left_is_told_when_the_round_before_it_was_asked_to_stop(self):
+        """That round had just ended: `stop` stops the one that began after it, and says so in `run_id`."""
+        jid, then = self.at_work(), []
+
+        def on_to_the_next(p, rid, wait):
+            if not then:
+                ledger.write_record(self.p.runs / jid, {**ledger.load_run(self.p, jid), "state": "finished", "ok": True})
+                then.append(self.at_work(resumed_from=jid, review_round=1))
+            return {**self.left(then[0], 7), "state": "running", "requested": True}
+        with mock.patch.object(stop, "stop_for_cli", on_to_the_next):
+            got = self.ask("stop", job=jid, request_id="1")
+        self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
+        self.assertIn("bash (7)", got["failed"][0]["why"])
 
     def test_a_stop_of_everything_names_what_an_earlier_one_left(self):
         """#2079: `stop.stop_all` names it each time; no job is at work any more, so nothing else would."""
