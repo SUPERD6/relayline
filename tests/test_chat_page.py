@@ -179,7 +179,7 @@ def test_a_made_up_job_goes_through_its_life():
 def test_another_ai_goes_on_with_a_made_up_job():
     demo = Demo()
     row = next(r for r in demo("look")["jobs"] if "go_on" in r["can"] and r["by"]["agent"] != "claude")
-    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, say="补一个测试")["ok"]         # as the page sends it: no model
+    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, say="补一个测试")["done"]        # as the page sends it: no model
     new = demo.row(row["id"])
     assert new["state"] == "running" and new["by"]["agent"] == "claude" and new["by"]["model"]
     assert (new["moved"]["from"]["agent"], new["moved"]["to"]["agent"]) == (row["by"]["agent"], "claude")

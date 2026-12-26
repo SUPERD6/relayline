@@ -462,7 +462,7 @@ class Sample:
             new = _by(to["agent"], to.get("model") or MODELS[to["agent"]][0][0])
             if (j.get("reviewer") or {}).get("agent") == new["agent"]:
                 j["reviewer"] = j["by"]
-            j.update(by=new, moved={"from": j["by"], "to": new})
+            j.update(by=new, moved={"from": j["by"], "to": new, "named": True, "why": _w("你换的", "you gave it over")})
         return self._did(_w("接着做了。", "It goes on."), self._run(j, asked.get("say")))
 
     @staticmethod
