@@ -1,0 +1,24 @@
+# Not for main: three new test files on the systems the cloud machine is not.
+name: try-windows
+on:
+  push:
+    branches: ["try/three-new-tests"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -n 4 tests/test_report_publish.py tests/test_sync_mcp_keys.py tests/test_words_hidden.py
