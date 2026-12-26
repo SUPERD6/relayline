@@ -19,6 +19,7 @@ from .untracked import behind_link, blobs, marks_of, undo_path
 
 NO_FILTER = (b"unspecified", b"unset")
 _UNKNOWN = object()
+EMPTY = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")      # no text in it
 
 
 def _git(repo: Path, *args: str, data: bytes = b"") -> bytes:
@@ -140,6 +141,33 @@ def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, byt
                 mode, _, blob = said.split()
                 out[os.fsdecode(name)] = (mode, blob)
     return out
+
+
+def staged_before(repo: Path, base: str, start: str | None, names: list[str]) -> dict[str, str]:
+    """{name: its entry in the index as the run began} where that was another version than the file itself had."""
+    if not names or not start or start == base:
+        return {}
+    was, files = _rows(repo, start, names), _rows(repo, base, names)
+    return {n: os.fsdecode(b"%s %s 0" % x) for n, x in was.items() if n in files and x != files[n] and b"160000" not in (x[0], files[n][0])}
+
+
+def only_staged(repo: Path, names: list[str], trees: list[str | None]) -> list[str]:
+    """Those of which the index holds a version that nothing else has: not the file as it is now, not any of these trees."""
+    entries, left = b"", {}
+    for i in range(0, len(names), 100):
+        entries += _git(repo, "ls-files", "-s", "-z", "--full-name", "--", *names[i:i + 100])
+    for row in entries.split(b"\0"):
+        said, _, name = row.partition(b"\t")
+        if name and said[:6] != b"160000" and said.endswith(b" 0") and (blob := said.split()[1]) not in EMPTY:
+            left[os.fsdecode(name)] = blob
+    for tree in dict.fromkeys(t for t in trees if t):
+        if not left:
+            break
+        with suppress(OSError, subprocess.CalledProcessError):         # git has cleaned it up
+            has = _rows(repo, tree, sorted(left))
+            left = {n: blob for n, blob in left.items() if n not in has or has[n][1] != blob}
+    now = blobs(repo, sorted(left)) if left else {}
+    return sorted(n for n, blob in left.items() if now.get(n, "").encode() != blob)
 
 
 def _where(repo: Path, ours: dict[str, tuple[Path, str | list]]) -> dict[str, tuple[bytes, bytes]]:
@@ -299,7 +327,9 @@ class Join:
             if len(entry) > 1 or stage != "0" or mode not in ("100644", "100755"):
                 return None
             to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == left[0] else mode
-            if os.fsencode(blob) not in (before[1], began[1] if began else None):
+            if began and began[1] != before[1] and os.fsencode(blob) == left[1]:        # the run staged it over what was staged
+                row = f"{os.fsdecode(began[0])} {os.fsdecode(began[1])} 0"
+            elif os.fsencode(blob) not in (before[1], began[1] if began else None):
                 was_in = self._text(blob)
                 if (to := without.join(end, was_in, start)) is None:
                     return None

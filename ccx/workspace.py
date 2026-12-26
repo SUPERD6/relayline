@@ -3306,7 +3306,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     for x in uncertain.intersection(restore):
         if kind[x] != "dir":
             kind[x] = "unknown"
-    late_tracked, late_new, told, carried, unseen, joined_in = [], [], "", [], [], {}
+    late_tracked, late_new, told, carried, unseen, joined_in, staged_only = [], [], "", [], [], {}, []
     if not git_failed:
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files, kind,
                                                            {*pairs.values(), *staged_pairs.values()},
@@ -3347,6 +3347,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         unseen += [*repos, *(n for n in new_files if n.endswith("/") and _is_real_folder(repo / n[:-1])
                              and not (sure and n in late_new and n[:-1] not in at_end))]
         late_new = [n for n in late_new if n not in unseen]
+        # `git add`, and then the file was put back: that version is nowhere else
+        in_index = [n for n in restore if n not in {*late_tracked, *mixed} and kind[n] not in ("gone", "dir")]
+        try:
+            staged_only = undoback.only_staged(repo, in_index, [
+                "HEAD", base, _index_at_start(repo, base, snap.get("head"), snap.get("start_index")),
+                *(t for s in of_group for t in (s.get("end_index"), _after(s).get("tree")))])
+        except (OSError, subprocess.CalledProcessError):
+            staged_only = in_index
+        mixed = sorted({*mixed, *staged_only})
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
@@ -3369,6 +3378,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         left, late_tracked, late_new = ([n for n in x if n not in joined_in] for x in (left, late_tracked, late_new))
     if mixed:
         later = _later_runs(p, run_id, snap, repo, broken, sorted({*left, *mixed, *other_names}), set(joined))
+        if staged_only := [n for n in staged_only if n in mixed]:
+            later = (f"Of these a version is only in the git index (`git diff --cached` shows it): {_names(staged_only)}: commit it, or take it out with "
+                     "`git restore --staged <file>` (有一版只在暂存区里：先提交，或者取消暂存)" + (f". {later}" if later else ""))
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left and x not in joined_in]
     new_files = [x for x in new_files if x not in left]
@@ -3523,12 +3535,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if blocked or aside:
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
-    index_at_plan, stage_only, same_entry, working_at_plan = None, set(), set(), {}
+    index_at_plan, stage_only, same_entry, working_at_plan, first = None, set(), set(), {}, {}
     if not git_failed:
         index_at_plan = _undo_index(repo, [*restore, *planned, *joined_in])
+        start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
         if missing := [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]:
-            start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
             stage_only, same_entry = _missing_with_staged_edits(repo, base, start, missing)
+        # another version was staged as the run began: the file comes back, and that version to the index
+        first = undoback.staged_before(repo, base, start, [r for r in restore if r not in stage_only and r not in ours])
+        same_entry |= {*first}
     if apply:
         for rel in unpaired:
             if kind[rel] in ("file", "other"):
@@ -3748,7 +3763,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                               f"{why}. Run {again} once that is dealt with"
                                               + (f". The copies already made are in {trash}" if backed_up else "")}
                 steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned, *joined_in]), back if own_hand else None,
-                                       {n: x[3] for n, x in joined_in.items() if x[3]})
+                                       {**{n: first[n] for n in todo if n in first and (index_at_plan or {}).get(n) != [first[n]]},
+                                        **{n: x[3] for n, x in joined_in.items() if x[3]}})
                 if own_hand:
                     back.do()
                 # that took time: is there still what was copied, and nothing where nothing was?
