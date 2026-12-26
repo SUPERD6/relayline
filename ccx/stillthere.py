@@ -140,6 +140,16 @@ def came_in(root: Path, sha: str, tip: str) -> tuple[str | None, str]:
     return next(((x[1], x[0]) for x in reversed(rows) if x[1] not in inside), (None, sha))
 
 
+def out_again(root: Path, base: str, work: str, tip: str) -> tuple[bool | None, set[str]]:
+    """(is all that came in between these two commits out of `tip` again, None: git cannot tell; its files that are not there as
+    they were before it)."""
+    files = names(root, "diff-tree", "-r", "--name-only", base, work) & names(root, "diff-tree", "-r", "--name-only", base, tip)
+    if not files and autonomy._git(root, "diff-tree", "--quiet", base, work)[0] in (0, 1):
+        return True, files
+    tree = merge_tree(root, tip, base, f"--merge-base={work}")          # would taking it out change nothing?
+    return tree and tree == autonomy._git(root, "rev-parse", f"{tip}^{{tree}}")[1], files
+
+
 def not_all_there(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
     """`tip` has the piece's commit `sha` already: None when its changes are still there too, else why not (a revert
     leaves the commit in). What brought it in, a merge or the run itself, is merged again and must change nothing."""
