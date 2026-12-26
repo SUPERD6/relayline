@@ -189,14 +189,14 @@ def test_real_git_bypasses_are_not_clean(tmp_path, name, act, word):
 
 
 def test_real_git_rename_of_a_test_file_has_no_lines_but_is_seen(tmp_path):
-    # `git mv` of the failing test out of collection: git diff gives the new name only, 0 changed lines and
-    # edited_tests empty; --no-renames name-status still shows the old name as deleted
+    # `git mv` of the failing test out of collection: git diff gives the new name only and 0 changed lines, and it
+    # counts as an edited test all the same; --no-renames name-status still shows the old name as deleted
     from ccx.workspace import undo_snapshot as snapshot
     repo = _repo_427(tmp_path)
     snap = snapshot(repo)
     git(repo, "mv", "test_acceptance.py", "acceptance_off.py")
     actual, diff = review.changes(repo, snap)
-    assert review.edited_tests(diff) == [] and review.changed_lines(diff) == 0
+    assert review.edited_tests(diff) == ["test_acceptance.py"] and review.changed_lines(diff) == 0
     assert ("D", "test_acceptance.py") in review.name_status(repo, snap, actual)
 
 

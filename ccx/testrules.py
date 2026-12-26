@@ -2,6 +2,7 @@
 changed test settings. Reads names and diffs only."""
 from __future__ import annotations
 
+import posixpath
 import re
 
 from .changed import CODE_SUFFIXES, OLD_TEXT_UNKNOWN, _norm, is_test_file
@@ -191,10 +192,30 @@ def _changes_the_rules(old: str | None, new: str | None, lines: list[str]) -> bo
         not base.startswith("vite.") or any(re.search(r"\btest\b", x) for x in lines))
 
 
+def _called(name: str) -> set[str]:
+    """The ways a runner knows a file by its name as one with tests."""
+    low = name.lower()
+    if low.endswith(".py"):
+        return ({"pytest"} if low.startswith("test_") or low.endswith("_test.py") else set()) | (
+            {"unittest"} if low.startswith("test") else set())
+    return {"name"} if re.search(r"^[Tt]est|(?:[._-](?:test|spec)s?|[a-z0-9](?:Test|Spec)s?)\.\w+$", name) else set()
+
+
+def _may_not_run(old: str, new: str) -> bool:
+    """An old test file has another name now by which a runner may not find it: in another folder (the check may name the
+    one it was in), of another kind, or no longer called a test. A helper of the tests is none."""
+    was, now = (posixpath.split(f.replace("\\", "/")) for f in (old, new))
+    called, kind = _called(was[1]), posixpath.splitext(was[1])[1].lower()
+    if not called and (kind == ".py" or kind not in CODE_SUFFIXES):
+        return False
+    return was[0] != now[0] or kind != posixpath.splitext(now[1])[1].lower() or bool(called - _called(now[1]))
+
+
 def edited_tests(diff: str) -> list[str]:
     """Files whose change can make the earlier tests pass without the code being right, deleted ones included:
     - test files that existed before the run and lost or changed lines, or in which a test that was there got a mark that
-      switches it off (skip, xfail, another one's `.only`); other additions to old ones are fine, and so are new test
+      switches it off (skip, xfail, another one's `.only`), or that have a name now by which they may not be run any
+      more, without a changed line too; other additions to old ones are fine, and so are new test
       files without an `.only`, which with some runners stops every other file too.
       Round 5: a builder rewrote an existing regression test's assertion to fit its misreading of the task, and the
       passing check then proved nothing;
@@ -206,6 +227,8 @@ def edited_tests(diff: str) -> list[str]:
             name = new if new and is_test_settings(new) else old
         elif old and is_test_file(old) and (any(ln.startswith("-") for ln in lines) or _norm(old).endswith(
                 CODE_SUFFIXES) and not is_test_settings(old) and _marks_an_old_test(_norm(old), lines)):
+            name = old
+        elif old and new and old != new and is_test_file(old) and not is_test_settings(old) and _may_not_run(old, new):
             name = old
         elif new and old is None and is_test_file(new) and new.lower().endswith(_JS_CODE) and any(
                 ln.startswith("+") and _ONLY_JS.search(ln) for ln in lines):
