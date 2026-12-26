@@ -1,0 +1,27 @@
+# Not for main: a one-time run of one test file on Windows for batch/list-judged.
+name: try-list-judged
+on:
+  push:
+    branches: ["try/list-judged"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs -n auto --durations=10 tests/test_list_judged.py
