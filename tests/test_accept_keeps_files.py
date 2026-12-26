@@ -319,6 +319,24 @@ def test_what_cannot_be_told_is_no_and_is_said(tmp_path):
         assert "no file is left to sort out" in accept._by_hand(repo, "work", head, prev)
 
 
+def test_the_way_out_of_a_merge_that_somebody_amended_names_it_too(tmp_path):
+    """`git revert` writes over an ignored file just as well."""
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    (repo / "out").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+    git(repo, "worktree", "add", "-q", "-b", "side", str(tmp_path / "wt"))
+    git(tmp_path / "wt", "rm", "-q", "out")
+    git(tmp_path / "wt", "commit", "-qm", "side")
+    prev = git(repo, "rev-parse", "HEAD")
+    head = autonomy.merge_branch(repo, "side", "m")["head"]
+    git(repo, "commit", "-q", "--amend", "-m", "mine")
+    (repo / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
+    put(repo, "out/notes.txt")
+    said = accept._by_hand(repo, "work", head, prev)
+    assert "revert" in said and "out/notes.txt: move them away first" in said
+
+
 def test_two_that_share_no_history_are_gits_to_refuse(tmp_path):
     repo, _ = repo_with_run(tmp_path, lines=0)
     git(repo, "switch", "-q", "--orphan", "side")
@@ -333,7 +351,7 @@ def test_two_that_share_no_history_are_gits_to_refuse(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="the limit is another there")
 def test_a_very_long_name(tmp_path):
     repo, _ = repo_with_run(tmp_path, lines=0)
-    side(repo, lambda: (repo / ("n" * 250)).write_text("1", encoding="utf-8"))
+    side(repo, lambda: (repo / ("n" * 255)).write_text("1", encoding="utf-8"))
     with git_is(True):
         assert autonomy.merge_branch(repo, "side", "m")["merged"] is True
 

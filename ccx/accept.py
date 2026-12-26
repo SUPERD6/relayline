@@ -1095,7 +1095,8 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
                 "rebase 完这一块的改动仍在分支里，不想要就自己撤)")
     back, over, own = _sort_files(root, head, prev)
     still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
-    if still and (there := inway.by_tree(root, head, prev)) != []:
+    mixed = not still and _mixed(root, ref, head, prev)
+    if (still or mixed) and (there := inway.by_tree(root, head, prev)) != []:
         say.append(f"git writes over these, which it does not have, when it takes the merge out: {_few(there)}: move them away first "
                    "(这些没进 git，撤的时候会被盖掉，先移走)" if there else "look yourself whether a file that is not in git lies where "
                    "taking the merge out puts one back (先看看有没有没进 git 的文件会被盖掉)")
@@ -1114,7 +1115,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
                    "不再列出就不用做了), "
                    + (f"either keep the merge and just run `ccx q accept {keep}` again (想保留就直接重跑), or "
                       if keep else "") + "take the merge out: " + autonomy.way_back(root, branch, head, prev))
-    elif _mixed(root, ref, head, prev):
+    elif mixed:
         plain = autonomy.plain_name(branch)
         say.append(("" if plain else autonomy._name_note(branch)) + "take this piece out of that commit (in Windows "
                    "PowerShell 5.1 run the two parts one by one; 把这一块从那个提交里撤掉):\n"
