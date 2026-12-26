@@ -315,6 +315,8 @@ class TestCommands(AdapterEnv):
 
 @pytest.mark.usefixtures("asked")
 class TestConnected(JobsEnv):
+    agreed = False
+
     def test_an_ai_connected_over_mcp_is_told_who_can_say_yes_and_goes_on_after(self):
         self.env.pop("PYTHONPATH", None)
         c = self.client("write")
