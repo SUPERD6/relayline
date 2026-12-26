@@ -3320,9 +3320,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     out = {"run_id": run_id, "restore": sorted([*restore, *own_hand]) if own_hand else restore, "move_aside": new_files, "applied": False,
            "warning": scope, **({"untracked": sorted(loose)} if loose else {}), **({"joined": sorted(joined_in)} if joined_in else {})}
     if joined_in:
-        out["warning"] += (". Changed again since the run, in other lines: only what the run did is taken out of them, the later "
-                           f"changes stay, and nobody has checked that they work without it (后来在别处又改过，只拿掉它改的，后来改的留着；"
-                           f"留下的还能不能用没人检查过): {_names(sorted(joined_in))}")
+        out["joined_note"] = ("changed again since the run, in other lines: only what the run did is taken out of them and the later changes "
+                              "stay; nobody has checked that those work without it (这些文件后来在别处又改过：只拿掉它改的，后来改的留着；"
+                              f"留下的还能不能用，没人检查过): {_names(sorted(joined_in))}")
     if busy_run:                                  # #888: the preview works, and says what --apply would meet now
         out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:

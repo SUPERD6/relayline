@@ -30,6 +30,7 @@ CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproje
                     r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
 NOT_BACK = ("cannot_undo", "not_checked")           # what an undo says of files it has no copy of
+SAID = (*NOT_BACK, "joined_note")                   # and of those that were changed again since
 
 
 def touchy(names: list[str]) -> list[str]:
@@ -475,12 +476,12 @@ class Does:
         f = self._seen(a, caller)
         self._over(f, a)
         shown = self._undo_shown(f, a)
-        names = [*shown["restore"], *shown["move_aside"]] if not f.copy else [str(x) for x in f.copy["names"]]
-        n = f.copy["files"] if f.copy else len(names)
+        names = [*shown["restore"], *shown["move_aside"]] if not f.copy else filemoves.names_in(self.p, f.came_in or [f.work])
+        n = len(names)
         text = self._say("undo_last" if f.stays else "undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
         if rules := touchy(names):
             text += self._say("undo_rules", a, files=line(", ".join(rules[:5]) + ("…" if len(rules) > 5 else ""), 400))
-        text += "".join(f" {clean(shown[k])}." for k in NOT_BACK if shown[k])
+        text += "".join(f" {clean(shown[k])}." for k in SAID if shown[k])
         text += self._say("undo_named", a, title=f.title())                # an AI may have written it: last, and as a quote
         token = "c-" + uuid.uuid4().hex
         with closing(self._db()) as db:
@@ -496,16 +497,16 @@ class Does:
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not f.can_undo:
-            twice = f.copy and f.copy.get("in") and f.copy["files"]             # what it brought in the first time is under it
+            twice = f.came_in is None                                  # what git merged the first time is under it
             raise Refused("cannot", self._say("undo_twice" if twice else "no_undo", a))
         if f.copy:
-            return dict.fromkeys((*UNDO_LISTS, *NOT_BACK), [])
+            return dict.fromkeys((*UNDO_LISTS, *SAID), [])
         from .ui import undo_preview
         try:
             got = undo_preview(self.p, f.work["run_id"], full=True)
         except LookupError as exc:
             raise Refused("cannot", clean(exc.args[0])) from None
-        return {k: got.get(k) or [] for k in (*UNDO_LISTS, *NOT_BACK)}
+        return {k: got.get(k) or [] for k in (*UNDO_LISTS, *SAID)}
 
     def _stands(self, token: str, a: dict, caller: Caller) -> dict:
         with closing(self._db()) as db:
@@ -572,7 +573,7 @@ class Does:
         same(self._undo_shown(f, a))
         if f.copy:
             with self._moving(a):
-                filemoves.move_taken(self.p, f.work, False)
+                filemoves.move_taken(self.p, f.work, False, (f.came_in or [])[1:])
             return
         rid = f.work["run_id"]
         try:

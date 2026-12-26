@@ -65,28 +65,23 @@ def join(left: bytes, now: bytes, before: bytes, ends: bytes | None = None) -> b
     return now if out == texts[0] and not ends else _with_ends(out, now, ends or ends_of(now) or (None if ends_of(now) is None else ends_of(before)))
 
 
-def fit(top: Path, moves: list[tuple], work: Path) -> list[tuple]:
-    """`moves` as ccx/swap.py takes them, where somebody changed a file since: that change stays, and only the rest of it is
-    swapped, when the two fit together. The texts for that go into `work`. A move that does not fit is left as it was, so that
-    `swap` says so."""
-    out = []
-    for i, move in enumerate(moves):
-        name, was, old, to, new = move
-        there = print_of(top / name)
-        if there and there not in (was, to) and _plain(was) and _plain(to) and _plain(there) and print_of(old) == was and print_of(new) == to:
-            mine = work / f"{i}.now"
-            work.mkdir(parents=True, exist_ok=True)
-            mine.unlink(missing_ok=True)
-            copy_file(top / name, mine)
-            text = join(old.read_bytes(), mine.read_bytes(), new.read_bytes())
-            if text is not None and print_of(mine) == there:
-                (made := work / f"{i}.to").write_bytes(text)
-                runs = there.endswith("+x") if there.endswith("+x") != was.endswith("+x") else to.endswith("+x")
-                mode = stat.S_IMODE(mine.stat().st_mode) & ~0o111
-                os.chmod(made, mode | ((mode & 0o444) >> 2 if runs else 0))
-                move = (name, there, mine, print_of(made), made)
-        out.append(move)
-    return out
+def fit(now: tuple[str | None, Path], left: tuple[str | None, Path], before: tuple[str | None, Path], work: Path) -> tuple[Path, str, Path] | None:
+    """A file, each time as its print (ccx/swap.py) and where that text is: (a copy of `now`, the print of what it is to be, that
+    text), both beside `work`; None when it does not fit together."""
+    if not all(_plain(x) for x, _ in (now, left, before)) or print_of(left[1]) != left[0] or print_of(before[1]) != before[0]:
+        return None
+    mine, made = work.with_name(work.name + ".now"), work.with_name(work.name + ".to")
+    mine.unlink(missing_ok=True)
+    copy_file(now[1], mine)
+    text = join(left[1].read_bytes(), mine.read_bytes(), before[1].read_bytes())
+    if text is None or print_of(mine) != now[0]:
+        return None
+    made.unlink(missing_ok=True)
+    made.write_bytes(text)
+    runs = now[0].endswith("+x") if now[0].endswith("+x") != left[0].endswith("+x") else before[0].endswith("+x")
+    mode = stat.S_IMODE(mine.stat().st_mode) & ~0o111
+    os.chmod(made, mode | ((mode & 0o444) >> 2 if runs else 0))
+    return mine, print_of(made), made
 
 
 def _plain(said: str | None) -> bool:

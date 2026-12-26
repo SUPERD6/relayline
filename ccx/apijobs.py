@@ -210,6 +210,7 @@ class Facts:
         merged = {rid: out for rid, _, out in self.merges}
         if self.copy and not self.copy.get("in") and "to" not in self.copy and self.work["run_id"] in merged:
             self.copy = {}                                 # taken out here, and then git merged it: that is what counts
+        self.came_in = []                                  # the rounds whose files are in the project, None when git merged one of them
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -223,9 +224,10 @@ class Facts:
         self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
-            self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
+            self.came_in = filemoves.in_project(self.p, job.runs[:job.runs.index(self.work) + 1], landed) if self.copy.get("in") else []
+            self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
-                               "as_before": True if not self.copy.get("left") else None}) if out else {}
+                               "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}
             if self.taken_from:
                 self.undo = {"undone": self.taken_from["ts"]}
         if self.state == "done" and self.proof != "checked":

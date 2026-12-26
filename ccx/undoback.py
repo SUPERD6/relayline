@@ -11,7 +11,7 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-from . import lineends, notkept, swap, without
+from . import keptgit, lineends, notkept, swap, without
 from .gitpaths import _readable, unquoted
 from .keyfiles import is_key
 from .osproc import git_exe
@@ -241,7 +241,8 @@ class Join:
         """Without those that git or a program of the project's reads or merges in a way of its own."""
         said = _git(self.repo, "check-attr", "-z", "--stdin", "filter", "working-tree-encoding", "ident", "merge",
                     data=b"".join(os.fsencode(n) + b"\0" for n in names)).split(b"\0")
-        own = {os.fsdecode(n) for n, x in zip(said[::3], said[2::3]) if x not in NO_FILTER[:1]}
+        own = {os.fsdecode(n) for n, what, x in zip(said[::3], said[1::3], said[2::3])
+               if x != b"unspecified" and (x != b"unset" or what == b"merge" and not keptgit.active())}
         outside = behind_link(self.repo, names)
         return [n for n in names if n not in own and n not in outside and (at := swap.print_of(far(self.repo) / n)) and not at.startswith("link ")]
 
