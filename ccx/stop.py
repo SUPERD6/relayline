@@ -13,8 +13,9 @@ as user_stopped (#828). When nothing was left to run it ends finished with stop_
 A run already closed after its ccx process died whose sub-agent is still running (recover.left_running, its start
 checked) has that one process tree ended; one that cannot be checked is only named (#1213). The same two kinds hold for
 a record still `running` whose ccx process is gone (#1233); while that process is there, it holds the child and the
-number is ended as before. A kill request alone is never proof of exit (#1340). `killed` in an answer: this stop ended
-the sub-agent or saw it end; false also when the run's own ccx had ended it by then (`kind` says it was stopped).
+number is ended as before. A kill request alone is never proof of exit (#1340). `killed` in an answer: this stop's
+signal reached the sub-agent, or it saw it end. Mostly false when the run's own ccx was first (`kind` still says it was
+stopped), and false where the end could not be confirmed.
 --abandon claims the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
