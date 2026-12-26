@@ -53,6 +53,17 @@ class TestSameWords(Writes):
             self.assertEqual(self.ended(done["id"])["state"], "stopped")
         self.assertEqual(self.about(), (done["id"], ["same_done"]))
 
+    def test_nor_for_work_that_was_accepted_before(self):
+        done = self.made()
+        self.ask("accept", job=done["id"], seen=done["rev"], ok=True, say="fine", request_id="y")
+        row = self.ended(done["id"])
+        with writes(**HANGS):
+            self.ask("go_on", job=done["id"], seen=row["rev"], say="why so?", mode="read", request_id="q")
+            self.ask("stop", job=done["id"], request_id="s")
+            self.assertEqual(self.ended(done["id"])["state"], "stopped")
+        self.assertEqual(self.about(), (done["id"], ["same_done"]))
+        self.assertEqual(self.about(task="why so?"), (None, []))
+
     def test_a_plan_says_nothing_of_one_that_was_done_since(self):
         old = self.ask("plan", wish=self.WISH)["plan"]["id"]
         done = self.made()

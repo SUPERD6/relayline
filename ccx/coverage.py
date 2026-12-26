@@ -22,13 +22,13 @@ from typing import NamedTuple
 
 from .assessment import review_of, review_shown
 from .changed import is_test_file
+from .check_shell import needs_bash, only_commands
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
 from .testrules import edited_tests, is_test_settings
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
-_SEP = ("&&", "||", ";", "|")
 # options that take a value as the next token (so that value is not a path)
 _PYTEST_VAL = {"-k", "-m", "-p", "-c", "-o", "-W", "-n", "--rootdir", "--deselect", "--ignore", "--ignore-glob",
                "--maxfail", "--tb", "--junitxml", "--junit-xml", "--basetemp", "--confcutdir", "--override-ini",
@@ -49,24 +49,32 @@ _SKIP_DIRS = {".git", ".ccx", "node_modules", ".venv", "venv", "env", "__pycache
               "dist", "site-packages", ".mypy_cache", ".pytest_cache", "vendor", "target"}
 
 
-def _parts(cmd: str) -> list[list[str]]:
-    """The command split into simple commands at && || ; | outside quotes, each as shlex tokens (posix; Windows
-    backslashes read as slashes first, since shlex would take them as escapes)."""
+def _split(cmd: str) -> list[tuple[list[str], str]]:
+    """(simple command, what ends it) one after the other: split at && || ; | & and line ends outside quotes, each as shlex
+    tokens (posix; Windows backslashes read as slashes first, since shlex would take them as escapes)."""
+    text = only_commands(cmd or "").replace("\\", "/")
     try:
-        lex = shlex.shlex((cmd or "").replace("\\", "/"), posix=True, punctuation_chars="&|;<>")
+        lex = shlex.shlex(text, posix=True, punctuation_chars="&|;<>\n")
+        lex.whitespace, lex.commenters = " \t", ""
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:
-        toks = (cmd or "").replace("\\", "/").split()
-    out, cur = [], []
-    for t in toks:
-        if t in _SEP:
-            out.append(cur)
+        toks = [t for line in text.split("\n") for t in (*line.split(), "\n")]
+    out: list[tuple[list[str], str]] = []
+    cur: list[str] = []
+    for t in [*toks, ";"]:
+        if t and set(t) <= set("&|;\n"):
+            if cur:
+                out.append((cur, t.strip("\n") or ";"))
             cur = []
         else:
             cur.append(t)
-    out.append(cur)
-    return [p for p in out if p]
+    return out
+
+
+def _parts(cmd: str) -> list[list[str]]:
+    """The simple commands of a check (_split)."""
+    return [toks for toks, _ in _split(cmd)]
 
 
 def _runner(toks: list[str]) -> tuple[str, list[str]] | None:
@@ -210,10 +218,17 @@ def asked(cmd: str, settings: Callable[[str, list[str]], list[str]] | None = Non
     base = unsure = ""
     pattern = None
     always: list[str] = []                    # PYTEST_ADDOPTS, set anywhere before it
+    apart = os.name != "nt" or needs_bash(cmd or "")       # what a POSIX shell puts in the background does not move the rest
+    began, before = base, ""
 
     def at(p: str) -> str:
         return posixpath.normpath(base + p) if base and not p.startswith("/") and ":" not in p[:3] else p
-    for toks in _parts(cmd):
+    for toks, ends in _split(cmd):
+        if before == "&" and apart:
+            base = began
+        if before in ("", ";", "&"):
+            began = base
+        before = ends
         if toks[0] == "cd" and len(toks) == 2:
             d = toks[1] if toks[1].startswith("/") or ":" in toks[1][:3] else base + toks[1]
             d = posixpath.normpath(d)

@@ -4,11 +4,14 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import coverage as cv  # noqa: E402
 from ccx.assessment import check_status  # noqa: E402
+from ccx.check_shell import only_commands  # noqa: E402
+from ccx.dispatch import baseline_capable  # noqa: E402
 from ccx.receipt import evidence  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -28,6 +31,38 @@ class TestTargets(unittest.TestCase):
         self.assertEqual(cv.parse("pytest -nauto tests/test_x.py"), (["tests/test_x.py"], []))
         self.assertEqual(cv.parse("pytest -xk foo tests/test_x.py"), (["tests/test_x.py"], ["-k foo"]))
         self.assertEqual(cv.targets("cd sub && pytest && cd .. && pytest tests"), ["sub", "tests"])
+
+    def test_each_of_several_commands_counts(self):
+        """However they are put after one another: `&`, a new line."""
+        for cmd in ("pytest tests/a & pytest tests/b", "pytest tests/a&pytest tests/b", "pytest tests/a\npytest tests/b", "pytest tests/a\r\n\r\npytest tests/b\r\n",
+                    "pytest tests/a |& tail -3; pytest tests/b", "pytest tests/a > out.txt 2>&1 &\npytest tests/b 2>&1\nwait",
+                    "# don't stop\npytest tests/a  # both\npytest tests/b", "rem pytest tests/c\npytest tests/a\n:: pytest tests/d\npytest tests/b",
+                    "pytest \\\n  tests/a\npytest tests/b", "pytest ^\n tests/a\npytest tests/b", "pytest tests/a &&\npytest tests/b",
+                    "cat <<EOF > x\npytest tests/c\nEOF\npytest tests/a\npytest tests/b", "cat <<-'E' <<F\npytest c\n\tE\npytest d\nF\npytest tests/a; pytest tests/b"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual((cv.targets(cmd), cv.asked(cmd).runs), (["tests/a", "tests/b"], 2))
+        for cmd in ("pytest tests/a -k 'x & y'", 'pytest tests/a -k "x\ny"', "pytest tests/a >& out.txt", "pytest tests/a &> out.txt", "pytest tests/a &"):
+            self.assertEqual((cv.targets(cmd), cv.asked(cmd).runs), (["tests/a"], 1), cmd)
+
+    def test_a_command_beside_the_tests_is_seen(self):
+        for more in ("make test", "python check.py"):
+            for between in (" & ", "\n", " &\n"):
+                self.assertFalse(cv.only_tests(f"pytest tests{between}{more}"), between)
+                self.assertFalse(baseline_capable(f"pytest tests{between}{more}"), between)
+                self.assertEqual(cv.none_ran(f"pytest --co tests{between}{more}"), "")
+        self.assertTrue(cv.only_tests("cd sub\npytest a &\npytest b | tail -1"))
+        self.assertTrue(baseline_capable("pytest a\npytest b"))
+        self.assertEqual(cv.names_of("bash tools/a.sh & bash tools/b.sh\nbash tools/c.sh", ["tools/a.sh", "tools/b.sh", "tools/c.sh"]),
+                         ["tools/a.sh", "tools/b.sh", "tools/c.sh"])
+
+    def test_the_folder_of_each_command(self):
+        self.assertEqual(cv.targets("cd sub\npytest\ncd ..\npytest tests"), ["sub", "tests"])
+        with mock.patch.object(cv.os, "name", "posix"):
+            self.assertEqual(cv.targets("cd sub && pytest x & pytest tests"), ["sub/x", "tests"])      # a shell of its own
+        with mock.patch.object(cv.os, "name", "nt"):
+            self.assertEqual(cv.targets("cd sub && pytest x & pytest tests"), ["sub/x", "sub/tests"])
+        self.assertEqual(only_commands("cd tests\\\npytest", True), "cd tests/\npytest")
+        self.assertEqual(only_commands("pytest te\\\nsts", False), "pytest tests")
 
     def test_what_runs_no_test_is_no_run(self):
         for cmd in ("pytest --collect-only -q tests/test_x.py", "python -m pytest --co tests", "pytest -qV", "pytest --fixtures",

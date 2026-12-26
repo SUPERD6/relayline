@@ -100,6 +100,27 @@ _CMD_LITERAL = re.compile(r'"[^"]*"|\^.')                                      #
 _CMD_BLOCK = re.compile(r"[\s@]*(?:if|for)\b|(?:^|[&|(])[\s@]*\(", re.I)      # brackets that group commands
 
 
+def only_commands(cmd: str, windows: bool = os.name == "nt") -> str:
+    """The commands of a check as `every_line` runs them, to be read and not run: remarks and the texts of here-documents are
+    left out, and what goes on in the next line stands in one. A line end outside quotes ends a command then."""
+    text, out, waiting, at = cmd.replace("\r\n", "\n").replace("\r", "\n"), [], [], 0
+    text = "\n".join(x for x in text.replace("^\n", "").split("\n") if not _REMARK.match(x) or x.lstrip().startswith("#"))
+    while m := _POSIX_WORDS.search(text, at):
+        out.append(text[at:m.start()])
+        at = m.end()
+        if m["end"]:
+            waiting.append((m["tabs"], re.sub(r"""['"\\]""", "", m["end"])))
+        elif m[0] == "\\\n":                          # cmd.exe takes a path to a folder so, and ends the command
+            out.append("/\n" if windows and not out[-1][-1:].isspace() else "")
+        elif not m[0].startswith("#"):
+            out.append(m[0])
+        while m[0] == "\n" and waiting:
+            tabs, end = waiting.pop(0)
+            last = re.compile(rf"^{chr(9) + '*' if tabs else ''}{re.escape(end)}$\n?", re.M).search(text, at)
+            at = last.end() if last else len(text)
+    return "".join(out) + text[at:]
+
+
 def refuse_unless_every_line_runs(cmd: str | None) -> None:
     """For whoever takes a check, before anything is paid: ValueError when `run_check` could not run all its lines."""
     if not cmd or not re.search(r"[\r\n]", cmd) and cmd.strip():
