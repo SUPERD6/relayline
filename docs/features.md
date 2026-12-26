@@ -16,7 +16,8 @@ in that tab. The agent view also has the setting at the bottom. Reopen the home 
 Only a terminal can restore the ordinary overview with `ccx config set ui.agent_friendly off`. Set `ui.lang` to `zh` or `en`
 with `ccx config set`, or leave it unset to follow the browser.
 
-The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
+The top shows pending decisions, what else waits for you (with the line to type), recent independent reviews and each capped
+queue's remaining budget ("at most" when what some step cost is not known).
 Select a project and describe a read-only task to see commands for Codex and Claude.
 While the [person check](grants.md#person-check-windows-hello) is unavailable, sensitive actions are copy-only and budgets cannot increase.
 For a new task or board reply, the page checks the project folder with the local server before showing commands.
