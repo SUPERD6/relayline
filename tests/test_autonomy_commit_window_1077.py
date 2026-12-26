@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 
-from ccx import automerge, autonomy  # noqa: E402
+from ccx import automerge, autonomy, ledger, verdicts  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.workspace import full_tree, undo_snapshot  # noqa: E402
 
@@ -43,6 +43,52 @@ def test_a_write_between_the_comparison_and_the_commit_is_not_merged(tmp_path, m
     assert tip[:12] in " ".join(out["why_not"])                           # the commit stays, and it is named
     assert "late.py" in git(wt, "show", "--name-only", "--format=", tip)  # nothing rolled back or deleted
     assert not (repo / "late.py").exists()
+
+
+def changed_record(run_id, **fields):
+    (paths().runs / run_id / "run.json").write_text(json.dumps({**record_of(run_id), **fields}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("meanwhile, why", [
+    (lambda i: verdicts.verify(paths(), i, False, "it is wrong"), "you rejected this run"),
+    (lambda i: changed_record(i, review={"verdict": "issues", "issues": ["[must] a.py:1"]}), "the independent review did not pass"),
+    (lambda i: changed_record(i, dismissed={"ts": 1}), "it was put aside"),
+    (lambda i: changed_record(i, checked_tree="0" * 40), "it was checked again"),
+    (lambda i: (paths().runs / i / "stop.request").write_text("", encoding="utf-8"), "a stop was requested"),
+    (lambda i: (paths().runs / i / "run.json").unlink(), "cannot be read"),
+], ids=["rejected", "problems found", "put aside", "checked again", "stopped", "gone"])
+def test_what_is_said_against_the_run_while_it_is_committed_counts(tmp_path, monkeypatch, meanwhile, why):
+    """A commit hook can take minutes."""
+    repo, run_id = repo_with_run(tmp_path)
+    wt, before = Path(record_of(run_id)["cwd"]), git(repo, "rev-parse", "HEAD")
+    done = write_during(monkeypatch, wt, ("commit",), lambda: meanwhile(run_id))
+    out = automerge.merge(paths(), run_id, L2, apply=True)
+    assert done and not out["merged"] and not out["can_merge"], out
+    assert any(why in x for x in out["why_not"]), out
+    tip = git(wt, "rev-parse", "HEAD")
+    assert tip != before and tip[:12] in out["why_not"][-1]                  # the work is on its branch still
+    assert git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
+
+
+def test_a_verdict_and_the_merge_wait_for_each_other(tmp_path, monkeypatch):
+    repo, run_id = repo_with_run(tmp_path)
+    before = git(repo, "rev-parse", "HEAD")
+    with ledger.verdict_lock(paths(), run_id):
+        out = automerge.merge(paths(), run_id, L2, apply=True)
+    assert not out["merged"] and "somebody is giving a verdict" in out["why_not"][0], out
+    assert git(repo, "rev-parse", "HEAD") == before
+    real, told = autonomy.merge_branch, []
+
+    def slow(*a, **k):
+        try:
+            verdicts.verify(paths(), run_id, False, "too late")
+        except ValueError as e:
+            told.append(str(e))
+        return real(*a, **k)
+    monkeypatch.setattr(autonomy, "merge_branch", slow)
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert "retry" in told[0]                                                # the person hears that it was not written
+    verdicts.verify(paths(), run_id, False, "it is wrong")                    # and can say it once the merge is done
 
 
 def test_a_write_after_the_add_stays_out_of_the_commit_and_the_merge_is_of_the_checked_content(tmp_path, monkeypatch):

@@ -180,11 +180,28 @@ def diff_base(cwd: Path, snap: dict) -> str:
     return snap.get("start_tree") or _git(cwd, "hash-object", "-t", "tree", "--stdin").strip()
 
 
+def _inside(cwd: Path, failed: list[str] | None = None) -> str:
+    """The run's folder, as git's names from the repository's top begin with it; "" when it is the top."""
+    return _git(cwd, "rev-parse", "--show-prefix", failed=failed).rstrip("\n")
+
+
+def beside(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> list[str]:
+    """The files outside the run's folder that git does not track and that are new or not as they were since the snapshot.
+    `changes` leaves them out: another session may have made them, and what is in them goes to nobody then. `failed`: as there."""
+    if not snap or not (here := _inside(cwd, failed)):
+        return []
+    before, top = _known(snap.get("untracked")), Path(snap["repo"])
+    new = z_names(_said(top, "ls-files", "--others", "--exclude-standard", "--full-name", failed=failed))
+    return [n for n in dict.fromkeys([*(n for n in new if n not in before), *untracked_changed(snap)])
+            if not n.startswith((here, ".ccx/"))]
+
+
 def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
-            names_only: bool = False, only: Iterable[str] | None = None) -> tuple[list[str], str]:
+            names_only: bool = False, also: Iterable[str] = (), only: Iterable[str] | None = None) -> tuple[list[str], str]:
     """(changed paths, diff text) since the undo snapshot: tracked edits, files that are new since then, and files git
     did not track before the run that are not as they were (#1558; their old text is not known). The
-    diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
+    diff goes by the .gitattributes of the snapshot. Tracked files are those of the whole repository, untracked ones only
+    those in the run's folder and `also` (some of what `beside` names). What git could not give is missing from both, and `failed` gets
     why: a caller that must tell "not read" from "nothing changed" passes a list. `names_only`: no diff is made and no
     file is read for its text (a marked one still is, to see whether it changed); the text is "". `only`: nothing is said
     of other files, which somebody else changed since; a renamed one counts by either name."""
@@ -210,7 +227,8 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     before, repo = _known(snap.get("untracked")), Path(snap["repo"])
     new = [n for n in z_names(_said(cwd, "ls-files", "--others", "--exclude-standard", "--full-name", failed=failed))
            if n not in before and not n.startswith(".ccx/")]
-    old, keys, moved = untracked_changed(snap), [], set()
+    old, keys, moved, also = untracked_changed(snap), [], set(), set(also)
+    new += sorted(also - {*new, *old})
     if not names_only:
         keys, held = _key_files({pair: ids for pair, ids in tracked.items() if pair not in inner}, _held(snap))
         if held:                                   # one that was only moved, by hand: git tells it of what is in its index
@@ -237,22 +255,28 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             body = ""
         return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note
 
-    def inside() -> str:
-        """The run's folder, as the names begin with it."""
-        return _git(cwd, "rev-parse", "--show-prefix", failed=unsure).rstrip("\n")
-
-    diff, lines, unsure = "", {}, []
+    diff, rest, lines, unsure = "", "", {}, []
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
-        wanted = [["."]]
-        if only is not None:                       # some at a time: a command line has an end
-            here, wanted, size = inside(), [], 0
-            for names_of in ([f":(top,literal){n}" for n in pair if n and plain(n).startswith(here)] for pair in tracked if asked(*pair)):
-                if not wanted or size > 8000:
-                    wanted, size = [*wanted, []], 0
-                wanted[-1] += names_of
-                size += sum(map(len, names_of))
-            wanted = [x for x in wanted if x]
-        diff = "".join(_git(cwd, *q, "diff", "--no-relative", base, "--", *x, ":(exclude).ccx", *left_out(keys), attrs=base, failed=failed) for x in wanted)
+        out, here = (":(top,exclude).ccx", *left_out(keys)), _inside(cwd, failed)
+
+        def said_of(where: list[str]) -> str:
+            return _git(cwd, *q, "diff", "--no-relative", base, "--", *where, *out, attrs=base, failed=failed)
+
+        def some(inside: bool) -> str:
+            """Of the files asked for, those in the run's folder or the others; some at a time: a command line has an end."""
+            text, where, size = "", [], 0
+            for pair in tracked:
+                if not asked(*pair) or any(n and plain(n).startswith(here) for n in pair) != inside:
+                    continue
+                where += [f":(top,literal){n}" for n in pair if n]
+                size += sum(len(n) for n in pair if n)
+                if size > 8000:
+                    text, where, size = text + said_of(where), [], 0
+            return text + (said_of(where) if where else "")
+
+        diff = said_of(["."]) if only is None else some(True)
+        if here:                                   # after the run's folder: who reads only the beginning reads that
+            rest = said_of([":(top)", f":(top,exclude,literal){here}"]) if only is None else some(False)
     keys = [pair for pair in keys if asked(*pair)]
     if keys:
         said = _said(cwd, "diff", "--numstat", "--no-relative", "--no-renames", base, "--",
@@ -261,9 +285,6 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             added, taken, n = (row.split("\t", 2) + ["", ""])[:3]
             if added.isdigit() and taken.isdigit():
                 lines[n] = int(added) + int(taken)
-    if keys:                                       # the diff has only what is in the run's folder
-        here = inside()
-        keys = [pair for pair in keys if any(n and n.startswith(here) for n in pair)]
     for n in new:
         if not asked(n):
             continue
@@ -277,13 +298,13 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             diff += f"\n--- /dev/null\n+++ b/{n}\n" + text_now(n)
     if old:
         # as with new files, only those in the run's folder: another one may be someone else's work, unrelated
-        here = inside()
+        here = _inside(cwd, unsure)
         if unsure:
             old = {}
             if failed is not None:
                 failed += unsure
         for n, how in old.items():
-            if n.startswith(here) and asked(n):
+            if (n.startswith(here) or n in also) and asked(n):
                 names.append(n)
                 if names_only:
                     continue
@@ -293,7 +314,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 else:
                     diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
                              + ("" if how == "gone" else text_now(n)))
-    return names, diff if names_only else key_file_notes(keys, lines, old) + diff
+    return names, diff if names_only else key_file_notes(keys, lines, old) + diff + rest
 
 
 def _norm(f: str) -> str:

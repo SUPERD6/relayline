@@ -138,6 +138,14 @@ class TestLearning(V02):
         self.run_json("verify", out["run_id"], "--ok", "1", code=0)
         self.assertEqual(self.record(out["run_id"])["learned"], "lead")
 
+    def test_a_check_that_ran_no_test_teaches_nothing(self):
+        (self.work / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+        for only, learned in (("", "auto"), (" --collect-only", None)):
+            check = f'"{sys.executable}" -m pytest -q -p no:cacheprovider{only} test_a.py'
+            out = self.run_json("run", "--from", "claude", "--to", "codex", "--b", "4", "--check", check, "x", code=0)
+            self.assertEqual(self.record(out["run_id"])["learned"], learned, only)
+            self.assertEqual(sum(self.routing_state()["counts"].values()), 1)
+
     def test_minutes_calibrate_split_horizon(self):
         out = self.run_json("run", "--from", "claude", "--to", "codex", "--b", "4", "--minutes", "60",
                             "--model", "gpt-6.1-sol", "--effort", "medium", "x", code=0)

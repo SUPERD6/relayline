@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, runners, stillthere, stop,
                viewdata, waitlist, workspace, without)
-from .apijobs import NOT_BEGUN, Facts, clean, line, told
+from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
@@ -94,7 +94,7 @@ class Does:
     def _over(self, f: Facts, a: dict) -> None:
         if f.running:
             raise Refused("cannot", self._say("still_at_work", a))
-        if f.state in NOT_BEGUN:
+        if not f.began:
             raise Refused("cannot", self._say("never_began", a))
 
     def _whole(self, f: Facts, a: dict) -> None:
@@ -160,7 +160,7 @@ class Does:
             raise Refused("cannot", self._say("no_folder", a))
         if f.listed and not args:
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
-        jobs = self.plans.jobs(f.job.root, caller)
+        jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
@@ -173,11 +173,14 @@ class Does:
             elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
-            if f.work.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
+            held = self.plans.held(jobs, [r["run_id"] for r in f.job.runs])
+            was_off = f.work.get("review_mode") == "off"
+            if held is None and was_off and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
-            if a.get("reviewer") and args["mode"] == "write":
-                args["reviewer"] = self.plans.reviewer(a["reviewer"], lang)
+            who = (a.get("to") or {}).get("agent") or str(rec.get("agent") or rec.get("to") or "")
+            wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" for x in ledger.attempts_of(r) or [r]}
+            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
             if row["rev"] != a.get("seen", row["rev"]):
@@ -188,6 +191,8 @@ class Does:
                 raise Refused("cannot", self._say("not_heard", a))
             self._over(f, a)
             self._whole(f, a)
+            if wish is not None:                           # else an earlier try of this request did
+                self.plans.hold(caller, request(a), wish)
             self._note(a, caller, kept=args)
         got = self.plans.begin(jobs, args | {"request_id": request(a)}, first, a.get("lang"))
         self.reads.seen.note_went_on(got["job"], args["after"])
@@ -418,7 +423,7 @@ class Does:
                 return self._done(known, caller, a, "taken_before" if ok else "turned_down")
             f, key, words = self._decide(a, caller, begun)
         out = self._done(f.job.id, caller, a, key, **words)
-        if ok and f.proof == "not_reviewed":
+        if ok and f.unseen:
             out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
         return self._stayed(out, f, a) if key == "taken_in" else out
 

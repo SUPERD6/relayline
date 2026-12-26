@@ -327,7 +327,7 @@
   /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
   const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
-  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["checked", "read_only"].includes(proof(j));
+  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
   const inReview = j => j.lane === "reviewing" && !!j.reviewer && j.check !== "not_yet";       // before that ccx runs the check
   const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "broken" || lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
   const moved = j => j.moved && t(j.moved.named ? "moved_named" : "moved", {a: name(j.moved.from.agent), b: name(j.moved.to.agent)}) + (j.moved.why ? (zh() ? `（${j.moved.why}）` : ` (${j.moved.why})`) : "");
@@ -337,7 +337,7 @@
   function row(j) {
     const g = lane(j), need = data.needs.find(n => n.id === j.need);
     const sub = g === "needs" ? need?.ask : j.stopping ? stopSay(j) : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
-      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
+      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "reviewed" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j)) + (j.proof === "reviewed" && ["missing", "broken"].includes(j.check) ? t("no_tests_short") : "")), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
@@ -436,23 +436,27 @@
     const read = j.mode === "read", steps = [t(read ? "w_look" : j.check === "missing" ? "w_only" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
     return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? stopSay(j) : j.step))));
   }
+  /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
+  const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
+    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
-    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
+    return [can("accept") && b("accept", !takes(j) ? "got_it" : unseen(j) ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
       can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);
   function result(d) {
-    const j = d.job, tone = j.proof === "checked" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
+    const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
     const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
-    return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why, d.check_ran && h("small", " ", d.check_ran)), d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x))),
+    return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x))),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
+      j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),
       proof(j) !== "read_only" && (review || found.length > 0) && h("div", h("h3", t("review")), review && h("p", review), found.length > 0 && h("ul", found.map(f => h("li", (f.fixed === "yes" ? t("fixed") : f.fixed === "no" ? t("not_fixed") : t("unsure")) + colon() + f.say)))),
       d.files?.length > 0 && h("ul.files", d.files.map(f => h("li", f.path))),
       d.views?.length > 0 && h("div", h("h3", t("views")), d.views.map(v => h("p", name(v.by) + colon() + (v.say || t(v.ok ? "view_ok" : "view_no"))))),
-      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
+      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken && !takes(j) ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
   }
   function needCard(n, j) {
     return h("section.card.ask", asks(n, j.can.includes("answer")),
@@ -465,7 +469,7 @@
     return [jobHead(j.title, hide),
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
-      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over && result(job),
+      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), (over || takes(j)) && result(job),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */

@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, lead, ledger, notin, own_files, plan_check,
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
                queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
@@ -58,7 +58,7 @@ def _assessment(p, it: dict | None) -> dict:
     run record. #1224: of the newer run that speaks for it, when an earlier one was rejected (as why_not)."""
     it = it or {}
     rec = _rec(p, it.get("latest_run") or it.get("run"))
-    return {"assessment": assess(rec)} if rec else {}
+    return {"assessment": assess(wholejob.whole(p, rec))} if rec else {}
 
 
 def already_in(root: Path, q: dict, it: dict) -> str:
@@ -83,6 +83,11 @@ def _drop(root: Path, it: dict) -> str:
     run = it.get("latest_run") or it.get("run")
     kept = wq.load(root)["items"].get(it["id"]) or {} if it.get("adopted") else it
     return f"ccx q done {it['id']} --ok 0" if run in stillthere.own_runs(kept) else f"ccx verify {run} --ok 0"
+
+
+def problems_open(rec: dict, said: dict) -> bool:
+    """Did a review find problems that nobody has settled, in this work or in what it goes on from? Also while its own review is owed."""
+    return said["review"] == "issues" or said["review"] == "owed" and bool(open_issues(rec))
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
@@ -147,7 +152,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if late_problems(now, v):
         return (f"you accepted it before it was reviewed, and its later review found issues: fix it (`ccx resume "
                 f"{now['run_id']}`), or say again that it is ok (`ccx verify {now['run_id']} --ok 1`)")
-    if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or said["review"] == "issues"):
+    if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or problems_open(now, said)):
         # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
         # these were read, or edited): only your verdict lands it, a --check given here does not
         return (f"its run's check {said['check']}" if said["check"] in ("failed", "broken") else
@@ -1047,13 +1052,16 @@ def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple
     on = here + _look(root, ref)[0]
     if on == 2 or on and _index_still(root, head, prev) & _names(root, "diff-index", "--cached", "--name-only", "HEAD"):
         # submodule.recurse off: `git merge` did not update submodules either
-        rc, msg = autonomy._git(root, "-c", "submodule.recurse=false", "read-tree", "-m", "-u", head, prev)
+        there = inway.by_tree(root, head, prev)                 # made since, where the merge had removed a file
+        rc, msg = autonomy._git(root, "-c", "submodule.recurse=false", "read-tree", "-m", "-u", head, prev) if there == [] else (1, (
+            f"a file is to be put back where something lies that is not in git, and that is never written over: {_few(there)} "
+            "(要放回文件的地方有没进 git 的东西，不能盖掉)" if there else "git cannot tell which files that would write (git 说不出会写哪些文件)"))
         if rc != 0:
             at = prev
             if _look(root, ref) == (True, prev):                # the branch goes back to its files
                 if autonomy._git(root, "update-ref", "-m", "ccx q accept: not taken back", ref, head, prev)[0] == 0:
                     at = head
-            return msg[-300:], _moved(root, target, ref, at)
+            return msg if there != [] else msg[-300:], _moved(root, target, ref, at)
     mixed = _mixed(root, ref, head, prev)
     why = f"a commit made on {target} at that moment has changes of this piece in it: {_few(mixed)}" if mixed else None
     return why, _moved(root, target, ref, prev)
@@ -1091,6 +1099,15 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
                 "rebase, take them out yourself if you do not want them (先做完或放弃那次 rebase，再让项目回到这个分支上重跑；"
                 "rebase 完这一块的改动仍在分支里，不想要就自己撤)")
     back, over, own = _sort_files(root, head, prev)
+    still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
+    mixed = not still and _mixed(root, ref, head, prev)
+    there = inway.by_tree(root, head, prev) if still or mixed else []
+    if there is None or (there := [x for x in there if x not in (*back, *over) or (root / x).is_symlink()]):       # else in a commit too
+        say.append(f"git writes over these, which it does not have, when it takes the merge out: {_few(there)}: move them away first "
+                   "(这些没进 git，撤的时候会被盖掉，先移走)" if there else "look yourself whether a file that is not in git lies where "
+                   "taking the merge out puts one back (先看看有没有没进 git 的文件会被盖掉)")
+        away = tuple(x for x in there or () if x.endswith("/"))
+        over, own = ([x for x in some if x not in (there or ()) and not x.startswith(away)] for some in (over, own))
     if own:
         say.append(f"somebody's own changes, not from this merge: {_few(own)}: commit them or copy them away first "
                    "(这些是别人自己的改动，先提交或拷走)")
@@ -1100,12 +1117,12 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
         say.append(f"`{g} checkout -- FILE` for each of: {_few(back)} (what is there now is also in a commit; 放回原样)")
     if over:
         say.append(f"delete what git left over: {_few(over)} (also in a commit; 删掉留下的文件)")
-    if autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0:
+    if still:
         say.append(f"unless `{g} branch --contains {head}` no longer lists {autonomy.shown(branch)} (it is out then; "
                    "不再列出就不用做了), "
                    + (f"either keep the merge and just run `ccx q accept {keep}` again (想保留就直接重跑), or "
                       if keep else "") + "take the merge out: " + autonomy.way_back(root, branch, head, prev))
-    elif _mixed(root, ref, head, prev):
+    elif mixed:
         plain = autonomy.plain_name(branch)
         say.append(("" if plain else autonomy._name_note(branch)) + "take this piece out of that commit (in Windows "
                    "PowerShell 5.1 run the two parts one by one; 把这一块从那个提交里撤掉):\n"
@@ -1204,7 +1221,7 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     if verdict.get("ok") is False and not verdict.get("soft"):
         return f"you rejected run {rid} during acceptance", False
     said = assess(rec)
-    if late_problems(rec) or said["review"] == "issues" and said["decision"] != "accepted":
+    if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
         return f"a review of run {rid} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
@@ -1382,7 +1399,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             moved = autonomy.project_moved(root, target, tip)
             # somebody committed while `git merge` had the piece staged: no merge, but the piece is in that commit
             tree = merge_tree(root, tip, sha) if moved else None
-            mixed = _names(root, "diff-tree", "-r", "--name-only", tip, ref) if moved else set()
+            mixed = _names(root, "diff-tree", "-r", "--name-only", tip, ref) if moved and "in_way" not in m else set()
             if tree:
                 mixed -= _names(root, "diff-tree", "-r", "--name-only", tree, ref)
             else:                                               # what the merge would have given is not known
@@ -1399,6 +1416,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     "not checked, not accepted")}
             if moved:
                 return refused(changed(moved))
+            if "in_way" in m:
+                return refused(m["error"])
             files = m["conflicts"]
             why = (f"conflict in {', '.join(map(autonomy.shown, files))} with what is already on {target}; merge "
                    "aborted, nothing changed"
@@ -1524,7 +1543,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
-             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint") if k in chk},
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint", "none_ran", "note") if k in chk},
              **own_files.kept(chk)} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)

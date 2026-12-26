@@ -381,7 +381,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
     check()
     verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.ledger_rows())
     scratch = scratch_roots(p)
-    recs, open_ = {}, []
+    recs, ended, open_ = {}, [], []
     for f in files:
         check()
         rec = rd.json_file(f)
@@ -392,9 +392,13 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
-        act = _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs)
+        ended.append(f.parent.name)
+    earlier = wholejob.Earlier(p, recs)
+    for rid in ended:
+        check()
+        act = _act(earlier(recs[rid]), verdicts.get(recs[rid]["run_id"]), now, None, p.runs)
         if act and not act.get("alone"):
-            open_.append(f.parent.name)
+            open_.append(rid)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits

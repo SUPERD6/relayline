@@ -476,7 +476,7 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")

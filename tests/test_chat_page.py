@@ -153,7 +153,7 @@ def test_a_made_up_job_goes_through_its_life():
         row = demo.row(job)
         seen += [] if row["lane"] in seen else [row["lane"]]
         demo.now += 1
-    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "checked", "passed") and demo("job", id=job)["reviewer_said"]
+    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "reviewed", "passed") and demo("job", id=job)["reviewer_said"]
 
     def act(name, **more):
         return demo(name, job=job, seen=demo.row(job)["rev"], **more)
@@ -372,7 +372,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
                                   ("cost_", "why_cost", {"expected"}),                       # the plain "About $…"
-                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
+                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free", "no_git"}),        # nobody reviews
                                   ("rev_none_", "why_review", {"named", "big", "if_big", "always", "no_check"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
                                   ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
@@ -504,7 +504,7 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         for check, now in (("not_yet", 0), ("passed", 1)):
             b.evaluate(look % (rev % check))
             b.wait_for(f"[...document.querySelectorAll('#job .way li')].findIndex(n=>n.classList.contains('now'))==={now}")
-        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'checked'")
+        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'reviewed'")
         b.wait_for(f"({shown}).includes('Reviewed, no problem found.')")
         # the named one did not finish it; steps without a price; a problem found later stands beside the result
         b.evaluate(look % "lane:'done',state:'said_done',need:undefined,moved:{from:{agent:'codex'},to:{agent:'claude'},why:'quota',named:true},spent:{usd:null,unpriced:2}")
@@ -668,6 +668,44 @@ def _open(served, tmp_path, lang="en"):
     b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.getElementById('lang').click()")
     b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.item')")
     return b
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(served, tmp_path):
+    """The job waits for an answer, and its files wait too (ccx/apijobs.py `beside`): the button is one that takes files, and
+    what the review found stands above it."""
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
+                   "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
+                   "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
+                   "return new Response(JSON.stringify(out),{status:r.status})}})()")
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
+        said = b.evaluate("document.querySelector('#job').innerText")
+        assert "Got it" not in said and "Did not pass" in said and "If you accept it as it is, this question is dropped." in said
+        assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept"
+        # it was stopped: nothing waits for the person, and the button is there
+        b.evaluate("document.querySelector('[data-f=close]').click();window.more={state:'stopped',need:undefined,can:['accept','go_on']};"
+                   "document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('Stopped.')")
+        assert "off by one in the loop" in b.evaluate("document.querySelector('#job').innerText")
+        # what the button says and what stands above it, by what is known of the files
+        shown = lambda more: (b.evaluate("document.querySelector('[data-f=close]').click();window.more=" + json.dumps(more) + ";document.querySelector('[data-f=s1]').click()"),
+                              b.wait_for(f"!!document.querySelector('#job [data-f=accept]') && (document.querySelector('#job [data-f=tests]')?.innerText ?? '').includes({more['x']!r})"),
+                              b.evaluate("document.querySelector('#job').innerText"), b.evaluate("document.querySelector('#job [data-f=accept]').innerText"))[2:]
+        said, button = shown({"proof": "unfinished", "review": "missing", "check": "missing", "x": "No tests were run."})
+        assert button == "Accept without a review" and "Not finished" in said
+        said, button = shown({"proof": "unfinished", "review": "skipped", "check": "passed", "x": "Tests passed."})
+        assert button == "Accept" and "Not finished" in said
+        said, button = shown({"proof": "failed", "review": "issues", "check": "passed", "taken": "yes", "x": "Tests passed."})      # accepted, and not in the project yet
+        assert button == "Accept" and "Did not pass" in said and "off by one in the loop" in said and "Accepted." not in said
+        said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "yes", "x": ""})
+        assert button == "Got it"
+        said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
+        assert "Reviewed" in said and "Checked" not in said and "cover" not in said
+    finally:
+        b.close()
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")

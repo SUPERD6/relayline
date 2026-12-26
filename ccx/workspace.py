@@ -1026,7 +1026,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        out.update(_check_doubt(cmd, cwd))
+        from .coverage import NONE_RAN_NOTE, none_ran
+        nothing = none_ran(cmd, stdout + "\n" + stderr)
+        out.update({"none_ran": nothing, "weak": nothing, "note": NONE_RAN_NOTE} if nothing else _check_doubt(cmd, cwd))
     return out
 
 

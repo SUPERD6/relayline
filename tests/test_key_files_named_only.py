@@ -92,11 +92,12 @@ def test_no_text_when_git_cannot_say_which_files_changed(repo, monkeypatch):
     assert "VALUE" not in diff and "+x = 2" not in diff and failed == ["git diff: fatal: no"]
 
 
-def test_only_those_of_the_folder_the_run_is_in(repo):
+def test_from_a_folder_the_tracked_ones_of_the_whole_repository_and_only_its_own_new_ones(repo):
     snap = undo_snapshot(repo)
     work(repo)
     diff = changed.changes(repo / "sub dir", snap)[1]
-    assert noted(diff, "/dev/null", "b/sub dir/n\u00e9w.env") and "had.env" not in diff and "VALUE" not in diff, diff
+    assert noted(diff, "/dev/null", "b/sub dir/n\u00e9w.env") and noted(diff, "a/had.env", "b/had.env"), diff
+    assert "new.pem" not in diff and "VALUE" not in diff, diff
 
 
 def test_the_whole_name_whatever_the_persons_git_shows(repo):
