@@ -143,6 +143,11 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     return {"ok": r.returncode == 0, "thread": tid, "output": (r.stdout or r.stderr).strip()[-400:]}
 
 
+def _answers_go_to(sender: str) -> str:
+    """The board is for the agents: an answer to what the person wrote there goes to all of them."""
+    return sender if board.vendor_of(sender) != "user" else "all"
+
+
 def resume_answer(root: Path, e: dict, run_id: str) -> dict:
     """Continue a headless sub-session with the message and put its answer back on the board."""
     from ..delegate import Request, run
@@ -156,9 +161,9 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
     from ..assessment import exit_ok
     if exit_ok(rec) and answer and who in board.VENDORS:
         try:
-            out["answer"] = board.post(root, who, e["from"], answer, reply_to=e["id"], via=f"ccx-run:{run_id}",
+            out["answer"] = board.post(root, who, _answers_go_to(e["from"]), answer, reply_to=e["id"], via=f"ccx-run:{run_id}",
                                        max_machine=_max_machine())
-        except (board.LoopLimit, board.Busy) as x:       # #1526: busy for 10 s: the answer is in `summary`
+        except (board.LoopLimit, board.Busy, ValueError, OSError) as x:      # #1526: the run is done and paid for: its answer is in `summary`
             out["not_posted"] = str(x)
     return out
 
@@ -196,8 +201,7 @@ def cmd_reply(a) -> int:
         raise ValueError(f"board message #{a.id} has no sender (a damaged record), so ccx reply cannot tell whom to "
                          f"answer; write with `ccx say --to {'|'.join((*board.VENDORS, 'all'))}` instead")
     frm, via = _writer(a)
-    to = sender if board.vendor_of(sender) != "user" else "all"
-    e = board.post(root, frm, to, _text(a.message, a.file), reply_to=a.id, via=via, max_machine=_max_machine())
+    e = board.post(root, frm, _answers_go_to(sender), _text(a.message, a.file), reply_to=a.id, via=via, max_machine=_max_machine())
     _out({"ok": True, "posted": e})
     return 0
 
