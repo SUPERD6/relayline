@@ -438,7 +438,7 @@
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
     box.append(span(titles[a.need] || titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
-      dom("p","small",say[a.need] || a.do));
+      ...(a.against ? [dom("p","small",t("对它不利的：","Speaks against it: ")+a.against)] : []),dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
     if (a.kind === "big" || a.need === "held_first") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
     if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",

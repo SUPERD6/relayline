@@ -328,18 +328,19 @@ def _through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
-def leave(p, what: str, folder, argv: list[str], about: str, against: str = "") -> bool:
-    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the run `about`: put on their list,
+def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
+    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
     with what speaks `against` it. False: it could not be."""
     from types import SimpleNamespace
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
-    return _keep(p, {**row, "about": about, "against": printed.one_line(against, 300)}, "", who_types())
+    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more"] if len(against) > 5 else [])
+    return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
 
 
 def settled(p, runs: set[str]) -> None:
     """These were taken in, whatever line did it: nothing about them waits any more (`leave`)."""
     for row in waiting(p)[0]:
-        if str(row.get("about")) in runs:
+        if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
             with contextlib.suppress(OSError):
                 _file(p, row["id"]).unlink(missing_ok=True)
 

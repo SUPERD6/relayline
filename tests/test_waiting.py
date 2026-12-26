@@ -381,7 +381,7 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
     hold(repo)
     issue()
     onlyperson._keep(paths(), {"id": "0123456789ab", "what": "cap", "line": "ccx q budget 50", "said": "ccx q budget 50",
-                               "folder": str(repo), "at": time.time()}, "")
+                               "folder": str(repo), "at": time.time(), "against": "a <i>stop</i> was requested"}, "")
     other = tmp_path / "other"                                   # a stop that a run in the list tells already
     subprocess.run(["git", "init", "-q", str(other)], check=True)
     put_run(paths().hub, "r9", other, ok=False, kind="env", git_held=["core.pager"])
@@ -403,6 +403,7 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
             assert "<b>Add</b> a parser" in text and 'ccx autonomy set L2 --project "example"' in text
             assert "--kind git --ok" in text and "Which format?" in text and words["ask_job_level"] in text
             assert all(words[k] in text for k in ("ask_t_big", "ask_big_cap", "ask_leave")) and "ccx q budget 50" in text
+            assert words["ask_against"].format(what="a <i>stop</i> was requested") in text
             count = "#filters button:nth-child(2) strong" if page else "#nav .badge"
             assert browser.evaluate(f"document.querySelector('{count}').textContent") == "5"
             if page:                                             # the project list says that something waits there

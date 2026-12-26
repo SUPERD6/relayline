@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .. import autonomy, ledger, onlyperson, project, projects, queue
+from .. import autonomy, ledger, onlyperson, project, projects, queue, waiting
 from ..config import load_config, paths
 from ..gitpaths import canonical
 from .common import _out
@@ -39,16 +39,14 @@ def _for_the_person(p, cfg: dict, run_id: str, out: dict) -> dict:
     repo, into = out.get("repo"), out.get("into")
     if not repo or not into or not autonomy.protected(Path(repo), into, autonomy.settings(cfg)["protected"]):
         return {}
-    given = Path(ledger.load_run(p, run_id).get("asked_in") or repo)
+    rec = ledger.load_run(p, run_id)
+    given = Path(rec.get("asked_in") or repo)
     given = given if given.is_dir() else Path(repo)
     root = project.find_root(given) or (given if queue.journal(given).is_file() else Path(repo))        # as `ccx q` finds it (root_of)
-    try:
-        if canonical(next(iter(autonomy.git_tops(root)), root)) != canonical(repo):
-            return {"next": f"`ccx q accept` cannot do this one: the queue is in {root}, and the run goes into another checkout, {repo}. "
-                            f"The person merges {out.get('branch') or 'its branch'} there by hand"}
-        seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:      # a queue that cannot be read; the refusal stands
-        return {"next": f"ccx cannot tell now whether the person could take it in: {type(e).__name__}: {e}"}
+    if canonical(next(iter(autonomy.git_tops(root)), root)) != canonical(repo):
+        return {"next": f"`ccx q accept` cannot do this one: the queue is in {root}, and the run goes into another checkout, {repo}. "
+                        f"That is for the person. {autonomy.by_hand(Path(repo), out['branch'], Path(rec['cwd']))}"}
+    seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
     if not (plan := seen.get("plan")):
         said = "; ".join(str(x.get("why")) for x in seen.get("refused") or []) or "it does not say why"
         done = said.startswith("already accepted") and ", but " not in said
@@ -59,7 +57,7 @@ def _for_the_person(p, cfg: dict, run_id: str, out: dict) -> dict:
     argv = ["q", "accept", run_id, "--into-protected"]
     if onlyperson.who_types() == "user":                   # no `--cwd`: a path inside JSON cannot be copied as it stands
         return {"next": f"when you agree, type in {root}: `ccx {' '.join(argv)}`"}
-    if not onlyperson.leave(p, "merge", root, argv, run_id, "; ".join(against)):
+    if not onlyperson.leave(p, "merge", root, argv, [run_id, *(str(s["run"]) for s in plan if s.get("run"))], against):
         return {"kept_for_the_person": False, "next": "do not try another way: say in your answer what you asked for and why; "
                                                       "ccx could not put it on the person's list"}
     return {"kept_for_the_person": True, "next": "do not try another way: say in your answer that this waits for the person"
@@ -86,7 +84,10 @@ def cmd_autonomy(a) -> int:
                              "`ccx projects` shows them")
         info, out = merge_asking(p, a.run_id, cfg, e, apply=a.apply)
         if a.apply and not out.get("merged"):
-            out |= _for_the_person(p, cfg, a.run_id, out)
+            try:
+                out |= _for_the_person(p, cfg, a.run_id, out)
+            except waiting.ODD as e:                       # a queue that cannot be read: the refusal stands
+                out["next"] = f"ccx cannot tell now whether the person could take it in: {type(e).__name__}: {e}"
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2
     _out(autonomy.overview(p, cfg, a.project))

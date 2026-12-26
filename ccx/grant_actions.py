@@ -6,7 +6,7 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, keptgit, landed, lead, ledger, oslock, plan_check, printed, project,
+from . import (accept, autonomy, grant_dispatch, grants, keptgit, landed, lead, ledger, onlyperson, oslock, plan_check, printed, project,
                queue as wq, queuerules, unfinished, untracked, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
@@ -363,6 +363,7 @@ def _merge(p, gid, op):
             result = attempt(False, live)
             from .ability import after_verdict
             after_verdict(p)
+            onlyperson.settled(p, {x["run"] for x in result[0].get("accepted") or [] if x.get("run")})
             return result
 
         return _consume(p, gid, op, act, prepared=prepared, blocked=preview if code else None)

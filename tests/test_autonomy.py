@@ -858,10 +858,21 @@ def test_what_speaks_against_a_merge_is_on_the_persons_list_too(tmp_path, monkey
     code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
     (row,) = [x for x in waiting.asks(paths())[0] if x["kind"] == "big"]
     assert out["kept_for_the_person"] is True and "why_not" in out["next"]
-    assert "a stop was requested" in row["why"] and "risk is visible" in row["why"] and "protected" not in row["why"], row
+    assert "a stop was requested" in row["against"] and "risk is visible" in row["against"] and "protected" not in row["against"], row
+    monkeypatch.chdir(repo)
+    assert cli.main(["now"]) == 0 and f"speaks against it: {row['against']}" in capsys.readouterr().out
     nobody_leads(monkeypatch)
     code, out = typed(capsys, "q", "accept", run_id, "--into-protected", "--cwd", repo, "--check", "exit 0")      # by another line
     assert code == 0 and not on_the_list(), out
+
+
+def test_a_request_goes_when_another_run_of_the_same_work_is_taken_in(tmp_path):
+    p = paths()
+    more = ({"about": "r2"}, {"about": [["r2"]]}, {})                        # a damaged file; one of another kind
+    for n, x in enumerate(({"about": ["r2", "r1"]}, *more)):
+        onlyperson._keep(p, {"id": f"{n}23456789abc", "what": "merge", "line": "ccx q", "said": "ccx q", "folder": "x", "at": time.time(), **x}, "")
+    onlyperson.settled(p, {"r1"})
+    assert [x["id"][0] for x in on_the_list()] == ["1", "2", "3"]
 
 
 def test_an_ai_is_not_told_the_line_when_it_could_not_be_kept(tmp_path, monkeypatch, capsys):
@@ -908,7 +919,7 @@ def test_what_goes_into_a_linked_worktree_of_the_project_is_said_to_need_a_hand(
         {**rec, "run_id": "20261025-000001-abcd", "cwd": str(wt), "asked_in": str(linked)}), encoding="utf-8")
     monkeypatch.setenv("CLAUDECODE", "1")
     code, out = typed(capsys, "autonomy", "merge", "20261025-000001-abcd", "--apply")
-    assert code == 2 and "by hand" in out["next"] and not on_the_list(), out
+    assert code == 2 and "commit what `git -C" in out["next"] and "merge --no-ff" in out["next"] and not on_the_list(), out
 
 
 def test_a_queue_that_cannot_be_read_leaves_the_refusal_as_it_was(tmp_path, monkeypatch, capsys):

@@ -627,12 +627,12 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
     rc, n = _git(repo, "rev-list", "--merges", "--count", f"HEAD..{ref}")
     if rc != 0 or not n.isdigit():
         return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交；看过之后可以手动合), so the "
-                f"person merges it: {n[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
+                f"person merges it: {n[-200:] or 'no output'}. {by_hand(repo, branch, wt)}"]
     if int(n) == 0:
         return []
     return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
             "with one is not easy to review in a diff (分支里有合并提交，自动合并只接受不带合并提交的分支；看过之后可以手动合). "
-            + _by_hand(repo, branch, wt)]
+            + by_hand(repo, branch, wt)]
 
 
 def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[str, str] | None:
@@ -643,7 +643,7 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[
         return None
     if keys is None:
         return (f"git cannot list what the commits of {branch} add (列不出分支的提交加了哪些文件), so the person merges it",
-                _by_hand(repo, branch, wt))
+                by_hand(repo, branch, wt))
 
     def named(names: list[str]) -> str:
         more = len(names) - staging.SHOWN
@@ -660,7 +660,7 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[
     return (f"the commits of {branch} add {named(keys)}, which by the name may hold a key; a merge brings the whole "
             "history, so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，"
             "后来删掉的也算). The person looks first whether they belong in the project (先请人看过再合)",
-            f"{without}If they do: {_by_hand(repo, branch, wt)}")
+            f"{without}If they do: {by_hand(repo, branch, wt)}")
 
 
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
@@ -754,7 +754,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
         return merges
     if rc != 0 or not meet:
         return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
-                f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
+                f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {by_hand(repo, branch, wt)}"]
     chain = run_chain(p, rec, run_id)
     began = (start or {}).get("sha")
     if not began and chain and wt.name == chain[-1]:
@@ -772,23 +772,23 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
                 "changes; an uncommitted file that was in the worktree when it started counts too, one that ccx left out "
                 "of the merge as well (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和"
                 "实际会合进去的改动不是同一份；开始时 worktree 里就有没提交的文件也算，包括上次合并没提交的那种；"
-                f"看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
+                f"看过之后可以手动合). {by_hand(repo, branch, wt)}"]
     if meet == began:
         return [f"the worktree of {branch} had changes before this run that its review did not look at (an edit, a "
                 "commit, or a new file git does not ignore), or the start recorded for this run cannot be read (#1071; "
                 "续跑前 worktree 里已有这一轮审查没看过的改动：改过、提交过，或者多了 git 没忽略的新文件；也可能是读不出这次运行"
                 "的起点记录。看过之后可以手动合). Of what the status below lists, commit only what belongs to the work, not a "
-                f"cache, say (先看一眼列出的是不是都该提交). {_by_hand(repo, branch, wt)}"]
+                f"cache, say (先看一眼列出的是不是都该提交). {by_hand(repo, branch, wt)}"]
     if not began:
         return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
-                f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
+                f"matched with what a merge would bring in. {by_hand(repo, branch, wt)}"]
     return [f"{branch} does not grow straight from where its run started ({shown(str(began)[:12])}): it meets the project's "
             f"branch at {meet[:12]}, so what was reviewed and what a merge would bring in are not the same changes "
             "(运行分支不是从记录的起点直接往前长出来的，审过的改动和实际会合进去的改动不是同一份；看过之后可以手动合). "
-            + _by_hand(repo, branch, wt)]
+            + by_hand(repo, branch, wt)]
 
 
-def _by_hand(repo: Path, branch: str, wt: Path) -> str:
+def by_hand(repo: Path, branch: str, wt: Path) -> str:
     return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists (no file with keys in it), run "
             f"`git -C \"{repo}\" merge --no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
             f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
