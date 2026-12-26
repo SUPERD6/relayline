@@ -1,6 +1,4 @@
-"""#969: what an `--apply` left undone has to be in `undone.json`, or the page says "Undone". Two cases were missing:
-a file whose copy failed, so it was not put back (`not_restored`), and a file the run itself made that was added to
-git after it ended, so it is left (`new_left`). Only the record changes, not which files undo touches. Real git in a
+"""#969: what an `--apply` left undone has to be in `undone.json`, or the page says "Undone". Real git in a
 temp folder; no model, no real CLI."""
 import json
 import shutil
@@ -12,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui  # noqa: E402
+from ccx import ui, workspace  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 import test_undo_chain_gap_890 as gap  # noqa: E402
 from test_ui_undo_partial_892 import offers_undo, piece  # noqa: E402
@@ -49,7 +47,34 @@ def copy_fails_for(monkeypatch, name):
     monkeypatch.setattr(shutil, "copy2", flaky)
 
 
-def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monkeypatch):
+def move_fails_for(monkeypatch, name):
+    """In use by another program just then: that new file of the run is not moved aside, when the rest is done already."""
+    real = workspace._move_new
+
+    def held(repo, src, dst):
+        if src.name == name:
+            raise FileExistsError(name)
+        return real(repo, src, dst)
+    monkeypatch.setattr(workspace, "_move_new", held)
+
+
+def test_a_file_that_was_not_moved_is_recorded_and_the_page_says_partly(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "new.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "new.txt"])
+    move_fails_for(monkeypatch, "new.txt")
+    out = undo(p, RID, apply=True)
+    assert out["not_moved"] == ["new.txt"] and workspace.undo_exit(out) == 2
+    assert (repo / "new.txt").exists() and (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert record(p)["not_moved"] == ["new.txt"]
+    pc = piece(p, run_dir)
+    assert pc["undone"] and pc["undo_left"] == {"not_moved": ["new.txt"], "not_moved_n": 1}
+    assert not offers_undo(pc)
+
+
+def test_a_file_whose_copy_failed_keeps_the_rest_as_it_is_too(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -57,12 +82,9 @@ def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monk
     end(repo, p, run_dir, ["mine.py", "other.txt"])
     copy_fails_for(monkeypatch, "mine.py")
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"]
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
-    assert record(p)["not_restored"] == ["mine.py"] and "new_left" not in record(p)
-    pc = piece(p, run_dir)
-    assert pc["undone"] and pc["undo_left"] == {"not_restored": ["mine.py"], "not_restored_n": 1}
-    assert not offers_undo(pc)
+    assert out["not_restored"] == ["mine.py"] and "mine.py" in out["refused"] and workspace.undo_exit(out) == 2
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "by agent\n" and not (run_dir / "undone.json").exists()
+    assert offers_undo(piece(p, run_dir))
 
 
 @pytest.mark.parametrize("how", ["add", "commit"])
@@ -119,12 +141,11 @@ def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, mon
     gap.first_run(repo, p)
     gap.cache(repo)
     gap.resume(repo, p, gap.SECOND, gap.FIRST)
-    _git(repo, "add", "resume_b.py")                                   # a new file of the run taken along
-    copy_fails_for(monkeypatch, "helpers.py")
+    move_fails_for(monkeypatch, "resume_b.py")                         # a new file of the run taken along
     assert undo(p, gap.FIRST, apply=True)["also_undone"] == [gap.SECOND]
     first, second = record(p, gap.FIRST), record(p, gap.SECOND)
     for done in (first, second):
-        assert done["not_restored"] == ["helpers.py"] and done["new_left"] == ["resume_b.py"]
+        assert done["not_moved"] == ["resume_b.py"]
     assert "lists_scope" not in first and second["lists_scope"] == "group"
 
 

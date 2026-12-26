@@ -400,7 +400,7 @@ def _undo(p, gid, op):
     if not out.get("refused") and op["payload"]["wrong"]:
         from .ability import after_verdict
         after_verdict(p)
-    return out, 2 if out.get("refused") else 0
+    return out, workspace.undo_exit(out)
 
 
 def _judge_then_queue(p, root, before, runs, ok, notes, updates):

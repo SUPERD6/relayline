@@ -203,7 +203,8 @@ def test_an_untracked_gitignore_the_run_deleted_leaves_what_it_ignored_and_what_
     dry = undo(p, RID)
     assert dry["move_aside"] == [] and sorted(dry["left_ignored"]) == ["new.txt", "secret.env"]
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
+    assert out["applied"] is False and ".gitignore" in out["cannot_undo"]          # no copy of it was kept here: said, not "done"
+    assert read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
 
 
 def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):

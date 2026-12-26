@@ -2715,8 +2715,10 @@ def _wrong_anyway(p: Paths, run_id: str, out: dict, wrong: bool) -> str:
     return "No file was changed, but the run is recorded as wrong"
 
 
-def _not_apart(p: Paths, run_id: str, mixed: list[str], why: str, left: list[str], apply: bool, wrong: bool, piece: str | None) -> dict:
-    """The answer when this run cannot be undone as a whole and without touching what came after it: nothing is done."""
+def _not_apart(p: Paths, run_id: str, mixed: list[str], why: str, left: list[str], apply: bool, wrong: bool, piece: str | None,
+               asked: bool) -> dict:
+    """The answer when this run cannot be undone as a whole and without touching what came after it: nothing is done. `asked`: to
+    do it, or what doing it would answer (a grant)."""
     out = {"run_id": run_id, "restore": [], "move_aside": [], "applied": False, "changed_since": mixed}
     if others := [n for n in left if n not in mixed]:
         out["left_alone"] = others
@@ -2727,9 +2729,9 @@ def _not_apart(p: Paths, run_id: str, mixed: list[str], why: str, left: list[str
         said = f". {_wrong_anyway(p, run_id, out, wrong)}" if apply and wrong else ""
         return {**out, "nothing_to_undo": (f"this run was undone already, and these files were changed after that: {_names(mixed)}. They are "
                                            "left as they are (已经撤过了；这几个文件是后来才变的，没有动)" + said)}
-    if not apply:
+    if not asked:
         return {**out, "apply_blocked": f"--apply is refused now: {why}"}
-    said = _wrong_anyway(p, run_id, out, wrong) if wrong else ""
+    said = _wrong_anyway(p, run_id, out, wrong) if apply and wrong else ""
     return {**out, "refused": f"not applied, nothing was changed: {why}" + (f". {said}" if said else "")}
 
 
@@ -3077,6 +3079,11 @@ def undo_busy(run_id: str, e: Exception) -> dict:
             "next": f"`ccx undo {run_id} --apply` again once the other one has finished: it looks at everything anew"}
 
 
+def undo_exit(out: dict) -> int:
+    """The exit code of an undo that was asked for: 2 when nothing was done, or when something of the run is still there and named."""
+    return 2 if any(out.get(k) for k in ("refused", "not_restored", "not_moved", "hidden_from_git", "cannot_undo")) else 0
+
+
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
          authorize=None) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
@@ -3241,7 +3248,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     other_names = [n for n, r in pairs.items() if r in held and n != r]
     if mixed := [n for n in mixed if kind.get(n) != "dir"]:
         later = _later_runs(p, run_id, snap, repo, broken, sorted({*left, *mixed, *other_names}), set(joined))
-        return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece)
+        return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left]
     new_files = [x for x in new_files if x not in left]
     # #1222: the run changed a .gitignore: a file it ignored when the run started was not in the snapshot's list, and
@@ -3288,8 +3295,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     back = sorted((set(pairs.values()) & set(restore)) - set(unknown) - set(conflicts))  # checkout re-adds these
     # what --apply still takes although nobody can say it is the run's own
     scope = {"all": "files that appeared and tracked files that changed since the run ended are left as they are; "
-                    "what was written during the run, by anyone, cannot be told apart and is undone (a new file from "
-                    "the run goes with any later edits to it)",
+                    "what was written during the run, by anyone, cannot be told apart and is undone",
              "new": "files that appeared since the run ended are left as they are, but which tracked files changed "
                     "since then cannot be told (git no longer has the tree the run left): every changed tracked file "
                     "is put back, later edits included (copied first)",
@@ -3384,13 +3390,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                            "probably there before the run, and undo cannot tell them from the run's own files (delete "
                            "or move them yourself if they are)")
     if unknown:
-        out["warning"] += (". --apply cannot inspect these paths and leaves the working files and git index entries "
-                           f"as they are: {_names(unknown)}")
+        out["warning"] += f". --apply cannot inspect these paths, so it refuses: {_names(unknown)}"
     if folders:
-        out["warning"] += (". Folders now occupy these staged paths. --apply keeps the folders and the git index "
-                           f"entries: {_names(folders)}")
+        out["warning"] += f". Folders now occupy these staged paths, so --apply refuses: {_names(folders)}"
     if conflicts:
-        out["warning"] += f". --apply skips paths that would remove a retained git index entry: {_names(conflicts)}"
+        out["warning"] += f". --apply refuses, because putting these back would remove a git index entry that is to stay: {_names(conflicts)}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "

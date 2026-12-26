@@ -165,19 +165,13 @@ def test_a_blocked_index_only_file_keeps_its_only_copy(env, existed):
     out = undo(p, RID, apply=True)
     assert read(repo / "d") == "later file"
     assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
+    assert not out["applied"] and read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
     if not existed:
-        assert not out["applied"] and "not real folders now: d." in out["refused"]
-        assert read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
+        assert "not real folders now: d." in out["refused"]
         return
     assert dry["move_aside"] == [] and "cannot inspect" in dry["warning"]
     assert "takes them out of the index" not in dry["warning"]
-    assert out["applied"] and out["not_restored"] == [name] and "NOT put back" in out["warning"]
-    if os.name == "nt":
-        assert f"Kept in the git index: {name}" in out["warning"]
-    assert out["backed_up"] == ["mine.py"] and read(trash(repo) / "mine.py") == "another edit"
-    assert read(repo / "mine.py") == "orig\n"
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
-    assert done["not_restored"] == [name] and "left_untracked" not in done
+    assert out["not_restored"] == [name] and "NOT put back" in out["refused"]
 
 
 @pytest.mark.parametrize("original", ["untracked", "new", "gitlink"])
@@ -199,16 +193,16 @@ def test_a_directory_is_not_a_copy_of_a_staged_file(env, original):
 
     dry = undo(p, RID)
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
     assert (repo / name).is_dir() and not list((repo / name).iterdir()) and dry["move_aside"] == []
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
     if original == "gitlink":
+        assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
+        done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
         assert name not in index(repo) and "not_restored" not in out and done["left_untracked"] == [name]
     else:
         assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
         assert "takes them out of the index" not in dry["warning"] and name in dry["warning"]
-        assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
-        assert f"Kept in the git index: {name}" in out["warning"]
+        assert out["not_restored"] == [name] and name in out["refused"]
+        assert read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
 
 
 @pytest.mark.parametrize("existed", [True, False], ids=["untracked", "new"])
@@ -231,10 +225,8 @@ def test_a_directory_replacing_a_staged_file_after_preview_keeps_the_index(env, 
 
     out = workspace._undo(p, RID, apply=True, check_plan=replace)
     assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
-    assert (repo / name).is_dir() and out["move_aside"] == [] and read(repo / "mine.py") == "orig\n"
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
-    assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
-    assert f"Kept in the git index: {name}" in out["warning"]
+    assert (repo / name).is_dir() and read(repo / "mine.py") == "independent"
+    assert out["not_restored"] == [name] and name in out["refused"] and not (run_dir / "undone.json").exists()
 
 
 def test_the_page_sends_a_file_only_taken_out_of_the_index_to_the_terminal(env):
@@ -361,7 +353,7 @@ def test_a_file_taken_out_of_the_index_and_edited_after_the_run_is_still_left(en
     end(repo, p, run_dir, ["mine.py"])
     write(repo / "mine.py", "rewritten by the run\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["mine.py"] and LATE in dry["nothing_to_undo"]
+    assert dry["changed_since"] == ["mine.py"]
     undo(p, RID, apply=True)
     assert read(repo / "mine.py") == "rewritten by the run\nyours, after it\n"
 

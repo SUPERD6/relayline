@@ -197,7 +197,7 @@ def test_after_moving_the_folder_out_of_the_repository_apply_goes_through_and_ke
     assert not list((repo / ".ccx" / "undo" / RID).rglob("inner.txt"))                   # nothing of it moved aside
 
 
-def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeypatch):
+def test_a_failed_backup_leaves_every_file_alone_and_no_partial_copy(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "later.txt").write_text("edit after the run\n", encoding="utf-8")
@@ -214,9 +214,9 @@ def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeyp
     out = undo(p, RID, apply=True)
     trash = repo / ".ccx" / "undo" / RID
     assert out["not_restored"] == ["later.txt"] and out["backed_up"] == ["other.txt"]
-    assert "NOT put back" in out["warning"] and "later.txt" in out["warning"]
+    assert "NOT put back" in out["refused"] and "later.txt" in out["refused"] and out["applied"] is False
     assert (repo / "later.txt").read_text(encoding="utf-8") == "edit after the run\n"   # still there, not lost
-    assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "another edit\n" and not (run_dir / "undone.json").exists()
     assert (trash / "other.txt").read_text(encoding="utf-8") == "another edit\n"
     assert not (trash / "later.txt").exists() and not list(trash.rglob("*.ccx-tmp"))   # no partial, no leftover
 
@@ -787,7 +787,7 @@ def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(shutil, "copy2", broken)
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"] and out["move_aside"] == [] and out["moved_to"] is None
+    assert out["not_restored"] == ["mine.py"] and out["move_aside"] == [] and "refused" in out
     assert text(repo / "mine.py") == "rewritten\n"
 
 
@@ -985,8 +985,8 @@ def test_what_is_neither_a_file_nor_a_link_is_not_checked_out(env, monkeypatch):
     said = undo(p, RID)["warning"].split("neither a file nor a link")                    # the preview says so
     assert len(said) == 2 and "does not put back" in said[1] and "mine.py" in said[1] and "other.txt" not in said[1]
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"] and out["backed_up"] == ["other.txt"]
-    assert text(repo / "mine.py") == "by agent\n" and text(repo / "other.txt") == "orig\n"
+    assert out["not_restored"] == ["mine.py"] and out["applied"] is False
+    assert text(repo / "mine.py") == text(repo / "other.txt") == "by agent\n"
 
 
 def made_a_link(repo, run_dir, untracked):
