@@ -55,7 +55,7 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
         return None, None, f"its worktree is gone ({wt})"
     on_page = [notin.taken_in(Path(p.runs) / i) for i in _own(p, rec, run)]
     if "unclear" in on_page:
-        return None, None, notin.CUT_OFF + " (放到一半断了)"
+        return None, None, notin.CUT_OFF + " (放到一半断了，或者记录坏了)"
     if "in" in on_page:
         return None, None, ("its changes, or those of the run it went on from, were put into the project folder on the chat page, "
                             "where ccx commits nothing by itself: commit them, or take the rest in there too (改动已经收进项目文件夹了，ccx 没有替你提交)")

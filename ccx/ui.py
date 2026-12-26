@@ -363,8 +363,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     changed (a later commit, the person's own edits elsewhere, other runs' work: `ccx undo` restores everything
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
-    from .landed import undo
-    from .workspace import ignored_left, chain_running
+    from .landed import said_whole, undo
+    from .workspace import chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -404,8 +404,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    if ignored := dry.get("left_ignored"):    # #1222
-        dry["not_checked"] = ". ".join(filter(None, (dry.get("not_checked"), ignored_left(ignored))))
+    dry = said_whole(dry)
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
@@ -420,7 +419,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []), *(dry.get("untracked") or []))}    # git shows no change in these
+    unseen = [n for k in ("line_ends", "untracked", "joined") for n in dry.get(k) or []]     # the run's too, but git shows no change of it in these
+    mine = {fold(x) for x in (*(c["path"] for c in own), *unseen)}
     touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:
@@ -643,7 +643,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
-    from .usage import codex_children, codex_headless
+    from .usage import codex_children, codex_headless, codex_spawned
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -656,10 +656,7 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or codex_headless(meta):
-                continue
-            src = meta.get("source")
-            if isinstance(src, dict) and src.get("subagent"):
+            if mt < since or sid in mine or codex_headless(meta) or codex_spawned(meta):
                 continue
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
@@ -3174,7 +3171,8 @@ class UI:
             job["undo_hash"] = grants.content_hash({}, extra["undo"])
         details = self._save_preview("act", job, enabled == "verify")
         if "undo_hash" in job:
-            plan = details["target"]["preview"]
+            from .landed import said_whole
+            plan = said_whole(details["target"]["preview"])
             extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from", *UNDO_SAYS)}
         return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 

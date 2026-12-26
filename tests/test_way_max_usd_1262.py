@@ -51,7 +51,7 @@ class TestWayMaxUsd(Base):
         self.conf("[run]\nmax_usd = 1\n")
         r = self.ccx("way", "--preset", "code", "--yes", "--max-usd", "50", "change x to 2", env={**self.env, "CCX_LEAD": "claude", "CCX_DEPTH": "1"})
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("from inside a sub-agent", r.stdout + r.stderr)
+        self.assertIn("this AI is doing a job ccx gave it", r.stdout)               # it waits for the person instead
         self.assertFalse((self.hub / "ccx" / "only-person" / "done.jsonl").exists())
         self.assertEqual(self.runs(), [])
 

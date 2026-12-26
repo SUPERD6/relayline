@@ -24,13 +24,13 @@ FAIL = f'"{sys.executable}" -c "raise SystemExit(1)"'
 
 
 class KilledEnv(LockEnv):
-    def killed(self, approved=False, hook=False, check_code=0):
-        """q1 (a.txt) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1).
+    def killed(self, approved=False, hook=False, check_code=0, files=None):
+        """q1 (a.txt, or `files`) killed in its joint check after its merge, q2 (b.txt) waiting -> (q1, q2, commit before q1).
         approved: q1 got `ccx q done q1 --ok 1` before its accept (the documented order, see accepted_unmerged).
         hook: a post-merge hook commits version.txt on top of the merge, once. check_code: what the check it was running
         exits with once let go (it is in the record; `ccx q accept q1` without --check runs it again)."""
         self.repo()
-        q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
+        q1 = self.piece("one", files or {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         q2 = self.piece("two", {"b.txt": "b\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         if approved:
             self.q("done", q1, "--ok", "1")
@@ -274,6 +274,57 @@ class TestReviewOfPR1252(KilledEnv):
         out = self.accept(q2, "--check", PASS, code=2)                   # so the merge is still unsettled
         self.assertEqual(out["unfinished"]["id"], q1, out)
         self.assertIn("commits after", out["unfinished"]["next"])        # and it says a failure cannot take it back
+
+    def test_a_part_taken_out_by_hand_is_not_all_of_it(self):
+        """What is left of the merge is still there and nobody checked it; the record goes once all of it is out."""
+        q1, q2, prev = self.killed(files={"a.txt": "a\n", "a2.txt": "a2\n"})
+        records = sorted(Paths(self.hub).state.glob("land-*.open.json"))
+
+        def commit(*names):
+            git(self.work, "add", "-A", "--", *names)
+            git(self.work, "commit", "-qm", "by hand")
+        (self.work / "a.txt").unlink()
+        commit("a.txt")
+        head = git(self.work, "rev-parse", "HEAD")
+        for i, *more in ((q2, "--dry-run"), (q2,), (q1,)):
+            out = self.next_accept(i, "--check", PASS, *more, code=2)
+            self.assertFalse(out.get("accepted") or out.get("plan"), out)
+            self.assertNotIn("unfinished_cleared", out)
+            self.assertEqual((git(self.work, "rev-parse", "HEAD"), sorted(Paths(self.hub).state.glob("land-*.open.json"))), (head, records))
+        left = self.accept(q2, "--check", PASS, code=2)["unfinished"]
+        self.assertIn("the rest is still there: look at a2.txt", left["why"])
+        self.assertIn(left["record"], left["next"])
+        (self.work / "a2.txt").write_text("mine\n", encoding="utf-8")        # somebody's own now: nobody can tell
+        commit("a2.txt")
+        self.assertIn("git cannot tell", self.accept(q2, "--check", PASS, code=2)["unfinished"]["why"])
+        (self.work / "a2.txt").unlink()
+        commit("a2.txt")
+        out = self.accept(q2, "--check", PASS)
+        self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
+        self.assertIn("unfinished_cleared", out)
+
+    def test_given_another_name_by_hand_it_is_still_there(self):
+        text = "".join(f"line {n} that nobody checked\n" for n in range(20))
+        _, q2, _ = self.killed(files={"a.txt": text})
+        git(self.work, "mv", "a.txt", "c.txt")
+        for more in ("", "and one more\n"):                                     # edited there as well
+            (self.work / "c.txt").write_text(text + more, encoding="utf-8", newline="")
+            git(self.work, "add", "c.txt")
+            git(self.work, "commit", "-qm", "by hand")
+            out = self.accept(q2, "--check", PASS, code=2)
+            self.assertIn("c.txt", out["unfinished"]["why"])
+        git(self.work, "rm", "-q", "c.txt")
+        git(self.work, "commit", "-qm", "by hand")
+        self.assertIn("unfinished_cleared", self.accept(q2, "--check", PASS))
+
+    def test_a_part_taken_out_can_be_put_back_and_checked(self):
+        q1, q2, prev = self.killed(files={"a.txt": "a\n", "a2.txt": "a2\n"})
+        (self.work / "a.txt").unlink()
+        git(self.work, "commit", "-qam", "by hand")
+        self.next_accept(q1, "--check", PASS, code=2)
+        git(self.work, "revert", "--no-edit", "HEAD")
+        self.assertEqual([x["id"] for x in self.accept(q1, "--check", PASS)["accepted"]], [q1])
+        self.assertEqual(list(Paths(self.hub).state.glob("land-*.open.json")), [])
 
     def test_nothing_taken_back_is_not_called_rolled_back(self):
         q1, q2, prev = self.killed()

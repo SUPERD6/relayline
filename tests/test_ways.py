@@ -213,6 +213,28 @@ class TestTrack(unittest.TestCase):
             self.assertEqual(tr["read"]["claude"]["first_right"], 1.0)
             self.assertNotIn("r1", [x["run_id"] for x in ways.pieces(p)])
 
+    def test_a_new_task_in_a_resumed_session_is_its_own_piece(self):
+        """`continued`: another task in the same session. Its verdict was given to the task before it as well."""
+        from ccx import accuracy
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            route = {"kind": "code", "p": 0.9}
+            _run(p, "20260101-000001-a", "codex", route=route)
+            _run(p, "20260101-000002-b", "codex", route=route, resumed_from="20260101-000001-a", continued=True)
+            ledger.append_event(p, {"type": "verify", "run_id": "20260101-000002-b", "ok": False})
+            self.assertEqual({x["run_id"][-1]: x["judged"] for x in ways.pieces(p)}, {"a": False, "b": True})
+            _run(p, "20260101-000003-c", "codex", route=route, resumed_from="20260101-000002-b", ok=False)      # b's fix
+            _run(p, "20260101-000004-d", "codex", route=route, resumed_from="20260101-000003-c")                # and its
+            ledger.append_event(p, {"type": "verify", "run_id": "20260101-000004-d", "ok": True})
+            a, b = sorted(ways.pieces(p), key=lambda x: x["run_id"])
+            self.assertEqual((a["judged"], a["follow_ups"]), (False, 0))
+            self.assertEqual((b["judged"], b["ok"], b["follow_ups"], b["first_right"]), (True, True, 2, False))
+            # right in the end, not by what routing picked for it at first, which was judged wrong
+            got = accuracy.calibration(ways.pieces(p), time.time())["this"]
+            self.assertEqual((got["n"], got["brier"]), (1, 0.81))
+            ledger.append_event(p, {"type": "verify", "run_id": "20260101-000002-b", "ok": True})      # it was, and was added to
+            self.assertEqual(accuracy.calibration(ways.pieces(p), time.time())["this"]["brier"], 0.01)
+
     def test_tiers_apart_and_evals_left_out(self):
         # H9: a cheap tier's misses are seen apart from the strong one's; evaluation runs don't count by default
         import tempfile

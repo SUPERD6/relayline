@@ -86,6 +86,24 @@ def test_the_person_sees_the_commit_they_agree_to_and_no_password(repo, state):
     assert "x --password [redacted]" in text and "hunter2" not in text and "correct" not in text
 
 
+def test_what_speaks_against_a_request_is_masked_before_it_is_cut(repo, state, monkeypatch):
+    from ccx import onlyperson
+    monkeypatch.setenv("CLAUDECODE", "1")                  # what the person typed is not kept for them
+    p, secret = paths(), ' --password "hunter2 correct horse battery" y'
+    assert onlyperson.leave(p, "merge", repo, ["q", "accept", "r1", "--into-protected"], ["r1"], ["x" * 135 + secret])
+    row = onlyperson.waiting(p)[0][0]
+    assert "hunter2" not in row["against"] and "[redacted]" in row["against"]
+    onlyperson._keep(p, {**row, "against": "x" * 875 + secret}, "")                 # as another version may have written it
+    shown = json.dumps(asks(), default=str)
+    assert "x --password" in shown and "hunter2" not in shown and "correct" not in shown
+    said, commit = "`check credentials: hunter2x`", "ab12" * 10
+    assert onlyperson.leave(p, "merge", repo, ["q", "accept", "r1", "--into-protected"], ["r1"], [said, f"not {commit}"])
+    kept = onlyperson.waiting(p)[0][0]["against"]
+    assert "hunter2x" not in kept and commit in kept, kept
+    onlyperson._keep(p, {**row, "against": said}, "")
+    assert "hunter2x" not in json.dumps(asks(), default=str)
+
+
 def test_the_same_three_on_the_card_both_pages_and_in_the_count(repo, state):
     rid = put_off(state, repo)
     hold(repo)
@@ -390,7 +408,7 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
     hold(repo)
     issue()
     onlyperson._keep(paths(), {"id": "0123456789ab", "what": "cap", "line": "ccx q budget 50", "said": "ccx q budget 50",
-                               "folder": str(repo), "at": time.time()}, "")
+                               "folder": str(repo), "at": time.time(), "against": "a <i>stop</i> was requested"}, "")
     other = tmp_path / "other"                                   # a stop that a run in the list tells already
     subprocess.run(["git", "init", "-q", str(other)], check=True)
     put_run(paths().hub, "r9", other, ok=False, kind="env", git_held=["core.pager"])
@@ -412,6 +430,7 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
             assert "<b>Add</b> a parser" in text and 'ccx autonomy set L2 --project "example"' in text
             assert "--kind git --ok" in text and "Which format?" in text and words["ask_job_level"] in text
             assert all(words[k] in text for k in ("ask_t_big", "ask_big_cap", "ask_leave")) and "ccx q budget 50" in text
+            assert words["ask_against"].format(what="a <i>stop</i> was requested") in text
             count = "#filters button:nth-child(2) strong" if page else "#nav .badge"
             assert browser.evaluate(f"document.querySelector('{count}').textContent") == "5"
             if page:                                             # the project list says that something waits there

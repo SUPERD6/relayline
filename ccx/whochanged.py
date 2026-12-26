@@ -302,7 +302,7 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
         if on_page == "in":                                # also after `ccx undo`: that one works in the copy
             return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
         if on_page == "unclear":
-            return notin.CUT_OFF + " (放到一半断了)"
+            return notin.CUT_OFF + " (放到一半断了，或者记录坏了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
         if on_page == "out":
