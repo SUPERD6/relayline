@@ -80,7 +80,7 @@ class TestCircuitBreaker(AdapterEnv):
             if count < 3:
                 self.assertEqual(out["results"][0]["retry"], f"next q run (failure {count} of 3)")
             else:
-                self.assertNotIn("retry", out["results"][0])
+                self.assertIn("given up", out["results"][0]["retry"])
             q = self.j("q", "ls", "--long")
             self.assertEqual(q["ready"], [piece] if count < 3 else [])
             self.assertEqual(q["items"][0]["failures"], count)

@@ -55,7 +55,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
-                      is_policy_line, review_permission)
+                      is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, positive_self_report, review_status
@@ -122,16 +122,26 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
     return left
 
 
+def _stuck(req: Request, oc, status: str | None, cheap: bool) -> bool:
+    """Is a stronger model the way on? Not for a question to the person: one that is told to finish would guess."""
+    if cheap:
+        return dispatch.retry_cli(oc.ok, oc.kind)
+    if status == "blocked":
+        return not (req.asks_person and still_asked(oc.result))
+    return status == "failed" or not oc.ok and oc.kind == "error"
+
+
 class SessionBusy(RuntimeError):
     """Resuming a session in which another run is still working."""
 
 
-def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[int, ...] = ()) -> None:
+def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[int, ...] = (), then: str = "") -> None:
     """Raise SessionBusy when a run is still alive in prev's session (`ccx resume --bg` asks before detaching).
     claims (#855: `ccx resume` and --seat only): also when another process has claimed the session for a run that is
     still starting (an automatic continue, commands.common.claim_session). ccx's own follow-ups (review fix round,
     queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
-    sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session)."""
+    sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session). then: the command that
+    goes on afterwards, for a run that is not gone on with by `ccx resume` (a queue piece)."""
     from . import sessionguard
     from .stop import asked, way_on
     sid = prev.get("session_id")
@@ -153,7 +163,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             f"run {busy}'s ccx process is gone, but the sub-agent it started (process {pid}) is still running in that "
             "session and folder: starting another one now would put two agents to work on the same files. End it with "
             f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
-            f"`{way_on(prev) if asked(p, prev) else 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
+            f"`{way_on(prev) if asked(p, prev) else then or 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
     if found:
         from .recover import may_be_left
         busy, left = found
@@ -3004,18 +3014,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-        stuck = (not cheap_dispatch and ((not oc.ok and oc.kind == "error") or status in ("blocked", "failed"))
-                 or cheap_dispatch and dispatch.retry_cli(oc.ok, oc.kind))
+        stuck = _stuck(req, oc, status, cheap_dispatch)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
-                      if session else first_prompt)
+                      if session else first_prompt) + still_asked(oc.result)
             dispatch_phase = "escalation"
             i += 1
             continue
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] != to and not oc.auth_problem:
             # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same brief
-            prompt, session = first_prompt, None
+            prompt, session = first_prompt + still_asked(oc.result), None
             dispatch_phase = "escalation"
             i += 1
             continue
