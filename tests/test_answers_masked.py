@@ -6,11 +6,13 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from ccx import discuss, latereview, leadview, owed, receipt, transcript, wake
+from ccx import discuss, latereview, leadview, owed, receipt, review, transcript, wake
 from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
 from ccx.review import downgrade, verdict
+from ccx.request import Request
 from test_ccx import Env
+from test_diff_attributes_and_cut_1162 import record_of, run_with
 
 KEY = "sk-" + "a1B2c3D4" * 5
 SAID = f"It works; the server takes {KEY} here."
@@ -122,9 +124,23 @@ def test_masked_before_it_is_cut():
     assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
     assert KEY[:8] not in latereview._why(ValueError("x" * 275 + " " + KEY)) and latereview._why(ValueError("no disk"), named=False) == "no disk"
+    assert latereview._why(ValueError(), named=False) == ""
     assert KEY[:8] not in owed.mark("w", "x" * 370 + " " + KEY, [])["error"]
     late = {**rec, "kind": "review_issues", "review": {**rec["review"], "late": True}, "fix_round_not_started": "x" * 210 + " " + KEY}
     assert KEY[:8] not in receipt.compact(late)["needs_lead"] and "The person decides" in receipt.compact({**late, "fix_round_not_started": "no"})["needs_lead"]
+
+
+def test_why_no_reviewer_could_is_masked_before_it_is_cut(tmp_path, monkeypatch):
+    _, run_id, wt = run_with(tmp_path, {"n.py": b"x = 1\n"})
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
+    for kind, room in (("error", 285), ("quota", 180)):                     # out of quota: ccx's own words come before it
+        for before in range(room, 299, 12):
+            record = {**record_of(run_id), "review": None, "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
+            said = {"ok": False, "run_id": "r", "attempts": [], "kind": kind, "error": "x" * before + " " + KEY}
+            review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
+                              paths().runs / run_id, run_agent=lambda req, p: said)
+            assert record["review"]["verdict"] == "not-run" and "xxx" in record["review"]["error"]
+            assert KEY[:8] not in json.dumps(transcript.masked(record["review"])), (kind, before)
 
 
 def test_the_lines_for_a_terminal():
