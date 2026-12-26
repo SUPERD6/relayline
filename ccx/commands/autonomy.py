@@ -11,7 +11,16 @@ def _onoff(v: str | None) -> bool | None:
     return None if v is None else v == "on"
 
 
+def _which(a) -> None:
+    """`--project` before the subcommand and after it name the same thing; two different ones are nobody's meaning."""
+    after = getattr(a, "project_after", None)
+    if after is not None and a.project not in (None, after):
+        raise ValueError(f"--project is given twice, as {a.project!r} and as {after!r}: name one; nothing was changed")
+    a.project = a.project if after is None else after
+
+
 def cmd_autonomy(a) -> int:
+    _which(a)
     p = paths()
     cfg = load_config(p)
     sub = getattr(a, "autonomy_cmd", None)
@@ -42,10 +51,10 @@ def register(sub) -> None:
     aus = au.add_subparsers(dest="autonomy_cmd")
     st = aus.add_parser("set", help="set the default level, or one project's level and merge permission")
     st.add_argument("level", nargs="?", choices=list(autonomy.LEVELS))
-    st.add_argument("--project", help="this project only (kept in the hub, on this machine)")
+    st.add_argument("--project", dest="project_after", help="this project only (kept in the hub, on this machine)")
     st.add_argument("--auto-merge", choices=["on", "off"], help="with --project: may L2 merge its small branches")
     mg = aus.add_parser("merge", help="L2: may this worktree run's branch be merged? --apply merges it")
     mg.add_argument("run_id")
-    mg.add_argument("--project", help="also ask this project; the one the run was in is always asked")
+    mg.add_argument("--project", dest="project_after", help="also ask this project; the one the run was in is always asked")
     mg.add_argument("--apply", action="store_true")
     au.set_defaults(fn=cmd_autonomy)
