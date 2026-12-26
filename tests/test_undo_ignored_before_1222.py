@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui  # noqa: E402
+from ccx import snapshots, ui  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 from test_undo_staged_896 import git, index, read, status, trash, write  # noqa: E402
@@ -218,6 +218,28 @@ def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):
     dry = undo(p, RID)
     assert dry["left_ignored"] == ["sub dir/data.cache"]
     assert sorted(dry["move_aside"]) == ["new.txt", "sub dir/.gitignore"]
+
+
+@pytest.mark.parametrize("how", ["the copy", "saved again", "no copy", "exclude"])
+def test_rules_that_git_does_not_track_are_those_of_the_start_too(env, how):
+    """An untracked .gitignore that the run edited is still there, but says something else now; so with `.git/info/exclude`."""
+    repo, p, run_dir = env
+    rules = repo / (".git/info/exclude" if how == "exclude" else ".gitignore")
+    write(rules, "shop.db\n# mine\n")                         # never committed
+    write(repo / "shop.db", "orders\n")
+    start(repo, run_dir)
+    if how != "no copy":
+        snapshots.start(run_dir, repo)
+    write(rules, "*.log\n# mine\n")
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, [".gitignore", "new.txt"])
+    if how == "saved again":
+        write(rules, "*.log\n# mine\n\n\n\n*.tmp\n")
+    dry = undo(p, RID)
+    assert "shop.db" in dry["left_ignored"] and "shop.db" not in dry["move_aside"], dry
+    assert how == "no copy" or dry["move_aside"] == ["new.txt"]
+    undo(p, RID, apply=True)
+    assert read(repo / "shop.db") == "orders\n" and (how == "no copy" or not (repo / "new.txt").exists())
 
 
 def test_a_gitignore_is_known_by_its_name_whatever_the_case_the_disk_folds():

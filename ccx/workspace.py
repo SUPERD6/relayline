@@ -1150,14 +1150,24 @@ def _is_ignore_file(name: str) -> bool:
     return name.rstrip("/").rsplit("/", 1)[-1].casefold() == ".gitignore"       # git reads it so on a case-folding disk
 
 
-def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str]) -> set[str]:
+def _own_rules(repo: Path) -> str:
+    """The lines of `.git/info/exclude` that say something."""
+    rc, said = _git(repo, "rev-parse", "--git-path", "info/exclude")
+    try:
+        lines = (repo / said).read_text(encoding="utf-8", errors="surrogateescape").splitlines() if rc == 0 and said else []
+    except OSError:
+        return ""
+    return "".join(x + "\n" for x in lines if x.strip() and not x.startswith("#"))
+
+
+def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str], edited: dict, own: str | None) -> set[str]:
     """#1222: of these paths, those the .gitignore files of the run's start ignored. An ignored file is not in the
     snapshot's list of untracked files, so whether it was there before the run is told by the rules of the start; the
     rules of now are wrong once the run changed a .gitignore (it dropped the line that ignored `secret.env`, and the
     file looked like the run's new one). The start's files: the tracked ones as `base` holds them (it is the working
-    tree of the start), the untracked ones (`before`) as they are now (a record of them is not kept: an untracked
-    .gitignore the run edited cannot be told; one that is gone now means the run deleted it, and nothing can be told),
-    and `.git/info/exclude` as it is now. They are put into a throwaway repository (no template, none of the
+    tree of the start), the untracked ones (`before`) as they are now or, where the run changed one, as its copy of the start
+    has it (`edited`, as undoback.touched says it, None: which text it had is not known; without a copy nothing can be told), and
+    `.git/info/exclude` as it was (`own`; None: an older ccx did not note it, as it is now). They are put into a throwaway repository (no template, none of the
     environment's GIT_DIR and the like), and git's own `check-ignore` judges the names there (it needs no file to be
     there). Every path when that cannot be done: in doubt a file stays. The user's own git configuration (global
     excludes file) is read as it is now, and so is a `core.excludesFile` set in the repository's config: a run does
@@ -1183,18 +1193,17 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
                 return everything
             (work / n).parent.mkdir(parents=True, exist_ok=True)
             (work / n).write_bytes(r.stdout)
+        (work / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        ours = {n: x for n, x in edited.items() if n in rules_there - set(rules)}
+        if None in ours.values() or ours and set(ours) - set(undoback.fetch(repo, ours, work / ".git" / "info")[0]):
+            return everything
         for n in rules_there - set(rules):
-            if not (repo / n).is_file():                 # an untracked .gitignore of the start that is gone now
+            text = work / ".git" / "info" / str(list(ours).index(n)) if n in ours else repo / n
+            if not text.is_file():                       # an untracked .gitignore of the start that is gone now
                 return everything
             (work / n).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(repo / n, work / n)
-        rc, said = _git(repo, "rev-parse", "--git-path", "info/exclude")
-        exclude = Path(said) if rc == 0 and said else None
-        if exclude is not None and not exclude.is_absolute():
-            exclude = repo / exclude
-        if exclude is not None and exclude.is_file():
-            (work / ".git" / "info").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(exclude, work / ".git" / "info" / "exclude")
+            shutil.copyfile(text, work / n)
+        (work / ".git" / "info" / "exclude").write_text(_own_rules(repo) if own is None else own, encoding="utf-8", errors="surrogateescape", newline="")
         r = subprocess.run([git_exe(work), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
                            env=clean)
@@ -1296,6 +1305,8 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     if marks:
         from .check_programs import programs_in         # #774
         snap["programs"] = programs_in(cwd)
+        if own := _own_rules(Path(top)):
+            snap["exclude"] = own
     if marks and untracked:
         snap["untracked_marks"], snap["taken"] = untracked_marks(Path(top), untracked), time.time()
         if held := _key_blobs(Path(top), untracked):
@@ -3309,10 +3320,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         loose, mixed, after_it = undoback.touched(repo, [(p.runs / x, s) for x, s in snaps.items()])
         # an older ccx did not mark every file (untracked.MARKS_MAX): those that were written since are only named
         no_way_back = sorted({n for s in of_group if (late := untracked_changed(s)) for n in {*late} - {unquoted(x) for x in s["untracked_marks"] if _readable(x)}})
+    rules_then = {n: loose.get(n) or (after_it[n][0] if n in after_it else None) for n in {*loose, *mixed, *no_way_back} if _is_ignore_file(n)}
     if declared is not None:
         loose, mixed, no_way_back = {n: loose[n] for n in declared(list(loose))}, declared(mixed), declared(no_way_back)
     loose = {n: x for n, x in loose.items() if n in before_untracked}        # not what an earlier run of these made
-    rules_then = {n: loose.get(n) or (after_it[n][0] if n in after_it else None) for n in {*loose, *mixed, *no_way_back} if _is_ignore_file(n)}
     mixed = [n for n in mixed if n in before_untracked]
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()
@@ -3409,13 +3420,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # #1222: the run changed a .gitignore: a file it ignored when the run started was not in the snapshot's list, and
     # looks new now. Judged by the rules of the start (also for what the run put into the index, below); one such
     # file is left where it is, and said
-    # (a tracked one edited or deleted, a new one the run made, an untracked one of the start that is gone now)
-    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *all_new])
+    # (a tracked one edited or deleted, a new one the run made, an untracked one of the start that was edited or is gone now)
+    own_then = (snaps.get(began_in) or snap).get("exclude")
+    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *all_new, *rules_then]) or own_then is not None and own_then != _own_rules(repo)
                      or any(_is_ignore_file(n) and not n.endswith("/") and not os.path.lexists(repo / n)
                             for n in before_untracked))
 
     def at_start(paths: list[str]) -> set[str]:
-        return _ignored_at_start(repo, base, before_untracked, paths) if rules_changed and paths else set()
+        return _ignored_at_start(repo, base, before_untracked, paths, rules_then, own_then) if rules_changed and paths else set()
     ignored_then = sorted({*at_start(new_files), *unseen})
     new_files = [x for x in new_files if x not in ignored_then]
     # Checkout under the old spelling writes the same file as the staged spelling. If either inspection
