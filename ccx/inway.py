@@ -81,7 +81,7 @@ def _by_hand(top: Path, theirs: str) -> dict[str, str]:
 
 def _moved(top: Path, base: str, side: str, names: dict[str, str]) -> dict[str, str]:
     """Where git puts these files when `side` gave their folder another name: what is new in it goes there too."""
-    out, rows = {}, _z(top, "diff-tree", "-r", "-z", "--name-status", "-M", "--diff-filter=R", base, side)
+    out, rows = {}, _z(top, "diff-tree", "-r", "-z", "--name-status", "-M", "-l0", "--diff-filter=R", base, side)
     folders = set()
     for old, new in zip(rows[1::3], rows[2::3]):
         a, b = old.split("/")[:-1], new.split("/")[:-1]
