@@ -134,10 +134,10 @@ def left_rows(left) -> list[dict]:
 
 def left_of(attempts: list[dict]) -> list[tuple[int, str, str]]:
     """What these attempts started that still ran after they had ended: a stop did not reach it (`Outcome.left_running`), or
-    another agent went on meanwhile (takeover_run.note_left). What has another shape is passed over."""
+    another agent went on meanwhile (takeover_run.note_left). Each once; what has another shape is passed over."""
     rows = [x for a in attempts if isinstance(a.get("left_running"), list) for x in a["left_running"] if isinstance(x, dict)]
-    return [(x["pid"], x["name"], x["started"]) for x in rows
-            if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)]
+    return list({(x["pid"], x["started"]): (x["pid"], x["name"], x["started"]) for x in rows
+                 if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)}.values())
 
 
 @dataclass

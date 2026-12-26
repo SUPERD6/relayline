@@ -14,8 +14,8 @@ from pathlib import Path
 
 from . import ledger
 from .assessment import review_of, review_word
-from .cliparts import left_of
 from .config import Paths
+from .takeover_run import still_left
 from .wholejob import whole
 
 VERSION = 1
@@ -176,9 +176,8 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
             pack["changed_notes"] = {_line(n, SIZES["path"]): v for n, v in notes.items()}
         if len(names) > FILES:
             pack["changed_more"] = len(names) - FILES
-    if record.get("state") == "running" and (left := left_of(attempts)):       # each looked for once (takeover_run.note_left)
-        from .runners import pid_alive
-        pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left if pid_alive(n)][:FILES]
+    if record.get("state") == "running" and (left := still_left(record)):         # they were looked for just now
+        pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left[:FILES]]
     check = _dict(check if check is not None else record.get("check"))
     if check.get("cmd"):
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
