@@ -321,6 +321,49 @@ class TestStopSaysSo(StopEnv):
         out = self.said("--all", code=2)
         self.assertEqual([(r["run_id"], r["left_running"]["others"][0]["pid"]) for r in out["stop_unknown"]], [(rid, pid)])
 
+    def test_stop_all_names_it_again_until_it_has_ended(self):
+        """No run is left to stop the second time, but the program goes on (#2078)."""
+        for how in (("leaves",), ("leaves", "bare")):       # bare: known only from the record, by its number and start
+            with self.subTest(how=how):
+                (self.work / "ready").unlink(missing_ok=True)
+                self.said("--lift", "--yes", code=0)
+                rid, pid = self.begin(*how)
+                for again in (False, True, True):
+                    out = self.said("--all", code=2)
+                    self.assertEqual([(r["run_id"], [x["pid"] for x in r["left_running"]["others"]]) for r in out["stop_unknown"]],
+                                     [(rid, [pid])], again)
+                    self.assertEqual(out["stopped"], [])
+                self.assertTrue(pid_alive(pid), "ccx ended it")
+                self.assertTrue(out["stop_unknown"][0]["why"].startswith(stop_mod.NOT_RUNNING + ". "))
+                clean_up(self.work / "late.pid")
+                self.assertTrue(wait_for(lambda: not pid_alive(pid)))
+                out = self.said("--all", code=0)
+                self.assertEqual((out["stopped"], out["stop_unknown"]), ([], []))
+
+    def test_which_ended_runs_stop_all_asks_about(self):
+        rid, pid = self.begin("leaves")
+        self.said("--all", code=2)
+        p, rec = Paths(self.hub), self.record(rid)
+        row = rec["attempts"][-1]["left_running"][0]
+
+        def named(but=(), **kw):
+            ledger.write_record(self.run_dir(rid), {**rec, **kw})
+            return [r["run_id"] for r in stop_mod._ended_but_goes_on(p, set(but))]
+        bare = [{k: v for k, v in a.items() if k != "left_running"} for a in rec["attempts"]]
+        self.assertEqual(named(), [rid])
+        self.assertEqual(named(attempts=bare), [rid])                               # its own ccx was gone and wrote down nothing
+        self.assertEqual(named(kind="timeout", state="finished"), [rid])
+        self.assertEqual(named(kind="ok", ok=True, state="finished", attempts=bare), [])        # a server left on purpose, say
+        self.assertEqual(named(but=[rid]), [])
+        self.assertEqual(named(host="another-machine"), [])
+        clean_up(self.work / "late.pid")
+        self.assertTrue(wait_for(lambda: not pid_alive(pid)))
+        # the number is in use again, by another program
+        self.assertEqual(named(attempts=[{**rec["attempts"][-1], "left_running": [{**row, "pid": os.getppid()}]}]), [])
+        (self.run_dir(rid) / "run.json").write_text("[1]", encoding="utf-8")
+        self.assertEqual(stop_mod._ended_but_goes_on(p, set()), [])
+        ledger.write_record(self.run_dir(rid), rec)
+
     def test_many_are_stopped_side_by_side(self):
         """Not one after the other, each waited for: the last would work on meanwhile. One that started another waits for
         it: its end takes the other's ccx along, before that has closed its record. One that is being reviewed waits for

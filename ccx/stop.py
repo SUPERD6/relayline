@@ -364,6 +364,30 @@ def _with_what_goes_on(p: Paths, out: dict, below: dict[int, tuple]) -> dict:
     return out if whole else {**out, "note": "ccx could not look at all programs it may have left running"}
 
 
+def _ended_but_goes_on(p: Paths, but: set[str]) -> list[dict]:
+    """For a stop of everything: the runs of this computer that had ended before it, by a stop or in another way ccx ended
+    them, and of which something still runs. An earlier stop named it; that there is no run left to stop does not end it. Not
+    what a run that ended by itself left: that may be meant to stay. An answer only for those of which something is found."""
+    rows, at_work = [], None
+    for f in sorted(p.runs.glob("*/run.json")) if os.name != "nt" else ():
+        rid = f.parent.name
+        try:
+            rec = ledger.read_record(f)
+            if rid in but or rec.get("run_id") != rid or rec.get("state") == "running" or rec.get("host") != socket.gethostname():
+                continue
+            told = left_of(ledger.attempts_of(rec))
+        except (OSError, ValueError, RecursionError, TypeError, AttributeError):
+            continue                                        # one that cannot be read has its answer from `_targets`
+        if not told and rec.get("kind") not in ("user_stopped", "interrupted", "abandoned"):
+            continue
+        at_work = runners.runs_at_work() if at_work is None else at_work
+        if rid in at_work or any(runners.pid_alive(n) for n, _, _ in told):
+            row = _with_what_goes_on(p, {"run_id": rid, "stopped": False, "state": rec["state"], "kind": rec.get("kind"),
+                                         "why": NOT_RUNNING}, {})
+            rows += [row] if "left_running" in row else []
+    return rows
+
+
 def going_on(left: list[tuple[int, str, str]], away: bool = False) -> str:
     shown = ", ".join(f"{n} ({name or '?'}{', started ' + at if at else ''})" for n, name, at in left[:recover.SHOWN_LEFT])
     more = f" (+{len(left) - recover.SHOWN_LEFT} more)" if len(left) > recover.SHOWN_LEFT else ""
@@ -586,6 +610,7 @@ def stop_all(p: Paths, wait: float) -> dict:
     except OSError as e:
         raise RuntimeError(f"Dispatch mark not written, nothing was stopped: {e}") from e
     rows = _stop_members(p, None, wait)
+    rows += _ended_but_goes_on(p, {r["run_id"] for r in rows} | set(_ancestors(p, os.environ.get("CCX_PARENT_RUN"))))
     for f in (p.state / "queue-runs").glob("q-*.json"):     # left behind by runners that were killed
         try:
             rec = ledger.read_record(f)
