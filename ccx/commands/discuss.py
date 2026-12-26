@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import discuss
 from ..config import load_config, paths
+from ..receipt import masked
 from .common import _caller, _out, detach, read_user_text
 
 
@@ -23,7 +24,7 @@ def started_by_agent() -> str | None:
 def cmd_discuss(a) -> int:
     p = paths()
     if a.show:
-        _out(discuss.view(discuss.load(p, a.show)))
+        _out(masked(discuss.view(discuss.load(p, a.show))))
         return 0
     if a.list:
         _out({"discussions": [{k: d.get(k) for k in ("id", "state", "question", "ts", "usd")}
@@ -74,7 +75,7 @@ def cmd_discuss(a) -> int:
                     cwd=Path(a.cwd) if a.cwd else None, tier=tiers, did=os.environ.pop("CCX_DISCUSS_ID", None))
     out = discuss.view(d)
     out["next"] = "the turns as a conversation: `ccx ui` (Discussions)"
-    _out(out)
+    _out(masked(out))
     return 0 if d["state"] == "done" else 1
 
 

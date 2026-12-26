@@ -15,7 +15,7 @@ from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, f
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, lead_out, lead_session_id
-from ..receipt import compact, recap
+from ..receipt import compact, masked, recap
 from ..usage import unread_fields, unread_note
 
 
@@ -187,6 +187,8 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     if full:
         return leadview.with_headline(rec)
     res = compact(rec, cfg)
+    if (check := res.get("check")) and check["passed"] is not True and (tail := rec["check"].get("tail")):
+        check["tail"] = masked(tail)                    # what a receipt sends here for
     route = rec.get("route") or {}
     if route.get("role"):
         from .. import roles

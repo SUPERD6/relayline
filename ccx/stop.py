@@ -971,7 +971,7 @@ def stopped_hint(record: dict) -> str:
     if state.startswith("passed"):
         said = "had passed" if state == "passed" else state
         return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
-                f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
+                f"{seen}: look at the result first (`ccx show {rid}`), then decide")
     what = ("no acceptance check had run" if state == "not run" else
             "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
             f"the acceptance check {state}")

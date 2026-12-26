@@ -27,7 +27,7 @@ from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, 
                         require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
-from ..receipt import compact, human_summary, recap
+from ..receipt import compact, human_summary, masked, recap
 from ..agents import find_bin
 from ..runners import proc_start
 from ..rungs import split_rung
@@ -230,7 +230,7 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
         if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
             tail = ""
             try:
-                tail = (p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]
+                tail = masked((p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace"))[-2000:]
             except OSError:
                 pass
             _out({"run_id": rid, "state": "failed", "ok": False, "exit": proc.returncode,
@@ -1245,7 +1245,7 @@ def cmd_send(a) -> int:
         return 2
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    _out({"ok": r.returncode == 0, "thread": a.thread, "output": (r.stdout or r.stderr).strip()[-800:]})
+    _out({"ok": r.returncode == 0, "thread": a.thread, "output": masked((r.stdout or r.stderr).strip())[-800:]})
     return 0 if r.returncode == 0 else 2
 
 
@@ -1558,7 +1558,7 @@ def _cmd_verify(a) -> int:
             done = review_sample(paths(), picks)
             _out({"judged": done, "overturned": sum(d["overturned"] for d in done)})
         else:
-            _out({"sample": picks, "how": "look at each, then `ccx verify RUN_ID --ok 1|0` (run this in a terminal "
+            _out({"sample": masked(picks), "how": "look at each, then `ccx verify RUN_ID --ok 1|0` (run this in a terminal "
                   "to answer one by one)"})
         return 0
     if a.list:
@@ -1572,7 +1572,7 @@ def _cmd_verify(a) -> int:
                          f"`ccx verify --list --days 0` lists all")
         if counts["unreadable"]:
             notes.append(f"could not read {counts['unreadable']} run record(s)")
-        _out({"pending": items, **counts, **({"note": "; ".join(notes)} if notes else {})})
+        _out({"pending": masked(items), **counts, **({"note": "; ".join(notes)} if notes else {})})
         return 0
     if a.dismiss:
         if not a.run_id or a.ok is not None:
@@ -1703,6 +1703,7 @@ def _pipeline_resume(a, p) -> int:
     cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
     res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
+    res = masked(res)
     _out(res)
     if "stages" in res and res.get("state"):
         human_tail(pipeline.receipt_lines(res))

@@ -1039,7 +1039,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         res = compact(rec)
         status = res.get("status")
         cost = _item_cost(rec)
-        fields = {"run": rec["run_id"], "agent": rec["to"], "summary": (res.get("summary") or "")[:300],
+        fields = {"run": rec["run_id"], "agent": rec["to"], "summary": ((rec.get("result") or {}).get("summary") or rec.get("error") or "")[:300],
                   "cost_usd": round(float(it.get("cost_usd") or 0) + cost, 6), "resume": False, "live": None}
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)

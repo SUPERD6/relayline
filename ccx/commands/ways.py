@@ -7,6 +7,7 @@ from .. import jobcost, onlyperson, ways
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import load_config, paths
 from ..delegate import depth_guard
+from ..receipt import masked
 from ..request import Request
 from .common import _caller, _out, auto_agents, human_tail, read_user_text
 
@@ -131,6 +132,7 @@ def _preset(a, p) -> int:
     res["lineup"] = {k: out[k] for k in ("stages", "notes", "lead")}
     if note:
         res["note"] = note
+    res = masked(res)
     _out(res)
     human_tail(pipeline.receipt_lines(res))
     return 0 if res.get("state") == "done" else 1
@@ -178,7 +180,7 @@ def cmd_way(a) -> int:
                    caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)
     if note:
         out["note"] = note
-    _out(out)
+    _out(masked(out))
     human_tail(cost_lines(out))
     return 0 if out.get("state") == "done" else 1
 

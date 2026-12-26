@@ -130,7 +130,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
                             f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
         elif r["review"] == "problems":             # (a run that went on from it may have failed, or only looked)
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
-                        "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
+                        "or no to this run since", "next": f"ccx show {r['run_id']}; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
         elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
             asks = r["waits_for"] == "answer"

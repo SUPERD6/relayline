@@ -156,7 +156,7 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
                   escalate=False, cwd=root, side_message=True)
     rec = run(req, paths())
     out = compact(rec)
-    answer, who = out.get("summary") or "", board.vendor_of(out.get("agent") or "")
+    answer, who = (rec.get("result") or {}).get("summary") or rec.get("error") or "", board.vendor_of(out.get("agent") or "")
     # exit_ok, not out["ok"]: a "blocked" answer is still posted, as before compact's ok said no to it
     from ..assessment import exit_ok
     if exit_ok(rec) and answer and who in board.VENDORS:

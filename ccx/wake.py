@@ -263,7 +263,7 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
         rec = None
     if not rec or rec.get("state") == "running":
         why = f": {error!r}"[:300] if error is not None else ""
-        return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id} --full` and its bg.log"
+        return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id}` and its bg.log"
     said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
     if not said:
         try:
