@@ -134,10 +134,15 @@ def _was_behind(mark) -> bool:
     return isinstance(mark, list) and mark[:1] == [BEHIND]
 
 
+def real_names(names: list[str]) -> dict[str, str]:
+    """{name as the record writes it: the real one} of those that can be read."""
+    return {n: unquoted(n) for n in names if _readable(n)}
+
+
 def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}. Of more than MARKS_MAX files the rest are
     not read. (An older ccx left those out: they are told by a later write time alone.)"""
-    left, real = MARK_HASH_TOTAL, {n: unquoted(n) for n in names if _readable(n)}
+    left, real = MARK_HASH_TOTAL, real_names(names)
     outside = behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
     for i, n in enumerate(names):

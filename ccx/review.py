@@ -965,7 +965,7 @@ def named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | No
     known = {full(top, f): f for f in files}
     words = {x.replace("\\", "/") for x in own_words(p, record)[0]}
     own = {known.get(full(here, x)) for x in words}
-    if from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}:
+    if os.path.isdir(here) and (from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}):
         was = {full(top, f) for f in (changes(cwd, snap, names_only=True)[0] if changed is None else changed)}
         own |= {known[full(top, x)] for x in from_top if full(here, x) not in was}
     return [f for f in files if f in own]

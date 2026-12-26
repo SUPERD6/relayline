@@ -261,7 +261,7 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
         if not end:
             record["review"]["not_kept"] = "git could not store the files as they are now"
         dirs = repo_dirs(cwd)
-        write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
+        write(p, rid, {"run_id": rid, "cwd": str(cwd), "asked": os.path.abspath(req.cwd) if req else None, "tree": end, "git": str(dirs[1]) if dirs else None,
                        "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
     except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
         if is_owed(record):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import os
+import posixpath
 import shutil
 import socket
 import subprocess
@@ -30,7 +31,7 @@ from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
-from .gitpaths import worktree_repo
+from .gitpaths import worktree_repo, z_names
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
 from .printed import file_name
@@ -286,15 +287,14 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
-            whole = _from_the_start(p, rec, note, snap, at, note["tree"])
+            whole = _shown(p, rec, note, snap, at, None, note["tree"])
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
             review, kind = _ask(p, cfg, rec, at, whole, cost, half)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
         out_of_sight: set[str] = set()
         for part in parts:
-            part.update({"change": at.change(part["from"], part["to"]), "hidden": []} if part["from"] else
-                        _from_the_start(p, rec, note, snap, at, part["to"]))
-            if part["hidden"] and not part["change"][1].strip():
+            part.update(_shown(p, rec, note, snap, at, part["from"], part["to"]))
+            if part["in_doubt"] and not part["change"][1].strip():
                 raise NotNow(f"{file_name(part['hidden'][0])} may have changed in the part {part['agent']} wrote and cannot be shown to a "
                              "reviewer: it waits for a third company or for you", waiting, nobody)
             if part.get("ignored"):
@@ -308,19 +308,40 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         return _each_other(p, cfg, rec, note, at, cost, [x for x in parts if x["change"][0]])
 
 
-def _from_the_start(p: Paths, rec: dict, note: dict, snap: dict, at: _Copy, end: str) -> dict:
-    """{change, hidden, in_doubt}: _Copy.change up to `end`, with the files outside the run's folder that the work names as its own;
-    _Copy.unseen of that; and may something of this work be in there? Not when each run said what it changed and named none of them."""
+def _shown(p: Paths, rec: dict, note: dict, snap: dict, at: _Copy, start: str | None, end: str) -> dict:
+    """{change, hidden, in_doubt}: what the reviewer of the change from `start` (None: where the run began) to `end` is given; the
+    names of what may have changed too and is not in it; and may something of this work be among those? Not when each run said what it
+    changed and that names none of them. What another session wrote outside the run's folder is given to nobody."""
     from .review import named_beside, own_words
-    change = at.change(None, end)
-    hidden = at.unseen(end, change[0])
+    change = at.change(start, end)
+    hidden = at.unseen(start, end, change[0])
     beside = [n for n in hidden if not n.startswith(at.inside)]
-    its_own = beside if worktree_repo(note["cwd"]) else named_beside(p, rec, Path(note["cwd"]), Path(rec.get("cwd") or note["cwd"]), snap, beside, change[0])
-    if there := [n for n in its_own if os.path.lexists(at.top / n)]:
-        change = at.change(None, end, there)
-        hidden = [n for n in hidden if n not in change[0]]
+    asked = Path(note.get("asked") or rec.get("cwd") or note["cwd"])
+    its_own = beside if worktree_repo(note["cwd"]) else named_beside(p, rec, Path(note["cwd"]), asked, snap, beside, [*change[0], *at.all_inside()])
+    if start is None:
+        if show := [n for n in beside if (n in its_own or n in at.kept) and at.has_text(n)]:
+            change = at.change(None, end, show)
+            hidden = [n for n in hidden if n not in change[0]]
+    else:
+        hidden = [n for n in hidden if n not in its_own or not at.has_text(n, end)]
+        if hidden:
+            change = at.change(start, end, leave=hidden)
+    words, _, listed = own_words(p, rec)
     return {"change": change, "hidden": hidden, "in_doubt": bool(hidden) and (
-        any(n in its_own or n not in beside for n in hidden) or not own_words(p, rec)[2])}
+        not listed or any(n in its_own or n not in beside for n in hidden) or _may_be_named(hidden, words, at.inside, change[0]))}
+
+
+def _may_be_named(hidden: list[str], words: set[str], inside: str, shown: list[str]) -> bool:
+    """Does one of these names, as the work wrote them, look like one of `hidden` or like a file in it (a repository of its own),
+    and not like a file that was shown?"""
+    for word in words:
+        word = word.replace("\\", "/")
+        full = word if os.path.isabs(word) or word[1:2] == ":" else posixpath.normpath(inside + word)
+        seen = ["/" + x.casefold().strip("/") for x in (word, full)]
+        if not any(seen[1].endswith("/" + n.casefold()) for n in shown) and any(
+                x.endswith("/" + n.casefold()) or f"/{n.casefold()}/" in x for x in seen for n in hidden):
+            return True
+    return False
 
 
 def _said_there(p: Paths, later: dict) -> dict | None:
@@ -366,7 +387,7 @@ def _used(*reviews: dict) -> dict:
 def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict],
          before: list[dict] = ()) -> tuple[dict, str | None]:
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
-    used, for a caller that gets no review out of it. `part`: _from_the_start, or one of _plan. `before`: reviews of this change that are
+    used, for a caller that gets no review out of it. `part`: _shown, with what _plan says of it when it is one of several. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap."""
     from .delegate import all_asked, asked_here, run
     from .request import Request
@@ -504,11 +525,17 @@ class _Copy:
         # files of the start that git did not track: as they were, or told apart by `changes`, or by nobody (no mark)
         self.old = {n.rstrip("/") for n in snap.get("untracked") or [] if (was := marks.get(n)) is None or isinstance(was, str) or ended.get(n) == was}
         self.moved = [n for n in snap.get("untracked") or [] if n.rstrip("/") not in self.old]
-        # a mark by write time says nothing about a copy
+        self.end = str(note["tree"])
+        # a mark by write time says nothing about a copy (`change` gives one to those it knows of)
         self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
             n: marks.get(n) if isinstance(marks.get(n), str) else None for n in snap.get("untracked") or []}}
         from .changed import diff_base
-        self.git("read-tree", diff_base(self.top, self.snap))
+        self.base = diff_base(self.top, self.snap)
+        self.git("read-tree", self.base)
+        self.kept: set[str] = set()                       # what git had when the run ended, by a commit or `git add`
+        with suppress(RuntimeError):
+            if tree := (snap.get("after") or {}).get("tree"):
+                self.kept = set(self.files(tree))
 
     @staticmethod
     def _env(**more) -> dict:
@@ -522,6 +549,45 @@ class _Copy:
             raise RuntimeError(f"the kept change cannot be read (git {args[0]}: {said or f'exit {r.returncode}'})")
         return r.stdout
 
+    def raw(self, *args: str, given: bytes | None = None, **env) -> bytes:
+        r = subprocess.run([git_exe(self.top), *args], cwd=self.top, capture_output=True, env=self._env(**env),
+                           **({"stdin": subprocess.DEVNULL} if given is None else {"input": given}))
+        if r.returncode != 0:
+            raise RuntimeError(f"the kept change cannot be read (git {args[0]}: exit {r.returncode})")
+        return r.stdout
+
+    def files(self, tree: str) -> dict[str, str]:
+        """{name: "mode kind id"} of all in `tree`."""
+        return {n: what for what, _, n in (x.partition("\t") for x in z_names(self.raw("ls-tree", "-r", "-z", "--full-tree", tree)))}
+
+    def differ(self, start: str, end: str) -> list[str]:
+        return z_names(self.raw("diff", "--name-only", "-z", "--no-renames", start, end))
+
+    def all_inside(self) -> list[str]:
+        """What the whole of the work changed in the run's folder."""
+        return [n for n in self.differ(self.base, self.end) if n.startswith(self.inside)]
+
+    def has_text(self, name: str, tree: str | None = None) -> bool:
+        """A file or a link, or one that is gone: no repository of its own, of which only the name is kept. In the folder (`show`) or in `tree`."""
+        if tree:
+            return not self.files(tree).get(name, "").startswith("160000")
+        from .untracked import untracked_changed
+        f = self.top / name
+        return f.is_symlink() or f.is_file() or untracked_changed(self.snap).get(name) == "gone"
+
+    def without(self, names: list[str], start: str, end: str) -> str:
+        """`start` with these files as they are in `end`, so that the diff of the two has nothing of them."""
+        left, sides = set(names), []
+        for tree in (start, end):
+            sides.append({n: what for what, _, n in (x.partition(b"\t") for x in self.raw("ls-tree", "-r", "-z", "--full-tree", tree).split(b"\0"))
+                          if n.decode("utf-8", "replace") in left})
+        gone = b"0 " + b"0" * len(end)
+        index = str(self.top / ".git" / "without.index")
+        self.git("read-tree", start, GIT_INDEX_FILE=index)
+        self.raw("update-index", "-z", "--add", "--replace", "--index-info", GIT_INDEX_FILE=index,
+                 given=b"".join(sides[1].get(n, gone) + b"\t" + n + b"\0" for n in {**sides[0], **sides[1]}))
+        return self.git("write-tree", "--missing-ok", GIT_INDEX_FILE=index).strip()
+
     def show(self, tree: str) -> None:
         """The files of `tree` in the folder; what a diff counts from (the index) stays the start of the change."""
         for f in self.top.iterdir():
@@ -532,35 +598,41 @@ class _Copy:
         self.git("checkout-index", "-a", "-f", "-q", GIT_INDEX_FILE=index)
         self.cwd.mkdir(parents=True, exist_ok=True)
 
-    def change(self, start: str | None, end: str, also: list[str] = ()) -> tuple[list[str], str]:
-        """(files, diff) from one tree to another; `start` None: from where the run began, with `also` (changed.changes)."""
+    def change(self, start: str | None, end: str, also: list[str] = (), leave: list[str] = ()) -> tuple[list[str], str]:
+        """(files, diff) from one tree to another, without `leave`; `start` None: from where the run began, with `also` (changed.changes)."""
         if start is None:
             from .changed import changes
+            from .untracked import real_names
             self.show(end)
+            if self.moved:                                # told by a mark that no file has; not one that somebody changed after `end`
+                then, last = self.files(end), self.files(self.end)
+                self.snap["untracked_marks"].update({raw: "changed" if then.get(n) == last.get(n) else None
+                                                     for raw, n in real_names(self.moved).items()})
             failed: list[str] = []
             got = changes(self.cwd, self.snap, failed, also=also)
             if failed:
                 raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
             return got
         from .changed import key_file_notes, key_files, left_out
-        names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
+        start = self.without(leave, start, end) if leave else start
         keys = key_files(self.top, start, end, self.snap)
         if keys is None:
             raise RuntimeError("the kept change cannot be read (git diff)")
-        return names, key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
+        return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
 
-    def unseen(self, end: str, shown: list[str]) -> list[str]:
-        """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
-        that leaves out ignored files added by force, new ones outside the run's folder, and large untracked files that changed.
-        The files of `end` are in the folder (`show`)."""
-        from .changed import diff_base
-        from .untracked import untracked_changed
-        there = self.old.union(shown)
-        left = set(self.git("ls-tree", "-r", "-z", "--name-only", "--full-tree", end).split("\0")) if self.moved else set()
-        old = [n for n in untracked_changed(self.snap) if not n.startswith(self.inside)]
-        old += [n for n in self.moved if n not in left]           # gone; git's diff has none of these
-        return [n for n in old if "/.ccx/" not in "/" + n] + [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
-                if n and n not in there and not n.startswith(".ccx/")]
+    def unseen(self, start: str | None, end: str, shown: list[str]) -> list[str]:
+        """What may not be as it was at `start` in `end` although the diff of `change` (which names `shown`) does not have it: that
+        leaves out ignored files added by force, new ones outside the run's folder, and those told by size and time that changed. After
+        `start`: what that diff has and may be another session's (outside the folder and never git's), and a repository of its own."""
+        from .untracked import real_names, untracked_changed
+        if start is not None:
+            began, then = self.files(self.base), self.files(end)
+            return [n for n in shown if n not in began and (not n.startswith(self.inside) and n not in self.kept
+                                                           or then.get(n, "").startswith("160000") and n not in self.old)]
+        there, left = self.old.union(shown), self.files(end) if self.moved else {}
+        old = [n for n in untracked_changed(self.snap) if n not in shown]
+        old += [n for n in real_names(self.moved).values() if n not in left and n not in shown]          # gone; git's diff has none of these
+        return [n for n in dict.fromkeys([*old, *(n for n in self.differ(self.base, end) if n not in there)]) if "/.ccx/" not in "/" + n]
 
 
 @contextmanager
