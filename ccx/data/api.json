@@ -428,7 +428,7 @@
     "review": {"type": "word:review", "en": "The review", "zh": "审查"},
     "spent": {"type": "money", "en": "So far, with reviews and the AI's own helpers", "zh": "到现在花了多少，审查和它自带的小帮手都算"},
     "cap": {"type": "usd", "optional": true, "en": "Its spending cap", "zh": "花费上限"},
-    "changed_at": {"type": "time", "optional": true, "en": "This row last changed", "zh": "这一行最近一次变的时间"},
+    "changed_at": {"type": "time", "optional": true, "en": "ccx last noticed a change in this row. The first look of all, and the first after an update of ccx, can find one in every row: for when a job ended, take `ended_at`", "zh": "ccx 最近一次发现这一行变了的时间。第一次看，或更新 ccx 后第一次看，可能每一行都算变过；要知道活什么时候做完，看 `ended_at`"},
     "started_at": {"type": "time", "optional": true, "en": "It began", "zh": "开始时间"},
     "ended_at": {"type": "time", "optional": true, "en": "It ended", "zh": "结束时间"},
     "step": {"type": "text", "optional": true, "en": "What is being done now, one sentence from the records; no AI is asked for it", "zh": "现在在干什么，从记录里拼的一句话，不另问 AI"},
