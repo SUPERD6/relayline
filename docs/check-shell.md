@@ -29,13 +29,21 @@ use forward slashes or quote Windows paths carefully because Bash interprets esc
 Every line runs, from the top, until one fails; the check then fails with that line's exit code, and the lines after it
 do not run. The folder and the variables one line sets hold for the next. A command that goes on over several lines (a
 loop, a quotation, a here-document, a line that ends with `\`, in cmd.exe with `^`) stays one command. In a POSIX shell
-the lines inside a loop or a group count too: the check runs with `set -e`, so any command that fails ends it, as `rm
-x` does in `rm x; pytest`. Empty lines and remarks are passed over. A command that may fail says so itself: `ruff check
-. || true`; looking at `$?` in the next line is too late.
+the check runs with `set -e`, so a line inside a loop or a group that fails ends it too, and so does the `rm x` in `rm
+x; pytest`. Empty lines and remarks are passed over. A command that may fail says so itself: `ruff check . || true`;
+looking at `$?` in the next line is too late.
 
-What ccx does not judge: a line that ends the check itself (`exit 0`, `exec ...`), a program put in the background with
-`&`, and the rounds of a cmd.exe `for` before the last. A check of one line runs exactly as before, so a loop written
-on one line still counts by its last round.
+Not judged, because the shell itself does not tell:
+
+- what fails left of `&&` or `||` inside a loop or a group (`pytest $t && echo ok` in a loop), and every line of a group,
+  loop or function that has `&&` or `||` behind it, or stands in an `if` (`( ... ) || exit 1`: leave the `|| exit 1` out);
+- a program of a pipeline before the last (`pytest | tee log`), and in Bash what fails inside `$( ... )`;
+- a program put in the background with `&`; in cmd.exe `a & b` runs both and goes by `b`, and a `for` goes by its last
+  round;
+- the lines after one that ends the check itself (`exit 0`, `exec ...`).
+
+Where one of these matters, use a script file. A check of one line runs exactly as before, so a loop written on one line
+still counts by its last round. A check with nothing but blanks is refused.
 
 What cannot be run that way is refused with the reason before any agent is paid, or reported as `check_broken` where
 the check is met later (`ccx q accept --check`). In a POSIX shell that is text the shell cannot read to its end.
