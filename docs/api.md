@@ -85,7 +85,9 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 - Pieces of a queue that have not begun are not in the list; what they ask you is.
 - A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
 - `undo` takes back a job as a whole, over all its rounds and AIs, or everything it brought in from a copy. When somebody committed or
-  edited in between, it takes back what came after that; its question says what stays.
+  edited in between, it takes back what came after that; its question says what stays. What was changed since in other lines of the
+  same files stays too; in the same place, and it answers `cannot` and touches nothing. A job that you accepted, had changed and accepted
+  once more goes out from the last round back, all of them or none, and `back` brings all of them in again.
 - What git merged into the project (a piece of a queue, or `ccx q accept`) is not taken back here: the answer names `ccx undo RUN`,
   which does it in a terminal with one new commit. The row then says `undone`, and to have it back you revert that commit.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed

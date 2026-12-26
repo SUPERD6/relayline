@@ -6,8 +6,6 @@
   "nothing to undo" of a run that had spoiled only such files, and the page called the folder as it was before.
 - A resume after you wrote in a file that the run before it had made is a work of its own now, as it already was after an edit in a tracked file.
 - The page no longer refuses an undo because other files, which the run did not change, changed since.
-- A job that was accepted, changed again and accepted once more: the page says that both together cannot be taken out yet. It said that the
-  job had no changes.
 - When it cannot go on half-way (a file is in use, the disk is full, git stops, you press Ctrl+C), it puts back what it had already
   done and says that every file is as it was; if even that fails, it names those files and where the copies are.
 - `ccx undo --apply` that did its work but had to leave a file (no copy of it, git told not to look at it, ignored at the start) ends with
