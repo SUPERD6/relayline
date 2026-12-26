@@ -800,9 +800,9 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
     return left
 
 
-def runs_at_work() -> set[str]:
+def runs_at_work() -> tuple[set[str], bool]:
     """The runs that a program of now was started under (CCX_PARENT_RUN), itself aside: which of them to ask `still_at_work`
-    about, in one look at all programs. Those it could look at; none on Windows, as there."""
+    about, in one look at all programs; and whether it could look at all of them. Nothing on Windows, as there."""
     mark = b"CCX_PARENT_RUN="
 
     def look():
@@ -810,7 +810,10 @@ def runs_at_work() -> set[str]:
             with contextlib.suppress(OSError, ValueError):
                 if pid != os.getpid():
                     yield from (x[len(mark):].decode("ascii", "replace") for x in _words_of(pid)[1] if x.startswith(mark))
-    return set() if os.name == "nt" else set(_looked(look)[0])
+    if os.name == "nt":
+        return set(), True
+    found, whole = _looked(look)
+    return set(found), whole
 
 
 def _carries(environ: bytes, token: str) -> bool:

@@ -325,7 +325,8 @@ class TestStopSaysSo(StopEnv):
         """No run is left to stop the second time, but the program goes on (#2078)."""
         for how in (("leaves",), ("leaves", "bare")):       # bare: known only from the record, by its number and start
             with self.subTest(how=how):
-                (self.work / "ready").unlink(missing_ok=True)
+                for name in ("ready", "late.pid"):
+                    (self.work / name).unlink(missing_ok=True)
                 self.said("--lift", "--yes", code=0)
                 rid, pid = self.begin(*how)
                 for again in (False, True, True):
@@ -348,20 +349,35 @@ class TestStopSaysSo(StopEnv):
 
         def named(but=(), **kw):
             ledger.write_record(self.run_dir(rid), {**rec, **kw})
-            return [r["run_id"] for r in stop_mod._ended_but_goes_on(p, set(but))]
+            return [(r["run_id"], [x["pid"] for x in r["left_running"]["others"]]) for r in stop_mod._ended_but_goes_on(p, set(but))[0]]
+        last, it = rec["attempts"][-1], [(rid, [pid])]
         bare = [{k: v for k, v in a.items() if k != "left_running"} for a in rec["attempts"]]
-        self.assertEqual(named(), [rid])
-        self.assertEqual(named(attempts=bare), [rid])                               # its own ccx was gone and wrote down nothing
-        self.assertEqual(named(kind="timeout", state="finished"), [rid])
-        self.assertEqual(named(kind="ok", ok=True, state="finished", attempts=bare), [])        # a server left on purpose, say
+        gone = [{**last, "left_running": [{**row, "started": "2001-01-01 00:00:00"}]}]         # the number is in use again
+        fine = {"kind": "ok", "ok": True, "state": "finished"}
+        self.assertEqual(named(), it)
+        for kind in ("user_stopped", "killed", "interrupted", "timeout"):       # its own ccx was gone and wrote down nothing
+            self.assertEqual(named(kind=kind, attempts=bare), it, kind)
+        self.assertEqual(named(**fine, attempts=bare), [])              # it may be meant to stay
+        self.assertEqual(named(**fine), it)                             # named when another agent went on after a limit
+        self.assertEqual(named(**fine, attempts=gone), [])              # that has ended: what the run left besides is not asked for
         self.assertEqual(named(but=[rid]), [])
         self.assertEqual(named(host="another-machine"), [])
+        self.assertEqual(named(state=None), it)
+        # a number no process can have: that record is passed over, the others are not
+        self.run_dir("a-odd").mkdir()
+        ledger.write_record(self.run_dir("a-odd"), {**rec, "run_id": "a-odd", "attempts": [{**last, "left_running": [{**row, "pid": 2 ** 70}]}]})
+        self.assertEqual(named(), it)
+        with mock.patch.object(runners, "_looked", return_value=([], False)):       # it could not look at all of them
+            self.assertEqual(named(), it)
+            self.assertIn("could not look", stop_mod.stop_all(p, 0)["note"])
+            self.assertEqual(named(attempts=bare), [])
+        self.assertNotIn("note", stop_mod.stop_all(p, 0))
         clean_up(self.work / "late.pid")
         self.assertTrue(wait_for(lambda: not pid_alive(pid)))
-        # the number is in use again, by another program
-        self.assertEqual(named(attempts=[{**rec["attempts"][-1], "left_running": [{**row, "pid": os.getppid()}]}]), [])
+        self.assertEqual(named(), [])
+        self.assertEqual(named(attempts=[{**last, "left_running": [{**row, "pid": os.getppid()}]}]), [])
         (self.run_dir(rid) / "run.json").write_text("[1]", encoding="utf-8")
-        self.assertEqual(stop_mod._ended_but_goes_on(p, set()), [])
+        self.assertEqual(stop_mod._ended_but_goes_on(p, set()), ([], True))
         ledger.write_record(self.run_dir(rid), rec)
 
     def test_many_are_stopped_side_by_side(self):

@@ -355,37 +355,52 @@ def _with_what_goes_on(p: Paths, out: dict, below: dict[int, tuple]) -> dict:
         left, whole = told, True
     else:
         left, whole = runners.still_at_work(rid, below, told, wait=runners.LEFT_GRACE_SEC if out.get("stopped") else 0)
-    before = f"{out['why'].rstrip('.')}. " if out.get("why") else ""
     if left:
-        return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left, away),
-                "hint": _unknown(rid, {}, left=recover.Left(0, False, left))["hint"],
-                "left_running": {"sub_agent_ended": True, "ended": False,
-                                 "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
-    return out if whole else {**out, "note": "ccx could not look at all programs it may have left running"}
+        return _goes_on(out, left, away)
+    return out if whole else {**out, "note": NOT_ALL_SEEN}
 
 
-def _ended_but_goes_on(p: Paths, but: set[str]) -> list[dict]:
-    """For a stop of everything: the runs of this computer that had ended before it, by a stop or in another way ccx ended
-    them, and of which something still runs. An earlier stop named it; that there is no run left to stop does not end it. Not
-    what a run that ended by itself left: that may be meant to stay. An answer only for those of which something is found."""
-    rows, at_work = [], None
-    for f in sorted(p.runs.glob("*/run.json")) if os.name != "nt" else ():
-        rid = f.parent.name
+NOT_ALL_SEEN = "ccx could not look at all programs it may have left running"
+
+
+def _goes_on(out: dict, left: list[tuple[int, str, str]], away: bool = False) -> dict:
+    before = f"{out['why'].rstrip('.')}. " if out.get("why") else ""
+    return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left, away),
+            "hint": _unknown(out["run_id"], {}, left=recover.Left(0, False, left))["hint"],
+            "left_running": {"sub_agent_ended": True, "ended": False,
+                             "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
+
+
+CUT = ("user_stopped", "interrupted", "killed", "abandoned", "timeout", "over_budget", "max_usd")      # did not end by itself
+
+
+def _ended_but_goes_on(p: Paths, but: set[str]) -> tuple[list[dict], bool]:
+    """For a stop of everything: the runs of this computer that had ended before it and of which something still runs, and
+    whether ccx could look at all programs. An earlier answer named it; that there is no run left to stop does not end it.
+    Of a run that ended by itself only what was named for one of its agents: what else it left may be meant to stay."""
+    rows, seen, whole = [], None, True
+    for d in sorted(p.runs.iterdir()) if os.name != "nt" and p.runs.is_dir() else ():
+        rid = d.name
         try:
-            rec = ledger.read_record(f)
-            if rid in but or rec.get("run_id") != rid or rec.get("state") == "running" or rec.get("host") != socket.gethostname():
+            if rid in but or not (d / "run.json").is_file():
                 continue
-            told = left_of(ledger.attempts_of(rec))
-        except (OSError, ValueError, RecursionError, TypeError, AttributeError):
+            rec = ledger.read_record(d / "run.json")
+            if rec.get("run_id") != rid or rec.get("state") == "running" or rec.get("host") != socket.gethostname():
+                continue
+            told, cut = left_of(ledger.attempts_of(rec)), rec.get("kind") in CUT
+            there = [x for x in told if runners.pid_alive(x[0])]
+            if cut and seen is None:
+                seen, whole = runners.runs_at_work()
+            if not there and not (cut and rid in seen):
+                continue
+            left, all_ = runners.still_at_work(rid if cut else None, None, told)
+            if not all_:                        # those it did not get to: the number is in use, more is not known
+                left, whole = list({x[0]: x for x in (*there, *left)}.values()), False
+        except (OSError, ValueError, RecursionError, TypeError, AttributeError, OverflowError):
             continue                                        # one that cannot be read has its answer from `_targets`
-        if not told and rec.get("kind") not in ("user_stopped", "interrupted", "abandoned"):
-            continue
-        at_work = runners.runs_at_work() if at_work is None else at_work
-        if rid in at_work or any(runners.pid_alive(n) for n, _, _ in told):
-            row = _with_what_goes_on(p, {"run_id": rid, "stopped": False, "state": rec["state"], "kind": rec.get("kind"),
-                                         "why": NOT_RUNNING}, {})
-            rows += [row] if "left_running" in row else []
-    return rows
+        if left:
+            rows.append(_goes_on({"run_id": rid, "state": rec.get("state"), "kind": rec.get("kind"), "why": NOT_RUNNING}, left))
+    return rows, whole
 
 
 def going_on(left: list[tuple[int, str, str]], away: bool = False) -> str:
@@ -610,7 +625,8 @@ def stop_all(p: Paths, wait: float) -> dict:
     except OSError as e:
         raise RuntimeError(f"Dispatch mark not written, nothing was stopped: {e}") from e
     rows = _stop_members(p, None, wait)
-    rows += _ended_but_goes_on(p, {r["run_id"] for r in rows} | set(_ancestors(p, os.environ.get("CCX_PARENT_RUN"))))
+    more, whole = _ended_but_goes_on(p, {r["run_id"] for r in rows})
+    rows += more
     for f in (p.state / "queue-runs").glob("q-*.json"):     # left behind by runners that were killed
         try:
             rec = ledger.read_record(f)
@@ -624,6 +640,7 @@ def stop_all(p: Paths, wait: float) -> dict:
     return {"dispatch_paused": True, "lift": "ccx stop --lift",
             "stopped": [r for r in rows if r["stopped"]],
             "stop_unknown": [r for r in rows if not r["stopped"]],
+            **({} if whole else {"note": NOT_ALL_SEEN}),
             "unreachable": ["Agent threads in apps: stop each thread in its app.",
                             "Scheduled tasks in apps: pause or disable them in the app's scheduler.",
                             "Agent sessions ccx did not start: stop them in their original terminal or app.",
