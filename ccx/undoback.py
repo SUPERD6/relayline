@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
 from pathlib import Path
 
 from . import notkept, swap
-from .gitpaths import _readable, unquoted
+from .gitpaths import _readable, remove_tree, unquoted
 from .osproc import git_exe
 from .runners import real_objects
-from .untracked import blobs, marks_of, undo_path
+from .untracked import behind_link, blobs, marks_of, undo_path
 
 NO_FILTER = (b"unspecified", b"unset")
 _UNKNOWN = object()
@@ -103,6 +102,36 @@ def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tupl
             sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n)))
 
 
+def unmarked(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, None]], list[str], list[str]]:
+    """The files past the number that are marked one by one (ccx/untracked.py), by their write time and the list from the end of
+    the run: ({name: (the folder of the run that found it as it is to be again, no mark)} of those that a run changed or deleted,
+    those of which it cannot be told how they were before the first run, those that somebody may have changed since instead)."""
+    ours, lost, unsure, names = {}, [], [], {}
+    for run_dir, snap in rounds:
+        if isinstance(snap.get("untracked_marks"), dict) and isinstance(snap.get("taken"), (int, float)):
+            for raw in snap.get("untracked") or []:
+                if raw not in snap["untracked_marks"] and _readable(raw) and not (n := unquoted(raw)).startswith(".ccx/") and n[-1:] != "/":
+                    names.setdefault(n, []).append((run_dir, snap))
+    outside = behind_link(repo, list(names))
+    lists = {id(s): {unquoted(x) for x in s["after"].get("untracked") or [] if _readable(x)} if names and isinstance(s.get("after"), dict) else set()
+             for _, s in rounds}
+    for n, at in names.items():
+        try:
+            st = None if n in outside else os.lstat(undo_path(repo / n))
+        except OSError:
+            st = None
+        (run_dir, snap), end = at[0], at[-1][1].get("end_ts") or float("inf")
+        if st and (not stat.S_ISREG(st.st_mode) or st.st_mtime <= snap["taken"]):
+            continue
+        if st and st.st_mtime > end or not st and n in lists[id(at[-1][1])]:
+            unsure.append(n)
+        elif st and st.st_mtime > (snap.get("end_ts") or end) or not st and n in lists[id(snap)]:       # by a later one of them
+            lost.append(n)
+        else:
+            ours[n] = (run_dir, None)
+    return ours, lost, unsure
+
+
 def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, bytes]]:
     """{name: (its mode, git's id of its text)} in this tree."""
     out = {}
@@ -137,7 +166,7 @@ def _where(repo: Path, ours: dict[str, tuple[Path, str | list]]) -> dict[str, tu
 
 def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None = None) -> tuple[dict[str, str], list[str]]:
     """({name: what ccx/swap.py calls its text}, those that cannot be had) of these files as they were; put into the folder `to`
-    under their number in `ours`. None is said to be had before its text was compared with the mark from the start."""
+    under their number in `ours`. None that has a mark from the start is said to be had before its text was compared with that."""
     where, got, buf = _where(repo, ours), {}, 1 << 20
     order = [n for n in ours if n in where]
     if not order:
@@ -165,7 +194,7 @@ def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None 
                         link += part if mode == b"120000" else b""
                 git.stdout.read(1)
                 said = f"{'link' if mode == b'120000' else 'sha256'} {sha.hexdigest()}"
-                if mark != said and not (isinstance(mark, list) and mode != b"120000" and mark[0] == size):
+                if mark is not None and mark != said and not (isinstance(mark, list) and mode != b"120000" and mark[0] == size):
                     continue
                 if mode == b"120000":
                     got[n] = "link " + os.fsdecode(link)
@@ -175,6 +204,8 @@ def fetch(repo: Path, ours: dict[str, tuple[Path, str | list]], to: Path | None 
                 got[n] = sha.hexdigest() + ("+x" if os.name != "nt" and mode == b"100755" else "")
                 if target:
                     _mode(target, repo / n, mode == b"100755")
+                    if isinstance(mark, list):      # an earlier run knows it by that time
+                        os.utime(target, ns=(mark[1], mark[1]))
     return got, [n for n in ours if n not in got]
 
 
@@ -188,11 +219,11 @@ def _mode(new: Path, old: Path, runs: bool) -> None:
 
 
 class Back:
-    """Files that undo writes back itself, all or none, before git does its part; `undo_it` when git then does not."""
+    """Files that undo writes back itself, all or none, before git does its part."""
 
     def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], work: Path, copies: Path):
         self.repo, self.copies, self.done = repo, copies, False
-        shutil.rmtree(work, ignore_errors=True)
+        clear(work)
         work.mkdir()
         got, lost = fetch(repo, ours, work)
         if lost:
@@ -203,8 +234,11 @@ class Back:
         swap.swap(far(self.repo), self.moves, f"in {self.copies}")
         self.done = True
 
-    def undo_it(self) -> None:
-        swap.swap(far(self.repo), [(n, to, new, was, old) for n, was, old, to, new in self.moves], f"in {self.copies}")
+
+def clear(work: Path) -> None:
+    """Away with the folder that `Back` wrote its files in; on Windows one that is read-only goes too."""
+    if os.path.lexists(work):
+        remove_tree(work)
 
 
 # ---- all or nothing ----
@@ -225,7 +259,8 @@ class Steps:
         self.repo, self.base, self.copies, self.index, self.loose = repo, base, copies, index, loose
         self.was = {n: swap.print_of(far(repo) / n) or None for n in tracked}
         self.to = {n: b"%s %s 0" % row for n, row in _rows(repo, base, tracked).items()}       # their entries after a checkout
-        self.entries, self.unstage, self.unstaged, self.moved = index(), unstage, False, []
+        self.entries, self.unstage, self.moved = index(), unstage, []
+        self.git_wrote = self.unstaged = False                     # or was about to
 
     def back(self, move) -> list[str]:
         """-> what is not as it was; what somebody else changed meanwhile stays as they have it. `move(from, to)`: for the new
@@ -233,10 +268,11 @@ class Steps:
         left, repo, copies = [], far(self.repo), far(self.copies)
         for n in self.moved:
             try:
-                move(self.copies / n, self.repo / n)
+                if os.path.lexists(undo_path(self.copies / n)):        # else it did not get that far
+                    move(self.copies / n, self.repo / n)
             except OSError:
                 left.append(n)
-        for n, was in self.was.items():
+        for n, was in self.was.items() if self.git_wrote else ():
             f = repo / n
             try:
                 if (swap.print_of(f) or None) == was:
@@ -252,10 +288,7 @@ class Steps:
             except OSError:
                 left.append(n)
         if self.loose and self.loose.done:
-            try:
-                self.loose.undo_it()
-            except (swap.Cannot, swap.Halfway, OSError):
-                left += [n for n, was, *_ in self.loose.moves if (swap.print_of(repo / n) or None) != was]
+            left += swap.put_back(repo, self.loose.moves)
         return left if self._index_back() else [*left, "the git index"]
 
     def _gits(self, n: str) -> bool:
@@ -276,17 +309,19 @@ class Steps:
         def ours() -> list[str] | None:
             """The entries that are as undo made them, and were not so before."""
             now = self.index()
-            return None if now is None else [
-                n for n in (*self.to, *(self.unstage if self.unstaged else ())) if now.get(n) != self.entries.get(n)
-                and now.get(n) == ([os.fsdecode(self.to[n])] if n in self.to else None)]
+            return None if now is None else [n for n in (*self.to, *out) if now.get(n) != self.entries.get(n)
+                                             and now.get(n) == ([os.fsdecode(self.to[n])] if n in self.to else None)]
+        if not self.git_wrote:
+            return True
+        above = {up.as_posix() for n in self.to for up in Path(n).parents}       # the checkout of `d/a` takes `d` out by itself
+        out = [n for n in self.unstage if self.unstaged or n in above or any(up.as_posix() in self.to for up in Path(n).parents)]
         if self.entries is None or (names := ours()) is None:
             return False
         if not names:
             return True
         rows, size = [], max((len(x.split()[1]) for each in self.entries.values() for x in each), default=40)
-        for n in names:
-            entries = self.entries.get(n) or []
-            rows += [f"0 {'0' * size}\t{n}\0", *(f"{x}\t{n}\0" for x in entries)]
+        rows += [f"0 {'0' * size}\t{n}\0" for n in names]                # all of them out first: `d` cannot come in beside `d/a`
+        rows += [f"{x}\t{n}\0" for n in names for x in self.entries.get(n) or []]
         try:
             _git(self.repo, "update-index", "-z", "--index-info", data=b"".join(map(os.fsencode, rows)))
         except (OSError, subprocess.CalledProcessError):

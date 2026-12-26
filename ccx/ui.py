@@ -425,9 +425,9 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
+    if dry.get("apply_blocked"):
+        raise LookupError(dry["apply_blocked"])
     if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
-        if dry.get("apply_blocked"):
-            raise LookupError(dry["apply_blocked"])
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
@@ -2046,9 +2046,9 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         out = {"started": True, "pid": proc.pid, "log": str(out_f)}
     else:
         flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
-        try:
+        try:                                         # an undo is never ended half-way
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=90, cwd=str(p.state), env=env, **flags)
+                               errors="replace", timeout=None if argv[1:2] == ["undo"] else 90, cwd=str(p.state), env=env, **flags)
             # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
             err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}

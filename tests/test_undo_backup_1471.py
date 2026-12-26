@@ -163,10 +163,10 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     elif replacement == "old-backup":
         assert (repo.parent / "saved").read_bytes() == WORK
         if os.path.lexists(tmp):
-            assert tmp.samefile(dst) and tmp.parent.name in out["refused"]
+            assert tmp.samefile(dst) and tmp.parent.name in out["warning"]
     else:
         assert tmp.read_bytes() == (b"not ours" if replacement == "ordinary" else WORK)
-        assert tmp.parent.name in out["refused"]
+        assert tmp.parent.name in out["warning"]
         if replacement == "hardlink":
             assert tmp.samefile(src)
 
