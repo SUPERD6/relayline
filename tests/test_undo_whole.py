@@ -297,7 +297,9 @@ def test_line_ends_the_run_changed_in_a_file_that_was_saved_since(proj, then):  
     os.utime(proj.work / "b.txt", (time.time() + 5, time.time() + 5))
     if then == "text":
         (proj.work / "b.txt").write_bytes(b"one\r\nmine\r\n")
-        refused(proj, run, "b.txt")
+        code, out = undo(proj, run, "--apply")
+        assert (code, out["applied"], out["joined"]) == (0, True, ["b.txt"]) and not (proj.work / "new.txt").exists()
+        assert (proj.work / "b.txt").read_bytes() == b"one\nmine\n"            # its line ends as before the run, and the later text
     else:
         undone(proj, run, before)
 

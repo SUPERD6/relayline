@@ -2,19 +2,20 @@
 it tracks; of those it does not track, the copy from before the run (ccx/snapshots.py) has the text."""
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 import stat
 import subprocess
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
-from . import notkept, swap
+from . import keptgit, lineends, notkept, swap, without
 from .gitpaths import _readable, remove_tree, unquoted
+from .keyfiles import is_key
 from .osproc import git_exe
 from .runners import real_objects
-from .untracked import blobs, marks_of, undo_path
+from .untracked import behind_link, blobs, marks_of, undo_path
 
 NO_FILTER = (b"unspecified", b"unset")
 _UNKNOWN = object()
@@ -39,7 +40,7 @@ def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
     out = {}
     for n in map(unquoted, filter(_readable, names)):
         if n not in read and not n.endswith("/") and not n.startswith(".ccx/"):
-            with contextlib.suppress(OSError, ValueError):
+            with suppress(OSError, ValueError):
                 st = os.lstat(undo_path(repo / n))
                 out[n] = [st.st_size, st.st_mtime_ns]
     return out
@@ -72,11 +73,32 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
 
 # ---- files that were there before the run, which git does not track ----
 
-def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, str | list]], list[str]]:
+def keep_ends(repo: Path, run_dir: Path, snap: dict) -> dict:
+    """{end_texts: {name: git's id of its text}} of the untracked files that the run, which ends now, changed: git keeps what it left
+    there, so that a later change can be told from it (`Join`); end_texts_tree: a tree of them all, by which ccx/snapshots.py keeps them
+    from being cleaned up. Only where the files were copied at its start; never of one that may hold a key."""
+    if not (notkept.copies(run_dir)[0] or {}).get("tree"):
+        return {}
+    ended = snap["end_marks"]
+    changed = [n for n, mark in snap["untracked_marks"].items() if mark is not None and ended.get(n) not in (None, mark) and not is_key(unquoted(n))]
+    try:
+        own = without.own_way(repo, [unquoted(n) for n in changed])          # a filter may be there to keep the text out of git
+        kept = blobs(repo, [n for n in changed if unquoted(n) not in own], keep=True)
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    rows = "".join(f"100644 blob {x}\t{i}\n" for i, x in enumerate(sorted({*kept.values()})))
+    try:
+        return {"end_texts": kept, **({"end_texts_tree": _git(repo, "mktree", data=rows.encode()).decode().strip()} if kept else {})}
+    except subprocess.CalledProcessError:           # then git may clean them up in some weeks, and undo refuses where it needs them
+        return {"end_texts": kept}
+
+
+def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, str | list]], list[str], dict[str, tuple]]:
     """Of the files that were untracked when these runs began (first to last, all undone together): ({name: (the folder of the
     run that found it as it is to be again, its mark then)} of those that they changed or deleted, those that somebody else
-    changed after that or in between)."""
-    start, end, clash = {}, {}, set()
+    changed after that or in between, {name: (the first of these, git's id of what the last run left there, its mark then)} of those
+    that were changed only after that)."""
+    start, end, clash, texts = {}, {}, set(), {}
     for run_dir, snap in rounds:
         marks, ended = snap.get("untracked_marks"), snap.get("end_marks")
         for raw, mark in marks.items() if isinstance(marks, dict) else ():
@@ -90,10 +112,13 @@ def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tupl
                 start[n] = (run_dir, mark)
             if n in start:
                 end[n] = left
+                if left not in (_UNKNOWN, mark):
+                    texts[n] = (snap.get("end_texts") or {}).get(n)
     now = marks_of(repo, {n: mark for n, (_, mark) in start.items()})
     ours = {n: x for n, x in start.items() if now.get(n) != x[1]}
-    return ({n: x for n, x in ours.items() if n not in clash and end[n] in (_UNKNOWN, now.get(n))},
-            sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n)))
+    late = sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n))
+    return ({n: x for n, x in ours.items() if n not in clash and end[n] in (_UNKNOWN, now.get(n))}, late,
+            {n: (ours[n], texts[n], end[n]) for n in late if n not in clash and texts.get(n)})
 
 
 def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, bytes]]:
@@ -182,10 +207,109 @@ def _mode(new: Path, old: Path, runs: bool) -> None:
     os.chmod(new, mode | ((mode & 0o444) >> 2 if runs else 0))
 
 
+# ---- files that somebody changed again after the run ----
+
+class Join:
+    """The files as they would be without what these runs did in them, where the later changes are in other lines (ccx/without.py)."""
+
+    def __init__(self, repo: Path, base: str, ends: list[dict] | None, runs: list[dict], began: Path, start: str | None, loose: dict[str, tuple]):
+        """`ends`: how the last runs left the files; `runs`: the undo.json of all of them, the last one last; `began`: the run that began it; `start`: names the
+        index then; `loose`: those that git did not track, from `touched`."""
+        self.repo, self.base, self.began, self.start, self.loose = repo, base, began, start, loose
+        self.end, self.sizes = ends[-1] if ends else {}, {}
+        for said in runs:
+            self.sizes |= {n: mark[0] for n, mark in (said.get("wrote") or {}).items() if mark}
+
+    def each(self, names: list[str]) -> tuple[dict[str, tuple[str, bytes, str, str | None]], set[str]]:
+        """({name: (its print now, the text it is to have, the print of that, its new entry in the index)}, those from which it is
+        out already). A name in neither: it does not fit, or that cannot be told."""
+        out, already = {}, set()
+        with suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            names = self._plain(names)
+            before = _where(self.repo, {n: self.loose[n][0] for n in names if n in self.loose})
+            tracked = [n for n in names if n not in self.loose and n not in (self.end.get("big") or {})]
+            before |= _rows(self.repo, self.base, tracked)
+            left = {n: (before[n][0], os.fsencode(self.loose[n][1])) for n in names if n in self.loose and n in before}
+            left |= _rows(self.repo, str(self.end["tree"]), tracked) if tracked else {}
+            index = self._entries(names)
+            began = _rows(self.repo, self.start, names) if self.start else {}
+            was = lineends.were(self.repo, self.base, tracked, self.began)
+            for n in names:
+                if n in before and n in left:
+                    got = self._one(n, before[n], left[n], index.get(n), began.get(n), was.get(n))
+                    if got:
+                        out[n] = got
+                    elif got is not None:
+                        already.add(n)
+        return out, already
+
+    def _plain(self, names: list[str]) -> list[str]:
+        """Without those that git or a program of the project's reads or merges in a way of its own."""
+        own = without.own_way(self.repo, names, not keptgit.active())
+        outside = behind_link(self.repo, names)
+        return [n for n in names if n not in own and n not in outside and (at := swap.print_of(far(self.repo) / n)) and not at.startswith("link ")]
+
+    def _entries(self, names: list[str]) -> dict[str, list[str]]:
+        out = {}
+        for i in range(0, len(names), 100):
+            for row in _git(self.repo, "ls-files", "-s", "-z", "--full-name", "--", *names[i:i + 100]).split(b"\0"):
+                said, _, name = row.partition(b"\t")
+                if name:
+                    out.setdefault(os.fsdecode(name), []).append(said.decode("ascii"))
+        return out
+
+    def _text(self, blob: bytes | str) -> bytes:
+        return _git(self.repo, "cat-file", "blob", os.fsdecode(blob))
+
+    def _one(self, n: str, before: tuple, left: tuple, entry: list[str] | None, began: tuple | None, was: bytes | None) -> tuple | None:
+        """() when it is out already, None when it does not fit."""
+        if not {before[0], left[0]} <= {b"100644", b"100755"}:
+            return None
+        with (far(self.repo) / n).open("rb") as h:
+            if (st := os.fstat(h.fileno())).st_size > without.BYTES_MAX:
+                return None
+            now, runs = h.read(), os.name != "nt" and bool(st.st_mode & 0o100)
+        end, start = self._text(left[1]), self._text(before[1])
+        if n in self.loose:                         # was what git has of it kept at the right moment?
+            if not _is(start, self.loose[n][0][1]) or not _is(end, self.loose[n][2]):
+                return None
+            text = without.join(end, now, start)
+        elif keptgit.active():
+            text = without.join(end, now, start)
+        else:
+            if was is None and b"\r\n" in now and b"\r\n" not in start:         # nobody noted its line ends: they were as they are now
+                if without.ends_of(now) != b"\r\n":
+                    return None
+                was = without.crlf(start)
+            text = without.join(end, now, start if was is None else was, self.sizes.get(n))
+        if text is None:
+            return None
+        row = None
+        if entry:
+            mode, blob, stage = entry[0].split()
+            if len(entry) > 1 or stage != "0" or mode not in ("100644", "100755"):
+                return None
+            to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == left[0] else mode
+            if os.fsencode(blob) not in (before[1], began[1] if began else None):
+                was_in = self._text(blob)
+                if (to := without.join(end, was_in, start)) is None:
+                    return None
+                if to != was_in or to_mode != mode:
+                    row = f"{to_mode} {_git(self.repo, 'hash-object', '-w', '--stdin', data=to).decode('ascii').strip()} 0"
+        to_run = runs if os.name == "nt" or n in self.loose or runs != (left[0] == b"100755") else before[0] == b"100755"
+        said = [hashlib.sha256(x).hexdigest() + ("+x" if r else "") for x, r in ((now, runs), (text, to_run))]
+        return (said[0], text, said[1], row) if said[0] != said[1] or row else ()
+
+
+def _is(text: bytes, mark: str | list) -> bool:
+    """Is this the file that had this mark (ccx/untracked.py)?"""
+    return mark == f"sha256 {hashlib.sha256(text).hexdigest()}" if isinstance(mark, str) else isinstance(mark, list) and mark[0] == len(text)
+
+
 class Back:
     """Files that undo writes back itself, all or none, before git does its part."""
 
-    def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], work: Path, copies: Path):
+    def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], joined: dict[str, tuple], work: Path, copies: Path):
         self.repo, self.copies, self.done = repo, copies, False
         clear(work)
         work.mkdir()
@@ -193,6 +317,10 @@ class Back:
         if lost:
             raise swap.Cannot(f"the copies of these files from before the run cannot be read any more: {swap.few(lost)}")
         self.moves = [(n, swap.print_of(far(repo) / n) or None, far(copies) / n, got[n], work / str(i)) for i, n in enumerate(ours)]
+        for i, (n, (was, text, to, _)) in enumerate(joined.items(), len(ours)):
+            (new := work / str(i)).write_bytes(text)
+            _mode(new, repo / n, to.endswith("+x"))
+            self.moves.append((n, was, far(copies) / n, to, new))
 
     def do(self) -> None:
         self.done = True                            # or some of it: each is looked at before it goes back
@@ -222,13 +350,28 @@ class Stop(Exception):
 class Steps:
     """How everything was just before undo wrote anything, but for the files of `Back`; `back` makes it so again."""
 
-    def __init__(self, repo: Path, base: str, copies: Path, tracked: list[str], unstage: list[str], index, loose: Back | None):
-        """`tracked`: what git puts back, `unstage`: what goes out of the index; `index()`: {name: its entries} now."""
+    def __init__(self, repo: Path, base: str, copies: Path, tracked: list[str], unstage: list[str], index, loose: Back | None,
+                 joined: dict[str, str] | None = None):
+        """`tracked`: what git puts back, `unstage`: what goes out of the index; `index()`: {name: its entries} now;
+        `joined`: {name: the new entry of a file of `Join`}."""
         self.repo, self.base, self.copies, self.index, self.loose = repo, base, copies, index, loose
         self.was = {n: swap.print_of(far(repo) / n) or None for n in tracked}
         self.to = {n: b"%s %s 0" % row for n, row in _rows(repo, base, tracked).items()}       # their entries after a checkout
-        self.entries, self.unstage, self.moved = index(), unstage, []
+        self.entries, self.unstage, self.moved, self.joined = index(), unstage, [], joined or {}
         self.git_wrote = self.unstaged = False                     # or was about to
+
+    def join_index(self) -> None:
+        if self.joined:
+            try:
+                self._write_index({n: [x] for n, x in self.joined.items()})
+            except subprocess.CalledProcessError as e:
+                raise Stop(f"git update-index failed: {e.stderr.decode('utf-8', 'replace').strip()}") from None
+
+    def _write_index(self, rows: dict[str, list[str]]) -> None:
+        size = max((len(x.split()[1]) for each in (self.entries or rows).values() for x in each), default=40)
+        said = [f"0 {'0' * size}\t{n}\0" for n in rows]                 # all of them out first: `d` cannot come in beside `d/a`
+        said += [f"{e}\t{n}\0" for n, entries in rows.items() for e in entries]
+        _git(self.repo, "update-index", "-z", "--index-info", data=b"".join(map(os.fsencode, said)))
 
     def back(self, move) -> list[str]:
         """-> what is not as it was; what somebody else changed meanwhile stays as they have it. `move(from, to)`: for the new
@@ -277,8 +420,8 @@ class Steps:
         def ours() -> list[str] | None:
             """The entries that are as undo made them, and were not so before."""
             now = self.index()
-            return None if now is None else [n for n in (*self.to, *out) if now.get(n) != self.entries.get(n)
-                                             and now.get(n) == ([os.fsdecode(self.to[n])] if n in self.to else None)]
+            made = {**{n: [os.fsdecode(x)] for n, x in self.to.items()}, **{n: [x] for n, x in self.joined.items()}, **dict.fromkeys(out)}
+            return None if now is None else [n for n, x in made.items() if now.get(n) != self.entries.get(n) and now.get(n) == x]
         if not self.git_wrote:
             return True
         above = {up.as_posix() for n in self.to for up in Path(n).parents}       # the checkout of `d/a` takes `d` out by itself
@@ -287,11 +430,8 @@ class Steps:
             return False
         if not names:
             return True
-        rows, size = [], max((len(x.split()[1]) for each in self.entries.values() for x in each), default=40)
-        rows += [f"0 {'0' * size}\t{n}\0" for n in names]                # all of them out first: `d` cannot come in beside `d/a`
-        rows += [f"{x}\t{n}\0" for n in names for x in self.entries.get(n) or []]
         try:
-            _git(self.repo, "update-index", "-z", "--index-info", data=b"".join(map(os.fsencode, rows)))
+            self._write_index({n: self.entries.get(n) or [] for n in names})
         except (OSError, subprocess.CalledProcessError):
             return False
         return ours() == []
