@@ -143,6 +143,23 @@ class TestStop(Writes):
         self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
         self.assertEqual(self.ended(jid)["state"], "stopped")
 
+    def test_a_stop_of_everything_names_what_an_earlier_one_left(self):
+        """#2079: `stop.stop_all` names it each time; no job is at work any more, so nothing else would."""
+        with writes(**HANGS):
+            jid = self.begin()
+            self.ask("stop", job=jid, request_id="1")
+            self.ended(jid)
+        left = {"run_id": jid, "stopped": False, "status": "stop_unknown", "state": "interrupted", "hint": "ps -p 7",
+                "left_running": {"sub_agent_ended": True, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
+        away = {**left, "run_id": "no-job-of-this-list"}
+        with mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": [left, away]}):
+            got = self.ask("stop", all=True, request_id="2")
+        self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid, "no-job-of-this-list"]))
+        self.assertIn("bash (7)", got["failed"][0]["why"])
+        self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
+        with mock.patch.object(stop, "stop_for_cli", lambda p, rid, wait: {**left, "run_id": rid}):       # the answer got lost
+            self.assertEqual(self.ask("stop", all=True, request_id="2"), got)
+
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
         def told(jid):

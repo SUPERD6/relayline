@@ -245,6 +245,10 @@ class Does:
                 self.reads.seen.note_came(f.job.id, "stop", source(caller))
         try:
             said = self._stop_all() if first and a.get("all") else self._stop_each(now, bool(a.get("project") or a.get("all")), before["lists"])
+            if first and a.get("all"):                     # of runs that were over before: what is still running of them (#2079)
+                before["left"] = sorted({rid for rid, x in said.items() if self._left(x)} - {f.rec["run_id"] for f in good.values() if f.job.id in meant})
+            else:
+                said |= self._stop_runs(before.get("left", []))
             still, new = self._not_by_itself(before["off"], first and bool(a.get("all")))
             if new:                                        # ccx goes on with those right now
                 said |= self._stop_runs([*new.values()])
@@ -275,10 +279,8 @@ class Does:
                 out["stopped"].append(jid)
             elif rid is None:
                 out["failed"].append({"job": jid, "why": self._say("was_over", a)})
-            elif f and (on := said.get(f.rec["run_id"], {}).get("left_running", {})).get("sub_agent_ended"):
-                out["failed"].append({"job": jid, "why": self._say("goes_on", a, which=clean(", ".join(
-                    f"{x['name'] or '?'} ({x['pid']})" for x in on["others"][:3]) + (" ..." if on["others"][3:] else ""))),
-                    "yourself": clean(said[f.rec["run_id"]]["hint"])})
+            elif f and self._left(got := said.get(f.rec["run_id"], {})):
+                out["failed"].append(self._goes_on(jid, got, a))
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
             elif f and self._will_stop(said.get(f.rec["run_id"], {})) and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
@@ -287,7 +289,24 @@ class Does:
                 got = said.get(f.rec["run_id"], {}) if f else {}
                 out["failed"].append({"job": jid, "why": clean(got.get("why")) or self._say("not_stopped", a),
                                       **({"yourself": clean(got["hint"])} if got.get("hint") else {})})
+        whose = {rid: jid for jid, f in after.items() for rid in f.job.ids}
+        for rid in before.get("left", []):
+            jid = whose.get(rid, rid)
+            if jid not in out["stopping"] and self._left(got := said.get(rid, {})):        # one still stopping is asked about again anyway
+                out["stopped"] = [x for x in out["stopped"] if x != jid]
+                out["failed"].append(self._goes_on(jid, got, a))
         return out
+
+    @staticmethod
+    def _left(said: dict) -> list[dict]:
+        """The programs that its AI, which has ended, left running."""
+        on = said.get("left_running") or {}
+        return on.get("others") or [] if on.get("sub_agent_ended") else []
+
+    def _goes_on(self, jid: str, said: dict, a: dict) -> dict:
+        on = self._left(said)
+        which = ", ".join(f"{x['name'] or '?'} ({x['pid']})" for x in on[:3]) + (" ..." if on[3:] else "")
+        return {"job": jid, "why": self._say("goes_on", a, which=clean(which)), "yourself": clean(said["hint"])}
 
     @staticmethod
     def _will_stop(said: dict) -> bool:

@@ -329,7 +329,7 @@ you get:
 |---|---|---|
 | `stopped` | `list:id` | Have stopped |
 | `stopping` | `list:id` | Asked, not ended yet |
-| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already |
+| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already; when everything is stopped, also those that were over before and of which a program still runs |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
