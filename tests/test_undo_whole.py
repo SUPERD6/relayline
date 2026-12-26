@@ -3,13 +3,15 @@ file that git does not track is put back like any other. Real git, the real comm
 import json
 import os
 import sys
+import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui  # noqa: E402
+from ccx import filemoves, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything, home  # noqa: E402,F401
@@ -193,3 +195,118 @@ def test_what_others_did_elsewhere_stays_and_is_no_reason_to_refuse(proj):  # no
     after = everything_of(proj)
     assert ui.undo_preview(Paths(proj.hub), run)["restore"] == ["a.txt"]
     undone(proj, run, {**{k: v for k, v in after.items() if k != "h.py"}, "a.txt": b"one\n" if b"\r" not in after["b.txt"] else b"one\r\n"})
+
+
+# ---- what goes wrong half-way is taken back ----
+
+def three(proj):
+    """A run that changed two tracked files, one that git does not track, and made one that is in the index."""
+    proj.git("config", "core.autocrlf", "false")
+    (proj.work / "b.txt").write_bytes(b"b\r\nb\n")
+    proj.git("add", "b.txt")
+    proj.git("commit", "-qm", "b")
+    (proj.work / "notes.txt").write_bytes(b"mine\n")
+    rec, r = proj.run_it("open('a.txt','w').write('2\\n'); open('b.txt','w').write('2\\n'); open('notes.txt','w').write('2\\n'); "
+                         "open('new.py','w').write('2\\n'); import subprocess; subprocess.run(['git', 'add', 'new.py', 'b.txt'], check=True)", *RUN)
+    assert rec["ok"], r.stdout + r.stderr
+    return rec["run_id"]
+
+
+def tried(proj, run, before, *words):
+    """It did nothing, and says why; when nothing is in the way any more it does all."""
+    was, entries = everything_of(proj), proj.git("ls-files", "-s")
+    with before:
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    assert out["applied"] is False and "every file is as it was" in out["refused"] and all(w in out["refused"] for w in words), out
+    assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries and not (proj.runs / run / "undone.json").exists()
+    assert not (proj.runs / run / "undo-work").exists()
+    code, out = undo(proj, run, "--apply")
+    assert (code, out["applied"]) == (0, True), out
+    assert (proj.work / "b.txt").read_bytes() == b"b\r\nb\n" and (proj.work / "notes.txt").read_bytes() == b"mine\n"
+    assert not (proj.work / "new.py").exists() and proj.git("status", "--porcelain").split() == ["??", "notes.txt"]
+
+
+def git_said(when, then):
+    real = workspace._git_said
+    return mock.patch.object(workspace, "_git_said", lambda cwd, *a: then(real, cwd, *a) if when in a else real(cwd, *a))
+
+
+@pytest.mark.parametrize("left", [b"", b"b\r\n", None])
+def test_git_stops_after_it_wrote_some_of_the_files(proj, left):
+    """A file in use (Windows), a full disk: git goes on with the others, or leaves one that is cut short."""
+    run = three(proj)
+
+    def some(real, cwd, *a):
+        real(cwd, *a)
+        if left is None:
+            (proj.work / "b.txt").unlink()
+        else:
+            (proj.work / "b.txt").write_bytes(left)
+        return 1, "error: unable to write file b.txt"
+    tried(proj, run, git_said("checkout", some), "git checkout failed: error: unable to write file b.txt")
+
+
+def test_the_index_is_in_use_when_the_files_are_back(proj):
+    run = three(proj)
+    tried(proj, run, git_said("update-index", lambda *_: (128, "index.lock: File exists")), "git update-index failed", "index.lock")
+
+
+def test_a_new_file_is_in_use(proj):
+    def held(repo, src, dst):
+        raise PermissionError(13, "in use")
+    run = three(proj)
+    tried(proj, run, mock.patch.object(workspace, "_move_new", held), "new.py: PermissionError")
+
+
+def test_stopped_by_the_person_in_the_middle(proj):
+    def stop(real, cwd, *a):
+        real(cwd, *a)
+        raise KeyboardInterrupt
+    run = three(proj)
+    was, entries = everything_of(proj), proj.git("ls-files", "-s")
+    with git_said("checkout", stop), pytest.raises(KeyboardInterrupt):
+        workspace.undo(Paths(proj.hub), run, apply=True)
+    assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries
+
+
+def test_what_somebody_saved_in_the_middle_stays_and_is_named(proj):
+    def meanwhile(real, cwd, *a):
+        real(cwd, *a)
+        (proj.work / "a.txt").write_bytes(b"saved just now\n")
+        return 1, "error"
+    run = three(proj)
+    with git_said("checkout", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: a\.txt\. The copies .* are in "):
+        workspace.undo(Paths(proj.hub), run, apply=True)
+    assert (proj.work / "a.txt").read_bytes() == b"saved just now\n"
+    assert (proj.work / "b.txt").read_bytes() == (proj.work / "notes.txt").read_bytes() == b"2\n"
+
+
+# ---- runs that are undone together, and repositories inside ----
+
+@pytest.mark.parametrize("then", ["open('app.py','w').write('2\\n')", "import os; os.remove('app.py')"])
+def test_a_later_round_at_a_file_that_the_first_one_made(proj, then):
+    rec, _ = proj.run_it("open('app.py','w').write('1\\n')", *RUN)
+    (proj.work / "tool.cache").write_bytes(b"x")                             # the chain breaks at it, and the two are undone together
+    two, r = proj.run_it(then, "resume", rec["run_id"], "--review", "off", "more")
+    assert two["ok"], r.stdout + r.stderr
+    code, out = undo(proj, rec["run_id"], "--apply")
+    assert (code, out["applied"], out.get("also_undone")) == (0, True, [two["run_id"]]), out
+    assert not (proj.work / "app.py").exists() and (proj.work / "tool.cache").exists()
+
+
+@pytest.mark.parametrize("later", ["edit", "commit", "look"])
+def test_a_repository_that_the_run_made_and_somebody_worked_in(proj, later):
+    rec, r = proj.run_it("import subprocess, os; subprocess.run(['git', 'init', '-q', 'sub'], check=True); open('sub/x.py','w').write('1\\n'); "
+                         "open('a.txt','w').write('2\\n')", *RUN)
+    assert rec["ok"], r.stdout + r.stderr
+    time.sleep(1.1)
+    if later == "edit":
+        (proj.work / "sub/x.py").write_text("mine\n")
+    elif later == "commit":
+        proj.git("-C", "sub", "add", "x.py")
+        proj.git("-C", "sub", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "mine")
+    else:
+        proj.git("-C", "sub", "status")
+    if later != "look":
+        return refused(proj, rec["run_id"], "sub/")
+    assert undo(proj, rec["run_id"], "--apply")[0] == 0 and not (proj.work / "sub").exists()

@@ -911,13 +911,10 @@ def test_a_move_never_overwrites_what_is_already_in_the_copies_folder(env, monke
     out = undo(p, RID, apply=True)
     trash = repo / ".ccx" / "undo" / RID
     assert text(trash / "mine.py") == "rewritten\n"                              # the copy survived
-    assert out["not_moved"] == ["mine.py"] and out["move_aside"] == ["new.txt"] and "left_alone" not in out
-    said = out["warning"].split("NOT moved aside")[1]
-    assert "NOT moved aside" in out["warning"] and "mine.py" in said and "new.txt" not in said
-    assert "put back all the same" in said and "the content it had is in the copy" in said
-    assert json.loads(text(run_dir / "undone.json"))["not_moved"] == ["mine.py"]
-    assert text(repo / "mine.py") == "orig\n" and text(trash / "new.txt") == "new\n"
-    assert out["moved_to"] == str(trash)
+    said = out["refused"].split("NOT moved aside")[1]
+    assert out["not_moved"] == ["mine.py"] and "mine.py" in said and "new.txt" not in said
+    assert text(repo / "mine.py") == "rewritten\n" and text(repo / "new.txt") == "new\n"        # all as it was
+    assert not (run_dir / "undone.json").exists() and not (trash / "new.txt").exists()
 
 
 def test_a_second_apply_of_a_pair_uses_its_own_folder(env):
@@ -951,12 +948,12 @@ def test_piece_undo_of_a_pair_puts_it_back_and_keeps_its_content(env):
     assert text(repo / "other.txt") == "by piece b\n" and not (run_dir / "undone.json").exists()
 
 
-def test_piece_undo_says_what_it_did_not_move_without_recording_the_run_undone(env, monkeypatch):
+def test_piece_undo_that_cannot_move_a_file_touches_nothing(env, monkeypatch):
     repo, p, run_dir = env
     two_pieces(repo, p, run_dir)
     unpaired(monkeypatch)
     out = undo(p, RID, apply=True, piece="a")
-    assert out["not_moved"] == ["mine.py"] and "NOT moved aside" in out["warning"]
+    assert out["not_moved"] == ["mine.py"] and "NOT moved aside" in out["refused"] and text(repo / "mine.py") == "by piece a\n"
     assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by piece a\n" and not (run_dir / "undone.json").exists()
 
 

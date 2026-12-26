@@ -130,3 +130,16 @@ def test_the_page_shows_partial_and_escapes_file_names(tmp_path):
     assert "Undone NOON: the files this run changed were put back in the folder it worked in" in whole and "Partly" not in whole
     assert "undone.json" in bad and "r<1>" not in bad and "put back" not in bad
     assert none == ""
+
+
+def test_a_done_undo_that_had_to_leave_something_is_no_failure(env, monkeypatch):
+    import subprocess
+    repo, p, run_dir = env
+
+    def answers(said, code):
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, json.dumps(said), ""))
+        return ui.execute(p, ["ccx", "undo", RID, "--apply"], False)
+    got = answers({"applied": True, "cannot_undo": "no copy of .env", "left_ignored": ["x.log"]}, 2)
+    assert got["ok"] and got["left"] == "no copy of .env x.log"
+    assert not answers({"applied": False, "refused": "changed since", "left_ignored": ["x.log"]}, 2)["ok"]
+    assert answers({"applied": True}, 0).get("left") is None
