@@ -1382,27 +1382,33 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
-def _of_project(root: Path, session: str | None = None):
-    """Is this row or record a run in the project whose tasks are at `root`? The one whose session is noted with the step is. A
-    ccx worktree, also one that is gone, belongs to its project; of another folder that is gone nobody can tell, so no."""
-    asked: dict[str, bool] = {}
+def _of_project(root: Path, task: str = "", session: str | None = None):
+    """Is this row or record a run in the project whose tasks are at `root`? A ccx worktree, also one that is gone, belongs to
+    its project, and so does a folder that was in it; of another one that is gone nobody can tell, so no. The run whose
+    session is noted with the step is one too, wherever it worked, unless the project it worked in has this task itself."""
+    asked: dict[str, tuple[bool, bool]] = {}
     home = canonical(root)
 
-    def ours(cwd: str) -> bool:
+    def look(cwd: str) -> tuple[bool, bool]:
+        """(it is of this project, it is of another one that has the task)"""
         with suppress(OSError, ValueError, RuntimeError):
             at = canonical(worktree_repo(cwd) or cwd)
-            return canonical(learn.cp_root(at)) == home or home in at.parents and not in_git(home) and not in_git(at)
-        return False
+            if not at.is_dir():
+                return home in at.parents, False
+            top = canonical(learn.cp_root(at))
+            if top == home or home in at.parents and not in_git(home) and not in_git(at):
+                return True, False
+            return False, bool(task) and (top / ".ccx" / "tasks" / task).is_dir()
+        return False, False
 
     def one(row: dict) -> bool:
         cwd = row.get("cwd")
-        if session and row.get("session_id") == session:
-            return True
         if not isinstance(cwd, str) or not cwd:
             return False
         if cwd not in asked:
-            asked[cwd] = ours(cwd)
-        return asked[cwd]
+            asked[cwd] = look(cwd)
+        its, theirs = asked[cwd]
+        return its or bool(session) and row.get("session_id") == session and not theirs
     return one
 
 
@@ -1421,7 +1427,7 @@ def cmd_task(a) -> int:
     if nxt is None:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
-    here, elsewhere = _of_project(root, nxt.get("session")), {}
+    here, elsewhere = _of_project(root, a.task, nxt.get("session")), {}
 
     def its(rows) -> list[dict]:
         found = [r for r in rows if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]

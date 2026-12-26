@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -96,11 +97,16 @@ def test_whose_run_it_is(tmp_path):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], cwd=a, check=True)
     subprocess.run(["git", "worktree", "add", "-q", "-b", "side", str(tmp_path / "wt")], cwd=a, check=True, capture_output=True)
     here = delegation._of_project(learn.cp_root(a))
-    for cwd in (a, a / "sub", tmp_path / "wt", a / ".ccx" / "worktrees" / "gone"):
+    for cwd in (a, a / "sub", a / "gone", tmp_path / "wt", a / ".ccx" / "worktrees" / "gone"):
         assert here({"cwd": str(cwd)}), cwd
     for cwd in (str(b), str(tmp_path / "gone"), "", None, 5):
         assert not here({"cwd": cwd}), cwd
-    assert delegation._of_project(learn.cp_root(a), "s-1")({"cwd": str(b), "session_id": "s-1"})       # noted with the step
+    noted = {"cwd": str(b), "session_id": "s-1"}            # with the step
+    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-1")(noted)
+    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-2")(noted)
+    shutil.rmtree(b / ".ccx" / "tasks")
+    assert delegation._of_project(learn.cp_root(a), "t-1", "s-1")(noted)
+    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-2")(noted)
     plain = tmp_path / "plain"                      # no git: a folder in it is of it, a repository in it is not
     (plain / "sub").mkdir(parents=True)
     project(plain / "repo")
