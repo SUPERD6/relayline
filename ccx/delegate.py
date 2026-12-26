@@ -2381,6 +2381,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       and (req.parallel or not clean_claude))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
+        if cli == "codex" and foreign:
+            # apps/plugins send every connector's full tool list to the provider's server: ~210k extra input tokens per
+            # request with DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
+            perm += ["--disable", "apps", "--disable", "plugins"]
+            if req.allow_subagents:         # its own sub-agents would ask for OpenAI's models on that server
+                perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]
+                perm += no_agents(spec["model"], told=False)
         if not req.allow_subagents:
             # --no-subagents: no agents of their own. The slim Claude start has no Agent tool anyway.
             if cli == "codex":
@@ -2390,14 +2397,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
                 # lost read-mode deny (git --output) would be silent
                 add_disallowed(perm, ("Agent",))
-        elif cli == "codex" and foreign:
-            # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
-            # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with
-            # DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
-            perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps",
-                     "--disable", "plugins"]
-            perm += no_agents(spec["model"], told=False)
-        elif cli == "codex":
+        elif cli == "codex" and not foreign:
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
             # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
             # names the model whenever security.allowed_models limits Codex.

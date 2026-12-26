@@ -56,6 +56,32 @@ class TestDsh(DeepSeekEnv):
         c2 = self.calls()[-1]
         self.assertEqual(c2["argv"][c2["argv"].index("--session-id") + 1], sid)
 
+    def test_a_seat_that_goes_from_reading_to_writing_gets_a_new_session(self):
+        def seat(mode, brief):
+            out = self.j("run", "--from", "claude", "--to", "dsh", "--tier", "T2", "--seat", "helper", "--mode", mode, brief)
+            return self.rec(out["run_id"])["session_id"], self.calls()[-1]["permission"]
+        first = seat("read", "look at a.py")
+        self.assertEqual(seat("read", "look again"), first)                # the same mode: the session goes on
+        sid, permission = seat("write", "change a.py")                     # it would have kept its read-only
+        self.assertNotEqual(sid, first[0])
+        self.assertEqual(permission, "workspace-write")
+        self.assertEqual(seat("write", "one more"), (sid, permission))
+
+    def test_a_queue_lane_that_goes_from_reading_to_writing_gets_a_new_session(self):
+        for title, brief in (("r", "Review a.py and report what you find. Do not change any file."), ("w", "Fix the bug in a.py.")):
+            self.j("q", "add", title, "--brief", brief, "--minutes", "5", "--to", "dsh")
+        res = self.j("q", "run", "--lanes", "1")["results"]
+        recs = [self.rec(r["run"]) for r in res]
+        self.assertEqual([r["mode"] for r in recs], ["read", "write"])
+        self.assertNotEqual(recs[0]["session_id"], recs[1]["session_id"])
+        self.assertEqual([r["warm"] for r in res], [False, False])
+
+    def test_its_session_is_known_from_its_first_line(self):
+        """So a run that is cut off can be gone on with."""
+        from ccx.runners import _first_session_id
+        self.assertEqual(_first_session_id("dsh", '{"type": "session", "sessionId": "session-1", "cwd": "x"}'), "session-1")
+        self.assertIsNone(_first_session_id("claude", '{"type": "cost-state", "sessionId": "s"}'))
+
     def test_write_mode_and_escalation(self):
         out = self.j("run", "--from", "claude", "--to", "dsh", "--tier", "T2", "x",
                      env={"FAKE_STATUS": "blocked_then_done"})
@@ -148,6 +174,13 @@ class TestDeepSeekThroughCodex(DeepSeekEnv):
         rec = self.rec(out["run_id"])
         self.assertGreater(rec["attempts"][0]["ae_usd"], 0)
         self.assertNotIn("sk-test", json.dumps(rec))
+
+    def test_without_sub_agents_the_connectors_stay_off_as_well(self):
+        self.j("run", "--from", "claude", "--provider", "deepseek-codex", "--no-subagents", "x",
+               env={"DEEPSEEK_API_KEY": "sk-test"})
+        argv = self.calls()[-1]["argv"]
+        off = {argv[i + 1] for i, x in enumerate(argv) if x == "--disable"}
+        self.assertLessEqual({"multi_agent", "multi_agent_v2", "apps", "plugins"}, off)
 
     def test_report_counts_it_as_deepseek(self):
         from ccx import report

@@ -15,11 +15,13 @@ Neither format always carries a plan; the git state is the ground truth and is i
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from .config import loads_deep_safe
 from .osproc import git_exe
@@ -55,8 +57,8 @@ _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
 
 
-def _secret(value: str) -> re.Pattern:
-    return re.compile(rf"({_KEY}|{_CALLED}(?:{value})|\b[0-9a-f]{{40,}}\b"
+def _secret(value: str, commit: str = r"|\b[0-9a-f]{40,}\b") -> re.Pattern:
+    return re.compile(rf"({_KEY}|{_CALLED}(?:{value}){commit}"
                       r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
 
 
@@ -90,6 +92,9 @@ _CHINESE = r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
 _WORD_END = "`" + _CHINESE
 
 
+_NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
+
+
 def _in_words() -> tuple[re.Pattern, ...]:
     """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
     or `the --token option` is none, and what is around a value stays."""
@@ -105,9 +110,9 @@ def _in_words() -> tuple[re.Pattern, ...]:
     numbers = rf"\d[\d.]*(?::\d+)+(?:/\w+)?{stop}"                                     # `-p 3306:3306`, `-u 1000:1000`
     is_address = r"""\\?["']?(?:[a-z]:[\\/]|(?:[a-z]+=)?[a-z][a-z0-9+.-]*://)"""       # with the rest of a name: `-url=https://…`
     user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
-    opens = r"""["'`\\(\u2018\u201c\u3000-\u303f\uff08]"""                                # quotes and brackets before a value
-    auth = rf"""{opens}*(?!{opens}|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
-    folder = r"(?!(?-i:(?<![A-Z_])PWD|(?<=OLD)PWD)=(?:[\\/.~$]|[a-z]:))"
+    opens = rf"""(?:["'`*(\u2018\u201c\u3000-\u303f\uff08]|(?!{_NEW_LINE})\\)"""           # quotes and brackets before a value
+    auth = rf"""(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
     return tuple(re.compile(x, re.I) for x in (
         folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
         rf"={is_type}{value}",
@@ -115,7 +120,7 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'])?[ \t]*[=:][ \t]*(?:\\?["'])?(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
+        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{opens}*{auth})?)""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
@@ -125,7 +130,9 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
 
 
-_WORD_SECRETS = (_secret(rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
+_WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_BUT_COMMITS = (_secret(_WORD, r"|\b[0-9a-f]{41,}\b"), *_WORD_SECRETS[1:])
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
 # `document` and `file` have no such mark and are left in: a block too many is better than words lost. Looked up 2026-12-26
@@ -154,9 +161,9 @@ def redact(text: str, *more: re.Pattern) -> str:
     return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
 
 
-def redact_words(text: str) -> str:
-    """`redact` for what a person or an AI said, with the command lines in it."""
-    return redacted(text or "", *_WORD_SECRETS)
+def redact_words(text: str, commits: bool = False) -> str:
+    """`redact` for what a person or an AI said, with the command lines in it. `commits`: a commit's number stays."""
+    return redacted(text or "", *(_BUT_COMMITS if commits else _WORD_SECRETS))
 
 
 def _begun_key(text: str, at: int) -> int:
@@ -529,12 +536,51 @@ def long_path(p: Path, below: int = 0) -> Path:
     return Path("\\\\?\\" + str(p.resolve()))
 
 
+def _slug(folder) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def another_folder(cwd, root: Path, name: Callable[[str], str]) -> bool | None:
+    """A tool names the folder of a project's conversations after its path (`name`), and two projects can get one name:
+    was the conversation opened at `cwd` opened in another of these than `root`? None: that has another name (the
+    conversation was brought here), or it cannot be told. A folder that is gone was renamed to this one."""
+    try:
+        if name(str(Path(cwd).resolve())) != name(str(root.resolve())):
+            return None
+        return not os.path.samefile(cwd, root)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, TypeError, RuntimeError):       # RuntimeError: a symlink loop (3.11, 3.12)
+        return None
+
+
+def of_another_folder(f: Path, root: Path) -> bool:
+    """Does this Claude session say, in the first record that can tell, that it was opened in another project whose
+    folder has the same name (another_folder)?"""
+    last = None
+    try:
+        with f.open("rb") as lines:
+            for raw in itertools.islice(lines, 2000):
+                try:
+                    cwd = loads_deep_safe(raw.decode("utf-8", errors="replace")).get("cwd") if b'"cwd"' in raw else None
+                except (ValueError, AttributeError):           # a record cut off, or no record
+                    continue
+                if cwd and cwd != last:
+                    other = another_folder(cwd, root, lambda x: _slug(x).lower()[:CLAUDE_SLUG_MAX])
+                    if other is not None:
+                        return other
+                    last = cwd
+    except OSError:
+        pass
+    return False
+
+
 def claude_project_dirs(root: Path, home: Path | None = None) -> list[Path]:
     """The folders Claude Code keeps root's sessions in: <projects>/<root, every non-alphanumeric a '-'>; a name
     longer than 200 characters is cut to 200 plus "-<hash>", so those are found by the first 200 (two projects that
     share them both match)."""
     from .config import claude_home
-    slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(root).resolve()))
+    slug = _slug(Path(root).resolve())
     base = long_path((home or claude_home()) / "projects", min(len(slug), CLAUDE_SLUG_MAX + 8) + 50)
     if len(slug) <= CLAUDE_SLUG_MAX:
         return [base / slug] if (base / slug).exists() else []
@@ -577,7 +623,7 @@ def find_session(agent: str, root: Path, exclude: set[str], session: str | None 
                  since_mtime: float | None = None, unread: list | None = None,
                  compressed: bool = False) -> Path | None:
     """The newest main session of `agent` in this project folder (not a ccx sub-run, not a sub-agent).
-    `since_mtime`: Codex sessions last written before it are not considered (the newest come first, so the search
+    `since_mtime`: sessions last written before it are not considered (the newest come first, so the search
     stops there, and the first line of an older file is never read).
     `unread` gets the compressed Codex files that could have been the answer: newer than the file returned (all of
     them when none is), and named after `session` when one is asked for. Their project cannot be told unread.
@@ -674,13 +720,17 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
 def find_claude_session(root: Path, exclude: set[str], session: str | None = None, home: Path | None = None,
                         since_mtime: float | None = None, unread: list | None = None,
                         compressed: bool = False) -> Path | None:
-    """find_session for Claude Code: <projects>/<folder slug>/<session>.jsonl (since_mtime, unread and
-    compressed are about Codex's files and change nothing here)."""
+    """find_session for Claude Code: <projects>/<folder slug>/<session>.jsonl (unread and compressed are about Codex's
+    files and change nothing here)."""
     from .config import claude_home as ch
     cands = sorted((f for d in claude_project_dirs(root, home or ch()) for f in d.glob("*.jsonl")),
                    key=lambda f: f.stat().st_mtime, reverse=True)
     for f in cands:
-        if (session and f.stem == session) or (not session and f.stem not in exclude):
+        if session and f.stem == session:
+            return f
+        if not session and since_mtime is not None and f.stat().st_mtime < since_mtime:
+            break
+        if not session and f.stem not in exclude and not of_another_folder(f, root):
             return f
     # a session named by its id may have been opened in another folder (one further up, a project below)
     return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
