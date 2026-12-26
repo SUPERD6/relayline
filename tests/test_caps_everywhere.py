@@ -128,7 +128,7 @@ class TestQueue(QEnv):
         return ledger.load_run(self.p, self.item(i)["run"])["max_usd_cap"]
 
     def test_the_command_does_not_give_each_part_the_whole_cap(self):
-        for cap, typed, want in (("0.5", "0.5", 0.25), ("0.5", "0", 0.25), ("0.5", "0.1", 0.1), ("0", "0.5", 0.5)):   # 0: no limit
+        for cap, typed, want in (("0.5", "0.5", 0.25), ("0.5", "0", 0.25), ("0.5", "0.1", 0.05), ("0", "0.5", 0.25)):   # 0: no limit; one cap for both
             with self.subTest(cap=cap, typed=typed):
                 kids = self.split(cap)
                 self.q("run", "--from", "codex", "--max-usd", typed)
@@ -144,23 +144,20 @@ class TestQueue(QEnv):
         self.assertIn("has used up its spending cap", self.item(kids[0])["cap_hit"]["said"])
         self.q("run", "--from", "codex", "--retry", kids[0], "--max-usd", "0.5")                # the part itself is named
         self.assertEqual((self.ran_with(kids[0]), self.item(kids[0])["status"], self.item(kids[1])["status"]), (0.5, "done", "blocked"))
-        self.assertEqual(wq.named_cap({"cap_share": wq.LEAST_CAP}, float(TINY), alone=False), wq.LEAST_CAP)
 
-    def test_only_a_share_holds_a_later_command_down(self):
+    def test_a_piece_put_under_another_by_hand_is_no_part_of_it(self):
         i = self.add("--check", FAILS)
         wq.update(self.work, i, parent="q0")                              # by hand, or of a piece that had no cap
         for typed in ("0.1", "0.5"):
             self.q("run", "--from", "claude", "--once", "--max-usd", typed)
             self.assertEqual((self.ran_with(i), self.item(i)["status"]), (float(typed), "todo"))
-        wq.update(self.work, i, cap_share=0.3)
-        for typed, want in (("0.2", 0.2), ("0.25", 0.25), ("9", 0.3)):    # lowered, and up to its share again
-            self.assertEqual(wq.named_cap(self.item(i), float(typed), alone=False), want)
 
     def test_a_part_named_with_a_cap_has_that_one_from_then_on(self):
         kid = self.split(TINY)[0]
         self.q("run", "--from", "codex")
         self.q("run", "--from", "codex", "--retry", kid, "--max-usd", "2")
-        self.assertEqual([wq.named_cap(self.item(kid), x, alone=False) for x in (None, 5, 1)], [2, 2, 1])
+        q = wq.load(self.work)
+        self.assertEqual([wq.shared_cap(q, q["items"][kid], None, x) for x in (None, 5, 1)], [2, 2, 1])
 
     def test_a_piece_split_while_the_command_runs(self):
         parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])

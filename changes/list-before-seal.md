@@ -9,7 +9,8 @@
 - The parts of a piece that ccx split keep the files and resources the piece had named, so two of them no longer
   change one file at the same time. A piece that waits for the split one does not hold its parts up.
 - The parts of a split piece use one spending cap together, also when it is the usual one (`[run] max_usd`), which
-  each part had for itself until now. `ccx q run --max-usd N` is then one cap for all the parts of one piece. A part
+  each part had for itself until now, and parts that are split again still use that one. `ccx q run --max-usd N` is then
+  one cap for all the parts of one piece (the piece's own one holds when that is lower), not N for each. A part
   that others wait for may use what there is, and what it does not use is there for the next; `ccx q run --retry ID
   --max-usd N` still gives one part its own. What you typed for the list holds for the parts that are still open until
   you type something else (`0`: no limit).

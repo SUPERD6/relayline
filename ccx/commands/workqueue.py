@@ -326,7 +326,8 @@ def _money(root: Path) -> tuple[float, float, dict, float] | None:
     try:
         q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: (usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
+                     usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
                  for i, it in q["items"].items()}, usual)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
@@ -893,24 +894,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        now = wq.load(root)
-        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts(now, [it], max_usd, cfg, cap_since):
-            max_usd = None                                   # it keeps the cap it has
-        own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
-        shares = bool(it.get("part")) and not own and not wq.above(now, it)          # of what is typed for the list, or usual
-        if shares and max_usd is not None and wq.said_later(now, it, cap_since):
-            max_usd = None
-        if shares and max_usd is not None:                   # kept where every part finds it
-            wq.update(root, it["parent"], cap_of=jobcost.usd(max_usd) or 0, cap_of_at=cap_since or time.time())
-            now = wq.load(root)
-        for_all = wq.for_parts(now, it, jobcost.from_settings(cfg))
-        together = None if own else wq.share_now(now, it, for_all)
-        capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
-            None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
-        if shares and not together:                          # no limit for the list: none for its share either
-            capped = {**it, "cap_share": None, "max_usd": for_all}
-        named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
-        cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        now, usual, part = wq.load(root), jobcost.from_settings(cfg), it.get("part")
+        if part and "_retry_reason" not in it or max_usd is not None and standing and not standing.raises(it) and (
+                onlyperson.lifts(now, [it], max_usd, cfg, cap_since)):
+            max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
+        named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
+        cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        if part and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
+                    "is held by a part that is still at work: `ccx q run` starts it once that one has ended"}
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             if named == wq.LEAST_CAP:
@@ -958,12 +950,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
-                                          ("_retry_reason" in it or not named) else {}),
-                        **({"cap_own": True} if own and it.get("part") else {}),
-                        **({"cap_at": time.time()} if cap_since is None else {}))
-        if it.get("part"):
-            note["cap_now"] = cap or 0
+            note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
+        if part:
+            note.update(cap_now=cap or 0, **({} if max_usd is not None or it.get("cap_own") else {"max_usd": named}))
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -1010,7 +999,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          **({} if named is None or together and it.get("max_usd") is None and max_usd is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          **({} if named is None else {"caps_given": ("max_usd",), **(
+                              {} if part and max_usd is None else {"caps_named": ("max_usd",)})}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -1057,7 +1047,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named, "cap_at": note.get("cap_at", it.get("cap_at"))}
+            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named}
             kids = _until_in_reach(lambda: wq.add_split(
                 root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
@@ -2021,6 +2011,14 @@ def _run(a, root: Path) -> int:
     return code
 
 
+def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
+    """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
+    typed, since = getattr(a, "max_usd", None), getattr(a, "cap_since", None)
+    if typed is not None and getattr(a, "retry", None) is None:
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: not isinstance(batch, nod.Nod) or all(
+            batch.raises(it) or not onlyperson.lifts(q, [it], typed, cfg, since) for it in parts))
+
+
 def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
@@ -2114,6 +2112,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
         # with nothing else ready, no round below would, and what waits on the whole piece would never start. One with
         # a failed part is left to _finish: `--retry` may be about to run that part again.
         wq.close_parents(root, failed=False)
+        _keep_typed(a, root, cfg, batch)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report, left)
         else:

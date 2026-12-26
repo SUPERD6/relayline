@@ -166,10 +166,10 @@ def lifts(q: dict, items: list[dict], usd: float, cfg: dict, since: float | None
     usual = (cfg.get("run") or {}).get("max_usd")
 
     def caps(it: dict) -> tuple:
-        if it.get("part") and not (alone or it.get("cap_own") or queue.above(q, it)):
-            have = queue.for_parts(q, it, usual)            # its share is worked out anew from what they may cost together
-            return have, have if queue.said_later(q, it, since) else usd
-        return usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)
+        if it.get("part"):                                  # typed for the list: for all that use the same cap
+            return (queue.may_cost(q, it, usual), usd) if alone else (
+                queue.shared_cap(q, it, usual), queue.shared_cap(q, it, usual, usd, since))
+        return usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, since)
     have = [caps(it) for it in items]
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
