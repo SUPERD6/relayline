@@ -99,6 +99,35 @@ def test_a_merge_that_brings_other_files_stops_it(usage):
         publish()
 
 
+def test_a_file_moved_to_the_reports_place_stops_it(usage):
+    publish, clone, remote = usage
+    (clone / "index.html").write_text("a page of the person's own\n" * 9, encoding="utf-8")
+    git(clone, "add", "index.html")
+    git(clone, "commit", "-qm", "page")
+    git(clone, "push", "-q")
+    (clone / "usage").mkdir()
+    git(clone, "mv", "index.html", "usage/index.html")
+    with pytest.raises(ValueError, match="other files staged .index.html."):
+        publish()
+    git(clone, "commit", "-qm", "moved")
+    with pytest.raises(ValueError, match="not pushed yet.*index.html"):
+        publish()
+
+
+def test_a_merge_that_takes_somebody_elses_work_back_stops_it(usage):
+    publish, clone, remote = usage
+    git(clone, "checkout", "-q", "-b", "theirs")
+    (clone / "theirs.txt").write_text("x", encoding="utf-8")
+    git(clone, "add", "theirs.txt")
+    git(clone, "commit", "-qm", "theirs")
+    git(clone, "push", "-q", "origin", "theirs:main")
+    git(clone, "checkout", "-q", "main")
+    git(clone, "commit", "-q", "--allow-empty", "-m", "mine")
+    git(clone, "merge", "-q", "-s", "ours", "-m", "ours", "theirs")
+    with pytest.raises(ValueError, match="not pushed yet.*theirs.txt"):
+        publish()
+
+
 def test_the_remote_is_asked_how_far_it_is(usage, tmp_path):
     publish, clone, remote = usage
     publish("a")
@@ -246,7 +275,7 @@ def test_github_is_asked(github, url):
 
 @pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", "C:\\github.com\\me", "C:/x/usage.git", "file:///srv/github.com/me/x",
                                  "https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "box:me/usage", "nas:me/usage",
-                                 "git@github.example.com:me/usage"])
+                                 "git@github.company.com:me/usage"])
 def test_what_is_not_on_github(github, url):
     asked, says = github
     assert not publishing._private(url) and asked == []

@@ -65,14 +65,15 @@ def _publish(repo: Path, page: Path, summary: Path) -> dict:
         """The files of the commits a push would send."""
         if run("rev-parse", "-q", "--verify", "HEAD").returncode:             # a new repository: no commit yet
             return set()
-        names = [git("log", "--no-show-signature", "--no-color", "-c", "--root", "--name-only", "--format=", "HEAD",
-                     *([f"^{x}"] if x else [])).split("\n") for x in there]
-        return {x for one in names for x in one if x}
+        plain = ("--no-renames", "--no-color", "--name-only")
+        names = [git("log", "--no-show-signature", "-c", "--root", *plain, "--format=", "HEAD", *([f"^{x}"] if x else [])) for x in there]
+        names += [git("diff", *plain, x, "HEAD") for x in there if x]          # what a merge took back is in no commit's list
+        return {name for one in names for name in one.split("\n") if name}
 
     if other := waiting() - set(FILES):
         raise ValueError(f"{repo} has commits that are not pushed yet and change other files ({_few(other)}); push them "
                          "yourself first, or take them back")
-    if other := set(git("diff", "--cached", "--name-only").split("\n")) - {"", *FILES}:
+    if other := set(git("diff", "--cached", "--no-renames", "--name-only").split("\n")) - {"", *FILES}:
         raise ValueError(f"{repo} has other files staged ({_few(other)}); commit or unstage them first")
     (repo / "usage").mkdir(parents=True, exist_ok=True)
     for source, name in zip((page, summary), FILES):
@@ -126,6 +127,6 @@ def _real_host(host: str) -> str:
     real = re.search(r"^hostname (\S+)", r.stdout, re.M | re.I) if r and r.returncode == 0 else None
     at = (real[1] if real else host).lower()
     # ssh gives a name it does not know back as it is: git may be set to read another configuration than ssh does here
-    if at == host.lower() and (re.match(r"github\.com.|[^.]*github[^.]*$", at) or not real and "." not in at):
+    if at == host.lower() and (re.match(r"github\.com[^a-z0-9]|[^.]*github[^.]*$", at) or not real and "." not in at):
         raise RuntimeError(f"ccx could not tell which site {host} is (`ssh -G {host}`)")
     return at
