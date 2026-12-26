@@ -967,7 +967,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
-        from .delegation import Doing, done_before
+        from .delegation import done_before
         # its `worktree` is where its last run was, not a wish as in a plan: a later try is the same task
         name = same_task.key_of({**it, "worktree": None, "mode": m["mode"], "mode_source": m["source"]}, root)
         last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
@@ -978,7 +978,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             held.enter_context(same_task.hold_here(p, name, live))
         except same_task.Going as e:
             _dropped_empty_run(p, live)
-            return {"id": it["id"], "status": it["status"], **{k: v for k, v in Doing(e).row.items() if k != "ok"}}
+            return {"id": it["id"], "status": it["status"], "skipped": f"{e}; it was not given out a second time: wait "
+                    f"for that one (`{f'ccx show {e.run_id} --wait' if e.run_id else 'ccx now'}`), then give the same `ccx q` command again",
+                    **({"same_task": e.run_id} if e.run_id else {})}
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it

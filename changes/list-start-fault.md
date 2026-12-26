@@ -4,3 +4,5 @@
   with a `queue_failure_limit` below 3 (#2145).
 - `ccx q run --retry`: a piece that had been given up and whose new start fails at once is given up again; before, it stayed
   `doing` with nobody at work on it (#2146).
+- `ccx q run`: a piece that is not started because somebody else is doing the same task right now says what to do: wait
+  for that run, then give the same command again. Before, it named `ccx run --again`, which leaves the piece open.

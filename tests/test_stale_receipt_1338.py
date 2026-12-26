@@ -214,6 +214,8 @@ class TestReceipts(QEnv):
             out = self.q("run", env={"FAKE_SUMMARY": "current"})
             self.assertEqual([(r["id"], r["status"], r.get("same_task")) for r in out["results"]],
                              [(self.qid, "todo", first)])
+            self.assertIn(f"wait for that one (`ccx show {first} --wait`), then give the same `ccx q` command again",
+                          out["results"][0]["skipped"])
             self.assertIn(self.qid, out["open"])
 
         self.assertEqual(self.first_worker_with(meanwhile)["why"], "stale_receipt")
