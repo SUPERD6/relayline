@@ -112,7 +112,10 @@ def _log(lines: list[str]) -> list[str]:
 def cut(text: str, argv: list[str], kind: str = "auto", max_chars: int = MAX_CHARS) -> tuple[str, str]:
     kind = kind_of(text, argv) if kind == "auto" else kind
     lines = text.splitlines()
-    kept = _test(lines) if kind == "test" else _diff(lines, max_chars) if kind == "diff" else _log(lines)
+    if kind == "diff" and text.strip() and not any(ln.startswith("diff --git") for ln in lines):
+        kept = lines                        # `git diff --name-only`, --stat, an error: no patch to count, and each line is wanted
+    else:
+        kept = _test(lines) if kind == "test" else _diff(lines, max_chars) if kind == "diff" else _log(lines)
     kept = _dedupe(kept)
     out = "\n".join(kept)
     if len(out) > max_chars:
