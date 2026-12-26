@@ -24,6 +24,39 @@ failure retains the existing verdict. Linux/macOS keep their existing shell path
 Checks selected for Bash that contain backslash paths add a `shell_warning` field:
 use forward slashes or quote Windows paths carefully because Bash interprets escapes.
 
+## A check of several lines
+
+Every line runs, from the top, until one fails; the check then fails with that line's exit code, and the lines after it
+do not run. The folder and the variables one line sets hold for the next. A command that goes on over several lines (a
+loop, a quotation, a here-document, a line that ends with `\`, in cmd.exe with `^`) stays one command. In a POSIX shell
+the check runs with `set -e`, so a line inside a loop or a group that fails ends it too, and so does the `rm x` in `rm
+x; pytest`. Empty lines and remarks are passed over. A command that may fail says so itself: `ruff check . || true`;
+looking at `$?` in the next line is too late.
+
+Not judged, because the shell itself does not tell:
+
+- in a loop, a group, a function or an `if`, or with `;` and more behind it: what fails left of `&&` or `||`
+  (`pytest $t && echo ok`), and a command that begins with `!` (`! grep -q word $f`; with
+  `if grep -q word $f; then exit 1; fi` it counts);
+- all but the last command that runs in a group, loop or function that has `&&` or `||` behind it (`( ... ) || exit 1`: leave the
+  `|| exit 1` out) or is the condition of an `if`, `while` or `until`;
+- a program of a pipeline before the last (`pytest | tee log`), and what fails inside `$( ... )` when it is part of a command
+  (`echo "$(pytest)"`); `x=$( ... )` by itself counts, in Bash by its last command;
+- a program put in the background with `&`; in cmd.exe `a & b` runs both and goes by `b`, and a `for` goes by its last
+  round;
+- the lines after one that ends the check itself (`exit 0`, `exec ...`).
+
+Where one of these matters, use a script file. A check of one line runs exactly as before, so a loop written on one line
+still counts by its last round. A check with nothing but blanks is refused.
+
+What cannot be run that way is refused with the reason before any agent is paid, or reported as `check_broken` where
+the check is met later (`ccx q accept --check`). In a POSIX shell that is text the shell cannot read to its end.
+cmd.exe can do less, so there it is also: a quotation or a bracket that goes on in the next line (`python -c "..."` of
+two lines), a line that ends with `&&`, `|` or a space and `\`, a `rem` behind `&`, and a `%NAME%` that an earlier line
+set or changed, such as `%ERRORLEVEL%`: cmd.exe fills those in before the first line runs (programs do see the new
+value). Put such steps in a script file and let the check run it. ccx knows only what the lines themselves `set`: a
+`%NAME%` that a batch file sets keeps its old value in the lines after it.
+
 ## Check program not found
 
 If the first word of `--check` is a bare program name (`node`, `ruff`) that cannot be found, the check never ran, so

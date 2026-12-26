@@ -24,6 +24,7 @@ class Request:
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
     fallback: bool = True           # on quota/rate limit, go on with the other agents
+    own_folder: bool = False        # ccx made cwd for this run and throws it away: no project of the person's (firstchange.free). No flag sets it
     no_copy: bool = False           # start in a folder without git although nothing can be undone then (ccx/folders.py)
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
@@ -92,5 +93,7 @@ class Request:
     whole_task: str | None = None       # what a review goes by when `brief` is not all of it (delegate.asked_here)
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
+    session_of: str | None = None       # a follow-up: the agent whose session it goes on in
+    only_there: str = ""                # ... and why no other agent can go on with it
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run

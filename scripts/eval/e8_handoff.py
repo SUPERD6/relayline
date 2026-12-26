@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, append_jsonl, ccx_rows, lead_env, make_repo, run_lead, run_tree  # noqa: E402
+from common import ROOT, append_jsonl, ccx_rows, lead_env, make_repo, may_change, run_lead, run_tree  # noqa: E402
 from tasks import PARALLEL_TASK  # noqa: E402
 
 from ccx.agents import bin_argv  # noqa: E402
@@ -99,6 +99,7 @@ def ask(note: str, to: str, label: str, a, work: Path) -> dict:
 def cmd_run(a) -> int:
     work = Path(a.workdir or tempfile.mkdtemp(prefix=f"ccx-e8-{a.frm}-"))
     repo = make_repo(PARALLEL_TASK, work / "repo")
+    may_change(repo)
     prompt, limit = (OUTGOING, 900) if not a.cut_after else (CUT, a.cut_after)
     if a.frm == "claude":
         # session kept on disk (no --no-session-persistence) so --from-transcript can find it

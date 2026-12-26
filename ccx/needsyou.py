@@ -103,6 +103,8 @@ def not_in(rec: dict, runs: Path, accept: dict) -> dict:
 def _used_up(cap: dict) -> list:
     """What was spent and which cap that reached, for the page."""
     if day := cap.get("day"):
+        if day.get("unreadable"):
+            return ["w_day_unreadable", {"runs": ", ".join(day["unreadable"])}]
         return ["w_day_money", {"cap": f"{day.get('setting') or 'daily_usd'} = {day.get('daily_usd')}"}]
     return ["w_max_usd", {"used": livecap.amount(cap, "spent", ",.2f"), "cap": livecap.amount(cap)} if {"cap", "spent"} <= {*cap}
             else {"used": "?", "cap": "?"}]

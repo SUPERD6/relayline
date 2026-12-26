@@ -188,8 +188,8 @@ def _sentences(text: str) -> list[str]:
 
 
 def _clip(s: str) -> str:
-    from .transcript import redact
-    s = redact(" ".join(s.replace("**", "").split()))
+    from .transcript import redact_words
+    s = redact_words(" ".join(s.replace("**", "").split()))
     return s if len(s) <= MAX_TEXT else s[: MAX_TEXT - 1] + "…"
 
 

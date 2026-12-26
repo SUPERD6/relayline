@@ -14,6 +14,16 @@ def attempts_of(record) -> list[dict]:
     return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
 
 
+def of_reviews(rec: dict, key: str):
+    """`key` (usd, usd_unknown, used_unknown) of a run's review and of those it dropped because a check failed, together."""
+    return sum((rec.get(k) or {}).get(key) or 0 for k in ("review", "review_dropped"))
+
+
+def own_usd(rec: dict) -> float:
+    """What this one run cost: its attempts and its reviews (not a review's fix round, which is another run)."""
+    return sum(a.get("ae_usd") or 0 for a in attempts_of(rec)) + of_reviews(rec, "usd")
+
+
 def _is_num(x) -> bool:
     """A number. A bool is not one (`True` is an int to Python, but nobody means 1 by it in a record). The one place
     that says so: the other checks here and in `report` build on it (#1158)."""

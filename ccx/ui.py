@@ -42,7 +42,8 @@ queue (pieces = its items, split items drill down a level, at most 3), or the ru
 ui_static/strings.json; data (titles, summaries) is sent as plain text and the page escapes it.
 
 Server: standard-library HTTP on 127.0.0.1, a random port. The token rides after '#' in the URL (never sent to the
-server, never in a request line) and comes back in an X-CCX-Token header on every data request; Host must be
+server, never in a request line) and comes back in an X-CCX-Token header on every data request. The browser that ccx
+starts is given an address that works once and leads there (UI.once); Host must be
 127.0.0.1 or localhost with this port (DNS rebinding), there are no CORS headers, and the page loads only its own
 files (CSP). The page polls every 3 s and says 'still open' every 10 s (and when it is shown again or focused); 60 s
 without that and the server exits, 5 minutes when the page's last word was that its tab is hidden.
@@ -92,7 +93,7 @@ from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
-from .metering import is_finite_num, cost_unknown
+from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -115,6 +116,9 @@ from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a se
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
+USED = ('<!doctype html><meta charset="utf-8"><title>ccx ui</title><p>This address opens the page once, and it was opened already. '
+        'Use the address <code>ccx ui</code> printed in the terminal, or start it again as you did before.</p>'
+        '<p lang="zh">这个地址只能打开一次，已经打开过了。请用 <code>ccx ui</code> 在终端里写出的那个地址，或照刚才的办法再开一次。</p>')
 SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
@@ -187,14 +191,13 @@ def live(rd: Reader, rec: dict) -> dict:
 
 # ------------------------------------------------------------------ one run -> one piece on the chart
 def _usd(rec: dict) -> float:
-    return round(sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
-                 + float((rec.get("review") or {}).get("usd") or 0), 6)
+    return round(own_usd(rec), 6)
 
 
 def _usd_unknown(recs) -> dict:
     """Beside a `usd` of these records: how many of them have a cost that is not (all) known, when there are any. The
     page then says "+ unknown", or "unknown" for a $0 (#1564)."""
-    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or (r.get("review") or {}).get("usd_unknown"))
+    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or of_reviews(r, "usd_unknown"))
     return {"usd_unknown": n} if n else {}
 
 
@@ -640,7 +643,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
-    from .usage import codex_children, codex_headless
+    from .usage import codex_children, codex_headless, codex_spawned
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -653,10 +656,7 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or codex_headless(meta):
-                continue
-            src = meta.get("source")
-            if isinstance(src, dict) and src.get("subagent"):
+            if mt < since or sid in mine or codex_headless(meta) or codex_spawned(meta):
                 continue
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
@@ -699,9 +699,13 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
 def _rules(rd: Reader, e: dict) -> list[dict]:
     """Lines of the project's rule files that speak of approval or a freeze, quoted (projects.approval_rules)."""
     from . import projects
-    return rd.every(f"rules:{e['path']}", MONTH_EVERY_S,
-                    lambda: [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]}
-                             for r in projects.approval_rules(e, 6)])
+
+    def look():
+        now = e
+        with suppress(OSError):                # a folder that cannot be looked at now: those of the last scan
+            now = projects.with_rules_now(e, e["path"])
+        return [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]} for r in projects.approval_rules(now, 6)]
+    return rd.every(f"rules:{e['path']}", MONTH_EVERY_S, look)
 
 
 def _level(rd: Reader, e: dict | None) -> str | None:
@@ -1116,8 +1120,9 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             x["usd"] = round(x["usd"] + float(a.get("ae_usd") or 0), 6)
             if cost_unknown(a):
                 x["usd_unknown"] = x.get("usd_unknown", 0) + 1
-        rv = r.get("review") or {}
-        if rv.get("usd"):                         # the review's own spend: a chip of its own beside the rung's
+        for rv in (r.get("review") or {}, r.get("review_dropped") or {}):
+            if not rv.get("usd"):                 # the review's own spend: a chip of its own beside the rung's
+                continue
             by = rv.get("by") or "?"
             x = rungs.setdefault("review:" + by, {"rung": by, "tier": None, "usd": 0.0, "runs": 0, "review": True})
             x["usd"] = round(x["usd"] + float(rv["usd"]), 6)
@@ -2430,6 +2435,7 @@ class UI:
             self.desk = Desk(p, project, days)
             self.clerk = Clerk(p, project, days)
         self.token = secrets.token_urlsafe(24)
+        self.unused: set[str] = set()             # of `once`: the addresses nobody has opened yet
         self.idle_s, self.first_beat_s, self.hidden_idle_s = idle_s, first_beat_s, hidden_idle_s
         self.started = time.time()
         self.last_beat: float | None = None
@@ -2493,6 +2499,8 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
+                if urlsplit(self.path).query.startswith("once="):
+                    return self._first(urlsplit(self.path).query.removeprefix("once="))
                 if ui.chat:
                     return self._chat_page(path)
                 if ui.workbench:
@@ -2623,6 +2631,21 @@ class UI:
                     return self._send(500, b'{"error":"the local server could not handle this request: '
                                            b'see the output of ccx ui"}')
                 return self._send(404, b'{"error":"not found"}')
+
+            def _first(self, word: str):
+                """The address of `once`: the page, one time."""
+                if self.command == "HEAD":
+                    return self._send(405, b"")
+                try:
+                    ui.unused.remove(word)
+                except KeyError:
+                    return self._send(410, USED.encode(), "text/html; charset=utf-8")
+                self.send_response(303)
+                self.send_header("Location", ui.url)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_POST(self):
                 if not self._host_ok():
@@ -3547,6 +3570,12 @@ class UI:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/{'workbench' if self.workbench else ''}#k={self.token}"
 
+    def once(self) -> str:
+        """The page's address for a program that ccx starts to show it: it opens the page one time."""
+        word = secrets.token_urlsafe(24)
+        self.unused.add(word)
+        return f"http://127.0.0.1:{self.port}/?once={word}"          # the same path as ever: a browser keeps a window's size by it
+
     def judge(self, run_id: str) -> dict:
         """judge(), kept while the run's record is unchanged (the page asks again on every redraw of the card)."""
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
@@ -3589,6 +3618,7 @@ class UI:
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""
         self.last_beat = now or time.time()
+        self.unused.clear()                       # the page is open
         self.hidden = bool(hidden)
 
     def woke(self, slept: float) -> None:

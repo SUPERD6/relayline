@@ -421,7 +421,7 @@ Windows 上，子智能体和它启动的程序都放在一个 Job Object 里（
 | 记忆快照"1" | `memory/MEMORY.md` | Claude：`~/.claude/CLAUDE.md` 里 `@导入`；Codex：`AGENTS.md` 里的托管块 |
 | 记忆增量"+2" | `memory/journal.jsonl` + `ccx/cursors.json` | 两边的 SessionStart hook 运行 `ccx mem delta --as <自己>`，只推送对方新增、自己没见过的条目 |
 | skill | 一个 skill 只放一份（Codex 的 `skills/`、Claude 的 `skills/` 或 `hub/skills/`） | 另一边用目录链接（junction）指向它 |
-| MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册 |
+| MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册；命令里像是带着密钥或密码的、某一家自己连 ccx 用的，只提示名字，不注册 |
 | 项目背景 | `<项目>/.ccx/context.md` | 每个子任务的简报都会指向它，子智能体开局自己读 |
 | 运行记录/账本 | `ccx/runs/`、`ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新。`routing-state.json`、`cursors.json`、`context-hints.json` 损坏时，原件改名留成 `<名字>.bad-<时间>`，再新建一份 |
@@ -885,7 +885,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1，你自己加的那家没写也是）。写在 `[providers.*]` 里的都按付费算，用登录账号的、用你自己服务器的也一样：型号要有价格（`prices."<型号>"`，免费的写 0），想多花就写 `daily_usd`。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1，你自己加的那家没写也是）。写在 `[providers.*]` 里的都按付费算，用登录账号的、用你自己服务器的也一样：型号要有价格（`prices."<型号>"`，免费的写 0），想多花就写 `daily_usd`。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。每个上限（`daily_usd` 和 `paid_daily_usd`）都留出四分之一给正在发的那次请求，因为它花多少要等它结束才知道：上限 2 美元，花到 1.5 就停下，也不再开新的。一次请求自己就超过这四分之一，或几件活同时都在发最后一次，还是可能超。问这类智能体一句（`ccx ask` 等一次性的）也会留下会话文件，ccx 要从那里读途中花了多少；`sessions.archive` 照常收走它。今天干过活的某次运行，记录一时读不到（被锁住或坏了），当天的钱就按占满算，按量付费的一件也不开工（坏了的到午夜为止），提示里会说是哪一次。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。下面几种途中停不住，所以那一次可能超过上限：只在结束时才报用量的（Gemini CLI、没写 `usage_log` 的模块，开工时会说明）；会话文件找不到、打不开，或里面的用量是 ccx 不认识的写法；ccx 没了而它还在干的。它结束时报了多少，就算多少；什么都没报、或它的 ccx 已经没了的，按它占的整份算，超出那份的部分不知道是多少，也没算进去。完全算不到的：在 ccx 外面用同一把密钥花的钱，以及另一个 hub 的 ccx（比如另一台电脑上的）花的钱。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1090,7 +1090,7 @@ Claude 报告的 `cost_usd`、token 用量及 API 等价估算 `ae_usd` 只写�
 [quota]
 auto_refresh_min = 60  # 0 或 false 关闭自动刷新；显式 --refresh 仍可用
 probe_timeout = 15    # 每家探针超时秒数
-avoid_above = 0.8
+avoid_above = 0.8     # 0 到 1 的比例
 routing = "on"        # "off" 关闭新增的配额排序
 ```
 
@@ -1134,7 +1134,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 
 `off` / `on`：你看过开关。两边不一致时按严的算：你说 `on` 就算开着；ccx 读到开着，你说 `off` 也不算。`ok`：一直可以接着花真钱。写日期：到那天结束为止可以；
 拒绝派活时给的就是这种写法，日期填重置那天。这个同意只由你来给：ccx 派出去的 AI 打这条命令，不会生效，会留着等你看（[威胁模型](threat-model.zh.md)）。正在做的活不会在过线时掐断：
-结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。升级到另一家更强的型号时，轮到它了会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
+结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。一次运行里每再起一个 AI（换一家，或同一家再来一次、升一档），轮到它了都会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
@@ -1486,7 +1486,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - 密钥文件已经 `git add` 但没提交时，它就在撤回要用的那份内容里。这时 ccx 不长期留那一份：回执会写明，撤回和以前一样大约两周内有效。
 - 文件超过 5 万个，或 git 没有的内容超过 2 GB 时，不存整个文件夹，回执会写，撤回照旧。副本没存成的，回执也会写，活照干。
 - **文件里写过什么，副本里就留着什么。** 把项目连 `.git` 文件夹一起打包、同步或复制（从本机路径 `git clone` 也算），旧内容会跟着走，从没提交过的文件也一样；推送不会。
-  写在普通文件里的密钥认不出来，会照样存进副本。像密钥的文件不进副本，也不进 ccx 做的提交，但它的内容可能还留在 `.git` 里那些没人引用的
+  写在普通文件里的密钥认不出来，会照样存进副本。git 里已经有的文件，不管叫什么名字，也照样进副本、进 ccx 做的提交。
+  像密钥的新文件两边都不进，但它的内容可能还留在 `.git` 里那些没人引用的
   对象中，等 git 自己清理（`git gc`，一般约两周后）才没有：ccx 要知道一次运行改了什么，得让 git 把整个文件夹收一遍。
   要把整个文件夹交给别人时，别带 `.git`，或从你推送的地方重新 clone 一份。
 - ccx 从不删副本，总共超过 500 MB 时提醒你一次。想让 git 清掉：在 `git rev-parse --git-path objects/pack` 说的文件夹里，删掉内容以

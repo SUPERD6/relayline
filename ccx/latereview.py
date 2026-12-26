@@ -379,7 +379,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
         today, out = ledger.midnight(), run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
                      "used": _tokens(out) if capped else {}})
-        if day := (out.get("max_usd") or {}).get("day"):
+        day = (out.get("max_usd") or {}).get("day")
+        if day and not day.get("unreadable"):             # a record that cannot be read now can be in a moment
             owed.day_over(p, day, today)
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked

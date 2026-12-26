@@ -522,10 +522,10 @@ class Facts:
                     usd, priced = usd + a["ae_usd"], True
                 if cost_unknown(a) or a.get("ae_usd") is not None and not number:         # no number: it cost something
                     unknown += 1
-            review = _dict(rec.get("review"))
-            if ledger.is_finite_num(review.get("usd")):
-                usd, priced = usd + review["usd"], True
-            unknown += review.get("usd_unknown") if type(review.get("usd_unknown")) is int else 0
+            for review in map(_dict, (rec.get("review"), rec.get("review_dropped"))):
+                if ledger.is_finite_num(review.get("usd")):
+                    usd, priced = usd + review["usd"], True
+                unknown += review.get("usd_unknown") if type(review.get("usd_unknown")) is int else 0
             if rec.get("state") == "running" and _dict(rec.get("current")).get("n", -1) == len(ledger.attempts_of(rec)):
                 unknown += 1                               # the step it is at: its cost comes with its end
         return {**({"usd": round(usd, 4)} if priced else {}), **({"unpriced": unknown} if unknown else {})}

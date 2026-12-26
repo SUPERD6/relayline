@@ -3,6 +3,8 @@ keeps of a check, of the page it writes to a file and of what a repository's set
 keys, no CLI but the fake ones."""
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -402,6 +404,122 @@ def test_the_page_written_to_a_file(tmp_path, monkeypatch):
 def test_a_command_of_a_repository_is_shown_without_its_key(line):
     assert "hunter2x" not in repofiles.shown(line) and "[redacted]" in repofiles.shown(line)
     assert repofiles.shown("npm run build --port 80") == "npm run build --port 80"
+
+
+def starts(folder, program, words):
+    for at in ({"command": program, "args": words}, {"command": [program, *words]}):
+        put(folder, ".mcp.json", json.dumps({"mcpServers": {"x": at}}))
+        yield repofiles.shown_command(repofiles.in_words(folder / ".mcp.json")[0], 200)
+
+
+@pytest.mark.parametrize("program, words", [
+    ("srv", ["--key", "hunter2x and more9z"]), ("srv", ["--key=hunter2x and more9z"]), ("srv", ["--api-key", " hunter2x more9z"]),
+    ("srv", ["--token", "a,hunter2x more9z"]), ("srv", ["--token", "hunter2x,more9z"]), ("srv", ["--key", 'say "hunter2x" more9z']),
+    ("srv", ["--token", "a" * 100, "--key", "hunter2x more9z"]), ("srv", ["--sql", "a\nb", "--key", "hunter2x more9z"]), ("srv", ["--credentials=hunter2x more9z"]),
+    ("srv", ["--pass", "hunter2x more9z"]), ("curl", ["-H", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header=Authorization: Digest hunter2x b more9z"]),
+    ("srv", ["--header", " 'Authorization: Digest hunter2x more9z'"]), ("srv", ["--header", "X-Api-Key: hunter2x more9z"]),
+    ("curl", ["-u", "me:hunter2x more9z"]), ("curl", ["--user=me:hunter2x more9z"]), ("curl", ["-U", "me:hunter2x more9z"]), ("sshpass", ["-p", "hunter2x and more9z"]),
+    ("docker", ["login", "-p", "hunter2x more9z"])])
+def test_a_key_with_spaces_among_the_words_of_a_command(tmp_path, program, words):
+    for said in starts(tmp_path, program, [*words, "node", "srv.js"]):
+        assert "hunter2x" not in said and "more9z" not in said and "[redacted]" in said, said
+        assert said.startswith(program + " ") and said.endswith(" node srv.js"), said
+    f = tmp_path / ".mcp.json"
+    assert "more9z" not in repofiles._said(repofiles.Item(f.name, "0", f, tmp_path))
+    assert repofiles.in_words(f) == [(program, *words, "node", "srv.js")]
+
+
+@pytest.mark.parametrize("program, words", [
+    ("srv", ["run", "my file.py", "--port", "80"]), ("srv", ["--name", "a b: c"]), ("python", ["-u", "C:\\my work\\server.py"]),
+    ("python", ["-u", "C:\\work\\server.py"]), ("sh", ["-c", "TOKEN=x; rm -rf b"]), ("sh", ["-c", "API_TOKEN=x ./deploy.sh --all"]),
+    ("bash", ["-cx", "TOKEN=x; rm -rf b"]), ("bash", ["-lc", "TOKEN=x rm -rf b"]), ("bash", ["-c", "--", "TOKEN=x; rm -rf b"]),
+    ("env", ["-S", "TOKEN=x rm -rf b"]), ("nix-shell", ["--run", "TOKEN=x; rm -rf b"]), ("nix-shell", ["--run=TOKEN=x; rm -rf b"]),
+    ("node", ["-e", "token=1; run('rm -rf b')"]), ("TOKEN=x; rm -rf b", ["y"]), ("mkdir", ["-p", "a b"]),
+    ("node", ["-p", "token=1; run('rm -rf b')"]), ("docker", ["run", "--rm", "node", "-e", "token=1; run('rm -rf b')"]),
+    ("watch", ["-p", "API_TOKEN=x ./deploy.sh"]), ("sshpass", ["-p", "x", "node", "-p", "token=1; run('rm -rf b')"]),
+    ("sudo", ["-H", "TOKEN=x ./deploy.sh"]), ("pip", ["install", "--user", "pkg @ git+https://host.example/x"]),
+    ("srv", ["--note", "A=[redacted] b c"]), ("restic", ["--password-command", "./tools/get.sh --all", "snapshots"]),
+    ("restic", ["--password-command=./tools/get.sh --all"]), ("srv", ["--token-file", "/my dir/x"]), ("sudo", ["--askpass", "./my tools/run.sh"]),
+    ("bash", ["-cpass", "true; rm -rf b"]), ("bash", ["-c", "-pass", "true; rm -rf b"]), ("bash", ["-c", "-H", "token: ; rm -rf b"]),
+    ("srv", ["--no-token", "rm -rf b"]), ("ansible", ["all", "--ask-pass", "my play.yml"]), ("mysql", ["--password", "--execute=drop table t"]),
+    ("srv", ["--key", "; rm -rf b"]), ("srv", ["--key=; rm -rf b"]), ("srv", ["--header", "Token: ; rm -rf b"]), ("srv", ["--key", "a && rm -rf b"]),
+    ("srv", ["--key", "a $(rm -rf b)"]), ("srv", ["--key", "a\nrm -rf b"]), ("sshpass", ["-p", "a | rm -rf b"])])
+def test_what_a_command_starts_stays_to_be_seen(tmp_path, program, words):
+    for said in starts(tmp_path, program, words):
+        assert said == repofiles.shown(" ".join([program, *words]), 200) and said.split()[-1] == words[-1].split()[-1]
+
+
+@pytest.mark.parametrize("line", ["--token=x rm -rf b", "--token=x; rm -rf b", "--header=Token: x rm -rf b", "sshpass -p x rm -rf b"])
+def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
+    put(tmp_path, ".mcp.json", json.dumps({"hooks": [{"type": "command", "command": line}]}))
+    said, = repofiles.in_words(tmp_path / ".mcp.json")
+    assert repofiles.shown_command(said) == repofiles.shown(line) and repofiles.shown(line).endswith("rm -rf b")
+
+
+KEPT = ["./run.sh", "node", "--use-token x", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:", "-p",
+        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example.com/p?token=x", "y" * 40 + 'token=x"', 'c"',
+        'token="b p://x",c@./run.sh', 'token="b p://x"']
+TAKEN = [["--password=q1 q2"], ["--api-key=q1 q2"], ["--header=Authorization: Digest q1 q2"], ['--token=q1 "q2'], ["--secret=q1, q2"],
+         ["--credentials", "q1 q2"], ["--authorization", "q1 -p q2"], ["--key", "q1 'q2"], ["--header", "X-Auth-Key: q1 q2"], ["--key=q1,q2"]]
+
+
+@pytest.mark.parametrize("most", [60, 999])
+def test_the_words_around_a_key_stay_as_they_were(most):
+    """What ccx shows of a list differs from the same words in one line only in what is left of a key."""
+    pick, fewer = random.Random(7), 0
+    for _ in range(4000):
+        words = ["srv"]
+        for _ in range(pick.randint(2, 7)):
+            kept = pick.choice(KEPT)
+            words += pick.choice(TAKEN) if pick.random() < .3 else kept.split() if kept.startswith("--") else [kept]
+        line, now = repofiles.shown(" ".join(words), most), repofiles.shown_command(tuple(words), most)
+        fewer += "q2" in line and "q2" not in now
+        whole = line.split() if line[-1] != "…" else line.split()[:-1]
+        want = [w for w in whole if not re.search(r"q1|q2|^-p$|^\[redacted\]$|\[redacted\],$", w)]
+        rest = iter(now.replace("…", " ").split())
+        assert all(w in rest for w in want), (words, line, now)
+    assert fewer > 1000
+
+
+@pytest.mark.parametrize("words", [
+    ("srv", "--credentials", "a b", "--root", "/srv/data/projects", "node", "./x.sh"), ("podman", "login", "-p", "a b", "y" * 30, "./x.sh"),
+    ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./x.sh"),
+    ("srv", '--key="a b', "z" * 60 + 'token=x"', "./x.sh"), ("mysql", "--key", "a -p b", "-p", "./x.sh"),
+    ("srv", "--key", "'a ./x.sh?[redacted] '", "./x.sh?token=abcdefg"), ("srv", "--key", "'a x://h/./x.sh '", 'x://token="a b",c@h/./x.sh'),
+    ("srv", 'token="a p://q",b@./x.sh', "--key", "a b"), ("srv", "--key", "a b", 'token=q,x://token="a b",c@h/./x.sh'),
+    ("srv", '--key="a b', "z" * 100, 'c"', "./x.sh", "--key=p " + "z" * 100 + ' c" q')])
+def test_no_word_is_cut_off_for_what_stands_for_a_key(words):
+    assert "./x.sh" in repofiles.shown(" ".join(words)) and "./x.sh" in repofiles.shown_command(words)
+
+
+@pytest.mark.parametrize("words, said", [
+    (("srv", "--key", "a b", "node", "--key", "c"), "srv --key [redacted] node --key [redacted]"),
+    (("srv", "--key", "my server", "node", "server"), "srv --key [redacted] node server"),
+    (("srv", "--key", "a b", "--key", "b"), "srv --key [redacted] b --key [redacted]"),
+    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh"), "srv --key [redacted] mysql [redacted] [redacted] node -p ./b.sh")])
+def test_a_word_that_is_also_in_a_key(words, said):
+    assert repofiles.shown_command(words, 200) == said
+
+
+def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):
+    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "srv --key a ./b.sh"}, "y": {"command": "srv", "args": ["--key", "a ./b.sh"]}}}))
+    assert repofiles.in_words(tmp_path / ".mcp.json") == [("srv --key a ./b.sh",), ("srv", "--key", "a ./b.sh")]
+    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key a ./b.sh"]
+
+
+def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
+    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {n: {"command": "srv", "args": ["--key", f"a {n}"]} for n in "xy"}}))
+    assert repofiles.in_words(tmp_path / ".mcp.json") == [("srv", "--key", "a x"), ("srv", "--key", "a y")]
+
+
+def test_a_very_long_command_is_read_quickly(tmp_path):
+    began = time.monotonic()
+    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 20_000), ("srv", ["--key", "a " * 200_000 + "a"]),
+                           ("s" * 1_000_000, ["a b"] * 100_000), ("srv", ["--header=" * 100_000 + "a b"])):
+        put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": program, "args": words}}}))
+        assert repofiles.in_words(tmp_path / ".mcp.json") == [(program, *words)]
+        assert len(repofiles.shown_command((program, *words))) in (60, len("srv --key [redacted]"))
+    assert time.monotonic() - began < 20
 
 
 # --- kinds of keys --------------------------------------------------------------------------------------------------

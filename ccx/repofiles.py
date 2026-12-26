@@ -22,7 +22,7 @@ import shlex
 import stat
 import tomllib
 import unicodedata
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -49,6 +49,11 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
+_APART, _MORE_TO_RUN = re.compile(r"""[\s"',]"""), re.compile(r"[;|&<>`\n\r]|\$\(")
+# an option whose value is a key: not `--token-file`, nor `--password-command`, whose value is a program
+_KEY_OPTION = re.compile(r"--(?!no-|ask-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
+_KEY_HEADER = re.compile(r"""[\s"']{0,9}(?:[\w-]{0,40}(?:token|key|secret|password|credentials?)|(?:proxy-)?authorization):""", re.I)
+_USER = re.compile(r"[^\s:]{1,200}:")
 _LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
 
 
@@ -188,17 +193,35 @@ def _plain(key) -> str:
     return re.sub(r"[_\-\s]", "", str(key)).lower()
 
 
-def _commands(value, out: list[str]) -> None:
+def _stays(before: str, w: str, program: str) -> int | None:
+    """How many characters of the word `w`, which has spaces or the like in it, come before the key it holds; None: by where it
+    stands it is none, and a person is to see it."""
+    option, given, value = w.partition("=")
+    if given and _KEY_OPTION.fullmatch(option):
+        return len(option) + 1
+    if given and option in ("--header", "--user", "--proxy-user"):
+        before, w = option, value
+        begins = len(option) + 1
+    else:
+        begins = 0
+    if _KEY_OPTION.fullmatch(before):
+        return None if w.startswith("-") else begins           # another option
+    m = (_KEY_HEADER.match(w) if before == "--header" or before == "-H" and program == "curl" else
+         _USER.match(w) if program == "curl" and before in ("-u", "--user", "-U", "--proxy-user") else None)
+    return begins + m.end() if m else None
+
+
+def _commands(value, out: list[tuple[str, ...]]) -> None:
     if isinstance(value, dict):
         args = [x for k, v in value.items() if _plain(k) == "args" and isinstance(v, list) for x in v]
         for k, v in value.items():
             key = _plain(k)
             if key in COMMAND_KEYS and (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
-                out.append(" ".join(map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])))
+                out.append((*map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])]),))
             elif key in SERVER_KEYS and isinstance(v, str):
-                out.append(v.split("?")[0])
+                out.append((v.split("?")[0],))
             elif key in ("bash", "powershell") and isinstance(v, str) and value.get("type") == "command":
-                out.append(v)                       # a hook of Copilot CLI
+                out.append((v,))                    # a hook of Copilot CLI
             elif key != "args":
                 _commands(v, out)
     elif isinstance(value, list):
@@ -222,14 +245,20 @@ def settings(path: Path):
 
 def commands(path: Path) -> list[str] | None:
     """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
+    listed = in_words(path)
+    return None if listed is None else list(dict.fromkeys(map(" ".join, listed)))
+
+
+def in_words(path: Path) -> list[tuple[str, ...]] | None:
+    """As `commands`, each in the words the file lists it in; one in a single line is one word."""
     if path.suffix not in (".json", ".toml"):       # .env can send the program, and its key, to another address
         return None if path.suffix in (".rules", *CODE) or path.name.startswith(".env") else []
-    out: list[str] = []
+    out: list[tuple[str, ...]] = []
     try:
         _commands(settings(path), out)
     except (OSError, ValueError, RecursionError):
         return None
-    return [x for x in dict.fromkeys(out) if x.strip()]
+    return [x for x in dict.fromkeys(out) if "".join(x).strip()]
 
 
 def _named(item: Item, root: Path, cwd: Path, there: bool = True) -> list[Path]:
@@ -298,11 +327,11 @@ def _lines(its: list[Item], lang: str) -> list[str]:
     """A line for each, for a person: where it is and what it starts; those that start something first."""
     lines: tuple[list[str], list[str]] = ([], [])
     for i in its:
-        runs = None if i.unclear else commands(i.path)
+        runs = None if i.unclear else in_words(i.path)
         lines[runs == []].append(shown(str(i.path), 300) + (
             say("look_unread", lang=lang) if runs is None else "" if not runs else
-            say("look_starts", lang=lang, command=shown(runs[0], 120)) if len(runs) == 1 else
-            say("look_starts_more", lang=lang, n=len(runs) - 1, command=shown(runs[0], 120))))
+            say("look_starts", lang=lang, command=shown_command(runs[0], 120)) if len(runs) == 1 else
+            say("look_starts_more", lang=lang, n=len(runs) - 1, command=shown_command(runs[0], 120))))
     return lines[0] + lines[1]
 
 
@@ -428,24 +457,86 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 
 # --- the question before a start ------------------------------------------------------------------------------------
 
+def _flat(text: str) -> str:
+    return " ".join("".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", text)
+                            if c.isspace() or not unicodedata.category(c).startswith("C")).split())
+
+
+def _clean(text: str) -> str:
+    return redact(_flat(redact(text)), *COMMAND_SECRETS)
+
+
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most - 1] + "…"
+
+
 def shown(text: str, most: int = 60) -> str:
     """Text out of a repository, safe to print in one line and to keep in a record: a key in it is taken out, also one
     that only the option before it tells."""
-    flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
-                   if c.isspace() or not unicodedata.category(c).startswith("C"))
-    flat = redact(" ".join(flat.split()), *COMMAND_SECRETS)
-    return flat if len(flat) <= most else flat[:most - 1] + "…"
+    return _cut(_clean(text), most)
+
+
+def shown_command(words: tuple[str, ...], most: int = 60) -> str:
+    """As `shown`, for one of `in_words`. Between the words it is known where a value ends that has spaces, quotes or the
+    like in it: what `shown` leaves of such a key is taken out too, as far as it can be told from the other words, and
+    those stay as they are. The text may be longer than `most` by what stands for the keys, so that no word is cut off
+    for them. The first word may be a whole line, and a word that a shell would read as more than one command is read as
+    part of one, too."""
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
+    password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
+    at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
+    parts: list[tuple[str, str | None]] = []      # the words of one line; for one of a key also the start that is shown
+    for i, (before, w) in enumerate(zip(("", *words), words)):
+        n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
+        if n is None:
+            parts += ((x, None) for x in _flat(w).split())
+            continue
+        name = _flat(w[:n]).split()
+        for k, x in enumerate(_flat(w).split()):
+            start = name[k] if k < len(name) else ""
+            parts.append((x, None if x == start else start))
+    text = _clean(" ".join(words))
+    if all(start is None for _, start in parts) or [x for x, _ in parts] != _flat(" ".join(words)).split():
+        return _cut(text, most)
+    starts: dict[str, list] = {}
+    for x, start in parts:
+        starts.setdefault(x, []).append(start)
+    # a word that the filter itself can make out of another one ("[redacted]", a login taken out of an address) is left
+    # alone, here and below: it need not be the one of the key
+    of_key = {x: None if None in its else max(its, key=len) for x, its in starts.items()
+              if "[redacted]" not in x and "://" not in x}
+    others = tuple({x for x, start in parts if start is None})
+    left, met, out, size = Counter(text.split()), Counter(), [], 0
+    for x in text.split():
+        start = of_key.get(x)
+        if x in of_key and left[x] == len(starts[x]):             # none is missing, so they are in the same order
+            start = starts[x][met[x]]
+            met[x] += 1
+        elif x not in starts and "://" not in x and "[redacted]" in x:
+            rest = x.rpartition("[redacted]")[2]
+            if "@" not in rest and not any(o.endswith(rest) for o in others):
+                x = x.removesuffix(rest)                          # the end of a word of a key
+        if start is not None:
+            if not start and out and out[-1].endswith("[redacted]"):
+                continue
+            most += max(0, len(start + "[redacted]") - len(x))
+            x = start + "[redacted]"
+        out.append(x)
+        size += len(x) + 1
+        if size > most + 1:
+            break
+    return _cut(" ".join(out), most)
 
 
 def _said(i: Item) -> str:
     if i.unclear:
         return f"{shown(i.name)} ({i.unclear})"
-    runs = commands(i.path)
+    runs = in_words(i.path)
     if runs is None:
         return f"{shown(i.name)} (" + ("rules for commands" if i.path.suffix == ".rules" else
                                        "ccx cannot read what it starts") + ")"
     more = f" and {len(runs) - 1} more" if len(runs) > 1 else ""
-    return shown(i.name) + (f' (starts "{shown(runs[0])}"{more})' if runs else "")
+    return shown(i.name) + (f' (starts "{shown_command(runs[0])}"{more})' if runs else "")
 
 
 def _says(its: list[Item]) -> str:

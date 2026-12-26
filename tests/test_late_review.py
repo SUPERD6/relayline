@@ -315,9 +315,14 @@ class TestOneCompanyWroteIt(Late):
     def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
         for given, cap in ((["max_usd"], None), ([], 3.0)):
             req = Request(to="claude", brief="x", cwd=self.repo)
-            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": given}, {})
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given}, {})
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
+
+    def test_a_run_that_only_has_such_a_label_is_held_by_its_job(self):
+        req = Request(to="claude", brief="x", cwd=self.repo)
+        jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": ["max_usd"], "max_usd_cap": 2.0}, {})
+        self.assertEqual((req.max_usd, req.chain_usd), (2.0, 0))
 
     def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
         rung = "deepseek:deepseek-flash:high"
@@ -419,13 +424,13 @@ class TestOneCompanyWroteIt(Late):
             with mock.patch.object(paidreview, "not_payable", return_value=""):
                 got, why = paidreview.limits(self.p, cfg, "deepseek", "m", req, rec, 0.0)
                 return round(got.get("max_usd", 0), 4), why
-        self.assertEqual(left(), (0.3, ""))                               # just made: its row is not written yet
+        self.assertEqual(left(), (0.05, ""))                               # of $1, a quarter of it kept; just made: its row is not written yet
         led = self.hub / "ccx" / "ledger.jsonl"
         row = {"run_id": rec["run_id"], "ts": time.time(), "to": "deepseek", "ae_by_agent": {"deepseek": 0.7}}
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (0.3, ""))                               # once, not twice
+        self.assertEqual(left(), (0.05, ""))                               # once, not twice
         led.write_text(json.dumps({**row, "ts": row["ts"] - 86400}) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (1.0, ""))
+        self.assertEqual(left(), (0.75, ""))
         req.max_usd = 0.9                                                 # the run's own cap holds on any day
         self.assertEqual(left(), (0.2, ""))
 

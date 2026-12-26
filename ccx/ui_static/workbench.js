@@ -421,6 +421,7 @@
       big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
         "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
+      held_first:t("以后让 AI 改它的话，在终端输入（只问这一次）：","If AIs may change it from now on, type in a terminal (it is asked once):"),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
       queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
@@ -432,13 +433,14 @@
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
+      held_first:t("有个 AI 想第一次改这个项目的文件","An AI wants to change files in this project for the first time"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
-    box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
+    box.append(span(titles[a.need] || titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
       dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
-    if (a.kind === "big") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
+    if (a.kind === "big" || a.need === "held_first") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
     if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
       "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
     return box;

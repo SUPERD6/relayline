@@ -64,6 +64,20 @@ if log:
                             "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-")),
                             "openai_key": bool(os.environ.get("OPENAI_API_KEY"))}) + "\n")
 
+if argv[:1] == ["mcp"] and "CODEX_HOME" in os.environ:     # config.toml as codex-cli 0.180.0 writes it (checked 2026-12-26):
+    import re                                               # LF for the whole file, `remove` ends with 0 for a name it lacks and takes comments above
+    from pathlib import Path
+    f = Path(os.environ["CODEX_HOME"]) / "config.toml"
+    text = f.read_text(encoding="utf-8") if f.exists() else ""
+    name = argv[2]
+    if argv[1] == "add":
+        cmd = argv[argv.index("--") + 1:]
+        text += f'\n[mcp_servers.{name}]\ncommand = {json.dumps(cmd[0])}\n' + (f"args = {json.dumps(cmd[1:])}\n" if cmd[1:] else "")
+    elif argv[1] == "remove":
+        text = re.sub(rf"\n(?:#.*\n|\n)*\[mcp_servers\.{re.escape(name)}\]\n(?:(?!\[|#).*\n)*", "\n", text)
+    f.write_text(text, encoding="utf-8", newline="")
+    sys.exit(0)
+
 if argv[:2] == ["login", "status"]:
     # FAKE_CODEX_LOGIN: what `codex login status` prints instead (exit 1 when it says "Not logged in")
     out = os.environ.get("FAKE_CODEX_LOGIN") or "Logged in using ChatGPT"

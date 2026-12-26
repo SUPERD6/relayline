@@ -174,7 +174,8 @@ def _skill_loads(home, since):
 
 
 def _live_tokens(state, line):
-    """Every request's four buckets, each message id once (its lines repeat the same usage)."""
+    """Every request's four buckets, each message id once: the numbers of its last line, as the ones before it can be
+    from while it was still being written (usage.claude_events counts the same way)."""
     import json
     if '"assistant"' in line and '"usage"' in line:
         try:
@@ -183,11 +184,12 @@ def _live_tokens(state, line):
             return state
         m = e.get("message") or {}
         u = m.get("usage") or {}
-        seen = state.setdefault("ids", set())
-        if e.get("type") == "assistant" and u and m.get("id") not in seen:
-            seen.add(m.get("id"))
-            state["tokens"] += sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
-                                                                    "cache_read_input_tokens", "output_tokens"))
+        if e.get("type") == "assistant" and u:
+            seen, key = state.setdefault("ids", {}), m.get("id") or e.get("uuid")
+            now = sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                      "cache_read_input_tokens", "output_tokens"))
+            state["tokens"] += now - seen.get(key, 0)
+            seen[key] = now
     return state
 
 
