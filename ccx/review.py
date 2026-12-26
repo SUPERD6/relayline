@@ -934,26 +934,26 @@ def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
             return said, False, False
         parent = rec.get("resumed_from")
         try:
-            rec = ledger.load_run(p, parent) if parent else None
+            rec = ledger.load_run(p, parent) or {} if parent else None
         except (OSError, ValueError):
             break
-    return said, True, listed and not rec
+    return said, True, listed and rec is None
 
 
-def _named_beside(p: Paths, record: dict, cwd: Path, snap: dict | None, files: list[str]) -> list[str]:
+def _named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | None, files: list[str]) -> list[str]:
     """Those of `files` (changed.beside) this work says are its own: another one's text goes to nobody. A name is taken as
-    seen from its folder; as seen from the repository's top only when its folder has, and had, none of that name."""
+    seen from its folder; as seen from the repository's top only when its folder has, and had, none of that name. `asked`:
+    the folder as the caller wrote it, maybe through a link, where `cwd` is the real one."""
     if not files:
         return []
     top, here = os.path.realpath(snap["repo"]), os.path.realpath(cwd)
-    # as it was given these folders, where a link leads to them
-    given = {os.path.abspath(x) for x in (cwd, record.get("cwd") or cwd, snap["repo"])}
+    given = {os.path.abspath(x) for x in (cwd, *([asked] if os.path.realpath(asked) == here else ()), snap["repo"])}
     given |= {x[:-len(end)] for x in given if (end := here[len(top):]) and os.path.normcase(x).endswith(os.path.normcase(end))}
 
     def full(folder: str, name: str) -> str:
         """A name from an AI is looked up on the disk only inside the repository: `//host/x` is not opened."""
         at = os.path.normpath(os.path.join(folder, name))
-        for g in given:
+        for g in sorted(given, key=len, reverse=True):
             if os.path.normcase(at).startswith(os.path.normcase(g) + os.sep):
                 at = os.path.realpath(g) + at[len(g):]
                 break
@@ -1338,7 +1338,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     snap = saved.snap if saved else run_snapshot(p, record)
     failed: list[str] = []
     not_shown = [] if saved else beside(cwd, snap, failed)
-    its_own = not_shown if not_shown and worktree_repo(cwd) else _named_beside(p, record, cwd, snap, not_shown)
+    its_own = not_shown if not_shown and worktree_repo(cwd) else _named_beside(p, record, cwd, req.cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
@@ -1477,7 +1477,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
-        _unseen(record["review"], not_shown, True)
+        _unseen(record["review"], not_shown, _own_words(p, record)[2])
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over

@@ -394,7 +394,8 @@ def covered(tgts: list[str], cwd: Path, repo: Path, pattern: str | None = None) 
 
 def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str]) -> list[str]:
     """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening. What the command names itself
-    (`tgts`) is run all the same, a folder with what is not left out below it."""
+    (`tgts`) is run all the same, a folder with what is not left out below it; what lies in another folder that it names
+    goes by that folder (pytest 9.1.1)."""
     def plain(p: object) -> str:
         return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
     paths = {plain(cwd / x) for opt, x in left_out if opt == "--ignore"}
@@ -403,8 +404,8 @@ def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo:
     for f in files:
         full = plain(repo / f)
         above = [full, *(full.rsplit("/", i)[0] for i in range(1, full.count("/")))]
-        starts = [i for i, x in enumerate(above) if x in named] or [f.count("/") + 1]
-        if all(any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above[:i]) for i in starts):
+        start = max((i for i, x in enumerate(above) if x in named), default=f.count("/") + 1)
+        if any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above[:start]):
             out.append(f)
     return out
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import changed, review
+from ccx import changed, delegate, review
 from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -37,7 +37,7 @@ def repo(tmp_path):
     return top
 
 
-def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", **more):
+def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=None, **more):
     """(what the reviewer is given, record["review"])"""
     p, asked = Paths(tmp_path / "hub"), []
     (p.runs / "r1").mkdir(parents=True)
@@ -50,7 +50,7 @@ def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", **more):
                 "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
     rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / folder), "review": None,
            "result": {"status": "done", "summary": "s", "files_changed": claimed}, **more}
-    review.review_run(Request(to="codex", brief="b", mode="write", cwd=repo / folder, review="on"), p, {}, rec, repo / folder,
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=asked_in or repo / folder, review="on"), p, {}, rec, repo / folder,
                       p.runs / "r1", run_agent=reviewer)
     assert len(asked) == 1 and rec["review"]["verdict"] == "pass"
     return asked[0], rec["review"]
@@ -169,13 +169,26 @@ def test_an_earlier_round_without_a_list_keeps_it_in_doubt(repo, tmp_path, monke
     snap = undo_snapshot(repo / "sub")
     put(repo, "sub/a.py", "x = 2\n")
     put(repo, "shared/new.py", "made = 1\n")
-    for before, whole in (({"files_changed": ["b.py"]}, "passed"), ({}, "unknown"), (None, "unknown")):
-        runs = Paths(tmp_path / str(before) / "hub").runs
-        (runs / "r0").mkdir(parents=True)
-        if before is not None:
-            (runs / "r0/run.json").write_text(json.dumps({"run_id": "r0", "result": before}), encoding="utf-8")
-        _, said = reviewed(tmp_path / str(before), monkeypatch, repo, snap, ["a.py"], resumed_from="r0")
+    listed = {"files_changed": ["b.py"]}
+    long = {f"old{i}": {"result": listed, "resumed_from": f"old{i + 1}"} for i in range(5)}
+    cases = [({"old0": {"result": listed}}, "passed"), ({"old0": {"result": {}}}, "unknown"), ({"old0": {"result": None}}, "unknown"),
+             ({}, "unknown"), ({"old0": None}, "unknown"), (long, "unknown")]
+    for n, (before, whole) in enumerate(cases):
+        for run_id, rec in before.items():
+            folder = Paths(tmp_path / str(n) / "hub").runs / run_id
+            folder.mkdir(parents=True)
+            (folder / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        _, said = reviewed(tmp_path / str(n), monkeypatch, repo, snap, ["a.py"], resumed_from="old0")
         assert review_status({"review": {**said, "independent": True}}) == whole, before
+
+
+def test_a_check_that_ran_none_of_the_run_s_own_tests_is_not_their_proof(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/test_new.py", "def test_a():\n    pass\n")
+    monkeypatch.setattr(delegate, "run_snapshot", lambda *a, **k: snap)
+    for nothing, own in (("", True), ("it only lists the tests", False)):
+        chk = {"cmd": "pytest test_new.py", "passed": True, "none_ran": nothing}
+        assert delegate._self_checked_now(Paths(tmp_path / "hub"), {}, repo / "sub", chk) is own
 
 
 def test_a_run_started_through_a_link_names_files_by_it(repo, tmp_path, monkeypatch):
@@ -185,10 +198,12 @@ def test_a_run_started_through_a_link_names_files_by_it(repo, tmp_path, monkeypa
         (repo / "sub/way").symlink_to(repo / "shared", target_is_directory=True)
     except OSError:
         pytest.skip("no links here")
-    snap = undo_snapshot(link / "sub")
+    snap = undo_snapshot(repo / "sub")
     for name in ("one", "two", "three"):
         put(repo, f"shared/{name}.py", f"made_{name} = 1\n")
-    text, _ = reviewed(tmp_path, monkeypatch, link, snap, [f"{link}/shared/one.py", "way/two.py", f"{link}/sub/../shared/three.py"])
+    # delegate.run goes on with the real folder, and only the request has it as it was written
+    text, _ = reviewed(tmp_path, monkeypatch, repo, snap, [f"{link}/shared/one.py", "way/two.py", f"{link}/sub/../shared/three.py"],
+                       asked_in=link / "sub")
     assert all(f"+made_{name} = 1" in text for name in ("one", "two", "three")), text
 
 

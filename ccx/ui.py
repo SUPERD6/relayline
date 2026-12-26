@@ -999,7 +999,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             check["unknown"] = True
         elif cov:
             check.update(files=[_field(x) for x in (cov.get("files") or [])[:3]], n=cov.get("n_files"),
-                         partial=bool(cov.get("partial")), filtered=bool(cov.get("filtered")),
+                         partial=bool(cov.get("partial")), filtered=bool(cov.get("filtered") or cov.get("may_leave_out")),
                          own_only=bool(cov.get("own_tests_only")))
             if cov.get("basis_changed"):
                 check["basis_changed"] = [_field(x) for x in (cov.get("edited") or [])[:3]]
