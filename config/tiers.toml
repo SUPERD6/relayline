@@ -162,6 +162,7 @@ knob = [0.34, 0.67]       # 0..1 旋钮：低于第一个 = save，低于第二�
 hard_words = ["state machine", "state-machine", "resume", "kill", "restart", "crash", "race",
               "状态机", "续跑", "恢复", "中断", "杀掉"]
 
+# 下面 save、cheapest 两档写着小活也派：只在 [routing] small_self 关掉时，或那条规则的例外里才算数
 [policy.save]             # 全交 ccx2；拿不准也交
 small = "ccx2"
 medium = "ccx2"
@@ -194,19 +195,19 @@ hard = "direct"
 # 总开关（P0-9）：auto = 照常路由和派活；off = ccx 不派新活，ccx route / ccx propose 一律"自己做"，ccx run / batch / q run /
 # q resume / way 不带 --force 就拒绝；只当跨厂商审查和对话用：ccx ask、ccx discuss、ccx run --mode read、mem、board，
 # 以及已开始运行的 ccx resume 照常。
-# 小活自己做（P0-6，默认关，等留出集一轮实测再开）：开了以后 ccx route / ccx propose 在"自己做比派活的固定开销便宜"时
-# 建议 do it yourself，不再提议派；ccx run 照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
+# 小活自己做（P0-6，默认开；docs/small-tasks.zh.md）：ccx route / ccx propose 对小活建议 do it yourself，不再提议派，选了
+# save、cheapest 档也一样；点名要派的（ccx run）照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
 # 否则 self_requests_base + self_requests_per_file × 文件数）×（主导会话当前长度，读不到用 self_ctx_default + 读进的文件）
 # × 缓存读价 + 读进的文件写缓存 + 少量输出，低于 small_self_overhead_usd（主导写 brief + 等 + 验收，pg1 账本中位数 $0.035，
 # 按主导模型价格缩放，再加会话更长时那约 3 次请求多读的部分）就自己做；files：--files <= small_self_files。
-# 选了档位（policy.picked）、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
+# 估计要 policy.bands.large_minutes 以上、--mode read、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
 # 时不生效。依据：pg1 派活花费 82% 在主导侧；hc1 / pg1 self 账本校准（一个文件 3–4 次请求、每次约 25k token）。
 [routing]
 mode = "auto"             # ccx config set routing.mode off
 default = "auto"          # experimental / 实验性: auto | self_first; not measured / 未实测; docs/self-first.md
 require_ready = true      # prefer installed + login evidence; false restores ordering / 优先已安装且有登录证据
 auto_paid = false         # true: --to auto may also pick an agent billed per token / 自动选时也可以选按量付费的（出厂只在点名时用）
-small_self = false        # ccx config set routing.small_self on
+small_self = true         # ccx config set routing.small_self off
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
 self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家

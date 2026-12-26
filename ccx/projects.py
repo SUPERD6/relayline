@@ -933,7 +933,8 @@ def resolve(cat: dict, words: str) -> dict:
 def with_rules_now(e: dict, folder: Path | str) -> dict:
     """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own."""
     here = [str(f) for x in RULE_FILES if (f := Path(folder) / x).is_file()]
-    return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if x not in here)]}
+    same = {os.path.realpath(x) for x in here}               # one file, however the way to it is written
+    return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if os.path.realpath(x) not in same)]}
 
 
 def approval_rules(e: dict, limit: int = 12) -> list[dict]:
