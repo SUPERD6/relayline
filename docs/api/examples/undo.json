@@ -22,7 +22,7 @@
      "title": "Refuse orders without an address",
      "state": "done",
      "lane": "ended",
-     "proof": "checked",
+     "proof": "reviewed",
      "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
      "by": {
       "agent": "codex",

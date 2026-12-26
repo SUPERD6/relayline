@@ -181,6 +181,7 @@
 | `files` | `list:file`, 可能没有 | 最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」 |
 | `files_from` | `word:files_from`, 可能没有 | 文件清单从哪来 |
 | `check_ran` | `text`, 可能没有 | 跑的是哪个检查 |
+| `reached` | `word:reached`, 可能没有 | 那个检查有没有测到改的地方；没去看就没有（`[check] sensitivity = "reach"` 打开后才看） |
 | `findings` | `list:finding`, 可能没有 | 查出的问题，改好没改好都列。空的是看过、没查出；没有这一项是没人看过 |
 | `reviewer_said` | `text`, 可能没有 | 审的人怎么说 |
 | `views` | `list:view`, 可能没有 | 别的 AI 的看法 |
@@ -822,7 +823,7 @@ ccx 认识的一个项目。
 |---|---|
 | `running` | 正在做 |
 | `needs_the_person` | 还没开始，要你先点头 |
-| `done` | 做完了，而且 `proof` 是 `checked` |
+| `done` | 做完了，而且 `proof` 是 `reviewed` |
 | `said_done` | 干活的 AI 说做完了，凭据还不够；缺什么看 proof |
 | `partial` | 它自己说只做了一部分 |
 | `blocked` | 做不下去，或者在等你回答（看 need） |
@@ -856,8 +857,18 @@ ccx 认识的一个项目。
 | `unfinished` | 没做完就结束了：被停、断了、卡住、只做了一部分、没做成 |
 | `failed` | 检查或审查查出问题，还没改好 |
 | `not_reviewed` | 这样的改动该由别家审，还没有算数的审查；检查过了、或者是你说不用审的，也算这个 |
-| `checked` | 检查过了：别家审过并通过；或者 ccx 自己跑的检查过了，而且确实跑到了改的那几行，又不是干活的 AI 这次自己写的 |
-| `own_word` | 只是它自己说做完。检查是它自己写的，或者不知道有没有跑到改的那几行（ccx 现在还不记这个），也算这个 |
+| `reviewed` | 别家审过并通过。测试跑没跑过它不管，看 `check` |
+| `own_word` | 没有别家审过，是它自己说做完。检查过没过看 `check`，有没有测到改的地方看 `reached` |
+
+### `word:reached`
+
+过了的检查有没有测到改的地方。ccx 在副本里把改动拿掉，再跑一遍看。以后可能加词。
+
+| 词 | 意思 |
+|---|---|
+| `yes` | 测到了：拿掉改动它就不过 |
+| `no` | 没测到：拿掉改动它照样过 |
+| `unknown` | 没看出来 |
 
 ### `word:check`
 

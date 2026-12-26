@@ -26,7 +26,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
+from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
@@ -610,7 +610,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
         owed.drop(p, rid)
         try:
             from . import archive, queuerules
-            queuerules.late_review(rec)
+            queuerules.late_review(wholejob.Earlier(p)(rec))
             archive.after_run(p, rec)
         except Exception:  # noqa: BLE001 — housekeeping: the review stands
             pass

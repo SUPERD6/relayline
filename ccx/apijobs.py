@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
 from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -239,7 +239,7 @@ class Facts:
                                "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}
             if self.taken_from:
                 self.undo = {"undone": self.taken_from["ts"]}
-        if self.state == "done" and self.proof != "checked":
+        if self.state == "done" and self.proof != "reviewed":
             self.state = "said_done"
 
     @property
@@ -328,6 +328,12 @@ class Facts:
             return "not_yet" if rec.get("check_cmd") else "missing"
         return check_status(rec)
 
+    @property
+    def reached(self) -> str | None:
+        """Did the check that passed run what was changed? None when nobody looked (`[check] sensitivity`), or it did not pass."""
+        looked = check_reach.of(_dict(self.of.get("check"))) if _dict(self.of.get("check")).get("reached") else None
+        return None if looked is None or self.running else looked[0] if looked[0] in ("yes", "no") else "unknown"
+
     def _review(self, review_on: bool) -> str:
         rec, asked = self.of, self.of.get("review_mode")
         if self.running or not self.began:
@@ -357,7 +363,7 @@ class Facts:
             return "not_reviewed"
         if self.beside:                                    # nothing is wrong with the files: what is not over is the question
             return "unfinished"
-        return "checked" if self.review == "passed" else "own_word"
+        return "reviewed" if self.review == "passed" else "own_word"
 
     def proof_why(self) -> str | None:
         if not self.listed:
@@ -377,12 +383,12 @@ class Facts:
             names = [clean(x) for x in left.get("files") or []]
             return self.say("why_review_" + self.review.replace("-", "_"), who=by, files=line(", ".join(names[:5]), 300) + (
                 " …" if len(names) > 5 or left.get("more") else "") or "?")
-        if proof == "checked":
-            return self.say("why_checked", who=by)
+        if proof == "reviewed":
+            return self.say("why_reviewed", who=by)
         if proof == "own_word" and self.rec.get("mode") == "read":
             return self.say("why_read")
         if proof == "own_word":
-            return self.say("why_check_" + self.check)
+            return self.say("why_check_" + ("reached" if self.check == "passed" and self.reached == "yes" else self.check))
         return self.say("why_unknown") if proof == "unknown" else None
 
     # ---- the row ----
@@ -393,7 +399,12 @@ class Facts:
             return None
         if not self.verdict["ok"]:
             return "no"
-        return "yes" if self.proof != "not_reviewed" else "unreviewed"
+        return "unreviewed" if self.unseen else "yes"
+
+    @property
+    def unseen(self) -> bool:
+        """Are there changes that nobody reviewed, as far as they should have been?"""
+        return self.proof == "not_reviewed" or self.proof == "unfinished" and self.of.get("mode") == "write" and self.review not in ("passed", "skipped")
 
     @property
     def taken_out(self) -> bool:
@@ -602,12 +613,12 @@ class Facts:
         rec, review = self.of, _dict(self.of.get("review"))
         if rec.get("mode") == "read":
             return "read"
-        if rec.get("reviewer"):
-            return "named"
-        if rec.get("review_mode") == "off":
+        if rec.get("review_mode") == "off" and not rec.get("reviewer"):
             return "told_not_to"
         if self.review in ("skipped", "missing", "not_run") and (cwd := Path(str(rec.get("cwd") or "."))).is_dir() and not in_git(cwd):
             return "no_git"
+        if rec.get("reviewer"):
+            return "named"
         if self.review in ("passed", "issues"):
             return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else \
                 "no_check" if review.get("reason") in ("no acceptance command", "only the sub-agent's own check") else None
@@ -721,7 +732,7 @@ class Facts:
         problem = None if self.running or self.state in ("done", "said_done") else clean(rec.get("error"))
         return kept({
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
-            "files_from": source, "check_ran": clean(_dict(self.of.get("check")).get("cmd")), "findings": self.findings(),
+            "files_from": source, "check_ran": clean(_dict(self.of.get("check")).get("cmd")), "reached": self.reached, "findings": self.findings(),
             "reviewer_said": clean(review_of(self.of).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
             "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})
 

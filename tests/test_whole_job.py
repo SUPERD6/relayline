@@ -92,7 +92,7 @@ class TestAQuestionAfterTheReview(Whole):
     def test_a_job_that_passed_stays_reviewed(self):
         first = self.work_with_problems(review="pass")
         before = self.told(first["run_id"])
-        self.assertEqual((before["show"], before["page"]), (("DONE", True), ("done", "checked", "passed", "write")))
+        self.assertEqual((before["show"], before["page"]), (("DONE", True), ("done", "reviewed", "passed", "write")))
         self.assertEqual(self.told(self.ask_about(first["run_id"])["run_id"]), before)
 
     def test_why_it_was_reviewed_is_still_said_and_the_question_is_the_last_that_happened(self):
@@ -222,6 +222,25 @@ class TestAQuestionThatStopped(Whole):
         self.assertEqual((page["state"], page["mode"], page["proof"], "accept" in page["can"]), ("stopped", "write", "failed", True))
         self.assertEqual({f["fixed"] for f in more["findings"]}, {"unknown", "no"})
 
+    def test_work_accepted_while_it_was_in_its_copy(self):
+        """Its files still wait to go in: a button on the question's page takes them, whatever became of the question."""
+        first = self.work_with_problems("--worktree")["run_id"]
+        self.ccx("verify", first, "--ok", "1")
+        self.ask_about(first)
+        page, _ = self.page()
+        self.assertEqual((page["mode"], page["in_folder"], "accept" in page["can"]), ("read", "no", True))        # chat.js `takes`
+        self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="r-1")
+        self.assertTrue((self.work / "a.py").exists())
+
+    def test_work_that_was_done_in_part(self):
+        first = self.work_with_problems("--worktree", "--review", "off")["run_id"]
+        ledger.write_record(self.p.runs / first, {**(rec := self.rec(first)), "ok": False, "result": {**rec["result"], "status": "partial"}})
+        self.stopped(first, "blocked")
+        page, more = self.page()
+        self.assertEqual((page["proof"], page["review"], page["mode"], "accept" in page["can"]), ("unfinished", "missing", "write", True))
+        out = self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="r-1")
+        self.assertEqual((self.page()[0]["taken"], "No other AI has reviewed it" in out["done"]["say"]), ("unreviewed", True), out)
+
     def test_work_that_was_not_finished_is_not_offered(self):
         """It was stopped itself: a question about it that stopped too makes it no more finished."""
         first = self.work_with_problems("--worktree", "--review", "off")["run_id"]
@@ -332,10 +351,43 @@ class TestRecordsOfAnEarlierCcx(Whole):
         from ccx import verdicts
         self.assertNotIn(last, [x["run_id"] for x in verdicts.soft_verdicts(self.p, now=time.time() + 9e5)])
 
+    def test_what_settles_a_piece_looks_too(self):
+        """A late review that passed, and several pieces accepted at once (`ccx q done q1 q2 --ok 1`)."""
+        from ccx import latereview, queuerules
+        first, last = self.second()
+        rec = {k: v for k, v in self.rec(last).items() if k != "check"}
+        ledger.write_record(self.p.runs / last, rec)
+        items = {i: {"id": i, "status": "unverified", "run": last} for i in ("q1", "q2")}
+        with mock.patch.dict(os.environ, self.env), self.assertRaisesRegex(ValueError, "needs evidence"):
+            queuerules.done_notes(self.p, {"items": items}, ["q1", "q2"], True, [])
+        ledger.write_record(self.p.runs / last, {**rec, "review": {"verdict": "not-run", "owed": True, "waiting_for": "claude"}})
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(queuerules, "_verdict_queues", side_effect=AssertionError("settled")), \
+                mock.patch.object(queuerules, "late_review", wraps=queuerules.late_review) as settle:
+            latereview._settle(self.p, last, {"verdict": "pass", "by": "claude", "independent": True}, None)
+        self.assertEqual(settle.call_args[0][0]["open_before"]["run"], first)
+
+    def test_a_list_follows_a_word_on_the_run_before(self):
+        first, last = self.second()
+        rd = ui.Reader(self.p)
+        line = lambda: next(r["headline"] for r in ui.runs_view(rd)["runs"] if r["run_id"] == last)
+        self.assertEqual(line(), "REVIEW_ISSUES")
+        self.ccx("verify", first, "--ok", "1")
+        self.assertNotEqual(line(), "REVIEW_ISSUES")
+
     def test_a_damaged_one_hides_no_other(self):
-        for more in ({"resumed_from": 7}, {"ts": "x"}, {"resumed_from": "r1", "review_of": ["x"]}, {"snapshots": 3}):
+        for more, joined in (({"resumed_from": 7}, False), ({"ts": "x"}, True), ({"resumed_from": "r1", "review_of": ["x"]}, True), ({"snapshots": 3}, True)):
             rec = {**_rec("r2", resumed_from="r1"), **more}
-            wholejob.Earlier(P, {"r1": _rec("r1", review=BAD), "r2": rec})(rec)
+            got = wholejob.Earlier(P, {"r1": _rec("r1", review=BAD), "r2": rec})(rec)
+            with self.subTest(more):
+                self.assertEqual((bool(got.get("open_before")), "files_before_error" in got), (joined, not joined))
+        self.assertTrue(wholejob.Earlier(P, {"r1": {k: v for k, v in _rec("r1", review=BAD).items() if k != "run_id"}})(_rec("r2", resumed_from="r1"))["files_before_error"])
+
+    def test_what_is_lost_from_before_accepted_work(self):
+        """That was settled with it, as for a new run."""
+        runs = {"r2": _rec("r2", resumed_from="r1", verdict={"ok": True}, ts=2.0), "r3": _rec("r3", resumed_from="r2", ts=3.0)}
+        self.assertNotIn("files_before_error", wholejob.Earlier(P, runs)(runs["r3"]))
+        runs["r2"].pop("verdict")
+        self.assertIn("files_before_error", wholejob.Earlier(P, runs)(runs["r3"]))
 
     def test_many_of_them_are_read_once(self):
         runs = {f"r{i:03}": {**_rec(f"r{i:03}", ts=float(i)), **({"resumed_from": f"r{i - 1:03}"} if i else {"review": BAD})} for i in range(45)}
@@ -345,6 +397,19 @@ class TestRecordsOfAnEarlierCcx(Whole):
             earlier = wholejob.Earlier(P, runs)
             self.assertEqual({earlier(r)["open_before"]["run"] for r in [*runs.values()][1:]}, {"r000"})
         self.assertLess(snaps.call_count, 200)
+
+    def test_each_folder_is_read_once(self):
+        named = [time.strftime("%Y%m%d-%H%M%S", time.localtime(1.8e9 + i)) + f"-{i:04}" for i in range(30)]
+        runs = {rid: {**_rec(rid, ts=1.8e9 + i), **({"resumed_from": named[i - 1]} if i else {"review": BAD})} for i, rid in enumerate(named)}
+        for rid, rec in runs.items():
+            (self.p.runs / rid).mkdir(parents=True)
+            ledger.write_record(self.p.runs / rid, rec)
+        (self.p.runs / (named[4] + "x")).mkdir()                # and one without a record is not waited for each time
+        read = []
+        earlier = wholejob.Earlier(self.p, load=lambda f: read.append(f.parent.name) or runs.get(f.parent.name))
+        for rec in runs.values():
+            earlier(rec)
+        self.assertEqual((len(read), earlier(runs[named[-1]])["open_before"]["run"]), (len(set(read)), named[0]))
 
     def test_a_review_of_the_whole_and_no_problems(self):
         fix = self.work_with_problems("--worktree")["run_id"]
@@ -529,7 +594,7 @@ class TestEditedInBetween(Whole):
         self.assertEqual((got["headline"], got["assessment"]["review"]), ("DONE", "passed"))
         self.assertEqual(self.rec(got["run_id"])["open_before"]["joined"], True)
         page, = self.ask("look")["jobs"]
-        self.assertEqual((page["proof"], {f["fixed"] for f in self.ask("job", id=page["id"])["findings"]}), ("checked", {"yes"}))
+        self.assertEqual((page["proof"], {f["fixed"] for f in self.ask("job", id=page["id"])["findings"]}), ("reviewed", {"yes"}))
 
     def test_no_review_of_the_correction_leaves_it_open(self):
         first = self.work_with_problems()["run_id"]

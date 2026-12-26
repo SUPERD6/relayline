@@ -17,7 +17,7 @@
     "title": "Refuse orders without an address",
     "state": "done",
     "lane": "ended",
-    "proof": "checked",
+    "proof": "reviewed",
     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
     "by": {
      "agent": "codex",
@@ -62,6 +62,7 @@
    ],
    "files_from": "record",
    "check_ran": "pytest -q tests/test_orders.py",
+   "reached": "yes",
    "findings": [
     {
      "say": "An order with only spaces as its address was still taken.",

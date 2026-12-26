@@ -9,6 +9,8 @@ A job is a run with those that went on from it. Two of them say too much when th
 Whoever shows or settles a job asks here, or assessment, so that no two places say different things of it."""
 from __future__ import annotations
 
+import time
+
 from . import ledger, notin
 from .assessment import check_status, open_issues, review_status
 from .fixrounds import NOTHING_RAN, last_that_ran
@@ -266,17 +268,21 @@ def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | N
 def _unlooked(rec: dict) -> bool:
     """Is it the record of an earlier ccx, which did not look for problems that were open when it went on from another run?"""
     return ("open_before" not in rec and rec.get("mode") == "write" and rec.get("state") != "running" and said(rec) is not True
-            and rec.get("kind") not in NOTHING_RAN and not is_side(rec) and isinstance(before(rec), str))
+            and rec.get("kind") not in NOTHING_RAN and not is_side(rec) and before(rec) is not None)
 
 
 class Earlier:
     """Records of an earlier ccx, with what `note_before` would have written into them (`open_before`). Never written back. What
     was settled or taken back since is not open. When the runs before one cannot be read, nobody is known to have reviewed the
-    whole of it. `records`: {id: record} at hand; without them those of the time in question are read. Make one for each look at
-    the records: it keeps what it found."""
+    whole of it. `records`: {id: record} at hand; without them those of the time in question are read, each once, with `load`. Make
+    one for each look at the records: it keeps what it found."""
 
-    def __init__(self, p, records: dict | None = None):
-        self.p, self.records, self.read, self.found, self.after = p, records or {}, records is None, {}, None
+    def __init__(self, p, records: dict | None = None, load=None):
+        self.p, self.found, self.after = p, {}, {}         # after: {run: [those that went on from it]}
+        self.load = load or (lambda f: ledger.look_record(f)[0])
+        self.records, self.names = {}, None if records is None else []          # names: of the folders nobody looked into yet
+        for rid, run in (records or {}).items():
+            self._keep(rid, run)
 
     def __call__(self, rec: dict) -> dict:
         if not _unlooked(rec):
@@ -291,7 +297,9 @@ class Earlier:
         rec = dict(rec)
         try:
             up, job, lost = self._job(rec)
-            note_before(self.p, rec, [self(r) for r in work_so_far(self.p, rec, up[0], job, up)] if up else [], _snap(self.p, rec), _snap)
+            runs = work_so_far(self.p, rec, up[0], job, up) if up else []
+            note_before(self.p, rec, [self(r) for r in reversed(runs)][::-1], _snap(self.p, rec), _snap)
+            lost = None if any(said(r) is True for r in up) else lost          # what came before work that was accepted is settled
         except Exception as e:  # noqa: BLE001 — a damaged record hides no other
             lost = f"{type(e).__name__}: {str(e)[:200]}"
         if lost and not rec.get("open_before"):
@@ -301,22 +309,19 @@ class Earlier:
     def _job(self, rec: dict) -> tuple[list[dict], list[dict], str | None]:
         """(the runs that it goes on from, all of its job that began before it, each the newest first; why some of the former are missing)"""
         up, lost, seen = [], None, {rec.get("run_id")}
-        while isinstance(rid := before((up or [rec])[-1]), str) and rid not in seen and len(seen) < 50:
-            seen.add(rid)
-            run = self.records.get(rid) or ledger.look_record(self.p.runs / rid / "run.json")[0]
-            if not isinstance(run, dict):
-                lost = f"the record of run {rid} cannot be read"
+        while (rid := before((up or [rec])[-1])) is not None and rid not in seen and len(seen) < 50:
+            run = self._get(rid) if isinstance(rid, str) else None
+            if run is None:
+                lost = f"the record of run {str(rid)[:100]} cannot be read"
                 break
+            seen.add(rid)
             up.append(run)
-        if self.after is None or self.read:
-            if self.read:                                  # ids begin with the time: what may lie between the first of them and this one
-                first, last = min(_ids(up), default="")[:15], str(rec.get("run_id"))
-                names = [d.name for d in self.p.runs.iterdir() if first <= d.name <= last and d.name not in self.records] if up else []
-                self.records |= {n: r for n in names if isinstance(r := ledger.look_record(self.p.runs / n / "run.json")[0], dict)}
-            self.after = {}
-            for run in self.records.values():
-                if isinstance(rid := before(run), str) and not is_side(run):          # a message that was answered is not work on the job
-                    self.after.setdefault(rid, []).append(run)
+        if up and self.names is None:
+            self.names = {d.name for d in self.p.runs.iterdir()}
+        if up and self.names:                              # ids begin with the time (a clock may have been set back by an hour)
+            first, last = _named_at(up[-1], -7200) or "", _named_at(rec, 7200) or "~"
+            for rid in [n for n in self.names if first <= n <= last]:
+                self._get(rid)
         job, todo = {r["run_id"]: r for r in up}, _ids(up)
         while todo:
             for run in self.after.get(todo.pop(), ()):
@@ -324,6 +329,27 @@ class Earlier:
                     job[run["run_id"]] = run
                     todo.append(run["run_id"])
         return up, sorted(job.values(), key=_began, reverse=True), lost
+
+    def _get(self, rid: str) -> dict | None:
+        if rid not in self.records:
+            run = self.load(self.p.runs / rid / "run.json")
+            self._keep(rid, {**run, "run_id": rid} if isinstance(run, dict) else None)
+            if self.names:
+                self.names.discard(rid)
+        return self.records[rid]
+
+    def _keep(self, rid: str, run) -> None:
+        self.records[rid] = run if isinstance(run, dict) else None
+        if isinstance(run, dict) and isinstance(prev := before(run), str) and not is_side(run):          # a message that was answered is no work on it
+            self.after.setdefault(prev, []).append(run)
+
+
+def _named_at(rec: dict, seconds: float) -> str | None:
+    """How the id of a run begins that started so long after this one."""
+    try:
+        return time.strftime("%Y%m%d-%H%M%S", time.localtime(rec["ts"] + seconds))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _began(rec: dict) -> tuple[float, str]:

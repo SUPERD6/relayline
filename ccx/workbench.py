@@ -149,13 +149,13 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
     return "unverified" if facts["check"] != "passed" or facts["review"] == "owed" else "review", [*yes, "reject"]
 
 
-def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
+def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=None):
     run_dir = rd.p.runs / rid if rec else None
     label = str(rec.get("label") or "")
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
-    rec = wholejob.Earlier(rd.p)(rec) if rec else rec
+    rec = (earlier or wholejob.Earlier(rd.p, load=rd.json_file))(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))
@@ -441,7 +441,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             continue
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):      # RuntimeError: also a symlink loop
             incomplete += 1
-    entries, shown, visible = {}, {}, {}
+    entries, shown, visible, earlier = {}, {}, {}, wholejob.Earlier(rd.p, load=rd.json_file)
     for root in sorted(roots):
         rows = []
         try:
@@ -463,7 +463,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                         observed[rid] = found
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
-                                       conflict=bool(rid and (not rec or linked[rid] != 1))))
+                                       conflict=bool(rid and (not rec or linked[rid] != 1)), earlier=earlier))
                 if held:
                     rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -472,7 +472,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             if rid not in linked:
                 try:
                     # A queue label alone never proves which run is bound to the item today.
-                    rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now))
+                    rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now, earlier=earlier))
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     incomplete += 1
         visible[root] = rows

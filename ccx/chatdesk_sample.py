@@ -66,10 +66,10 @@ def _seed(now: float) -> list[dict]:
          "result": {"said": _w("第一页改成三步，补上了 Windows 的做法。", "The first page is now three steps and covers Windows."), "why_review": "none_free",
                     "files": _files("install.md")}},
         {"id": "s6", "title": _w("没有地址的订单不收", "Refuse orders without an address"), "by": codex, "reviewer": sonnet,
-         "started": now - 300 * m, "at": now - 270 * m, "ended": now - 280 * m, "usd": .58, "taken": "yes", "proof": "checked", "check": "passed",
+         "started": now - 300 * m, "at": now - 270 * m, "ended": now - 280 * m, "usd": .58, "taken": "yes", "proof": "reviewed", "check": "passed",
          "proof_why": _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too."),
          "result": {"said": _w("没有地址的订单会被拒绝，并说明缺了哪一项。", "Orders without an address are refused, and the message names what is missing."), "why_review": "big",
-                    "check_ran": "pytest tests/test_orders.py", "files": _files("orders.py", "tests/test_orders.py"),
+                    "check_ran": "pytest tests/test_orders.py", "reached": "yes", "files": _files("orders.py", "tests/test_orders.py"),
                     "reviewer_said": _w("改过以后是对的，提示也说得清楚。", "Right after the fix, and the message is clear."),
                     "findings": [{"say": _w("只填了空格的地址还是会收。", "An address of only spaces was still taken."), "found_by": sonnet, "must": True, "fixed": "yes"}]}},
     )]
@@ -162,7 +162,7 @@ class Sample:
         r = j.get("result") or {}
         return {"job": self._row(j), "asked": j["asked"] or j["title"], "files": r.get("files", []), "files_from": "record", "steps": self._steps(j, r),
                 "why_review": r.get("why_review") or j.get("why_review") or ("big" if j["reviewer"] else "small"),
-                "sessions": [{"agent": j["by"]["agent"], "id": f"3f2a-{j['id']}"}], **{k: r[k] for k in ("said", "check_ran", "reviewer_said", "findings") if r.get(k) is not None}}
+                "sessions": [{"agent": j["by"]["agent"], "id": f"3f2a-{j['id']}"}], **{k: r[k] for k in ("said", "check_ran", "reached", "reviewer_said", "findings") if r.get(k) is not None}}
 
     @staticmethod
     def _steps(j: dict, r: dict) -> list[dict]:
@@ -274,7 +274,7 @@ class Sample:
                      "check": _w("ccx 在跑测试，不听 AI 自己说。", "ccx runs the tests itself."), "reviews": _w("只看改动的那部分。", "Reads only what changed.")}.get(phase)
         if phase == "done":
             state, proof, why = ("said_done", "own_word", _w("只看不改的活，没有另一家核对过它说的。", "It only looked: nobody else went over what it says.")) if j["mode"] == "read" else \
-                ("done", "checked", _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too.") if tests else
+                ("done", "reviewed", _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too.") if tests else
                  _w("另一家审过，通过了。", "Another company reviewed and passed it.")) if j["reviewer"] else \
                 ("said_done", "own_word", _w("测试跑过了，但看不出有没有测到改的那几行。", "The tests passed; whether they touch the changed lines is not known.") if tests else
                  _w("没跑检查，也没有别人审，只有它自己说做完了。", "No check ran and nobody else reviewed it: only its own word."))

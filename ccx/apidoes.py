@@ -374,7 +374,7 @@ class Does:
                 return self._done(known, caller, a, "taken_before" if ok else "turned_down")
             f, key, words = self._decide(a, caller, begun)
         out = self._done(f.job.id, caller, a, key, **words)
-        if ok and f.proof == "not_reviewed":
+        if ok and f.unseen:
             out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
         return self._stayed(out, f, a) if key == "taken_in" else out
 

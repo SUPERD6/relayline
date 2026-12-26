@@ -200,6 +200,7 @@ you get:
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
+| `reached` | `word:reached`, may be missing | Whether that check ran what was changed; missing when nobody looked (`[check] sensitivity = "reach"` has ccx look) |
 | `findings` | `list:finding`, may be missing | Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked |
 | `reviewer_said` | `text`, may be missing | What the reviewer says |
 | `views` | `list:view`, may be missing | What other AIs said to it |
@@ -841,7 +842,7 @@ What became of a job. Words may be added.
 |---|---|
 | `running` | in progress |
 | `needs_the_person` | not started: something needs you first |
-| `done` | over, and `proof` is `checked` |
+| `done` | over, and `proof` is `reviewed` |
 | `said_done` | the AI at work calls it done, and that is not proven: `proof` says what is missing |
 | `partial` | the AI says it did part of it |
 | `blocked` | it could not go on, or it waits for your answer (see `need`) |
@@ -875,8 +876,18 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
-| `checked` | another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself |
-| `own_word` | only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet) |
+| `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
+| `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |
+
+### `word:reached`
+
+Did the check that passed run what was changed? ccx takes the change out in a copy and runs it once more. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `yes` | yes: without the change it fails |
+| `no` | no: it passes without the change too |
+| `unknown` | ccx could not tell |
 
 ### `word:check`
 

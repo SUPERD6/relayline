@@ -153,7 +153,7 @@ def test_a_made_up_job_goes_through_its_life():
         row = demo.row(job)
         seen += [] if row["lane"] in seen else [row["lane"]]
         demo.now += 1
-    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "checked", "passed") and demo("job", id=job)["reviewer_said"]
+    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "reviewed", "passed") and demo("job", id=job)["reviewer_said"]
 
     def act(name, **more):
         return demo(name, job=job, seen=demo.row(job)["rev"], **more)
@@ -660,6 +660,20 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
                    "document.querySelector('[data-f=s1]').click()")
         b.wait_for("document.querySelector('#job')?.innerText.includes('Stopped.')")
         assert "off by one in the loop" in b.evaluate("document.querySelector('#job').innerText")
+        # what the button says and what stands above it, by what is known of the files
+        shown = lambda more: (b.evaluate("document.querySelector('[data-f=close]').click();window.more=" + json.dumps(more) + ";document.querySelector('[data-f=s1]').click()"),
+                              b.wait_for(f"!!document.querySelector('#job [data-f=accept]') && (document.querySelector('#job [data-f=tests]')?.innerText ?? '').includes({more['x']!r})"),
+                              b.evaluate("document.querySelector('#job').innerText"), b.evaluate("document.querySelector('#job [data-f=accept]').innerText"))[2:]
+        said, button = shown({"proof": "unfinished", "review": "missing", "check": "missing", "x": "No tests were run."})
+        assert button == "Accept without a review" and "Not finished" in said
+        said, button = shown({"proof": "unfinished", "review": "skipped", "check": "passed", "x": "Tests passed."})
+        assert button == "Accept" and "Not finished" in said
+        said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "no", "x": ""})
+        assert button == "Accept"
+        said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "yes", "x": ""})
+        assert button == "Got it"
+        said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
+        assert "Reviewed" in said and "Checked" not in said and "cover" not in said
     finally:
         b.close()
 
