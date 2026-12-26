@@ -84,7 +84,18 @@ def test_a_merge_that_brings_other_files_stops_it(usage):
     git(clone, "commit", "-qm", "side")
     git(clone, "checkout", "-q", "main")
     git(clone, "merge", "-q", "--no-ff", "-m", "both", "side")
+    git(clone, "push", "-q", "origin", "side")
     with pytest.raises(ValueError, match="not pushed yet.*side.txt"):
+        publish()
+    git(clone, "push", "-q")
+    git(clone, "checkout", "-q", "side")
+    git(clone, "commit", "-q", "--allow-empty", "-m", "more")
+    git(clone, "checkout", "-q", "main")
+    git(clone, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (clone / "slipped.txt").write_text("x", encoding="utf-8")                # in the merge itself, in neither side
+    git(clone, "add", "slipped.txt")
+    git(clone, "commit", "-qm", "both again")
+    with pytest.raises(ValueError, match="not pushed yet.*slipped.txt"):
         publish()
 
 
@@ -100,10 +111,31 @@ def test_the_remote_is_asked_how_far_it_is(usage, tmp_path):
     git(clone, "remote", "set-url", "origin", str(remote))       # somebody else's commit there
     other = tmp_path / "other"
     git(tmp_path, "clone", "-q", str(remote), str(other))
-    git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-q", "--allow-empty", "-m", "o")
+    git(other, "config", "user.name", "o")
+    git(other, "config", "user.email", "o@example.com")
+    (other / "README.md").write_text("x", encoding="utf-8")
+    git(other, "add", "README.md")
+    git(other, "commit", "-qm", "o")
     git(other, "push", "-q")
     with pytest.raises(ValueError, match="git pull"):
         publish("b")
+    git(clone, "fetch", "-q")                                    # known here, but not in the branch
+    with pytest.raises(ValueError, match="git pull"):
+        publish("b")
+    (clone / "usage" / "summary.json").write_text("{ }", encoding="utf-8")        # a report of its own that waits, then the pull
+    git(clone, "commit", "-qm", "usage report", "usage/summary.json")
+    git(clone, "pull", "-q", "--no-rebase", "--no-edit")
+    assert publish("b")["pushed"]
+
+
+def test_where_git_push_goes_by_itself(usage, tmp_path):
+    publish, clone, remote = usage
+    mine = tmp_path / "mine.git"
+    git(tmp_path, "clone", "-q", "--bare", str(remote), str(mine))
+    git(clone, "remote", "add", "mine", str(mine))
+    git(clone, "config", "remote.pushDefault", "mine")
+    before = git(remote, "rev-parse", "HEAD")
+    assert publish()["pushed"] and git(remote, "rev-parse", "HEAD") == before and sent(mine, before) == TWO
 
 
 def test_its_own_report_that_could_not_be_pushed_goes_with_the_next(usage):
@@ -205,14 +237,16 @@ def github(monkeypatch):
 
 @pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
                                  "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git",
-                                 "ssh://git@ssh.github.com:443/me/usage.git"])
+                                 "ssh://git@ssh.github.com:443/me/usage.git", "https://me:p@ss@github.com/me/usage",
+                                 "[github.com]:me/usage", "ssh+git://gh-work/me/usage"])
 def test_github_is_asked(github, url):
     asked, says = github
     assert publishing._private(url) and asked == ["me/usage"]
 
 
 @pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", "C:\\github.com\\me", "C:/x/usage.git", "file:///srv/github.com/me/x",
-                                 "https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "box:me/usage"])
+                                 "https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "box:me/usage", "nas:me/usage",
+                                 "git@github.example.com:me/usage"])
 def test_what_is_not_on_github(github, url):
     asked, says = github
     assert not publishing._private(url) and asked == []
@@ -236,6 +270,9 @@ def test_a_private_one_gets_it(usage, github, monkeypatch):
 
 
 def test_a_name_ssh_does_not_know(github, monkeypatch):
+    for host in ("github.com-other", "my-github"):               # ssh gives it back as it is
+        with pytest.raises(RuntimeError, match="which site"):
+            publishing._private(f"git@{host}:me/usage.git")
     monkeypatch.setattr(publishing, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="which site"):
         publishing._private("git@github.com-work:me/usage.git")

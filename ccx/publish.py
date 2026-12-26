@@ -16,8 +16,8 @@ from .runners import git_exe
 from .transcript import COMMAND_SECRETS, redact
 
 FILES = ("usage/index.html", "usage/summary.json")
-_HTTP = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/@]*@)?(?P<host>[^/:]+)(?::\d+)?/+(?P<path>.+)", re.I)
-_SSH = re.compile(r"(?:[^/@:]+@)?(?P<host>[^/:]{2,}):(?!//)/*(?P<path>.+)")         # git's short form; `C:\...` is a folder
+_HTTP = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/]*@)?(?P<host>[^/:]+)(?::\d+)?/+(?P<path>.+)", re.I)
+_SSH = re.compile(r"(?:[^/@:]+@)?\[?(?P<host>[^/:\]]{2,})\]?:(?!//)/*(?P<path>.+)")         # git's short form; `C:\...` is a folder
 
 
 def publish(p: Paths, page: Path, summary: Path) -> dict:
@@ -31,7 +31,7 @@ def publish(p: Paths, page: Path, summary: Path) -> dict:
     try:
         return _publish(repo, page, summary)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
-        raise ValueError(f"nothing was published: {e}") from e
+        raise ValueError(f"nothing was published: {e}. The page itself is at {page}") from e
 
 
 def _publish(repo: Path, page: Path, summary: Path) -> dict:
@@ -58,14 +58,14 @@ def _publish(repo: Path, page: Path, summary: Path) -> dict:
     private = [_private(u) for u in urls]
     # where the branch is at each of them, "" for nowhere yet: asked, not what the clone remembers
     there = [next((line.split()[0] for line in git("ls-remote", "--", u, ref).splitlines() if line.split()[1] == ref), "") for u in urls]
-    if any(x and run("cat-file", "-e", f"{x}^{{commit}}").returncode for x in there):
-        raise ValueError(f"{remote} has commits {repo} does not have yet; run `git pull` there first")
+    if any(x and run("merge-base", "--is-ancestor", x, "HEAD").returncode for x in there):
+        raise ValueError(f"{remote} has commits that this branch of {repo} does not have yet; run `git pull` there first")
 
     def waiting() -> set[str]:
         """The files of the commits a push would send."""
         if run("rev-parse", "-q", "--verify", "HEAD").returncode:             # a new repository: no commit yet
             return set()
-        names = [git("log", "--no-show-signature", "--no-color", "-m", "--root", "--name-only", "--format=", "HEAD",
+        names = [git("log", "--no-show-signature", "--no-color", "-c", "--root", "--name-only", "--format=", "HEAD",
                      *([f"^{x}"] if x else [])).split("\n") for x in there]
         return {x for one in names for x in one if x}
 
@@ -102,7 +102,7 @@ def _said(r: subprocess.CompletedProcess) -> str:
 
 def _private(url: str) -> bool:
     """True: GitHub says the repository is PRIVATE. False: it is not on GitHub, so there is nobody to ask. Else raises."""
-    over_ssh = "://" not in url or url.lower().startswith(("ssh:", "git+ssh:"))
+    over_ssh = "://" not in url or re.match(r"(?:git\+)?ssh(?:\+git)?:", url, re.I) is not None
     m = (_SSH if "://" not in url else _HTTP).fullmatch(url)
     if not m or url.lower().startswith("file:"):
         return False                                    # a folder
@@ -124,6 +124,8 @@ def _real_host(host: str) -> str:
     r = subprocess.run([ssh, "-G", "--", host], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        stdin=subprocess.DEVNULL, timeout=20) if ssh else None
     real = re.search(r"^hostname (\S+)", r.stdout, re.M | re.I) if r and r.returncode == 0 else None
-    if not real and host.lower() not in ("github.com", "ssh.github.com") and ("github" in host.lower() or "." not in host):
+    at = (real[1] if real else host).lower()
+    # ssh gives a name it does not know back as it is: git may be set to read another configuration than ssh does here
+    if at == host.lower() and (re.match(r"github\.com.|[^.]*github[^.]*$", at) or not real and "." not in at):
         raise RuntimeError(f"ccx could not tell which site {host} is (`ssh -G {host}`)")
-    return (real[1] if real else host).lower()
+    return at
