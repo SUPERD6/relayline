@@ -279,11 +279,12 @@ class Does:
             f = after.get(jid)
             why = still.get(jid) or jid in waits and still.get("")
             if jid in new and said[new[jid]].get("why") != stop.NOT_RUNNING and not said[new[jid]].get("stopped"):
+                at = said[new[jid]].get("run_id") or new[jid]          # as in _left_behind
                 if said[new[jid]].get("requested"):
-                    ending[jid] = new[jid]
+                    ending[jid] = at
                     out["stopping"].append(jid)
                 else:
-                    both |= {jid} if new[jid] not in left else set()
+                    both |= {jid} if at not in left else set()
                     out["failed"].append({"job": jid, "why": self._told(said[new[jid]].get("why"), a) or self._say("not_stopped", a), "yourself": f"ccx stop {new[jid]}"})
             elif why or rid is None and jid in waits and f and f.running:            # ccx had gone on with it by then
                 both.add(jid)
