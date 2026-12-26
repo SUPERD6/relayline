@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import filemoves, workspace
+from ccx import filemoves, swap, workspace
 from ccx.config import Paths
 
 LINES = "".join(f"line {i}\n" for i in range(30))
@@ -79,14 +79,14 @@ def mine(x):
 
 def breaks(at, exc, again=False):
     """`_place` that fails at the n-th file (again: and at each one after it)."""
-    real, count = filemoves._place, []
+    real, count = swap.place, []
 
     def place(src, target):
         count.append(1)
         if len(count) == at or again and len(count) > at:
             raise exc
         real(src, target)
-    return mock.patch.object(filemoves, "_place", place)
+    return mock.patch.object(swap, "place", place)
 
 
 @pytest.mark.parametrize("exc", [OSError(28, "No space left on device"), KeyboardInterrupt()], ids=["full disk", "ctrl-c"])
@@ -118,7 +118,7 @@ def test_line_ends_are_as_the_persons_git_makes_them(tmp_path):
 def test_what_cannot_be_put_back_is_named(tmp_path):
     x = Copy(tmp_path, several)
     before = mine(x)
-    with (breaks(4, OSError(28, "No space left on device")), mock.patch.object(filemoves, "_remove", side_effect=OSError(13, "no")),
+    with (breaks(4, OSError(28, "No space left on device")), mock.patch.object(swap, "remove", side_effect=OSError(13, "no")),
           pytest.raises(filemoves.Halfway, match="n0.txt")):
         x.take()
     assert filemoves.taken(x.p, x.runs[-1])["to"] is True
@@ -129,16 +129,16 @@ KILLED = """
 import json, os, signal, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from ccx import filemoves
+from ccx import filemoves, swap
 from ccx.config import Paths
-real, count = filemoves._place, []
+real, count = swap.place, []
 def place(src, target):
     count.append(1)
     if len(count) == 4:
         os.kill(os.getpid(), signal.SIGTERM)
         os._exit(9)
     real(src, target)
-filemoves._place = place
+swap.place = place
 filemoves.take(Paths(Path(sys.argv[2])), json.loads(sys.argv[3]))
 """
 
@@ -239,7 +239,7 @@ def test_nothing_is_written_through_a_link(tmp_path):
 
 def saves(x, name, at, fails=False):
     """While the files come in, the person saves one of them just before the n-th is placed (fails: which then goes wrong)."""
-    real, count = filemoves._place, []
+    real, count = swap.place, []
 
     def place(src, target):
         count.append(1)
@@ -248,7 +248,7 @@ def saves(x, name, at, fails=False):
             if fails:
                 raise OSError(28, "No space left on device")
         real(src, target)
-    return mock.patch.object(filemoves, "_place", place)
+    return mock.patch.object(swap, "place", place)
 
 
 def test_what_is_saved_meanwhile_stays(tmp_path):
@@ -265,7 +265,7 @@ def test_what_is_saved_meanwhile_stays(tmp_path):
 def test_a_kill_leaves_nothing_of_its_own(tmp_path):
     x = Copy(tmp_path, several)
     before = x.files()
-    code = KILLED.replace("filemoves._place, []", "filemoves.replace, []").replace("filemoves._place = place", "filemoves.replace = place")
+    code = KILLED.replace("swap.place, []", "swap.replace, []").replace("swap.place = place", "swap.replace = place")
     subprocess.run([sys.executable, "-c", code, str(Path(filemoves.__file__).parents[1]), str(x.p.hub), json.dumps(x.runs)], capture_output=True)
     assert any(n.startswith(".ccx-") for n in x.files())
     x.move(False)

@@ -171,8 +171,8 @@ tracks, that is used, and only the files untracked then stay unclear. The same g
 held (`ccx held`): after your OK its files are unclear, it goes on first, and only then the check runs, or the look
 at whether a docs stage changed documentation only. With only unclear files the stage goes on and
 the receipt says to look at them (`look_at`); with neither its own nor unclear files it fails, whatever you edited.
-A file the stage changed, you also edited, and that still differs from the start gets an `undo_note`: `ccx undo`
-leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at
+A file the stage changed, you also edited, and that still differs from the start gets an `undo_note`: `ccx undo` of that
+stage changes nothing then (all of a run or nothing) and says so in its preview, so take the stage's part back by hand. A receipt names at
 most 20 files per list (each name at most 120 characters) and gives the rest as a count; the full lists are in
 `pipeline.json` (`progress.parts`).
 

@@ -434,8 +434,9 @@ class WithTheFakeCLIs(StopResume):
         self.assertEqual(out["state"], "done", out.get("why"))
         build = [s for s in out["stages"] if s["stage"] == "build"][-1]
         self.assertIn("a.py", build["undo_note"])
+        blocked = []
         for cmd in out["undo"]:
-            look = self.cli(*cmd.split()[1:-1])                  # the preview first, as the note says
-            self.assertNotIn("error", look)
-            self.cli(*cmd.split()[1:])
+            blocked.append(self.cli(*cmd.split()[1:-1]).get("apply_blocked", ""))      # the preview first, as the note says
+            self.cli(*cmd.split()[1:], code=2 if blocked[-1] else 0)
+        self.assertIn("a.py", " ".join(blocked))
         self.assertIn("by hand", (self.work / "a.py").read_text(encoding="utf-8"))   # as the note says: left

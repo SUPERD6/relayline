@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ccx import workspace
-from test_undo_backup_1471 import NAME, STAGED, WORK, _prepare, _unchanged
+from test_undo_backup_1471 import NAME, STAGED, WORK, _prepare, _refused, _unchanged
 from test_undo_chain_gap_890 import env, run  # noqa: F401 (env is a fixture)
 from test_undo_long_paths_1467 import RID
 from test_undo_staged_896 import commit, git, index
@@ -54,8 +54,7 @@ def test_a_copy_that_appears_just_before_ours_is_kept(env, monkeypatch, index_on
     out = workspace.undo(p, RID, apply=True)
     assert dst.read_bytes() == b"another undo's copy" and list(dst.parent.iterdir()) == [dst]
     _unchanged(repo, index_only)
-    assert out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
-    assert (repo / "mine.py").read_text() == "orig\n"
+    _refused(repo, p, out, NAME)
 
 
 @pytest.mark.parametrize("second_names", [True, False], ids=["links", "no links"])      # none on exFAT, some shares
@@ -169,7 +168,7 @@ def test_a_recovery_folder_that_is_a_link_gets_nothing(env, tmp_path):
 
 
 @both
-def test_a_save_that_fails_leaves_that_file_and_finishes_the_others(env, monkeypatch, index_only):
+def test_a_save_that_fails_leaves_that_file_and_the_others(env, monkeypatch, index_only):
     repo, p = env
     trash = _prepare(repo, p, index_only, other=True)
     check = workspace._check_backup_bytes
@@ -182,10 +181,9 @@ def test_a_save_that_fails_leaves_that_file_and_finishes_the_others(env, monkeyp
     monkeypatch.setattr(workspace, "_check_backup_bytes", full)
     out = workspace.undo(p, RID, apply=True)
     _unchanged(repo, index_only)
-    assert out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
-    assert (repo / "mine.py").read_text() == "orig\n" and (trash / "mine.py").read_bytes() == b"another edit"
+    _refused(repo, p, out, NAME)
+    assert (trash / "mine.py").read_bytes() == b"another edit"
     assert not [x for x in trash.rglob("*") if x.is_file() and x.name != "mine.py"], "no partial copy is left"
-    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
 
 
 def test_an_edit_after_the_copy_is_not_overwritten(env, monkeypatch):
@@ -234,7 +232,7 @@ def test_an_added_file_goes_aside_but_not_onto_an_earlier_one(env, monkeypatch):
     monkeypatch.setattr(workspace, "_rename_new", late)
     out = workspace.undo(p, RID, apply=True)
     assert dst.read_text() == "earlier" and (repo / "new.txt").read_text() == "made by the run"
-    assert "new.txt" in out["warning"]
+    assert not out["applied"] and "new.txt" in out["refused"]
 
 
 @both

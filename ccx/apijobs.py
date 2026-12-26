@@ -377,7 +377,7 @@ class Facts:
 
     @property
     def can_back(self) -> bool:
-        return self.taken_out and bool(self.copy or filemoves.can_bring_back(self.p, self.work["run_id"]))
+        return self.taken_out if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
 
     @property
     def stays(self) -> bool:

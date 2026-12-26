@@ -200,12 +200,14 @@ def test_a_file_too_big_to_hash_is_told_by_its_size_or_time(repo, monkeypatch):
         write(repo / n, "123456\n")
         os.utime(repo / n, (1000, 1000))
     snap = workspace.undo_snapshot(repo)
-    assert [type(m) for m in snap["untracked_marks"].values()] == [list, list]          # a3, a4: only the time
+    assert [type(m) for m in snap["untracked_marks"].values()] == [list] * 4
     assert workspace.untracked_changed(snap) == {}
     write(repo / "a1", "12345678\n")
     write(repo / "a3", "654321\n")
     os.utime(repo / "a3", (snap["taken"] + 5, snap["taken"] + 5))
     (repo / "a4").unlink()
+    assert workspace.untracked_changed(snap) == {"a1": "changed", "a3": "changed", "a4": "gone"}
+    del snap["untracked_marks"]["a3"], snap["untracked_marks"]["a4"]                    # an older ccx left those out: only the time
     assert workspace.untracked_changed(snap) == {"a1": "changed", "a3": "changed", "a4": "gone"}
 
 
