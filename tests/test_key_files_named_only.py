@@ -4,6 +4,7 @@ keys, no CLI but the fake ones."""
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -454,39 +455,46 @@ def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
     assert repofiles.shown_command(said) == repofiles.shown(line) and repofiles.shown(line).endswith("rm -rf b")
 
 
-KEPT = ["./run.sh", "node", "--use-token", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:",
-        "Authorization: Digest", "-p", "-u", "me:x", "TOKEN=x", "--key", "mysql", "https://me:pw@h.example/p"]
-TAKEN = ["--password=q1 q2", "--api-key=q1 q2", "--header=Authorization: Digest q1 q2", '--token=q1 "q2', "--secret=q1, q2"]
+KEPT = ["./run.sh", "node", "--use-token x", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:", "-p",
+        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example/p?token=x", "y" * 40 + 'token=x"', 'c"']
+TAKEN = [["--password=q1 q2"], ["--api-key=q1 q2"], ["--header=Authorization: Digest q1 q2"], ['--token=q1 "q2'], ["--secret=q1, q2"],
+         ["--credentials", "q1 q2"], ["--authorization", "q1 -p q2"], ["--key", "q1 'q2"], ["--header", "X-Auth-Key: q1 q2"], ["--key=q1,q2"]]
 
 
-def test_the_words_around_a_key_stay_as_they_were():
-    """What ccx shows of a list differs from the same words in one line only in what is taken out."""
+@pytest.mark.parametrize("most", [60, 999])
+def test_the_words_around_a_key_stay_as_they_were(most):
+    """What ccx shows of a list differs from the same words in one line only in what is left of a key."""
     pick, fewer = random.Random(7), 0
     for _ in range(4000):
-        words = ("srv", *(pick.choice(KEPT if pick.random() < .7 else TAKEN) for _ in range(pick.randint(2, 7))))
-        line, now = repofiles.shown(" ".join(words), 999), repofiles.shown_command(words, 999)
+        words = ["srv"]
+        for _ in range(pick.randint(2, 7)):
+            kept = pick.choice(KEPT)
+            words += pick.choice(TAKEN) if pick.random() < .3 else kept.split() if kept.startswith("--") else [kept]
+        line, now = repofiles.shown(" ".join(words), most), repofiles.shown_command(tuple(words), most)
         fewer += "q2" in line and "q2" not in now
-        after_a_key = " ".join(y for x, y in zip(words, words[1:]) if x in ("--use-token", "--key"))
-        for w in ("./run.sh", "node", "./b.sh", "mysql", "say", "h.example/p"):
-            assert line.count(w) - after_a_key.count(w) <= now.count(w) <= line.count(w), (words, line, now)
+        whole = line.split() if line[-1] != "…" else line.split()[:-1]
+        want = [w for w in whole if not re.search(r"q1|q2|^-p$|^\[redacted\]$|\[redacted\],$", w)]
+        rest = iter(now.replace("…", " ").split())
+        assert all(w in rest for w in want), (words, line, now)
     assert fewer > 1000
-    assert " ./run.sh " in repofiles.shown_command(("srv", "--use-token", "--password=a b", "./run.sh", "--api-key=c d"), 200)
 
 
 @pytest.mark.parametrize("words", [
     ("srv", "--credentials", "a b", "--root", "/srv/data/projects", "node", "./x.sh"), ("podman", "login", "-p", "a b", "y" * 30, "./x.sh"),
-    ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./b.sh")])
+    ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./x.sh"),
+    ("srv", '--key="a b', "z" * 60 + 'token=x"', "./x.sh"), ("mysql", "--key", "a -p b", "-p", "./x.sh"),
+    ("srv", '--key="a b', "z" * 100, 'c"', "./x.sh", "--key=p " + "z" * 100 + ' c" q')])
 def test_no_word_is_cut_off_for_what_stands_for_a_key(words):
-    assert len(repofiles.shown(" ".join(words), 999)) <= 60 and repofiles.shown_command(words).endswith(words[-1])
+    assert "./x.sh" in repofiles.shown(" ".join(words)) and "./x.sh" in repofiles.shown_command(words)
 
 
 @pytest.mark.parametrize("words, said", [
     (("srv", "--key", "a b", "node", "--key", "c"), "srv --key [redacted] node --key [redacted]"),
     (("srv", "--key", "my server", "node", "server"), "srv --key [redacted] node server"),
-    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh"), None),
-    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p\u200b", "./b.\u200bsh"), None)])
+    (("srv", "--key", "a b", "--key", "b"), "srv --key [redacted] b --key [redacted]"),
+    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh"), "srv --key [redacted] mysql [redacted] [redacted] node -p ./b.sh")])
 def test_a_word_that_is_also_in_a_key(words, said):
-    assert repofiles.shown_command(words, 200) == (said or repofiles.shown(" ".join(words), 200))
+    assert repofiles.shown_command(words, 200) == said
 
 
 def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):

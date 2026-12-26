@@ -49,7 +49,6 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
-_HERE = "\ufffc"                 # stands for a word taken out
 _APART, _MORE_TO_RUN = re.compile(r"""[\s"',]"""), re.compile(r"[;|&<>`\n\r]|\$\(")
 # an option whose value is a key: not `--token-file`, nor `--password-command`, whose value is a program
 _KEY_OPTION = re.compile(r"--(?!no-|ask-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
@@ -479,35 +478,49 @@ def shown(text: str, most: int = 60) -> str:
 
 def shown_command(words: tuple[str, ...], most: int = 60) -> str:
     """As `shown`, for one of `in_words`. Between the words it is known where a value ends that has spaces, quotes or the
-    like in it: the whole of a key goes. Where another word would be shown differently for that, the text is that of
-    `shown`; and it may be longer than `most` by what stands for the keys, so that no word is cut off for them. The first
-    word may be a whole line, and a word that a shell would read as more than one command is read as part of one, too."""
+    like in it: what `shown` leaves of such a key is taken out too, and nothing else is changed. The text may be longer
+    than `most` by what stands for the keys, so that no word is cut off for them. The first word may be a whole line, and
+    a word that a shell would read as more than one command is read as part of one, too."""
     program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
     password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
     at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
-    line, taken, value = [], [], []
+    parts: list[tuple[str, str | None]] = []      # the words of one line; for one of a key also the start that is shown
     for i, (before, w) in enumerate(zip(("", *words), words)):
         n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
         if n is None:
-            line.append(w.replace(_HERE, "?"))
+            parts += ((x, None) for x in _flat(w).split())
             continue
-        if not n:                                                 # with its option
-            value.append(line.pop())
-        line.append(("--x" if w.startswith("-") or not n else "") + f"{_HERE}{len(taken)}{_HERE}")       # an option where one was
-        taken.append(f"{_clean(w[:n])}[redacted]" if n else f"{_clean(before)} [redacted]")
-        value.append(w)
-    plain = _clean(" ".join(words))
-    if not 0 < len(taken) < 10:                                   # with more the text would be too long
-        return _cut(plain, most)
-    said, left = _clean(" ".join(line)), iter(taken)
-    stay, of_keys = Counter(_flat(" ".join(line)).split()), set(_flat(" ".join(value)).split())
-
-    def seen(text: str) -> Counter:
-        return Counter(x for x in text.split() if "[redacted]" not in x and _HERE not in x)
-    was, now = seen(plain), seen(said)
-    if said.count(_HERE) != 2 * len(taken) or now - was or any(now[x] < stay[x] or x not in of_keys for x in was - now):
-        return _cut(plain, most)
-    return _cut(re.sub(f"(?:--x)?{_HERE}\\d+{_HERE}", lambda _: next(left), said), most + sum(len(t) + 1 for t in taken))
+        name = _flat(w[:n]).split()
+        for k, x in enumerate(_flat(w).split()):
+            start = name[k] if k < len(name) else ""
+            parts.append((x, None if x == start else start))
+    text = _clean(" ".join(words))
+    if all(start is None for _, start in parts) or [x for x, _ in parts] != _flat(" ".join(words)).split():
+        return _cut(text, most)
+    starts: dict[str, list] = {}
+    for x, start in parts:
+        starts.setdefault(x, []).append(start)
+    others = tuple({x for x, start in parts if start is None})
+    left, met, out, size = Counter(text.split()), Counter(), [], 0
+    for x in text.split():
+        start, its = None, starts.get(x)
+        if its and left[x] == len(its):                       # none is missing, so they are in the same order
+            start = its[met[x]]
+            met[x] += 1
+        elif its and None not in its:
+            start = max(its, key=len)
+        elif not its and (rest := x.rpartition("[redacted]")[2]) != x and rest and not any(o.endswith(rest) for o in others):
+            x = x.removesuffix(rest)                              # the end of a word of a key
+        if start is not None:
+            if not start and out and out[-1].endswith("[redacted]"):
+                continue
+            most += max(0, len(start + "[redacted]") - len(x))
+            x = start + "[redacted]"
+        out.append(x)
+        size += len(x) + 1
+        if size > most + 1:
+            break
+    return _cut(" ".join(out), most)
 
 
 def _said(i: Item) -> str:
