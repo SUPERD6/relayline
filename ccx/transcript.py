@@ -50,36 +50,45 @@ _SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)
 # a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
 VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
 _SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
+_NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
+# secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
+COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
+    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+    + _NAMED,
+    # looked at from every option, for one before it may have no value (`--no-token --password …`)
+    r"""\s(?=--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED + ")",
+    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
+    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
+    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
+    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
+      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+    r"(?<=://)[^\s/@]+(?=@)"))
 
 
-def _as_typed(end: str = "", first: str = "") -> tuple[re.Pattern, ...]:
-    """Secrets as a command line has them, besides those `redact` knows by their looks. `end`: what else ends a value that
-    is not in quotes; `first`: what a value does not begin with."""
-    named = first + r"""(?P<v>""" + VALUE + rf"""|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
-    at = r"(?<![A-Za-z0-9_-])"
+def _in_words() -> tuple[re.Pattern, ...]:
+    """The same where a person or an AI wrote a command among other words. There a value also ends at a backtick and at
+    Chinese, which goes on with no space behind it, and `max_tokens: 4096`, `password=None` or `the --token option` is none."""
+    end = r"`\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
+    value = r"""(?P<v>""" + VALUE + rf"""|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
+    at = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"               # as _AT, before an option
+    name = r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)"
+    is_type = r"(?!(?:str|int|bool|bytes|float|none|null|undefined|true|false)(?![\w-]))"
+    next_word = (r"(?!(?:options?|flags?|arguments?|args?|param(?:eter)?s?|values?|settings?|fields?|support|required|optional|mandatory|is|are|was|"
+                 r"to|and|or|as|in|on|from|for|with|by|of|at|the|a|an|it|this|that|should|must|can|will|when|if|so|instead|rather|does|do|not|"
+                 r"has|have|reads?|takes?|needs?|works?|fails?)[.,;:)]?(?:\s|$))(?!--[a-z]|-[a-z](?:\s|$))")
+    user = rf"""[ \t=]*(?!\\?["']?(?:[a-z]:[\\/]|[a-z][a-z0-9+.-]*://))"""
     return tuple(re.compile(x, re.I) for x in (
-        r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
-        + named,
-        at + r"""--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + named,
-        r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + named,
-        # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-        r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?""" + first
-        + rf"""(?P<v>[^\s"',;|{end}]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|{end}]+)?)""",
-        # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
-        *(user + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair
-          for user in (at + r"(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
-          for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + named, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
-        r"(?<=://)[^\s/@]+(?=@)"))
+        rf"{name}={is_type}{value}",
+        rf"{at}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:=|[ \t]+{next_word}){value})",
+        rf"\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?\s(?-i:-p)[ \t]*{value}",
+        rf"""\bauthorization["']?[ \t]*[=:][ \t]*["']?{next_word}(?P<v>(?:(?:bearer|basic|token|oauth|digest)[ \t]+)?[^\s"',;|{end}]+)""",
+        *(where + user + pair for where in (at + r"(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
+          for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'{end}])+:{value}""", r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+        rf"(?<=://)[^\s/@{end}]+(?=@)"))
 
 
-COMMAND_SECRETS = _as_typed()                       # `redact(x, *COMMAND_SECRETS)`
-# the same where a person or an AI wrote it among other words: Chinese goes on with no space behind a value, and a type
-# (`token: str`) or the next word (`the --token option`) is not one
-_WORD_SECRETS = _as_typed(
-    r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef",
-    r"(?!(?:str(?:ing)?|int(?:eger)?|bool(?:ean)?|bytes|float|number|object|any|optional|none|null|undefined|true|false|list|dict|"
-    r"options?|flags?|arguments?|args?|parameters?|params?|values?|settings?|fields?|is|are|was|to|and|or|as|in|on|from|for|with|"
-    r"by|of|at|the|a|an|it|this|that|should|must|can|will|when|if|so|instead|does|do|not|has|have)(?![\w-]))")
+_WORD_SECRETS = _in_words()
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,
@@ -103,11 +112,16 @@ def without_keys(text: str) -> str:
     return redacted(text, _PRINTED_KEYS, _AWS_SECRET)
 
 
+_DONE = re.compile(r"(?:[^\n=:]{0,60}[=:]\s*)?\[redacted\]")
+
+
 def redacted(text: str, *kinds: re.Pattern) -> str:
-    """Without what any of them finds (its group `v`, else all of it). Each looks at the whole text: what one takes
-    away does not hide from another where a secret begins."""
+    """Without what any of them finds (its group `v`, else all of it). Each looks at the whole text: what one takes away
+    does not hide from another where a secret begins. Its own answer given to it again stays as it is."""
     out, end = [], 0
     for a, b in sorted(m.span("v" if "v" in k.groupindex else 0) for k in kinds for m in k.finditer(text)):
+        if _DONE.match(text, a, b):
+            continue
         if a >= end:
             out += [text[end:a], "[redacted]"]
         end = max(end, b)
