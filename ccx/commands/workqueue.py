@@ -17,6 +17,7 @@ from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost,
     own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
 from ..assessment import assess, late_problems, review_of, review_status
 from ..budget_hold import Holds, left_of
+from ..check_shell import refuse_unless_every_line_runs
 from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -62,6 +63,7 @@ def _cmd_q(a) -> int:
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
         # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
+        refuse_unless_every_line_runs(a.check)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,

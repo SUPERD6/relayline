@@ -21,6 +21,7 @@ from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, 
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
+from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
                         require_installed, require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
@@ -272,7 +273,9 @@ def _check_names_real_tests(check: str | None, cwd: Path) -> str | None:
     """Stop before any sub-agent is paid when --check names test files that are not there (pytest exit 4 later).
     A missing tests/X.py is swapped for the files tests/X_*.py that exist (a guessed short name; listed one by one, not
     a glob, so it works on Windows), else for its one near-identical match (a typo), with a one-line notice on stderr;
-    otherwise the error lists the test files that do exist, so the lead can fix the check in one retry."""
+    otherwise the error lists the test files that do exist, so the lead can fix the check in one retry.
+    A check of several lines that could not all be run is refused here too."""
+    refuse_unless_every_line_runs(check)
     miss = missing_test_paths(check or "", cwd)
     if not miss:
         return check
@@ -1928,6 +1931,11 @@ def cmd_batch(a) -> int:
             continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
+            continue
+        try:
+            refuse_unless_every_line_runs(check)
+        except ValueError as e:
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "check"})
             continue
         if r.reviewer:
             from ..review import check_reviewer
