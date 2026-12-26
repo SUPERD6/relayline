@@ -39,6 +39,24 @@ def test_both_ways_do_the_same_task_and_the_same_cut(compare):
     assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before, r.stderr
 
 
+def test_on_windows_only_what_began_after_its_parent_is_the_runs(monkeypatch):
+    """#2071: 20 has the number of one that ended long ago and had started 5 (and with it half of the system)."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import compare_ways
+    table = {10: (1, "ccx"), 20: (10, "agent"), 30: (20, "shell"), 31: (30, "tool"), 5: (20, "services"), 6: (5, "svchost"),
+             7: (20, "not readable"), 8: (7, "below that"), 1: (0, "pytest"), 2: (1, "other")}
+    began = {10: 100, 20: 110, 30: 110, 31: 130, 5: 3, 6: 120, 8: 140, 1: 50, 2: 105}
+    with monkeypatch.context() as m:
+        m.setattr(compare_ways.os, "name", "nt")
+        m.setattr(compare_ways.runners, "_win_table", lambda: table)
+        m.setattr(compare_ways.runners, "_win_start_int", began.get)
+        m.setattr(compare_ways.runners, "proc_start", lambda p: f"nt:{began.get(p)}")
+        got = compare_ways.family(10)
+        began.pop(10)                                         # gone before it could be asked: nothing is known to be below it
+        alone = compare_ways.family(10)
+    assert got == {10: "nt:100", 20: "nt:110", 30: "nt:110", 31: "nt:130"} and alone == {10: "nt:None"}
+
+
 def test_a_process_seen_gone_is_not_looked_at_again(monkeypatch):
     """One look can take a process for running that is just being reaped (seen in 9 of 1500 tries on Linux)."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
