@@ -458,6 +458,13 @@ START_PARTS = ("shared memory notes", "what only the person decides", "this proj
                "self-check of the AI tools", "start summary", "ccx now card")
 
 
+def _refresh_memory(p) -> list[str]:
+    from ..sync import Plan, sync_memory
+    plan = Plan(apply=True)
+    sync_memory(p, plan)
+    return plan.actions
+
+
 def cmd_mem(a) -> int:
     p = paths()
     if a.mem_cmd == "add":
@@ -471,6 +478,12 @@ def cmd_mem(a) -> int:
         else:
             e = memory.add(p, " ".join(a.text), by=a.by or _caller(None), topic=a.topic, source=a.source,
                            supersedes=a.supersedes, kind=a.kind)
+            if e.get("snapshot_changed"):
+                try:
+                    e["synced"] = _refresh_memory(p)
+                except Exception as err:  # noqa: BLE001 — the journal write already succeeded
+                    e["sync_warning"] = (f"The note is saved. A managed copy was not refreshed: {err}. "
+                                         "Run `ccx mem compact` to refresh it.")
         _out(e)
     elif a.mem_cmd == "verify":
         _out(memory.verify(p, a.seq, by=_caller(None)))
@@ -819,10 +832,7 @@ def cmd_mem(a) -> int:
         _out(memory.compact_by_project(p))
     elif a.mem_cmd == "compact":
         res = memory.compact(p)
-        from ..sync import Plan, sync_memory
-        plan = Plan(apply=True)
-        sync_memory(p, plan)     # re-render Codex's inlined copy
-        res["synced"] = plan.actions
+        res["synced"] = _refresh_memory(p)
         _out(res)
     return 0
 

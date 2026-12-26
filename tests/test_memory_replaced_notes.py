@@ -1,11 +1,14 @@
 """#2089: a note that was replaced is handed to nobody, and an earlier wish can come back."""
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ccx import memory, project  # noqa: E402
+from ccx import hookbudget, memory, memsuggest, project  # noqa: E402
+from ccx.config import paths  # noqa: E402
+from test_ccx import Env  # noqa: E402
 
 
 @pytest.fixture
@@ -34,3 +37,139 @@ def test_an_earlier_wish_comes_back(notes):
     assert back.get("seq") == 3 and not back.get("duplicate")
     assert [e["text"] for e in memory.live_entries(notes)] == ["prefer A"]
     assert memory.add(notes, "prefer A", by="codex").get("duplicate")
+
+
+@pytest.mark.parametrize("fold_after", [0, 1, 2])
+def test_returned_wish_survives_compact(fold_after):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    if fold_after == 1:
+        memory.compact(p)
+    memory.add(p, "prefer beta", by="claude", supersedes=1)
+    if fold_after == 2:
+        memory.compact(p)
+    assert memory.add(p, "prefer alpha", by="claude", supersedes=2)["seq"] == 3
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["prefer alpha"]
+    delivered = memory.delta(p, "codex")
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer alpha"]
+    assert [e["seq"] for e in delivered] == [3]
+    assert memory.add(p, "prefer alpha", by="codex").get("duplicate")
+
+
+def test_unknown_replacement_is_not_a_duplicate(notes):
+    memory.add(notes, "prefer alpha", by="claude")
+    with pytest.raises(ValueError, match="#999"):
+        memory.add(notes, "prefer alpha", by="claude", supersedes=999)
+
+
+def test_old_number_cannot_remove_newer_archived_copy():
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+    memory.add(p, "prefer beta", by="claude", supersedes=1)
+    memory.add(p, "prefer alpha", by="claude", supersedes=2)
+    memory.compact(p)
+    memory.add(p, "another note", by="claude", supersedes=1)
+    assert "prefer alpha" in p.memory_index.read_text(encoding="utf-8")
+    memory.compact(p)
+    assert "prefer alpha" in p.memory_index.read_text(encoding="utf-8")
+
+
+def test_returned_wish_after_failed_snapshot_removal(monkeypatch):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+
+    def denied(*args):
+        raise PermissionError("read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "rewrite", denied)
+        assert "not_replaced" in memory.add(p, "prefer beta", by="claude", supersedes=1)
+    assert memory.add(p, "prefer alpha", by="claude", supersedes=2)["seq"] == 3
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer alpha"]
+
+
+class TestMemoryCommands(Env):
+    def mem(self, *args):
+        r = self.ccx("mem", *args, stdin="")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        return r.stdout
+
+    def test_delta_hides_replaced_note_from_its_replacer(self):
+        self.mem("add", "prefer alpha", "--by", "claude")
+        self.mem("add", "prefer beta", "--by", "codex", "--supersedes", "1")
+        own = self.mem("delta", "--as", "codex", "--peek")
+        assert "prefer alpha" not in own and "prefer beta" not in own
+        text = self.mem("delta", "--as", "claude", "--peek")
+        assert "(replaces #1)" in text and "prefer beta" in text
+
+    def test_replacement_refreshes_inline_copy(self):
+        copy = self.home_codex / "AGENTS.md"
+        self.mem("add", "prefer alpha", "--by", "claude")
+        self.mem("compact")
+        assert "prefer alpha" in copy.read_text(encoding="utf-8")
+        self.mem("add", "prefer beta", "--by", "claude", "--supersedes", "1")
+        assert "prefer alpha" not in paths().memory_index.read_text(encoding="utf-8")
+        assert "prefer alpha" not in copy.read_text(encoding="utf-8")
+
+    def test_failed_refresh_says_saved_and_how_to_retry(self):
+        self.mem("add", "prefer alpha", "--by", "claude")
+        self.mem("compact")
+        copy = self.home_codex / "AGENTS.md"
+        old = copy.read_bytes()
+        copy.write_bytes(b"\xff")  # unreadable as UTF-8 even when running as administrator
+        result = self.mem("add", "prefer beta", "--by", "claude", "--supersedes", "1")
+        assert json.loads(result)["seq"] == 2
+        assert [e["text"] for e in memory.entries(paths())] == ["prefer beta"]
+        assert "saved" in result and "not refreshed" in result and "ccx mem compact" in result
+        assert copy.read_bytes() == b"\xff"
+        copy.write_bytes(old)
+        self.mem("compact")
+        refreshed = copy.read_text(encoding="utf-8")
+        assert "prefer alpha" not in refreshed and refreshed.count("prefer beta") == 1
+
+    def test_session_start_during_suggestion_write(self):
+        from unittest.mock import patch
+
+        p = paths()
+        memory.add(p, "prefer alpha", by="claude")
+        memsuggest.add(p, [dict(text="prefer beta", kind="preference", source="test")])
+        save = memsuggest._save
+
+        def during_write(p, items):
+            text = self.mem("delta", "--as", "codex", "--peek")
+            assert "prefer beta" in text and "prefer alpha" not in text
+            save(p, items)
+
+        with patch.object(memsuggest, "_save", during_write):
+            memsuggest.add(p, [dict(text="prefer gamma", kind="preference", source="test")])
+        assert json.loads(self.mem("reject", "1"))["status"] == "rejected"
+        assert json.loads(self.mem("accept", "2"))["note"]["seq"] == 2
+
+
+@pytest.mark.parametrize("competing", ["reject", "collect"])
+def test_suggestion_writers_cannot_interleave(monkeypatch, competing):
+    p = paths()
+    memsuggest.add(p, [{"text": "first"}])
+    save = memsuggest._save
+    monkeypatch.setattr(hookbudget, "lock_wait", lambda wait: 0)
+
+    def finish(p, items):
+        # A second writer arrives after the collector loaded the list but before it saves.
+        monkeypatch.setattr(memsuggest, "_save", save)
+        with monkeypatch.context() as patch, pytest.raises(memory.Busy):
+            patch.setattr(memsuggest, "load", lambda p: pytest.fail("read before taking the lock"))
+            if competing == "reject":
+                memsuggest.decide(p, 1, False)
+            else:
+                memsuggest.add(p, [{"text": "third"}])
+        save(p, items)
+
+    monkeypatch.setattr(memsuggest, "_save", finish)
+    assert memsuggest.add(p, [{"text": "second"}])[0]["id"] == 2
+    assert memsuggest.decide(p, 1, False)["status"] == "rejected"
+    assert memsuggest.add(p, [{"text": "third"}])[0]["id"] == 3
+    assert [i["id"] for i in memsuggest.pending(p)] == [2, 3]

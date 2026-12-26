@@ -136,22 +136,24 @@ def archived_entries(p: Paths) -> list[dict]:
     return out
 
 
-def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
+def _drop_from_snapshot(p: Paths, texts: set[str]) -> bool:
     """Remove these note lines from the snapshot's notes section (in place, keeps hard links)."""
     was = read(p.memory_index) if texts else None
     if was is None:
-        return
+        return False
     text = text_of(was)
     m = NOTES_BEGIN.search(text)
     end = text.find(NOTES_END, m.end()) if m else -1
     if end == -1:
-        return
+        return False
     body = text[m.end():end]
     kept = [ln for ln in re.findall(r"[^\n]*\n|[^\n]+", body)    # only "\n" ends a line, as `log_lines` reads the logs
             if not (ln.startswith("- ") and ln[2:].strip() in texts)]
     new = text[:m.end()] + "".join(kept) + text[end:]
     if new != text:
         rewrite(p.memory_index, new.encode("utf-8"), was)
+        return True
+    return False
 
 
 def _placed(e) -> bool:
@@ -248,10 +250,25 @@ def verified_at(p: Paths) -> dict[int, str]:
     return out
 
 
+def _superseded(es: list[dict]) -> set[int]:
+    """Only a readable replacement can retire a note, even when the replacement itself was later replaced."""
+    return {e["supersedes"] for e in es if type(e.get("supersedes")) is int and isinstance(e.get("text"), str)}
+
+
+def _retired_texts(archive: list[dict], gone: set[int]) -> set[str]:
+    """The snapshot has words, not numbers. Keep a line if another live archived note still owns it."""
+    retired, kept = set(), set()
+    already_gone = _superseded(archive)
+    for e in archive:
+        if e["seq"] not in already_gone and isinstance(e["text"], str):
+            (retired if e["seq"] in gone else kept).add(defang(e["text"]))
+    return retired - kept
+
+
 def live_entries(p: Paths) -> list[dict]:
     """Journal notes not replaced by a newer one (`--supersedes N`)."""
     es = [e for e in entries(p) if isinstance(e.get("text"), str)]
-    gone = {e.get("supersedes") for e in es if type(e.get("supersedes")) is int}
+    gone = _superseded(es)
     return [e for e in es if e["seq"] not in gone]
 
 
@@ -343,6 +360,12 @@ def by_kind_on(p: Paths) -> bool:
 
 def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None = None,
         supersedes: int | None = None, kind: str | None = None) -> dict:
+    with locked(p):
+        return _add_locked(p, text, by, topic, source, supersedes, kind)
+
+
+def _add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
+                supersedes: int | None = None, kind: str | None = None) -> dict:
     text = " ".join(text.split())
     if not text:
         raise ValueError("empty memory text")
@@ -352,37 +375,40 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
     if MARKER_RE.search(topic):             # the topic becomes a heading inside the same block (#1021)
         raise ValueError("a memory topic cannot contain a ccx marker (<!-- ccx:...): it would escape the managed block")
     ensure(p)
-    with locked(p):
-        es = entries(p)
-        if any(e.get("text") == text for e in es):
-            return {"seq": None, "duplicate": True, "text": text}
-        seq = _last_seq(p) + 1
-        e = {"seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by,
-             "topic": topic, "text": text}
-        if kind:
-            e["kind"] = parse_kind(kind)
-        if source:
-            e["source"] = source           # where the fact came from (a file, a command, a page)
-        fold_text = not_replaced = None
-        if supersedes:
-            old = [x for x in es + archived_entries(p) if x["seq"] == supersedes]
-            if not old:
-                raise ValueError(f"no memory note #{supersedes} to replace")
-            e["supersedes"] = int(supersedes)
-            fold_text = None if any(x["seq"] == supersedes for x in es) else old[0]["text"]   # already in the snapshot
-        with open_append(_journal(p)) as f:
-            f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        if fold_text:
-            try:                                   # after the journal write: a failed write must not lose the old line
-                _drop_from_snapshot(p, {fold_text})
-            except (NotRewritten, OSError) as x:   # the note is saved: an error here would make the caller save it twice
-                not_replaced = f"{x}. The new note is saved; the next `ccx mem compact` takes the old one out"
-        # the writer has obviously "seen" its own entry
-        c = load_cursors(p)
-        if c.get(by, 0) == seq - 1:
-            c[by] = seq
-            _save_cursors(p, c)
-        return {**e, "not_replaced": not_replaced} if not_replaced else e
+    es = entries(p)
+    gone = _superseded(es)
+    folded = supersedes is not None and not any(e["seq"] == supersedes for e in es)
+    in_snapshot = text in _snapshot_notes(p)
+    archive = archived_entries(p) if folded or (in_snapshot and gone) else []
+    if folded and not any(e["seq"] == supersedes for e in archive):
+        raise ValueError(f"no memory note #{supersedes} to replace")
+    # A failed snapshot rewrite can leave a retired line there until the next compact.
+    if (any(e.get("text") == text and e["seq"] not in gone for e in es)
+            or (in_snapshot and text not in _retired_texts(archive, gone))):
+        return {"seq": None, "duplicate": True, "text": text}
+    seq = _last_seq(p) + 1
+    e = {"seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": by,
+         "topic": topic, "text": text}
+    if kind:
+        e["kind"] = parse_kind(kind)
+    if source:
+        e["source"] = source           # where the fact came from (a file, a command, a page)
+    if supersedes is not None:
+        e["supersedes"] = int(supersedes)
+    with open_append(_journal(p)) as f:
+        f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    if folded:
+        try:                                   # after the journal write: a failed write must not lose the old line
+            if _drop_from_snapshot(p, _retired_texts(archive, {supersedes})):
+                e["snapshot_changed"] = True
+        except (NotRewritten, OSError) as x:   # the note is saved: an error here would make the caller save it twice
+            e["not_replaced"] = f"{x}. The new note is saved; the next `ccx mem compact` takes the old one out"
+    # the writer has obviously "seen" its own entry
+    c = load_cursors(p)
+    if c.get(by, 0) == seq - 1:
+        c[by] = seq
+        _save_cursors(p, c)
+    return e
 
 
 def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) -> list[dict]:
@@ -394,10 +420,12 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
     with locked(p):
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
-        es = [e for e in entries(p) if e["seq"] > start]
+        journal = entries(p)
+        gone = _superseded(journal)
+        es = [e for e in journal if e["seq"] > start]
         new, bad = [], []
         for e in es:
-            if e.get("by") == me:
+            if e["seq"] in gone or e.get("by") == me:
                 continue
             try:                # checked before the cursor moves: one damaged note must not take the batch (#972)
                 new.append(_shown(e))
@@ -455,7 +483,7 @@ def format_delta(new: list[dict], budget: int = DELTA_CHARS, project: str | None
     kinds (L2, behind [memory] by_kind); the rest stay for search and briefs."""
     if not new:
         return ""
-    gone = {e.get("supersedes") for e in new if e.get("supersedes")}
+    gone = _superseded(new)
     keep = [e for e in new if e["seq"] not in gone and (kinds is None or kind_of(e) in kinds)]
     if not keep:
         return ""
@@ -759,15 +787,16 @@ def compact(p: Paths) -> dict:
         blocks: dict[str, list[str]] = {}
         for topic, items in found.items():      # a heading or journal line from before the checks in `add`
             blocks.setdefault(defang(topic_line(topic)), []).extend(items)
-        existing = {t for items in blocks.values() for t in items}
-        gone = {y.get("supersedes") for y in shown if y.get("supersedes")}
-        replaced = {defang(x["text"]) for x in es + archived_entries(p) if x["seq"] in gone}
+        gone = _superseded(shown)
+        replaced = _retired_texts(archived_entries(p), gone) if gone else set()
+        replaced.update(defang(x["text"]) for x in es if x["seq"] in gone)
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]
+        existing = {t for items in blocks.values() for t in items}
         for e in shown:
-            t = defang(e["text"])
-            if t in replaced:
+            if e["seq"] in gone:                     # the same words can be true again under a new number
                 continue
+            t = defang(e["text"])
             if t not in existing:
                 blocks.setdefault(defang(topic_line(e["topic"])), []).append(t)
                 existing.add(t)

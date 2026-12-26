@@ -1,0 +1,3 @@
+- Shared and project memory now hide replaced notes from every reader. Returning to an earlier preference survives
+  compaction. Replacing a snapshot note refreshes managed copies and reports how to retry a failed refresh.
+  Suggestion collectors and decisions now share the journal lock so they cannot overwrite each other's changes.
