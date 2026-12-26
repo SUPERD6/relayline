@@ -118,6 +118,19 @@ class TestHooksSkipTheUI(unittest.TestCase):
                 for heavy in ("ccx.ui", "http.server", "ssl", "ccx.console"):
                     self.assertNotIn(heavy, got["modules"])
 
+    def test_a_turn_does_not_load_what_only_sending_needs(self):
+        """#1379: the check for `ccx stop` brings the queue and its rules with it; only `ccx say` needs it."""
+        (self.work / ".ccx").mkdir()
+        turn = json.dumps({"session_id": "s1", "prompt": "hi", "cwd": str(self.work)})
+        got = self.probe("turn", "--as", "claude", stdin=turn)["modules"]
+        self.assertIn("ccx.context_share", got)              # the turn did its work
+        for unused in ("ccx.stop", "ccx.queue", "ccx.queuerules", "ccx.workspace"):
+            self.assertNotIn(unused, got)
+        self.env["CCX_DEPTH"] = "1"
+        got = self.probe("turn", "--as", "claude", stdin=turn)
+        self.assertEqual(got["rc"], 0)
+        self.assertNotIn("ccx.context_share", got["modules"])     # a sub-agent's turn has nothing to show
+
     def test_the_relay_hook_that_captures_still_skips_the_ui(self):
         """`{}` stops at "not a quota signal"; a StopFailure for a rate limit goes on to write a relay packet."""
         event = {"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": "session-1",
