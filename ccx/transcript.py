@@ -48,7 +48,7 @@ _ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,
                          r"|(?=[A-Za-z+/]*[0-9])(?=[a-z0-9+/]*[A-Z])[A-Za-z0-9+/]{4,39}(?![\w.:=+/-])))?")
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
-_HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): ")
+_HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
 _KEYS_OF_ONE_LINE = re.compile(_PLAIN)
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
@@ -93,8 +93,10 @@ def _begun_key(text: str, at: int) -> int:
     while at < stop and other <= 4:                     # a header and a blank line may come first
         m = _ROW.match(text, at, stop)
         row, at = m[1], m.end()
-        if _HEAD_OF_KEY.search(row):
-            continue
+        if heads := [*_HEAD_OF_KEY.finditer(row)]:       # of a key on one line the key itself comes after them
+            row = " " * heads[-1].end() + row[heads[-1].end():]
+            if not _ROW_OF_KEY.search(row):
+                continue
         first, last_word = w.start() if (w := _WORD.search(row)) else len(row), len(row) - (x.start() if (x := re.search(r"\w", row[::-1])) else 0)
 
         def its(r: re.Match) -> bool:

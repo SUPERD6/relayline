@@ -216,6 +216,16 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
         self.assertIn("goes on once it has ended", json.dumps(out))
         self.assertEqual(self.state(slow), ["todo"])
 
+    def test_a_server_of_the_one_that_answered_does_not_count_for_the_one_before_it(self):
+        self.as_shipped()
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(slow=[wrote(vanish=True), {"status": "failed", "summary": "no luck", "late": 2, "apart": [str(self.go), "late.py"]}, wrote(write={"a.py": "1\n"})])
+        slow = self.writes("slow")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual((self.state(slow), len(self.asked("slow"))), (["done"], 3))
+        self.assertFalse((self.work / "late.py").exists())
+
     def test_a_server_left_by_one_that_had_answered_holds_nobody_up(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
         self.answers(fails=[{"status": "failed", "summary": "no luck", "apart": [str(self.go), "late.py"]}, wrote(write={"a.py": "1\n"})])
@@ -405,7 +415,8 @@ def test_nor_where_every_line_has_something_before_it(before, kind, head):
 def test_a_key_in_code_on_one_line_and_in_narrow_lines():
     lines = lines_of(148, 64)
     for text in ("".join([f'"{HEAD.format("")}\\n"', *(f'\n    "{x}\\n"' for x in lines)]), f"{HEAD.format('')} {' '.join(lines)} was not accepted",
-                 f"{HEAD.format('')},{','.join(lines)}"):
+                 f"{HEAD.format('')},{','.join(lines)}",
+                 f"{HEAD.format('')} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF {' '.join(lines)} was not accepted"):
         assert not shown(lines, without_keys(text)), without_keys(text)
     for before in PREFIXES:
         lines = lines_of(148, 24)
