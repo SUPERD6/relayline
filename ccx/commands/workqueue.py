@@ -25,7 +25,7 @@ from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
@@ -137,6 +137,8 @@ def _cmd_q(a) -> int:
                 raise ValueError(decision.error)
         loose, skipped = [], {}
         for i in ids:
+            refuse_at_work(root, q["items"][i])      # before the first one is written down
+        for i in ids:
             it = q["items"][i]
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
             why = _record_done(p, root, it, known.get(i), notes[i], fields)
@@ -167,11 +169,11 @@ def _cmd_q(a) -> int:
         if came and not yes:                  # started by the alarm, and taken back meanwhile
             _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
             return 2
-        if yes:
-            return _with_nod(a, root, yes, came)
-        code = _start(a, root)
-        afterwards(root)
-        return code
+        try:
+            return _with_nod(a, root, yes, came) if yes else _start(a, root)
+        finally:
+            if not isinstance(sys.exc_info()[1], KeyboardInterrupt):
+                afterwards(root)
     return 0
 
 
@@ -245,7 +247,6 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
         refused(str(e))
         raise
     refused("`ccx q run` started nothing; run it to see why")
-    afterwards(root)
     return code
 
 
@@ -880,7 +881,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
             max_usd = None                                   # it keeps the cap it has
         own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
-        together = None if own else wq.share_now(wq.load(root), it, jobcost.from_settings(cfg))
+        together = None if own else wq.share_now(wq.load(root), it, jobcost.from_settings(cfg) if max_usd is None else jobcost.usd(max_usd))
         capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
             None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
         named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
@@ -1937,7 +1938,7 @@ def _run(a, root: Path) -> int:
     if held:
         a.ended = True                      # the one at work says it
         _out(_busy(held))
-        if bg:
+        if bg and (getattr(a, "came", None) or {}).get("why") != "news":      # two answers close together: the first one's is at work
             _tell_lead(a, root, _busy(held))
         return 2
     crash: BaseException | None = None

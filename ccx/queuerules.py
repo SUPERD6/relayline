@@ -92,7 +92,9 @@ def refuse_at_work(root: Path, it: dict) -> None:
     from .runners import ccx_alive, unreaped
     p, i = paths(), it["id"]
     runs = item_runs(p, root, it)
-    if not (runner(root) or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and pid_alive(r["pid"])
+    at_it = runner(root)                       # and it took up this piece, not one that is left from before
+    at_it = at_it and it["updated"] >= (at_it.get("started") or 0)
+    if not (at_it or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and pid_alive(r["pid"])
                                 and not unreaped(r["pid"]) and left_running(r, p.runs / r["run_id"]) for r in runs)):
         return
     run = runs[-1]["run_id"] if runs else it.get("live")

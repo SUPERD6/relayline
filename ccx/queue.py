@@ -1488,7 +1488,7 @@ def share_now(q: dict, it: dict, usual: float | None) -> float | None:
     """The parts of a split piece use one cap together: what this one may cost in all if it starts now. None: no limit.
     What the others have cost is gone, one that is at work keeps what it was started with, and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
-    what this one leaves. `usual`: `[run] max_usd`, for a piece that was given no cap."""
+    what this one leaves. `usual`: `--max-usd` or else `[run] max_usd`, for a piece that was given no cap."""
     up = q["items"].get(it.get("parent") or "")
     if not it.get("part") or not up:
         return None
@@ -1502,6 +1502,8 @@ def share_now(q: dict, it: dict, usual: float | None) -> float | None:
         used = _cost(q, k)
         if k["status"] in ("doing", "split"):
             used = max(used, k.get("cap_now") or 0)
+        elif k.get("cost_unknown"):                                     # no less than its equal share
+            used = max(used, even)
         left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
     beside = [k for k in others if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
               and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]

@@ -35,7 +35,7 @@ from .paidreview import may_come_back, not_today
 from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
-from .winproc import BACKGROUND
+from .winproc import BACKGROUND, ON_ITS_OWN
 from .writers import Writer, implementation_writers, review_overlap
 
 LOOK_EVERY_S = 120              # `kick` starts the background look at most this often, sooner for a new debt
@@ -44,9 +44,6 @@ MAX_TRIES = 5                   # failures that are no quota: then only `ccx owe
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
 
 # starts the look and ends: the look is no part of the jobs that the command which asked for it does meanwhile (ccx/nested.py)
-ON_ITS_OWN = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stdout, "
-              f"stderr=sys.stderr, **{BACKGROUND!r})")
-
 HIDDEN_NOTE = ("\nNot in the diff above: {names} (paths from the top of the repository). They are not as they were before this "
                "work, or that cannot be told. The diff leaves them out because git ignores them, because they lie outside the "
                "folder the agent worked in, because they are large or many and git did not track them, or because they are a "
@@ -126,7 +123,7 @@ def kick(p: Paths) -> bool:
 
 def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
-    `due`: leave out those that were refused moments ago or failed too often. `then` is called after each."""
+    `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
     owed.restore(p)
     out = []
     with oslock.hold(p.state / owed.FOLDER / "pay.lock", 0, "the late review"):
@@ -144,7 +141,8 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, the
                                 "why": f"{type(e).__name__}: {e}"[:300]})
                 if out[-1].get("not_here"):
                     break
-                then(rec["run_id"])
+                if not owed.is_owed(ledger.look_record(p.runs / rec["run_id"] / "run.json")[0]):
+                    then(rec["run_id"])
         if out:
             _looked(p).touch()                            # what this wrote is no new debt for `kick`
     return out

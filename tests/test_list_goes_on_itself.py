@@ -8,7 +8,7 @@ import time
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import nod, queue as wq
+from ccx import cli, nod, queue as wq
 from ccx.commands import list_on, workqueue
 from ccx.config import load_config
 from test_ccx import ROOT
@@ -123,6 +123,40 @@ class AnAnswer(_TheList):
         self.assertIn("goes on by itself", said[0]["next"])
         self.assertEqual((self.status(one), self.status(two), self.asked("one"), len(self.resumed)), ("done", "done", 2, 1))
 
+    def test_an_answer_the_moment_it_has_ended(self):
+        """It was seen at work, and is over before word is left for it."""
+        one, two = self.asking()
+        with mock.patch.object(list_on, "runner", mock.Mock(side_effect=[{"pid": 1}, None, None, None])):
+            self.assertIn("goes on by itself", self.answer(one)["next"])
+        self.assertEqual((self.status(one), self.status(two), len(self.resumed)), ("done", "done", 1))
+        self.assertEqual(list(self.p.state.glob("list-*.news")), [])
+
+    def test_an_answer_while_a_try_by_name_breaks_off(self):
+        self.answers(one=[ASKS, DONE], bad=[{"status": "failed"}] * 2 + [DONE])
+        one, bad = self.add("one"), self.add("bad")
+        self.ccx("q", "nod")
+        self.ccx("q", "run", "--from", "codex")
+
+        real, self.said = workqueue._run, None
+
+        def breaks(a, root):
+            if self.said:                                       # the one that starts by itself
+                return real(a, root)
+            with mock.patch.object(list_on, "runner", lambda root: {"pid": 1}):
+                self.said = self.answer(one)
+            raise OSError("no space left")
+        with mock.patch.object(workqueue, "_run", breaks), self.assertRaises(OSError):
+            workqueue.cmd_q(cli.build_parser().parse_args(["q", "--cwd", str(self.work), "run", "--from", "codex",
+                                                           "--retry", bad, "--force", "--reason", "try again"]))
+        self.assertEqual((self.said["next"][:13], self.asked("one"), len(self.resumed)), ("nothing to do", 2, 1))
+
+    def test_the_second_of_two_answers_close_together_brings_no_word_of_a_list_that_ended(self):
+        one, _ = self.asking()
+        with mock.patch.object(workqueue, "_claim", lambda *a: {"pid": 1, "started": time.time()}), \
+                mock.patch.object(workqueue, "_tell_lead") as told:
+            self.answer(one)
+        self.assertEqual((len(self.resumed), told.call_count), (1, 0))
+
     def test_an_answer_while_one_piece_is_done_by_name(self):
         """`q run --retry` is at work: the list goes on once that is over."""
         self.answers(one=[ASKS, DONE], bad=[{"status": "failed"}] * 2 + [DONE])
@@ -228,6 +262,49 @@ class TheWholeWay(_Late):
         review = self.rec(item(one)["run"])["review"]
         self.assertEqual((review["by"], review["late"], review["verdict"]), ("antigravity:gemini-x-high:default", True, "pass"))
         self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 30))
+
+
+@its_own
+class AfterALaterReview(_Late):
+    def reviewed_later(self):
+        """`one` and `two` wait for a review, `three` for `one`, `four` for `three`."""
+        self.env.pop("CCX_NO_ALARM", None)
+        self.env.update(CCX_NO_NET_LOOK="1", CCX_NO_LATE_REVIEW="1")
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        q, ids = ("q", "--cwd", str(self.repo)), []
+        for name, *after in (("one",), ("two",), ("three", 0), ("four", 2)):
+            ids.append(self.j(*q, "add", name, "--brief", f"write {name}.py", "--mode", "write", "--to", "claude", "--check", "python -c 1",
+                              *(x for n in after for x in ("--dep", ids[n])))["id"])
+        self.ccx(*q, "nod")
+        self.steps("claude", *({"files": {f"{n}.py": f"{n} = 1\n"}} for n in ("one", "two", "three", "four")))
+        self.quota("codex", 1.0)
+        self.ccx(*q, "run", "--from", "user", "--max", "1")
+        self.assertEqual(self.states(ids), ["unverified", "unverified", "todo", "todo"])
+        return q, ids
+
+    def states(self, ids):
+        return [wq.load(self.repo)["items"][i]["status"] for i in ids]
+
+    def test_the_list_goes_on_beside_the_next_review_and_is_no_part_of_it(self):
+        _, ids = self.reviewed_later()
+        self.quota("codex", 0.1)
+        self.says("codex", "pass", "hang")
+        owed = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "owed", "--due"], cwd=self.repo, env=self.env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_for(lambda: (self.repo / "four.py").exists() or "failed" in self.states(ids), 60), self.states(ids))
+            self.assertIsNone(owed.poll(), "the second review is still at work")
+            self.assertNotIn("failed", self.states(ids))
+        finally:
+            owed.kill()
+            owed.wait(30)
+        self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 60))
+
+    def test_a_review_that_could_not_be_made_is_no_news(self):
+        q, ids = self.reviewed_later()
+        self.ccx(*q, "done", ids[0], "--ok", "1")                       # so `three` could start
+        self.assertEqual([x["review"] for x in self.j("owed", "--due")["reviewed"]], ["not reviewed yet"] * 2)
+        self.assertEqual((self.states(ids)[2], list(wq.qdir(self.repo).glob("run-bg-*"))), ("todo", []))
 
 
 del _TheList, _Late

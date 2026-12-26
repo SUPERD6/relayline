@@ -51,24 +51,29 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
-def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None):
+def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None, lone: bool = False):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
     Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`). `piped`: what this
-    process read from its stdin for a `-` among `args`; the detached one reads the same from its own."""
+    process read from its stdin for a `-` among `args`; the detached one reads the same from its own. `lone`: it is no child
+    of this process either (winproc.ON_ITS_OWN), and the Popen is not its own."""
     import subprocess
     import tempfile
     from .. import lead
     from ..config import ccx_argv
-    from ..winproc import BACKGROUND as kw   # hidden console: its git/codex/claude calls pop no windows
+    from ..winproc import BACKGROUND as kw, ON_ITS_OWN   # hidden console: its git/codex/claude calls pop no windows
     args = [x for x in args if x != "--bg" and (not (x[:5] == "--usu" and "--usual-cap".startswith(x)) or lead.by_connection())]
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as lf, contextlib.nullcontext() if piped is None else tempfile.TemporaryFile() as given:
         if given:
             given.write(piped.encode(getattr(sys.stdin, "encoding", None) or "utf-8", "surrogateescape"))
             given.seek(0)
-        return subprocess.Popen([*ccx_argv(), *args], stdout=lf,
+        proc = subprocess.Popen([*([sys.executable, "-I", "-S", "-c", ON_ITS_OWN] if lone else []), *ccx_argv(), *args], stdout=lf,
                                 stderr=subprocess.STDOUT, stdin=given or subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
                                 cwd=cwd or os.getcwd(), **kw)
+    if lone:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(30)
+    return proc
 
 
 def _caller(explicit: str | None) -> str:

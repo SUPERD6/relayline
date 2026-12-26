@@ -130,6 +130,11 @@ def _replies(p, st: dict, repo: str, number: int, me: str, cs: list[dict]) -> li
     return out
 
 
+def _asked(st: dict, repo: str, number: int) -> tuple:
+    e = st["issues"].get(f"{repo}#{number}") or {}
+    return e.get("asked"), e.get("question")
+
+
 def scan(p, repo: str, label: str, take: bool) -> dict:
     """Open issues with the label, by the person. take=True (pull): new ones become taken, and a waiting one whose
     question the person answered becomes answered. take=False (list): only shows; still logs what it skipped."""
@@ -137,7 +142,7 @@ def scan(p, repo: str, label: str, take: bool) -> dict:
     me = ghpriv.login()
     issues, st = _issues(repo, label), load(p)
     # GitHub is asked before the lock is taken; what this computer knows of each task is read, changed and written under it
-    said = {n: _comments(repo, n) for i in issues if _who(i).lower() == me.lower()
+    said = {n: (_asked(st, repo, n), _comments(repo, n)) for i in issues if _who(i).lower() == me.lower()
             and (st["issues"].get(f"{repo}#{(n := int(i['number']))}") or {}).get("status") == "waiting"}
     with wait_lock(p, name=LOCK):
         return _sort(p, load(p), repo, label, me, issues, said, take)
@@ -163,7 +168,10 @@ def _sort(p, st: dict, repo: str, label: str, me: str, issues: list[dict], said:
                 st["issues"][key] = {"number": n, "title": row["title"], "url": row["url"], "status": "taken",
                                      "taken": _now()}
         elif e.get("status") == "waiting":
-            got = _replies(p, st, repo, n, me, said.get(n) or [])
+            asked, comments = said.get(n) or (None, [])
+            if asked != _asked(st, repo, n):                    # another question by now: these are no answers to it
+                comments = []
+            got = _replies(p, st, repo, n, me, comments)
             if got:
                 answered.append({"number": n, "title": e.get("title"), "question": e.get("question"),
                                  "replies": got})

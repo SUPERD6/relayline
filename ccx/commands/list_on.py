@@ -7,9 +7,11 @@ import contextlib
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 
 from .. import autonomy, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
+from ..childenv import INBOX
 from ..config import load_config, paths
 from ..queueruns import runner
 from ..stop import dispatch_mark
@@ -23,16 +25,16 @@ def left_alone(root: Path):
     return lambda: bool(autonomy.plain_l0(paths(), load_config(paths()), root))
 
 
-def start(p, root: Path, e: dict, came: dict, **more: str):
+def start(p, root: Path, e: dict, came: dict, lone: dict | None = None, **more: str):
     """(its log, the process). `e`: how that list was started before (listwake.Watch); `came`: unattended.came() of the new one;
-    `more`: for its environment."""
+    `lone`: {"lone": True} for one that outlives the job this process may be doing (common.detach); `more`: for its environment."""
     argv = ["q", "run", "--cwd", e["root"], *e.get("args", [])]
     word = personcheck.again(p, argv, str(Path(e["root"]).resolve())) if "--max-usd" in argv else "1"
     env = {BG: word, "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1",
-           overflow.ALONE: "1", **more}
-    log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
+           overflow.ALONE: "1", **dict.fromkeys(INBOX, ""), **more}           # the inbox is of whoever brought the news
+    log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}-by-itself.log"
     here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]
-    return str(log), common.detach(argv, log, env, cwd=here)
+    return str(log), common.detach(argv, log, env, cwd=here, **(lone or {}))
 
 
 def news(root: Path, **more: str) -> bool:
@@ -47,16 +49,18 @@ def news(root: Path, **more: str) -> bool:
             return False
         if runner(root):
             listwake.news_file(p, root).touch()             # it may be about to end, or do a single piece: `afterwards`
-            return True
+            return True if runner(root) else afterwards(root)       # it has looked for that file already
         if e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg):
-            start(p, root, e, {"at": time.time(), "why": "news", "n": 1, "session": e.get("session"), "said": e.get("said")}, **more)
+            came = {"at": time.time(), "why": "news", "n": 1, "session": e.get("session"), "said": e.get("said")}
+            start(p, root, e, came, {"lone": True}, **more)
             return True
     return False
 
 
-def afterwards(root: Path) -> None:
-    """A `ccx q run` is over: did something come meanwhile that it has not taken up?"""
-    if (f := listwake.news_file(paths(), root)).exists() and not runner(root):
-        with contextlib.suppress(OSError):
+def afterwards(root: Path) -> bool:
+    """A `ccx q run` is over: did something come meanwhile that it has not taken up? Then that is news now."""
+    with contextlib.suppress(OSError):
+        if (f := listwake.news_file(paths(), root)).exists() and not runner(root):
             f.unlink(missing_ok=True)
-        news(root)
+            return news(root)
+    return False

@@ -47,6 +47,23 @@ class TestAPieceAtWorkHasNoResultYet(ListEnv):
         self.q("done", one, "--ok", "1")
         self.assertEqual(self.state(one), ["done"])
 
+    def test_nor_does_a_list_at_work_on_other_pieces_stand_in_the_way(self):
+        old = self.add("first")
+        wq.update(self.work, old, status="doing", live="20260101-000000-0000")
+        self.answers(other=[wrote(hang=5)])
+        other = self.add("other")
+        run = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "run", "--from", "claude"], cwd=self.work,
+                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        try:
+            wait_for(lambda: self.asked("other"), 60)
+            out = self.ccx("q", "done", old, other, "--ok", "0")
+            self.assertIn(f"{other} is at work now", out.stdout + out.stderr)
+            self.assertEqual((self.item(old)["status"], self.item(old).get("verdict")), ("doing", None))      # nothing was recorded
+            self.q("done", old, "--ok", "1")
+            self.assertEqual(self.state(old, other), ["done", "doing"])
+        finally:
+            run.communicate(timeout=90)
+
 
 @pytest.mark.parametrize("choice, runs", [(SOLO, [{**BUILT, **FAILED}]), (PLAN_BUILD, [{**BUILT, **FAILED}])], ids=["one", "plan"])
 def test_a_way_whose_check_did_not_pass_is_not_done(tmp_path, choice, runs):
@@ -123,20 +140,37 @@ def test_a_part_that_was_given_more_by_hand_takes_nothing_from_the_others(tmp_pa
     assert wq.share_now(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 1
 
 
+def test_a_part_whose_cost_is_not_known_has_used_its_share(tmp_path):
+    _, (one, two) = split(tmp_path, max_usd=4)
+    wq.update(tmp_path, one, status="done", cost_usd=0.1, cost_unknown=True, cap_now=2)
+    assert wq.share_now(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 2
+
+
 class TestTheUsualCap(ListEnv):
+    def test_one_that_is_typed_for_the_list_takes_its_place(self):
+        kids, spent, caps = self.halves("--max-usd=20")
+        self.assertLessEqual(sum(caps) + spent, 20.0001)
+        self.assertGreater(min(caps), 5)
+
     def test_it_is_for_the_whole_piece_and_not_for_each_part(self):
+        kids, spent, caps = self.halves()
+        self.assertLessEqual(sum(caps) + spent, 1.0001)
+        self.assertGreater(min(caps), 0.3)
+
+    def halves(self, *typed):
         with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
             f.write("[run]\nmax_usd = 1\n")
         parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
         i = self.q("add", "one", "--brief", "look at BIG", "--to", "claude", "--mode", "read")["id"]
         self.answers(nothing=[DONE])
         self.env.update(FAKE_SPLIT_IF="BIG", FAKE_NEXT_STEP=parts)
-        self.run_list()
+        if typed:                                        # said when it is split already
+            self.run_list(0, "--once")
+        self.run_list(0, *typed)
         kids = [k for k, it in wq.load(self.work)["items"].items() if it.get("parent") == i]
         self.assertEqual(self.state(*kids), ["done"] * 2)
         caps = [ledger.load_run(paths(), self.item(k)["run"])["max_usd_cap"] for k in kids]
-        self.assertLessEqual(sum(caps) + self.item(i)["cost_usd"], 1.0001)
-        self.assertGreater(min(caps), 0.3)
+        return kids, self.item(i)["cost_usd"], caps
 
 
 # ---- the docs stage of `ccx way --preset`, and the intake ----
@@ -234,3 +268,20 @@ def test_a_look_at_the_intake_takes_nothing_back(tmp_path):
         look.join(20)
         assert intake.pending(p) == 1
         assert intake.scan(p, r, "ccx-task", True)["new"] == []
+
+
+def test_an_answer_to_the_question_before_is_none_to_the_one_asked_meanwhile(tmp_path):
+    p, r = Paths(tmp_path), "o/tasks"
+    me = {"author": {"login": "me"}}
+    issue = {"number": 1, "title": "t", "body": "b", "url": "u", **me}
+    first = [{**me, "body": f"{intake.TAG} delete tmp?"}, {**me, "body": "yes"}]
+
+    def comments(repo, number):
+        intake._note(p, r, 1, status="waiting", question="push to main?", asked="later", replies=None)     # another pull took it
+        return first
+    with patch.multiple(intake, _issues=lambda *a: [issue], _where=lambda p, t: None, _comments=comments), \
+            patch.multiple(intake.ghpriv, check_private=lambda *a: None, login=lambda: "me"):
+        intake.scan(p, r, "ccx-task", True)
+        intake._note(p, r, 1, status="waiting", question="delete tmp?", asked="before", replies=None)
+        out = intake.scan(p, r, "ccx-task", True)
+        assert (out["answered"], [x["question"] for x in out["waiting"]]) == ([], ["push to main?"])
