@@ -22,6 +22,9 @@ DETACHED_PROCESS = 0x00000008
 # for background processes: a console with no window (not DETACHED_PROCESS, whose children would each pop one)
 BACKGROUND = {"creationflags": CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP} if os.name == "nt" \
     else {"start_new_session": True}
+# argv[1:] started by a Python that ends at once: what starts is nobody's child, so it is no part of the job at work here
+ON_ITS_OWN = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stdout, "
+              f"stderr=sys.stderr, **{BACKGROUND!r})")
 
 
 def has_console() -> bool:

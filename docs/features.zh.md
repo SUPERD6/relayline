@@ -368,7 +368,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    审查修复轮继承最初的 `requested_*` 和配额改派信息，中断恢复同步顶层执行者，紧凑收据改变显示状态时用
    `reported_status` 保留子智能体原状态；`ok` 和退出码仍表示执行结果，预算停下的 `ok_self_checked` 仍说明检查未经独立验证。
 5. 如果 Codex 回报 `blocked`，ccx 会在**同一个 Codex 会话**里升一档（high）继续，不用重新喂背景。Codex 说做完了、但 ccx 自己重跑的 `--check` 没过，也会升一档（同一家时在同一会话里）；例外（#827）：验收命令的第一个词是不在 PATH 上的程序时，验收根本没跑起来，说明不了代码好坏，结果记 `check_broken`（“check program not found: <名字>”），不升档，见 [check-shell.zh.md](check-shell.zh.md#验收命令的程序找不到)；`ccx config set defaults.focused_retry true` 之后，这一次会拿到失败的命令和输出的最后约 2000 字，只修失败处（默认关，等实测确认再开）。如果 Codex 额度用完，自动换 Claude 做（实验性：Codex 这边只有替身测试；真的换成过一次，是 Antigravity 换到 Claude）；账号用不了某个模型时：价目表里给它评过能力的，ccx 记住并换成同一 agent 里至少一样强的最便宜的可用模型（没有一样强的就换剩下最强的）；价目表里没评过的（新名字或写错的名字，来自 `--model` 或你自己的 tiers.toml），ccx 判断不了什么算一样强，所以什么都不换：这次运行失败（退出码 2，kind 为 `model`），写明哪个模型、CLI 回了什么、该 agent 有哪些评过能力的模型（#841）；价目表里在这个 agent 名下一档都没有时（`dsh`），同样不换，按 CLI 自己的报错结束（只用替身测过）；超时或崩溃，`ccx resume <run_id>` 接着做（有检查点的长任务用 `ccx task resume`），沿用原来的标签、验收命令和 review 设置（`ccx resume` 可以用 `--check` / `--review` 改；`ccx task resume` 总是沿用）。想让它停，用 `ccx stop <run_id>` 请求停止，再按下文核对结果。
-   花费上限：`ccx run --max-usd 0.5`（或 `ccx resume --max-usd`；默认 `[run] max_usd`，不管从哪条命令派的都守它，0 = 不限）在这次派活的各次尝试、审查和修复轮合计花到这个数（API 等价美元）时停下，下一步不再开始。两步之间检查；一次尝试干活途中也每 5 秒看一次（#1616）：到数的那次模型请求结束后就停（kind 为 `max_usd`，`stopped_before: "rest of the attempt"`），它改过的文件不撤，`ccx resume` 给更高的上限就在原会话里接着做（见下），所以最多超出正在进行的那几次请求。已结束的请求用了多少，从哪里读：Claude Code 和 Codex 读会话文件（它们自己开的子 agent 也算），Antigravity 和 `dsh` 读输出。Gemini CLI 只在结束时报用量；没有价格的型号（Antigravity 大多如此）根本算不出金额：这两种 ccx 在开工前、`--dry-run` 和回执里都说明（`max_usd_late`、`max_usd_unpriced`），长的尝试只能靠时间上限（`defaults.timeout_sec`，30 分钟）结束。正在跑的审查会跑完（`ccx way --preset` 的审查段除外，它和别的尝试一样会停）。缓存读取按它自己较低的价格算。Claude Code 的子 agent 按各自型号的价格算（那个型号没有价时按这次尝试的型号），Codex 的按这次尝试的型号；自己正常结束的尝试也这样算（#1650）。上限管的是整件活：`ccx resume`、`ccx run --after`、换家接手和事后补审花在它上面的都算，不管是哪家做的。最后一次用 `--max-usd`、`--max-tokens` 点名给的上限跟着这件活走，接着做时不用再写；从设置里来的每次按当时的设置。用完了就不再开工，并写明用了多少：要接着做就给更高的 `--max-usd`（0 = 不限）。`ccx task resume` 沿用给那一步点名过的上限。把另一件任务交给一个做完了的会话（没写 `--new`）、发一条消息（`ccx send`），都从零算起。队列里的一块就是一件活：它的每次运行都算，没做成的也算。到了上限它变成 `blocked`，`ccx q run` 不会自己再开工，`ccx q run --retry 编号 --max-usd N` 才接着做（`ccx q run --max-usd` 给这次开工的每一块设上限，那一块以后一直用它；它被拆开时，几个小块平分剩下的：之后的 `ccx q run --max-usd` 给小块的不会超过它那份；小块用完那份停下以后，用 `--retry 那一块的编号 --max-usd N` 才接着做，它的那份从此就是 N）。`--max-tokens N`（实验性，只用假 CLI 测过；默认 `[run] max_tokens`，0 = 不限）是同一个上限，按 token 数算：新读的输入、缓存写入、缓存读取、输出，各算一次；没有价格的型号也管得住。两个都给时，先到的先停。结果还是 `max_usd` 这种停法，多一个 `unit: "tokens"`。CLI 自己报的总数可能更小：Antigravity 的不含缓存读取。给了任一个上限，回执里都有 `cap_used: {usd, tokens, cache_reads}`，其中 `usd` 只算有价格的部分；有尝试的 token 没读全时多一个 `unknown_attempts`，写明几次没算全（#1769）。`ccx run` 和 `ccx resume` 接受 `--max-tokens`，`ccx way`、`batch`、`q run`、`task resume` 不接受。`ccx way --preset`（实验性）用 `--max-usd`（没给就用 `[run] max_usd`），管整条流水线，每段开始前看；`batch`、`q run`、`task resume`、`discuss` 和不带 `--preset` 的 `way` 派出去的每一件（一块、一步、一个版本、一个发言者）各守一份 `[run] max_usd`，其中 `way` 不带 `--preset` 时拒绝 `--max-usd`。
+   花费上限：`ccx run --max-usd 0.5`（或 `ccx resume --max-usd`；默认 `[run] max_usd`，不管从哪条命令派的都守它，0 = 不限）在这次派活的各次尝试、审查和修复轮合计花到这个数（API 等价美元）时停下，下一步不再开始。两步之间检查；一次尝试干活途中也每 5 秒看一次（#1616）：到数的那次模型请求结束后就停（kind 为 `max_usd`，`stopped_before: "rest of the attempt"`），它改过的文件不撤，`ccx resume` 给更高的上限就在原会话里接着做（见下），所以最多超出正在进行的那几次请求。已结束的请求用了多少，从哪里读：Claude Code 和 Codex 读会话文件（它们自己开的子 agent 也算），Antigravity 和 `dsh` 读输出。Gemini CLI 只在结束时报用量；没有价格的型号（Antigravity 大多如此）根本算不出金额：这两种 ccx 在开工前、`--dry-run` 和回执里都说明（`max_usd_late`、`max_usd_unpriced`），长的尝试只能靠时间上限（`defaults.timeout_sec`，30 分钟）结束。正在跑的审查会跑完（`ccx way --preset` 的审查段除外，它和别的尝试一样会停）。缓存读取按它自己较低的价格算。Claude Code 的子 agent 按各自型号的价格算（那个型号没有价时按这次尝试的型号），Codex 的按这次尝试的型号；自己正常结束的尝试也这样算（#1650）。上限管的是整件活：`ccx resume`、`ccx run --after`、换家接手和事后补审花在它上面的都算，不管是哪家做的。最后一次用 `--max-usd`、`--max-tokens` 点名给的上限跟着这件活走，接着做时不用再写；从设置里来的每次按当时的设置。用完了就不再开工，并写明用了多少：要接着做就给更高的 `--max-usd`（0 = 不限）。`ccx task resume` 沿用给那一步点名过的上限。把另一件任务交给一个做完了的会话（没写 `--new`）、发一条消息（`ccx send`），都从零算起。队列里的一块就是一件活：它的每次运行都算，没做成的也算。到了上限它变成 `blocked`，`ccx q run` 不会自己再开工，`ccx q run --retry 编号 --max-usd N` 才接着做（`ccx q run --max-usd` 给这次开工的每一块设上限，那一块以后一直用它；它被拆开时，几个小块平分剩下的，上限只来自平常的 `[run] max_usd` 时也一样：前一块没用完的留给下一块，小块再被拆开也还是用这一份。之后的 `ccx q run --max-usd N` 是几个小块合用的一份，一直算到你再打一个为止：它代替平常的上限；原来那块自己有上限时，取低的那个；0 = 单子这边不限。小块用完那份停下以后，用 `--retry 那一块的编号 --max-usd N` 才接着做，N 从此是它自己的上限；以后给单子打的更低时，也管它）。`--max-tokens N`（实验性，只用假 CLI 测过；默认 `[run] max_tokens`，0 = 不限）是同一个上限，按 token 数算：新读的输入、缓存写入、缓存读取、输出，各算一次；没有价格的型号也管得住。两个都给时，先到的先停。结果还是 `max_usd` 这种停法，多一个 `unit: "tokens"`。CLI 自己报的总数可能更小：Antigravity 的不含缓存读取。给了任一个上限，回执里都有 `cap_used: {usd, tokens, cache_reads}`，其中 `usd` 只算有价格的部分；有尝试的 token 没读全时多一个 `unknown_attempts`，写明几次没算全（#1769）。`ccx run` 和 `ccx resume` 接受 `--max-tokens`，`ccx way`、`batch`、`q run`、`task resume` 不接受。`ccx way --preset`（实验性）用 `--max-usd`（没给就用 `[run] max_usd`），管整条流水线，每段开始前看；`batch`、`q run`、`task resume`、`discuss` 和不带 `--preset` 的 `way` 派出去的每一件（一块、一步、一个版本、一个发言者）各守一份 `[run] max_usd`，其中 `way` 不带 `--preset` 时拒绝 `--max-usd`。
    队列自己的预算（`ccx q budget USD`）：几块活并行时（`ccx q run --max N`、`--lanes N`），每块开工前先从预算里占住它还可能花的钱，做完再放开、换成实际花费（#1571）。占多少：先看这块自己的 `--budget` 还剩多少；没写就按本队列已做完的同模式（读或写）块里最贵的一块；还没有就按账本里最近 20 次同模式队列活里最贵的一次；再没有才按本队列另一种模式里最贵的一块；什么都不知道时，先单独跑一块，要是它的花费也算不出来（没有价格或没有用量），后面同模式的就不再等。放不下的块等正在跑的结束，并在 stderr 说一行。因为预算而轮流跑的写文件的块，也和并行时一样各有自己的 worktree。没有别的块在跑时，剩下的钱要是不够这样一块平常的花费，就不开工：平常的花费按本队列跑过的同模式块的中位数算（失败的也算，一块重试过的几次加在一起；花费为 0 的和被停下的不算），且不超过它自己的 `--budget` 还剩的钱。这时队列以 `stopped: "budget reached"` 结束，带上 `left_usd`（还剩多少）、`next_usd`（估计要多少）和 `ask`：值得做就调高预算。已经开工的不会因为预算中途停下，所以仍可能超出：每种模式的第一块（本队列还没有数可参考，只要还剩钱就开工）会超出它自己那部分；后面的块超出的是实际花费比估计多的部分；并行时是每块实际花费比占住的多的部分。预算设成 0 是不许花钱：一块都不开工（和 `--max-usd 0` 表示不限不同）。
    怎么一步步用预设：[pipeline](pipeline.zh.md)。
    `ccx way --preset` 的 docs 段（实验性，效果未知；例如内置的 `full`）在前面各段都通过后才启动。它拿到任务原文、方案、实现摘要和审查结论，只能改文档：默认 `*.md`、`*.rst`、`*.adoc`（不含 `.txt`），在 docs 段写 `paths` 换掉整张清单。ccx 在它前后各取一次整棵工作树比较（新建、删除、改名都算）。改了清单以外的文件就停下，点名是哪些文件、怎么撤（`ccx undo <docs 段的 run id> --apply`）；什么都没改记「没有要改的」，不算失败。这项检查看不到：`.gitignore` 掉的、`.ccx/` 和 `.git/` 里面、仓库外面、子模块或嵌套仓库里没提交的改动、段内改了又改回的文件。它跑着时你自己改的文件会算成它改的，照提示撤销会一起撤掉，它写对了的文档也会一起撤：它跑的时候别改这个目录。给了 `--check` 时，ccx 在它之后再跑一次检查。`--dry-run` 和回执都写出它可以改哪些文件、实际改了哪些。
@@ -421,7 +421,7 @@ Windows 上，子智能体和它启动的程序都放在一个 Job Object 里（
 | 记忆快照"1" | `memory/MEMORY.md` | Claude：`~/.claude/CLAUDE.md` 里 `@导入`；Codex：`AGENTS.md` 里的托管块 |
 | 记忆增量"+2" | `memory/journal.jsonl` + `ccx/cursors.json` | 两边的 SessionStart hook 运行 `ccx mem delta --as <自己>`，只推送对方新增、自己没见过的条目 |
 | skill | 一个 skill 只放一份（Codex 的 `skills/`、Claude 的 `skills/` 或 `hub/skills/`） | 另一边用目录链接（junction）指向它 |
-| MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册 |
+| MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册；命令里像是带着密钥或密码的、某一家自己连 ccx 用的，只提示名字，不注册 |
 | 项目背景 | `<项目>/.ccx/context.md` | 每个子任务的简报都会指向它，子智能体开局自己读 |
 | 运行记录/账本 | `ccx/runs/`、`ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新。`routing-state.json`、`cursors.json`、`context-hints.json` 损坏时，原件改名留成 `<名字>.bad-<时间>`，再新建一份 |
@@ -885,7 +885,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1，你自己加的那家没写也是）。写在 `[providers.*]` 里的都按付费算，用登录账号的、用你自己服务器的也一样：型号要有价格（`prices."<型号>"`，免费的写 0），想多花就写 `daily_usd`。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1，你自己加的那家没写也是）。写在 `[providers.*]` 里的都按付费算，用登录账号的、用你自己服务器的也一样：型号要有价格（`prices."<型号>"`，免费的写 0），想多花就写 `daily_usd`。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。每个上限（`daily_usd` 和 `paid_daily_usd`）都留出四分之一给正在发的那次请求，因为它花多少要等它结束才知道：上限 2 美元，花到 1.5 就停下，也不再开新的。一次请求自己就超过这四分之一，或几件活同时都在发最后一次，还是可能超。问这类智能体一句（`ccx ask` 等一次性的）也会留下会话文件，ccx 要从那里读途中花了多少；`sessions.archive` 照常收走它。今天干过活的某次运行，记录一时读不到（被锁住或坏了），当天的钱就按占满算，按量付费的一件也不开工（坏了的到午夜为止），提示里会说是哪一次。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。下面几种途中停不住，所以那一次可能超过上限：只在结束时才报用量的（Gemini CLI、没写 `usage_log` 的模块，开工时会说明）；会话文件找不到、打不开，或里面的用量是 ccx 不认识的写法；ccx 没了而它还在干的。它结束时报了多少，就算多少；什么都没报、或它的 ccx 已经没了的，按它占的整份算，超出那份的部分不知道是多少，也没算进去。完全算不到的：在 ccx 外面用同一把密钥花的钱，以及另一个 hub 的 ccx（比如另一台电脑上的）花的钱。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1090,7 +1090,7 @@ Claude 报告的 `cost_usd`、token 用量及 API 等价估算 `ae_usd` 只写�
 [quota]
 auto_refresh_min = 60  # 0 或 false 关闭自动刷新；显式 --refresh 仍可用
 probe_timeout = 15    # 每家探针超时秒数
-avoid_above = 0.8
+avoid_above = 0.8     # 0 到 1 的比例
 routing = "on"        # "off" 关闭新增的配额排序
 ```
 
@@ -1134,7 +1134,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 
 `off` / `on`：你看过开关。两边不一致时按严的算：你说 `on` 就算开着；ccx 读到开着，你说 `off` 也不算。`ok`：一直可以接着花真钱。写日期：到那天结束为止可以；
 拒绝派活时给的就是这种写法，日期填重置那天。这个同意只由你来给：ccx 派出去的 AI 打这条命令，不会生效，会留着等你看（[威胁模型](threat-model.zh.md)）。正在做的活不会在过线时掐断：
-结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。升级到另一家更强的型号时，轮到它了会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
+结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。一次运行里每再起一个 AI（换一家，或同一家再来一次、升一档），轮到它了都会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
@@ -1345,6 +1345,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   文件就留在外面；确实该进项目的，手动合并。
   只看文件名：写在普通文件里的密钥认不出来。一块活没提交成时，`not_committed` 说明原因。
   共用一个 worktree 的两块（warm lanes）在同一条分支上：先 accept 前一块再 accept 后一块，或一条命令一起。
+  前一块只收它自己结束时的样子；`not_with_it` 写着后来那次运行的编号，那次的改动等它自己那一块被 accept 才进来。
   合并出来的结果要和 git 事先算出的一样；`branch.<名>.mergeOptions` 或合并钩子让它变了样，就撤回，这时那一行用
   `project_moved` 说明原因，虽然项目本身没动。这项核对需要 git 2.38 或更新版本（`merge-tree --write-tree`）。
   把 `--base head` 的一块验收进更早的分支时，会把它起点之前的提交一起带进去，和直接 `git merge` 一样。
@@ -1399,7 +1400,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   （很早以前没收尾的 rebase 用 `git rebase --quit` 结束，别 abort，它会把分支放回旧提交）。
   同一个项目一次只进行一个验收或合并（#1212）：期间再来的 `ccx q accept`、`ccx autonomy merge --apply`，以及对这个项目里（或它的副本里）
   某次运行的 `ccx undo <id> --apply`（#1234），都会立刻被拒（`busy`，退出码 2），什么也不改；`--dry-run` 和不带 `--apply`
-  的 `ccx undo` 只是看一眼。验收在合并之后、记账之前被中断（进程被杀、关了窗口、断电；#1229）时，这次合并会留在分支上、没检查过：
+  的 `ccx undo` 只是看一眼（撤回或收下正换着文件时被杀、暂时挪开的那份，看一眼时也会先放回原位）。验收在合并之后、记账之前被中断（进程被杀、关了窗口、断电；#1229）时，这次合并会留在分支上、没检查过：
   下一次往这个项目验收会停下（`unfinished`：是哪一块、`prev` 合并前分支所在的提交、`head` 那次合并；退出码 2），不往上叠任何合并。
   它的 `next` 给出两种做法，由你选：重跑那一块的 `ccx q accept`，在合并现在的样子上跑检查，不通过就撤回到 `prev`
   （不给 `--check` 时跑记录里上次中断时正在跑的那条检查，`check_from` 会写明，`--dry-run` 的计划里也列出；记录里也没有检查时，
@@ -1420,6 +1421,9 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   一个仓库里有两个 ccx 项目时，它们合进同一个分支，所以一个项目留下的这种合并也会让另一个项目的验收停下：
   `unfinished.queue` 和 `next` 写明要到哪个文件夹里处理（#1290）。
   `ccx autonomy merge` 合进派活时所在的那个工作树，项目是 linked worktree 或 submodule 时也一样；认不出是哪个就什么都不合并，并说明原因（#1289）。
+  受保护的分支它从来不合。主导的 AI 打了 `--apply` 时，会在「等你」里留一条（`ccx now`，回答里有 `kept_for_the_person`），带着 `ccx q accept 编号 --into-protected` 这一行，
+  也写明哪些地方对它不利（没跑检查、有人叫停过）。本人打了，就和平常收下一样去合：合完检查不过会撤回。这样收现在也会被拒的，不留，`next` 写明卡在哪。
+  在 linked worktree 里派的活、队列却在主检出里的，这样收不了：由本人手动合它的分支。
   从派活时所在的文件夹（和 `cwd` 不同时记在 `asked_in`）往上到这个工作树的顶层，沿途每个项目里最严的说了算（linked worktree 还算上它的主检出）：等级、合并许可、审批规则都看。`--project 名字` 是再多问一个项目，不是换掉原来的。
   没单独列出的子模块，点了项目名以后按外面最近的那个项目算；外面也没有列出的项目，就什么都不合并。`ccx run --project` 结束时的合并也这样问。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
@@ -1448,7 +1452,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   （已被 `git maintenance` 编进 git 自己包清单的除外）。
 - 运行结束时，撤回要对照的那份状态也会留下：隔了几周再 `ccx undo`，还分得清哪些是运行之后*你自己*改的。
 - **要么整件撤，要么一个字不动。** `ccx undo` 不会只撤一半。同一个文件后来又被你或后面的运行改过，只要改的是*别的行*，照样撤：只拿掉这次运行改的，后来改的一行不少，
-  这样的文件列在 `joined`（留下的还能不能用没人检查过，自己跑一遍测试）。后来改到同一行或紧挨着的行、在它新建的文件里写过东西、不是文字的文件、分不清换行是谁改的（原来两种换行混着、后来整份存成一种）、在 `.gitattributes` 里另设了规则的（`merge`、`filter`、`ident`、`working-tree-encoding`），或者有一个文件没法稳妥地放回去
+  这样的文件列在 `joined`（留下的还能不能用没人检查过，自己跑一遍测试）。后来改到同一行或紧挨着的行、在它新建的文件里写过东西（只改了换行也算，`git diff` 看不出来；文件还没交给 git 时才比得出；`git stash -u` 再 `pop` 也可能改掉换行）、不是文字的文件、分不清换行是谁改的（原来两种换行混着、后来整份存成一种）、在 `.gitattributes` 里另设了规则的（`merge`、`filter`、`ident`、`working-tree-encoding`），或者有一个文件没法稳妥地放回去
   （现在的内容存不下副本、git 暂存区变了、文件读不了），它就什么都不动，点名是哪些文件、为什么（`changed_since`、`refused`），不记成已撤回，退出码 2。做到一半停下的（文件被别的程序占着、磁盘满了、按了 Ctrl+C），已经做的都放回去；有放不回的就点名，退出码 3。
   后面有运行接着它做的，会写明按什么次序撤才能都撤掉。别人改的、这次运行没碰过的文件不妨碍撤，保持原样（`left_alone`）。
   运行新建的文件，你后来只是放进 git（`git add`、提交）、内容没变的，一起撤；你在里面写过东西的不撤。`--wrong` 说的是活干得对不对，不是文件：因为后来又被改过、或没有东西可撤而没动时，照样记下；因为别的原因没撤成的、用 `--grant` 的不记（那时用 `ccx verify RUN --ok 0`）。
@@ -1486,7 +1490,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - 密钥文件已经 `git add` 但没提交时，它就在撤回要用的那份内容里。这时 ccx 不长期留那一份：回执会写明，撤回和以前一样大约两周内有效。
 - 文件超过 5 万个，或 git 没有的内容超过 2 GB 时，不存整个文件夹，回执会写，撤回照旧。副本没存成的，回执也会写，活照干。
 - **文件里写过什么，副本里就留着什么。** 把项目连 `.git` 文件夹一起打包、同步或复制（从本机路径 `git clone` 也算），旧内容会跟着走，从没提交过的文件也一样；推送不会。
-  写在普通文件里的密钥认不出来，会照样存进副本。像密钥的文件不进副本，也不进 ccx 做的提交，但它的内容可能还留在 `.git` 里那些没人引用的
+  写在普通文件里的密钥认不出来，会照样存进副本。git 里已经有的文件，不管叫什么名字，也照样进副本、进 ccx 做的提交。
+  像密钥的新文件两边都不进，但它的内容可能还留在 `.git` 里那些没人引用的
   对象中，等 git 自己清理（`git gc`，一般约两周后）才没有：ccx 要知道一次运行改了什么，得让 git 把整个文件夹收一遍。
   要把整个文件夹交给别人时，别带 `.git`，或从你推送的地方重新 clone 一份。
 - ccx 从不删副本，总共超过 500 MB 时提醒你一次。想让 git 清掉：在 `git rev-parse --git-path objects/pack` 说的文件夹里，删掉内容以

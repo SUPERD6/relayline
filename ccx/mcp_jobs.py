@@ -20,14 +20,16 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
+from .metering import own_usd
 from .takeover_run import last_move, went_through
+from .transcript import redact, redact_words
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -91,7 +93,8 @@ def check_args(schema: dict, args) -> None:
 
 
 def _cut(value, size: int) -> str:
-    text = " ".join(str(value or "").split())
+    """On one line, with secrets masked, for a cut could leave half of one that nothing knows any more."""
+    text = " ".join(redact_words(str(value or ""), commits=True).split())
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -149,6 +152,9 @@ def _not_started(why) -> dict:
 
 
 def _held(why: str) -> dict:
+    if firstchange.about(why):
+        return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may AIs change files in this project from now on?",
+                "only_the_person": "if they agree, they type the line at the end of the reason in a terminal", "next": AGAIN}
     return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may ccx start git and AIs in this repository again?",
             "only_the_person": "look at the file it names, then type the line at the end of the reason in a terminal", "next": AGAIN}
 
@@ -178,9 +184,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import amount, go_on, said       # in tokens when it was the project's `[run] max_tokens`
         if hit.get("day"):
-            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {go_on(hit)}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -452,11 +458,13 @@ class Jobs:
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
+            if mode == "write" and firstchange.needed(place):
+                return _held(firstchange.stop(place))
             entry, bound = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
-            rules = projects.approval_rules(entry) if entry else []
+            rules = projects.approval_rules(projects.with_rules_now(projects.with_rules_now(entry, entry["path"]), place)) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
                 return self._refused({"approval_rules": rules}) | (
@@ -724,7 +732,6 @@ class Jobs:
         if not gone or (d / "run.json").exists():
             return None
         try:
-            from .transcript import redact
             log = (d / "bg.log").read_text(encoding="utf-8", errors="replace")[-20000:].strip()
         except OSError:
             log = ""
@@ -734,7 +741,7 @@ class Jobs:
             said = [json.JSONDecoder().raw_decode(log, start)[0]["error"] or said[0]]
         except (IndexError, ValueError, KeyError):
             pass
-        return "it ended before it began" + (f": {_cut(redact(str(said[0])), 240)}" if said else "")
+        return "it ended before it began" + (f": {_cut(said[0], 240)}" if said else "")
 
     def _nothing_ran(self, rid: str) -> bool:
         if not (self.p.runs / rid).exists():               # removed: it is not known, so it is not done again
@@ -883,7 +890,7 @@ class Jobs:
         except ValueError:
             out = None
         if not isinstance(out, dict):
-            raise Rejected("ccx: " + (_cut((r.stderr or r.stdout).strip()[-400:], 400) or f"ended with {r.returncode}"))
+            raise Rejected("ccx: " + (_cut(redact_words((r.stderr or r.stdout).strip(), commits=True)[-400:], 400) or f"ended with {r.returncode}"))
         return out
 
     def _refused(self, out: dict) -> dict:
@@ -940,7 +947,7 @@ class Jobs:
         rung, cfg = [{"agent": agent, "model": model}], config.load_config(self.p)
         via = (cfg.get("providers") or {}).get(agent)              # a provider runs on another agent's CLI
         runs_on = via.get("agent", "claude") if via else agent
-        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0),
+        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0, daily=daymoney.held(cfg, rung)),
                      "max_usd_unpriced": livecap.unpriced(self.p, self.max_usd, rung, 0)})
 
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
@@ -1042,7 +1049,7 @@ class Jobs:
             more, states, notes = len(states) > 10 or len(notes) > 5, states[:10], notes[:5]
         upto = f"{states[-1]['changed'] if states else max(job, 0)}.{notes[-1]['seq'] if notes else max(note, 0)}"
         return {"upto": upto} if not since else _kept({
-            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": r["title"],
+            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": _cut(r["title"], 70),
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
             "notes": [f"{r['sender']}: {_cut(r['message'], 240)}" for r in notes], "upto": upto, "more": more or None})
 
@@ -1382,8 +1389,7 @@ class Jobs:
     @staticmethod
     def _usd(rec: dict) -> float:
         chain = (rec.get("cost_chain") or {}).get("ae_usd")
-        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
-            (rec.get("review") or {}).get("usd") or 0)
+        return chain if chain is not None else own_usd(rec)
 
     def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown
@@ -1396,7 +1402,6 @@ class Jobs:
 
     def _part(self, rid: str, rec: dict, part: str):
         from .assessment import review_of, review_word
-        from .transcript import redact
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
@@ -1420,7 +1425,7 @@ class Jobs:
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
-        text = redact(str(text)).strip()
+        text = (redact if part == "diff" else redact_words)(str(text)).strip()
         return (text if len(text) <= PART else text[:PART] + f"\n… ({len(text) - PART} more characters)") or "none"
 
     def _agents(self) -> dict:
@@ -1456,7 +1461,7 @@ class Jobs:
                 state = self._still_waiting(r)["state"]
             except Unreadable:                             # of the job it goes on from
                 state = "needs the person"
-            held.append(f"{r['run_id']} {state}: {r['title']}")
+            held.append(f"{r['run_id']} {state}: {_cut(r['title'], 70)}")
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
         jobs = {}
@@ -1469,7 +1474,7 @@ class Jobs:
                     break
                 except DAMAGED:
                     state = "(record cannot be read)"
-            held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
+            held.append(f"{rid} {state} {i.get('worker') or ''}: {_cut(titles.get(rid) or i['title'], 70)}")
         lines = held
         if len(jobs) > 10:
             lines.append(f"and {len(jobs) - 10} more")

@@ -49,7 +49,7 @@
    - 技能只保留一份原件，另一边用目录链接（Windows 用 junction，其他系统用 symlink）；MCP 通过各自官方 CLI 注册。
    - 所有改动默认先预演，并自动备份；`ccx uninstall` 只删 ccx 自己加的东西。
    - 已有共享配置时用外部模式接入，不重复造。
-7. **记账与看板**（`ccx/ledger.py`、`ccx/usage.py`、`ccx/report.py`）：
+7. **记账与看板**（`ccx/ledger.py`、`ccx/usage.py`、`ccx/report.py`、`ccx/publish.py`）：
    - token 统一成 4 类（新输入、写缓存、读缓存、输出），按价格表折算成 API 等价美元（AE$）。
    - 主导自己的用量从工具自带的会话记录里读，并排除子智能体会话。
    - 节省有两个来源：每个任务的估算（附置信区间），以及 A/B 实测（默认关）。

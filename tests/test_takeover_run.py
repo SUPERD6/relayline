@@ -596,7 +596,7 @@ class TestRun(AdapterEnv):
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
-        self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
+        self.env["PYTHONPATH"] = os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])])
 
     def test_whoever_goes_on_may_have_been_a_reviewer_that_is_not_known(self):
         self.unknown_reviewer()

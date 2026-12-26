@@ -13,25 +13,28 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist, wholejob
-from ..assessment import assess, late_problems, review_of, review_status
+from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, waitcount, waitlist, wholejob
+from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
-from ..config import load_config, paths
+from ..check_shell import refuse_unless_every_line_runs
+from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
+from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, stop_note
-from ..runners import proc_start
+from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, resolve, user_file
+from .common import _caller, _out, other_mode, resolve, user_file
+from .list_on import BG, afterwards, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
 
@@ -62,6 +65,7 @@ def _cmd_q(a) -> int:
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
         # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
+        refuse_unless_every_line_runs(a.check)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
@@ -73,7 +77,9 @@ def _cmd_q(a) -> int:
         _out(decisions.hold(root, a.id, a.question, a.options))
     elif a.q_cmd == "decide":
         said = decisions.decide(root, a.id, a.answer)
-        if nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
+        if news(root):
+            said["next"] = "nothing to do: the list goes on by itself with this answer"
+        elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
     elif a.q_cmd == "nod":
@@ -116,9 +122,13 @@ def _cmd_q(a) -> int:
     elif a.q_cmd == "confirm":
         return _confirm(a, root)
     elif a.q_cmd == "budget":
+        if not a.lower_only and not math.isfinite(a.usd):
+            raise ValueError("the limit has to be an amount in dollars")
         try:
-            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+            wq.set_budget(root, a.usd, lower_only=a.lower_only or getattr(a, "no_raise", False))
         except wq.BudgetRaise as e:
+            if not a.lower_only:
+                raise ValueError(f"the limit has changed meanwhile (now {e.current}) and nothing was set: look again, then run it again") from None
             _out({"refused": "raise", "budget_usd": e.current})
             return 1
         _out({"budget_usd": a.usd})
@@ -131,6 +141,8 @@ def _cmd_q(a) -> int:
             if decision.error:
                 raise ValueError(decision.error)
         loose, skipped = [], {}
+        for i in ids:
+            refuse_at_work(root, q["items"][i])      # before the first one is written down
         for i in ids:
             it = q["items"][i]
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
@@ -151,6 +163,7 @@ def _cmd_q(a) -> int:
         if not a.dry_run and not out.get("busy"):      # #1212: turned away, so nothing is written
             from ..ability import after_verdict
             after_verdict(p)
+            onlyperson.settled(p, {x["run"] for x in out.get("accepted") or [] if x.get("run")})
         _out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
@@ -162,12 +175,17 @@ def _cmd_q(a) -> int:
         if came and not yes:                  # started by the alarm, and taken back meanwhile
             _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
             return 2
-        return _with_nod(a, root, yes, came) if yes else _start(a, root)
+        try:
+            return _with_nod(a, root, yes, came) if yes else _start(a, root)
+        finally:
+            if not (isinstance(sys.exc_info()[1], KeyboardInterrupt) or getattr(a, "busy", False)):      # that one looks at its end
+                afterwards(root)
     return 0
 
 
 def _start(a, root: Path) -> int:
     from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
+    require_hub()                             # here, and not once for every piece
     p = paths()
     jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
     if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -192,6 +210,14 @@ def _start(a, root: Path) -> int:
             refusal = _grant_refusal(p, a, exc)
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
+    if not getattr(a, "came", None) and (lead.a_person() or personcheck.asks()) and any(
+            x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
+        try:                                  # else (also when ccx started it) the first piece that changes files stops there, and those
+                                              # that only read go on
+            onlyperson.first_change(root)
+        except holds.Held as e:
+            _out({"delegated": False, "why": str(e)})
+            return 2
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
@@ -206,12 +232,6 @@ def _start(a, root: Path) -> int:
             return 0
     with lead.acting_for(**({"grant": a.grant} if a.grant is not None else {})):
         return _run(a, root)
-
-
-def left_alone(root: Path):
-    """For `nod.due` and the yes itself: asks whether the project is at L0 now."""
-    from .. import autonomy
-    return lambda: bool(autonomy.plain_l0(paths(), load_config(paths()), root))
 
 
 def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
@@ -247,6 +267,8 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
 
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
+    if a.off or not listwake.stands(root):      # after a stop a new yes is not yet a start
+        listwake.note_begun(paths(), root, None)
     if a.off:
         _out({"nod_off": nod.end(root)})
         return 0
@@ -299,22 +321,23 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path) -> tuple[float, float, dict, float] | None:
+def _money(root: Path) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may); None: that cannot be read. An ended piece too: it can be put back to be done."""
+    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
         q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: (usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
+                     usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual)
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
 
 def _more(was, now) -> bool:
     """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
-    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1] or not now[4] <= was[4]
             or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
                    or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
 
@@ -554,9 +577,15 @@ def _capped(rec: dict) -> dict:
 
 def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
-        return {"said": livecap.said(hit), "day": True}
+        return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
+
+
+def _still_open(rec: dict) -> dict:
+    """What a review found in the work before this run and nobody has settled, for the answer about a piece."""
+    left = open_issues(rec)
+    return {"open_issues": {k: left.get(k) for k in ("run", "by", "issues")}} if left else {}
 
 
 def _look_first(it: dict, rec: dict) -> dict:
@@ -642,7 +671,7 @@ def _go_on(it: dict) -> str:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
-                + (f"` {livecap.GO_ON}" if hit.get("day") else
+                + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
                    "(0 = no limit)")
                 + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
@@ -654,8 +683,7 @@ def _go_on(it: dict) -> str:
 
 
 def _cost(rec: dict) -> float:
-    """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + ((rec.get("review") or {}).get("usd") or 0)
+    return own_usd(rec)
 
 
 def _item_cost(rec: dict) -> float:
@@ -697,6 +725,8 @@ def _cost_unknown(p, rec: dict) -> bool:
     chain = (rec.get("cost_chain") or {}).get("runs")
     if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
         return True                                    # a fix round whose chain was not worked out: its first run is missing
+    if of_reviews(rec, "usd_unknown"):
+        return True
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:
@@ -758,15 +788,13 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
-def _tree_fields(rec: dict) -> tuple[dict, str | None]:
+def _tree_fields(rec: dict, root: Path) -> tuple[dict, str | None]:
     """Fields for a finished run's item: where its work sits. In a ccx worktree its work is not in the project
     folder: one commit there, and whatever waits on it waits for the lead to merge that branch and accept the item
     (`ccx q done <id> --ok 1`; queue.accepted). In the project folder the fields are cleared, so a worktree or a
     verdict left from an earlier run of the item does not stick."""
-    cwd = str(rec.get("cwd") or "")
-    if worktree_repo(cwd) is None:
+    if not (cwd := _copy_of(rec, root).get("worktree")):
         return {"worktree": None, "branch": None, "verdict": None}, None
-    cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
     if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
@@ -867,14 +895,20 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
-            max_usd = None                                   # it keeps the cap it has
-        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it, since=cap_since)
-        cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        now, usual, part = wq.load(root), jobcost.from_settings(cfg), it.get("part")
+        if part and "_retry_reason" not in it or max_usd is not None and standing and not standing.raises(it) and (
+                onlyperson.lifts(now, [it], max_usd, cfg, cap_since)):
+            max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
+        named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
+        cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
+                    "is held by a part that is still at work: " + ("`ccx q run` starts it" if "_retry_reason" not in it else
+                    "type this again") + " once that one has ended (`ccx q resume`, when the window that had started it is gone)"}
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             if named == wq.LEAST_CAP:
-                stop["cap_hit"]["said"] = f"the piece it was split from ({it.get('parent')}) has used up its spending cap"
+                stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
@@ -902,21 +936,25 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
-        if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
-            warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
+        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+                     or other_mode(last, spec["mode"], kw["to"])):
+            warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
+        if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
+            earlier["failures"], note["failures"] = it["failures"], wq.failure_limit(cfg) - 1
         if not resume:                                             # else it goes on there
             note.update(wq.preserve_branch(it))
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}),
-                        **({"cap_at": time.time()} if cap_since is None else {}))
+            note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
+        if part:
+            note["cap_now"] = cap or 0
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -963,7 +1001,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          **({} if named is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          **({} if named is None or part and max_usd is None and wq.shared_cap(now, it, None) is None else {      # the settings
+                              "caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -989,7 +1028,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.
             back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
-                    "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
+                    "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6), **_copy_of(rec, root),
                     **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
@@ -1005,12 +1044,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
-        where, sha = _tree_fields(rec)
+        where, sha = _tree_fields(rec, root)
         fields.update(where)
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named, "cap_at": note.get("cap_at", it.get("cap_at"))}
+            whole = {**it, "cost_usd": fields["cost_usd"]}
             kids = _until_in_reach(lambda: wq.add_split(
                 root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
@@ -1033,8 +1072,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
-        out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
-               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again)}
+        out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
+               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
         if got is not None:
@@ -1285,6 +1324,11 @@ def _copy_of(rec: dict, root: Path) -> dict:
     return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
 
 
+def _copy_gone(it: dict) -> bool:
+    """Somebody deleted the copy that this piece, or run, worked in."""
+    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"])
+
+
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
     unless the new one gets a copy of its own; and no writer starts beside a piece that reads and is checked, or the reverse."""
@@ -1295,7 +1339,12 @@ def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
 
 
 def _still_there(st: dict) -> str:
-    return f"the AI of {', '.join(st['left'])} is still at work in the project folder although its `ccx q run` has ended"
+    ai = [i for i, left in st["busy"].items() if isinstance(left, str)]
+    said = [f"the AI of {', '.join(ai)} is still at work in the project folder although its `ccx q run` has ended"] if ai else []
+    return "; ".join(said + [
+        f"{', '.join(takeover_run.said_left(left))}, started by the AI of {i}, still runs although that run was ended, and may "
+        f"still write: `ccx q run` goes on once it has ended (if it does not end, end it yourself)"
+        for i, left in st["busy"].items() if not isinstance(left, str)])
 
 
 def _at_work(p, rec: dict) -> str | None:
@@ -1306,10 +1355,42 @@ def _at_work(p, rec: dict) -> str | None:
         return str(e)
 
 
-def _left_inside(p, st: dict) -> list[str]:
-    """The pieces whose AI still changes files in the project folder although the `q run` that started it is gone."""
-    st["left"] = {i: rec for i, rec in st["left"].items() if _at_work(p, rec)}
-    return list(st["left"])
+def _cut_short(rec: dict | None) -> str | None:
+    """Was it, or one of its attempts, ended before the AI had answered? What the AI had begun until then (this time, "~": also
+    later) may still write. What one that answered left is meant to stay (a server), and a limit or a missing login holds nobody
+    up (takeover_run.note_left)."""
+    if not rec:
+        return None
+    if not rec.get("result") and rec.get("kind") not in PRESSURE_KINDS:
+        return "~"
+    tries = ledger.attempts_of(rec)
+    ended = [n for n, x in enumerate(tries, 1) if x.get("kind") in ("timeout", "error")]
+    return str([*tries, {}][ended[-1]].get("started_at") or "~") if ended else None
+
+
+def _left_by(rec: dict) -> list[tuple[int, str, str]]:
+    if not (until := _cut_short(rec)):
+        return []
+    return [x for x in still_at_work(rec["run_id"], told=cliparts.left_of(ledger.attempts_of(rec)))[0] if x[2][:19] <= until[:19]]           # to the second
+
+
+def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
+    if _writer(it) and row.get("status") != "done" and _cut_short(rec):
+        st["left"][it["id"]] = rec
+
+
+def _left_inside(p, st: dict, root: Path) -> list[str]:
+    """The pieces with something at work in the project folder that no `q run` waits for: their AI, where the `q run` that
+    started it is gone, or a program of a run that was cut short. st["busy"]: those in a copy of their own too, and what it is."""
+    busy = {}
+    looked = list(st["left"].items())                      # with --lanes another piece may be noted meanwhile
+    for i, rec in looked:
+        if at := _at_work(p, rec) or _left_by(rec):
+            busy[i] = at
+        else:
+            st["left"].pop(i, None)
+    st["busy"] = busy
+    return [i for i, rec in looked if i in busy and not _copy_of(rec, root)]
 
 
 def _must_share(root: Path, st: dict) -> bool:
@@ -1383,10 +1464,14 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
 
 
 def _ready(a, q: dict, gate: bool) -> list[dict]:
-    """A manual override applies to one item in memory only, still subject to normal gates."""
+    """A manual override applies to one item in memory only, still subject to normal gates. So does this: a piece whose copy
+    is gone has no conversation to go on with, it begins again."""
     batch = getattr(a, "approved_batch", None)
+
+    def anew(it):
+        return {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
     if getattr(a, "retry", None) is None:
-        ready = [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
+        ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
         # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
         return ready if batch or nod.standing(q) else sorted(ready, key=lambda it: it.get("resume") == "limit" or bool(
             it.get("run") and not it.get("failures") and not it.get("resume")))
@@ -1395,7 +1480,7 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     if batch and it and not batch.allows(it):
         return []
     _check_retry(q, i, gate)
-    return [{**it, "_retry_reason": (a.reason or "named by the person after a stop").strip()}]
+    return [{**anew(it), "_retry_reason": (a.reason or "named by the person after a stop").strip()}]
 
 
 def _queue_stop(a) -> dict | None:
@@ -1418,7 +1503,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     of one round get worktrees (_place). A run that hit quota/auth: the lanes start nothing new (their next items
     stay todo), then it stops (`stopped: backpressure`)."""
     gate = bool(getattr(a, "gate", False))
-    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "clean": None}
+    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "busy": {}, "clean": None}
     started: set[str] = set()
     refused: set[str] = set()                   # not started in this round: too dear for what was left of the budget
     hit: dict = {}
@@ -1456,21 +1541,24 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         more: set[str] = set()             # under a yes to the whole list: came to nothing, and is tried again
         if held:
             resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
-        st["clean"], inside = None, _left_inside(p, st)
+        st["clean"], inside = None, _left_inside(p, st, root)
         tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st)
 
         here = bool(inside) or any(_writes_here(it) and not _own_copy(it, tree) for it in batch)
 
         def step(it, warm):
+            if it["id"] in st["busy"]:
+                return not_yet(it)
             if warm and _own_copy(it, tree) and not _copy_of(_run_record(p, warm) or {}, root):
                 warm = None                # that session works in the project folder, where this piece is not to write
             if not standing or not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
-            if inside:
-                resources.release(p, claims.get(it["id"]))
-                return {"id": it["id"], "skipped": _still_there(st)}, None
             with turn:
-                return in_turn(it, warm)
+                return not_yet(it) if _left_inside(p, st, root) else in_turn(it, warm)
+
+        def not_yet(it):
+            resources.release(p, claims.get(it["id"]))
+            return {"id": it["id"], "skipped": _still_there(st)}, None
 
         def in_turn(it, warm):
             if not holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a)):
@@ -1504,6 +1592,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
             if got.get("stop"):
                 hit.setdefault("stop", got["stop"])
+            _note_left(st, it, got.get("rec"), res)
             if limit := _limited(standing, it, got.get("rec")):
                 hit.setdefault("stop", limit)
             if got.get("again"):
@@ -1531,7 +1620,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     flight; a writer starting beside other writers gets its own worktree (_place). A run any of whose attempts
     hit quota/auth: nothing new starts, the runs in flight finish, then it stops (`stopped: backpressure`)."""
     gate = bool(getattr(a, "gate", False))
-    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "clean": None}
+    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "busy": {}, "clean": None}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     later: set[str] = set()             # --once: its pieces that wait for room in the budget
     turns: set[str] = set()             # #1571: writers the budget held back while another one works in its own worktree
@@ -1558,7 +1647,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
                     ready = _ready(a, q, gate)
-                    st["clean"], inside, waits = None, _left_inside(p, st), []
+                    st["clean"], inside, waits, line = None, _left_inside(p, st, root), [], False
                     there = [q["items"][i] for i in inside if i in q["items"]] + [x[0] for x in live.values() if not x[2]]
                     for it in ready:
                         if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
@@ -1569,8 +1658,11 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
-                        if standing and _in_the_way(it, there + new, root, st):
+                        # line: one that writes waits already. Checks that come after it do not go first, or it never gets a turn
+                        if it["id"] in st["left"] or standing and (
+                                _in_the_way(it, there + new, root, st) or line and it.get("check") and not _writer(it)):
                             waits.append(it["id"])
+                            line = line or _writer(it) and it["id"] not in st["left"]
                             if a.once:
                                 later.add(it["id"])
                             continue                    # its turn comes when the one that writes there now has ended
@@ -1627,6 +1719,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 stop = stop or got.get("stop")
                 if got.get("again"):
                     started.discard(it["id"])
+                _note_left(st, it, got.get("rec"), done[-1])
                 limit = _limited(standing, it, got.get("rec"))
                 stop = stop or limit
             wq.close_parents(root)
@@ -1671,9 +1764,6 @@ def _release(root: Path) -> None:
             time.sleep(0.05)
         except (OSError, ValueError):
             return
-
-
-BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run --bg`, which tells the lead when it ends
 
 
 def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = None) -> None:
@@ -1862,13 +1952,18 @@ def _run(a, root: Path) -> int:
         return code
     bg = os.environ.pop(BG, None)           # taken away: what this batch starts is not the detached child itself
     a.queue_run = "q-" + uuid.uuid4().hex
+    by_news = (getattr(a, "came", None) or {}).get("why") == "news"
+    if by_news:                             # before the look: one at work that does a single piece finds it at its end (`afterwards`)
+        listwake.news_file(paths(), root).touch()
     held = _claim(root, a.queue_run)
     if held:
-        a.ended = True                      # the one at work says it
+        a.ended = a.busy = True             # the one at work says it
         _out(_busy(held))
-        if bg:
+        if bg and not by_news:              # two answers close together: the first one's is at work
             _tell_lead(a, root, _busy(held))
         return 2
+    if by_news:
+        listwake.news_file(paths(), root).unlink(missing_ok=True)      # taken up: whatever happens from here on starts no other one
     crash: BaseException | None = None
     watch = getattr(a, "watch", None)
     try:
@@ -1918,6 +2013,14 @@ def _run(a, root: Path) -> int:
     return code
 
 
+def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
+    """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
+    typed, since = getattr(a, "max_usd", None), getattr(a, "cap_since", None)
+    if typed is not None and getattr(a, "retry", None) is None:
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: not isinstance(batch, nod.Nod) or all(
+            batch.raises(it) or not onlyperson.lifts(q, [it], typed, cfg, since) for it in parts))
+
+
 def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
@@ -1948,14 +2051,15 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
-                if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
+                copy = _copy_of(last, root)                # nobody had written it down yet
+                if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
                             no_result(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
-                    where, sha = _tree_fields(last)
-                    status, why = _settle(wholejob.Earlier(p)(last), stopped)
+                    where, sha = _tree_fields(last, root)
+                    status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last))}
@@ -1967,8 +2071,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(wholejob.Earlier(p)(last)),
-                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last)}
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(whole),
+                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
                     if fields.get("why"):
@@ -1979,7 +2083,6 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                    **lanes.commit_said(last))
                     done.append(row)
                     continue
-                copy = _copy_of(last, root)                # nobody had written it down yet
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
                     if copy:                # what `ccx q done` then says is not in the project yet
                         _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)
@@ -1989,13 +2092,16 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
                 progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
                 if stopped:                              # before its run had written anything
-                    progress.update(status="blocked", why=wq.STOPPED)
+                    progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
                     progress |= nod.cut(getattr(a, "nod", None), it, cfg)
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
                     batch.recovered(it, progress)
-    left = {it["id"]: rec for it in wq.load(root)["items"].values() if it["status"] == "doing" and _writer(it)
-            and (rec := _run_record(p, it.get("live"))) and not _copy_of(rec, root)}        # see _left_inside
+    q = wq.load(root)
+    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
+            and (rec := _run_record(p, it.get("live") or it.get("run"))) and (it["status"] == "doing" or _cut_short(rec))}
+    if getattr(a, "retry", None) is not None:
+        left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True
@@ -2008,6 +2114,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
         # with nothing else ready, no round below would, and what waits on the whole piece would never start. One with
         # a failed part is left to _finish: `--retry` may be about to run that part again.
         wq.close_parents(root, failed=False)
+        _keep_typed(a, root, cfg, batch)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report, left)
         else:

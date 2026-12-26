@@ -16,11 +16,12 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, runners, stillthere, stop,
-               viewdata, waitlist, workspace, without)
+from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
+               stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
+from .commands import list_on
 from .lang import current, say
 from .runroot import in_folder
 from .swap import few
@@ -101,6 +102,11 @@ class Does:
         """Only `accept` and `undo` go on where ccx was killed while files came in: anything else would build on half of them."""
         if f.cut_off:
             raise Refused("cannot", self._say("cut_off", a))
+
+    def _readable(self, f: Facts, a: dict) -> None:
+        """Nothing is moved into or out of the project while it cannot be told which rounds are in it."""
+        if f.unread:
+            raise Refused("cannot", self._say("unread", a, file=str(f.unread)))
 
     @contextlib.contextmanager
     def _alone(self, job: str, a: dict):
@@ -274,12 +280,13 @@ class Does:
             if q.startswith("q-") and stop.queue_runs(self.p, q) and not stop.queue_request(self.p, q).exists():
                 raise Refused("cannot", self._say("list_not_stopped", a), f"ccx stop {q}")
         after = self.reads._now(a.get("lang"))["facts"]
-        both = set()
+        both, ending = set(), {}                           # ending: {job: the round of it that is `stopping`}
         for jid, rid in meant.items():
             f = after.get(jid)
             why = still.get(jid) or jid in waits and still.get("")
             if jid in new and said[new[jid]].get("why") != stop.NOT_RUNNING and not said[new[jid]].get("stopped"):
                 if said[new[jid]].get("requested"):
+                    ending[jid] = new[jid]
                     out["stopping"].append(jid)
                 else:
                     both |= {jid} if new[jid] not in left else set()
@@ -294,6 +301,7 @@ class Does:
             elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
             elif f and self._will_stop(said.get(f.rec["run_id"], {})) and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
+                ending[jid] = f.rec["run_id"]
                 out["stopping"].append(jid)
             else:
                 got = said.get(f.rec["run_id"], {}) if f else {}
@@ -305,8 +313,10 @@ class Does:
         for rid, x in left.items():
             rows.setdefault(whose.get(rid, rid), []).append(x)
         for jid, runs in rows.items():
-            if jid in out["stopping"]:                     # each job is in one list: the next stop names what its earlier rounds left
-                continue
+            if jid in out["stopping"]:                     # each job is in one list
+                if not left.get(ending[jid], {}).get("left_running", {}).get("sub_agent_ended"):
+                    continue                               # the next stop names what its earlier rounds left
+                out["stopping"].remove(jid)                # its AI has ended, only the record is not closed yet: what goes on is said now
             row, was = self._goes_on(jid, runs, a), next((x for x in out["failed"] if x["job"] == jid and jid in both), None)
             out["stopped"] = [x for x in out["stopped"] if x != jid]
             out["failed"] = [x for x in out["failed"] if x["job"] != jid] + [
@@ -318,7 +328,8 @@ class Does:
         """{run: what a stop said of it} for those of which something still runs, whether the job was at work or over long before
         (#2079): programs its AI, which has ended, had started; or, of a run that was over, perhaps the AI itself."""
         over = {rid for f in good.values() for rid in f.job.ids} - {f.rec["run_id"] for f in good.values() if f.running}
-        return {rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in said.items()
+        # (`run_id`: asked to stop a round that had just ended, `stop` stops the fix round after it)
+        return {x.get("run_id") or rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in said.items()
                 if not x.get("stopped") and (on := x.get("left_running")) and (on.get("sub_agent_ended") or rid in over)}
 
     def _still_there(self, rid: str, x: dict) -> bool:
@@ -425,12 +436,6 @@ class Does:
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.unseen:
             out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
-        return self._stayed(out, f, a) if key == "taken_in" else out
-
-    def _stayed(self, out: dict, f: Facts, a: dict) -> dict:
-        """With the names of the files that were not moved because the person had saved them."""
-        if left := filemoves.taken(self.p, f.work).get("left"):
-            out["done"]["say"] += self._say("left_yours", a, files=line(", ".join(left), 400))
         return out
 
     def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict]:
@@ -444,8 +449,10 @@ class Does:
             raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         self._over(f, a)
         rec, key, words = f.rec, "turned_down", {}
-        if ok and f.taken_out:
-            raise Refused("cannot", self._say("is_undone", a), f.revert)
+        if ok:
+            self._readable(f, a)
+            if f.taken_out:
+                raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not ok:
             self._whole(f, a)
         if not begun:
@@ -509,9 +516,12 @@ class Does:
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
+                onlyperson.settled(self.p, set(earlier))
                 return None
         with self._moving(a, "not_taken"):
-            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
+            got = filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
+        onlyperson.settled(self.p, {rid, *earlier})
+        return got
 
     @contextlib.contextmanager
     def _moving(self, a: dict, key: str | None = None):
@@ -564,6 +574,7 @@ class Does:
         """What an undo would do now; Refused when it is not to be had here."""
         if f.by_git and not f.can_undo:                     # that takes a commit, which this page does not make
             raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
+        self._readable(f, a)
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
         if f.half_in:
@@ -652,7 +663,7 @@ class Does:
         rid = f.work["run_id"]
         try:
             repo = Path((workspace.run_snapshot(self.p, f.work, stored=True) or {})["repo"])
-            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
+            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=lambda plan: same(landed.said_whole(plan))))
             if not out.get("applied"):
                 raise Refused("cannot", self._told(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error") or "nothing was undone", a))
             filemoves.note_undo(self.p, rid, out, repo)
@@ -665,6 +676,7 @@ class Does:
         with self._alone(self.reads._one(a["job"], caller, a.get("lang"))[0].job.id, a):
             _, begun = self._before("undo", a, caller)
             f, row = self.reads._one(a["job"], caller, a.get("lang"))
+            self._readable(f, a)
             mine = begun and begun["run"] == f.work["run_id"]
             goes_on = mine and f.copy.get("to")
             if "undone" not in f.undo and not goes_on:
@@ -680,7 +692,7 @@ class Does:
             with self._moving(a):
                 n = filemoves.move_taken(self.p, f.work, True) if f.copy else filemoves.bring_back(self.p, f.work["run_id"])
             self._note(a, caller, job=f.job.id)
-        return self._stayed(self._done(f.job.id, caller, a, "brought_back", n=n), f, a)
+        return self._done(f.job.id, caller, a, "brought_back", n=n)
 
     # ---- answer ----
 
@@ -712,5 +724,7 @@ class Does:
             raise Refused("changed" if "conflict" in str(exc) else "cannot", self._told(exc, a)) from None
         self._note(a, caller, job=need.get("job") or "-")
         q = self.reads.queues[to[1]]
+        if list_on.news(to[1]):
+            return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
         return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

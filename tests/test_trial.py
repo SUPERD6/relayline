@@ -1,6 +1,7 @@
 """H11: a formal week-long comparison — balanced halves, both measured the same way (fake CLIs and transcripts)."""
 import json
 import random
+import shutil
 import time
 import unittest
 from pathlib import Path
@@ -79,6 +80,129 @@ class TestTrial(ReportEnv):
         self.assertIsNone(trial.active(p))
         out = self.j("run", "--from", "claude", "--to", "codex", "--b", "4", "after", env=env)
         self.assertNotIn("trial", out.get("route", {}))                     # stopped: back to normal
+
+    def test_the_review_and_every_later_round_count(self):
+        """What ccx spent on a delegated task is all of it: before, only the writer's first run counted."""
+        import subprocess
+        from ccx import ledger
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True)
+        p = Paths(self.hub)
+        t = self.j("trial", "start")
+        (p.state / "trial.json").write_text(json.dumps({**t, "rate": 0}), encoding="utf-8")         # never the lead's own
+        env = {"CLAUDE_CODE_SESSION_ID": "lead-1", "FAKE_REVIEW": "issues,pass", "FAKE_WRITE": f"{self.work / 'a.py'}=x = 1"}
+        self.claude_transcript("lead-1", ts=time.time())
+        out = self.j("run", "--from", "claude", "--to", "codex", "--b", "4", "--mode", "write", "--review", "on",
+                     "write a.py", env=env)
+        last = self.j("resume", out["run_id"], "--review", "off", "now more of it", env=env)
+        runs = [r for r in ledger.rows(p) if not r.get("type")]
+        self.assertGreaterEqual(len(runs), 4, runs)                       # the run, its review, the fix round, the resume
+        one, = trial.samples(p, t)
+        self.assertNotIn("unmeasured", one)
+        self.assertAlmostEqual(one["sub_usd"], sum(r["ae_usd"] for r in runs), places=5)
+        self.assertGreater(one["sub_usd"], 2 * runs[0]["ae_usd"])
+        self.assertEqual(trial._counts(p, t)["code:b4"]["delegated"], 1)           # the halves count tasks, not rounds
+        self.assertEqual((one["ok"], one["judged"]), (True, "none"))
+        self.j("verify", last["run_id"], "--ok", "0")                              # the lead judges the last round
+        one, = trial.samples(p, t)
+        self.assertEqual((one["ok"], one["judged"]), (False, "lead"))
+        # rows of an older ccx, whose later rounds kept the trial; and records that are gone or damaged
+        rows = [json.loads(x) for x in p.ledger.read_text(encoding="utf-8").splitlines()]
+        odd = {"run_id": "20260101-000000-odd", "sessions": 5, "ts": "long ago", "status": "done"}     # a damaged row
+        p.ledger.write_text("".join(json.dumps({**r, "trial": t["id"]} if r.get("resume_chain") else r) + "\n"
+                                    for r in [odd, *rows]), encoding="utf-8")
+        for rid, text in ((last["run_id"], "null"), (out["run_id"], None), (last["run_id"], None)):
+            f = p.runs / rid / "run.json"
+            f.write_text(text, encoding="utf-8") if text else f.unlink()
+            again, = trial.samples(p, t)
+            self.assertEqual((again["sub_usd"], again["judged"]), (one["sub_usd"], "lead"), (rid, text))
+        shutil.rmtree(p.runs)                                                      # old folders cleared away: by the session
+        again, = trial.samples(p, t)
+        self.assertEqual(again["sub_usd"], one["sub_usd"])
+        self.assertEqual(trial._counts(p, t)["code:b4"]["delegated"], 1)
+
+    def test_a_saving_is_none_once_the_review_counts(self):
+        from ccx import ledger
+        p, now = Paths(self.hub), time.time()
+        t = self.j("trial", "start")
+        self.claude_transcript("lead-1", n=1, ts=now - 1000)               # while it was reviewed, long after its own end
+        row = {"caller": "claude", "to": "codex", "status": "done", "seconds": 60}
+        ledger.append_event(p, {**row, "run_id": "r1", "trial": t["id"], "bucket": "code:b4", "ts": now - 9000,
+                                "lead_session": "lead-1", "ae_usd": 1.0})
+        ledger.append_event(p, {**row, "run_id": "r2", "label": "review:r1", "caller": "ccx-review", "ts": now - 1100,
+                                "ae_usd": 2.0})
+        own = {"type": "selfrun", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "ok": True, "seconds": 60}
+        ledger.append_event(p, {**own, "ae_usd": 2.0, "usage4": {"input_tokens": 5}})
+        s = self.j("trial", "report")
+        lead = s["arms"]["delegated"]["lead_usd_mean"]
+        self.assertGreater(lead, 0)
+        self.assertEqual((s["arms"]["delegated"]["sub_usd_mean"], s["arms"]["delegated"]["minutes_mean"]), (3.0, 2.0))
+        self.assertAlmostEqual(s["saving_per_task_usd"], -1.0 - lead, places=4)
+        ledger.append_event(p, {**own, "model": "new-model", "ae_usd": None, "usage4": {"input_tokens": 5}})
+        s = self.j("trial", "report")                                      # no price: left out, not a task that cost $0
+        self.assertEqual((s["arms"]["self"]["n"], s["arms"]["self"]["unmeasured"]), (1, 1))
+        self.assertIn("no price for claude:new-model", s["unmeasured"][0]["why"])
+        ledger.append_event(p, {**row, "run_id": "r3", "trial": t["id"], "bucket": "code:b4", "ae_usd": 1.0})
+        self.assertEqual(self.j("trial", "report")["arms"]["delegated"]["unmeasured"], 1)          # it says no time
+
+    def test_the_total_saving_counts_tasks(self):
+        """The dashboard multiplies the saving per task by the tasks, not by every run and review of them."""
+        from unittest import mock
+        from ccx import ledger, report
+        p = Paths(self.hub)
+        row = {"caller": "claude", "to": "codex", "status": "done", "ts": time.time() - 60, "ae_usd": 1.0,
+               "usage4": {"input_tokens": 5}}
+        for more in ({"run_id": "r1"}, {"run_id": "r2", "label": "review:r1"}, {"run_id": "r3", "resume_chain": 1}):
+            ledger.append_event(p, {**row, **more})
+        won = {"trial": {"id": "t"}, "enough": True, "saving_per_task_usd": -1.0, "saving_ci95": None}
+        with mock.patch.object(report, "_trial", return_value=won):
+            s = report.summarize(p, report.collect(p, days=1, include_lead=False))
+        self.assertEqual((s["totals"]["saving"], s["totals"]["saving_n"]), (-1.0, 1))
+
+    def test_the_report_compares_whole_tasks_and_leaves_no_one_out_of_the_total(self):
+        """The A/B card, the cost per task and the estimated saving left the review out; the total the lead's helpers."""
+        from unittest import mock
+        from ccx import ledger, report, usage
+        p, now = Paths(self.hub), time.time()
+        row = {"caller": "claude", "to": "codex", "status": "done", "ts": now - 60, "ae_usd": 1.0, "b": 4,
+               "session_id": "x", "sessions": ["x"], "usage4": {"input_tokens": 5, "output_tokens": 100_000}}
+        ledger.append_event(p, {"type": "selfrun", "ts": now - 50, "agent": "claude", "ok": True, "b": 4, "ae_usd": 2.0})
+        def summary(events=()):
+            with mock.patch.object(usage, "lead_events", return_value=(list(events), [])):
+                return report.summarize(p, report.collect(p, days=1))
+        ledger.append_event(p, {**row, "run_id": "r1"})
+        alone = summary()["totals"]["saving"]
+        ledger.append_event(p, {**row, "run_id": "r2", "label": "review:r1", "ae_usd": 2.0, "session_id": "y",
+                                "sessions": ["y"]})
+        ledger.append_event(p, {**row, "run_id": "r3", "resume_chain": 1, "status": "failed", "ae_usd": 0.5,
+                                "ts": now - 45})
+        ledger.append_event(p, {"type": "verify", "ts": now - 40, "run_id": "r1", "ok": True})
+        s = summary()
+        self.assertEqual([(a["self_mean"], a["delegated_n"], a["delegated_mean"]) for a in s["ab"]], [(2.0, 1, 3.5)])
+        self.assertEqual([(c["tasks"], c["mean_ae"]) for c in s["compare"]], [(1, 3.5)])
+        self.assertAlmostEqual(s["totals"]["saving"], alone - 2.5, places=3)       # the same work, for more
+        self.assertEqual([r["saving"] is None for r in sorted(s["runs"], key=lambda r: r["run_id"])], [False, True, True])
+        said = {"ts": now - 30, "agent": "claude", "session": "s", "model": "claude-opus-5-5",
+                "usage": usage.usage_dict(fresh=10_000, out=10_000)}
+        t = summary([{**said, "role": "lead"}, {**said, "role": "builtin"}])
+        one, t = t["totals"]["lead_ae"], t["totals"]
+        self.assertGreater(one, 0)
+        self.assertEqual((t["builtin_ae"], t["ae"]), (one, round(3.5 + 2 * one, 4)))
+        self.assertAlmostEqual(t["quota_units"], t["sub_quota_units"] + 2 * t["lead_quota_units"], places=5)
+
+    def test_a_lead_model_without_a_price_is_not_free(self):
+        self.claude_transcript("lead-2", n=1, ts=time.time(), model="claude-unheard-of-9")
+        got = trial._lead(Paths(self.hub), "claude", time.time() - 60, time.time() + 5, "lead-2", set())
+        self.assertIn("no price for claude:claude-unheard-of-9", got["unmeasured"])
+
+    def test_a_conversation_an_older_ccx_tagged_without_a_price_is_not_free(self):
+        from ccx import ledger
+        p, t = Paths(self.hub), self.j("trial", "start")
+        row = {"type": "trialtag", "trial": t["id"], "arm": "native", "bucket": "code:b4", "lead_tokens": 100,
+               "lead_usd": 0.01, "sub_tokens": 0, "sub_usd": 0.0, "ok": True}
+        for more in ({}, {"lead_usd": 0.0}, {"sub_tokens": 50_000}):
+            ledger.append_event(p, {**row, **more})
+        self.assertEqual(["unmeasured" in x for x in trial.samples(p, t)], [False, True, True])
 
     def test_no_trial(self):
         self.assertIsNone(self.j("trial", "report")["trial"])

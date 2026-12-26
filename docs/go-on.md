@@ -22,7 +22,7 @@ With the [person check](grants.md#person-check-windows-hello) on, your yes in it
 back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
 computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
-Where nothing is left but pieces that build on one whose review comes later (`review.late`), nothing starts them once it has passed: run `ccx q run` yourself.
+Where nothing is left but pieces that wait for your answer, or for a review that comes later (`review.late`), the list goes on as soon as that is there; that needs no alarm, so it does not depend on `run.go_on` or on Windows.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
@@ -39,7 +39,7 @@ woken, and the work goes on once the computer is on. From the alarm until that w
 sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
-is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a write run that goes on from one whose work `ccx undo` took out of the project and that was not put back by then (the answer names those that wait for a limit in `will_not_go_on`); a queue without that yes, or one you ended yourself (`--once`, Ctrl+C, `ccx stop`, also when the computer went down before the stop was confirmed); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
+is not as it left it (a file, a commit, another branch, `ccx undo`), or where somebody is at work; a write run that goes on from one whose work `ccx undo` took out of the project and that was not put back by then (the answer names those that wait for a limit in `will_not_go_on`); a queue without that yes, or one you ended yourself (`--once`, Ctrl+C, `ccx stop`, also when the computer went down before the stop was confirmed); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
 (`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 Nor does it spend money past a plan with nobody there: a tool that is nearly out of quota and would go on for money, or may, waits for its reset, also where you agreed to that
 in `quota.paid_overflow` ([features.md](features.md#paid-use-past-the-plan)); a run you start yourself goes by your yes.

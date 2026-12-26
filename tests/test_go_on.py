@@ -109,7 +109,7 @@ class Alarmed(Env):
         self.err = err.getvalue()
         return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
-    def detach(self, args, log, env, cwd=None):
+    def detach(self, args, log, env, cwd=None, lone=False):
         self.resumed.append(args)
         with mock.patch.dict(os.environ, env), mock.patch.object(lead, "_handed_on", env[lead.BEHIND]):
             try:
@@ -286,6 +286,24 @@ class GoesOn(Alarmed):
         self.rings()
         self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
         self.assertIn("mine.txt was changed", self.rec(rid)["go_on"]["why"])
+
+    def test_another_branch_checked_out_at_the_same_commit_keeps_it_from_going_on(self):
+        rid, _ = self.stopped()
+        self.git("checkout", "-q", "-b", "mine")
+        self.old(self.p.runs / rid / "final.lock", self.p.runs / rid / "run.json", ago=HOUR)
+        self.rings()
+        self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
+        self.assertIn("branch mine is checked out", self.rec(rid)["go_on"]["why"])
+
+    def test_without_git_it_goes_on_with_and_without_a_copy(self):
+        for on in ("false", "true"):
+            with self.subTest(no_git=on), tempfile.TemporaryDirectory() as d:
+                self.ccx("config", "set", "snapshots.no_git", on)
+                (Path(d) / "a.py").write_text("x = 1\n", encoding="utf-8")
+                rid, _ = self.stopped("--cwd", d)
+                self.assertEqual(self.rec(rid)["cwd"], str(Path(d).resolve()))
+                self.assertIsNone(standby._changed(self.p, rid, Path(d), time.time()))
+                self.ccx("stop", rid)
 
     def test_the_cap_of_the_job_holds_with_nobody_there(self):
         rid, _ = self.stopped("--max-usd", "0.01")

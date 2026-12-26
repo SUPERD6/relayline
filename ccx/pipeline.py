@@ -22,6 +22,7 @@ from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
 from .assessment import review_word
+from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
@@ -664,6 +665,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     its record with where it came from (`max_usd_from`) for `ccx resume`.
     What `ccx resume w-...` needs is written to the pipeline's folder at the start and the end of every stage."""
     from .workspace import full_tree
+    refuse_unless_every_line_runs(check)
     wid = "w-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     folder = p.state / "ways" / wid
     folder.mkdir(parents=True, exist_ok=True)
@@ -900,10 +902,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             if why:
                 return end("failed", name, why)
             rs["recheck"].remove(name)
-            if nothing_ok and nothing_changed(rec):
+            nothing, res = nothing_ok and nothing_changed(rec), compact(rec, cfg)
+            if nothing:
                 say_nothing(name)
-            passed(name)
-            return rec
+            if nothing or not why_stop(res.get("assessment"), ok=res.get("ok")):
+                passed(name)
+                return rec
+            # what it changed is in order now, but it had not done all of it: it goes on
         spent = _spent(rs)
         if prior and name in rs.get("judge", {}):
             # its run had ended when its ccx was cut off, before the pipeline wrote down how (#1256): judged now as
@@ -960,6 +965,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             if not (p.runs / rid / "run.json").exists():    # refused before it started (allowed_models, ...)
                 if sp and sp[-1].get("run") == rid:
                     sp.pop()                      # it never ran: what changes before the next run is by hand
+                if name == "docs" and (docs := rs["docs"]["runs"]) and docs[-1][1] is None:
+                    docs.pop()
                 try:
                     (p.runs / rid).rmdir()        # the empty folder new_run_id reserved; left if anything is in it
                 except OSError:

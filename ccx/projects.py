@@ -24,7 +24,7 @@ import re
 import subprocess
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from .jsonfile import atomic_json, read_json
 from .runners import git_exe
 
@@ -904,14 +904,30 @@ def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
     return out
 
 
+def _is_absolute(words: str) -> bool:
+    """A whole path, as this system or the other one writes it (Git Bash gives /d/x on Windows)."""
+    return any(kind(words.strip()).is_absolute() for kind in (PurePosixPath, PureWindowsPath))
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
-    when there is none or more than one."""
+    when there is none or more than one. A whole path names the project in that very folder or none."""
+    if words.strip().startswith(("~/", "~\\")):
+        words = os.path.expanduser(words.strip())
+    if os.name == "nt":                     # Git Bash writes D:\\x as /d/x
+        words = re.sub(r"^\s*/([A-Za-z])(?=/|$)", r"\1:/", words)
     e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")
     if e:
         return e
+    if _is_absolute(words):                 # a folder is that folder, never one with a name like it
+        around = [e for e in fold(cat).get("projects") or [] if _real(words) != _real(e["path"])
+                  and Path(_real(words)).is_relative_to(_real(e["path"]))]
+        raise ValueError(f"--project {words!r}: no project of the catalog is in exactly this folder"
+                         + (f"; it lies inside {max(around, key=lambda e: len(e['path']))['name']}, give that name if you "
+                            "mean it" if around else "")
+                         + "; `ccx projects` lists them, `ccx projects scan` looks for new ones")
     r = where(cat, words)
     if r["pick"]:
         picked = find(cat, r["pick"]) or {}
@@ -928,6 +944,13 @@ def resolve(cat: dict, words: str) -> dict:
     raise ValueError(f"--project {words!r} does not name one project: "
                      + (f"candidates {names}; give the name" if names else "nothing in the catalog fits; "
                         "`ccx projects` lists them, `ccx projects scan` refreshes"))
+
+
+def with_rules_now(e: dict, folder: Path | str) -> dict:
+    """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own."""
+    here = [str(f) for x in RULE_FILES if (f := Path(folder) / x).is_file()]
+    same = {os.path.realpath(x) for x in here}               # one file, however the way to it is written
+    return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if os.path.realpath(x) not in same)]}
 
 
 def approval_rules(e: dict, limit: int = 12) -> list[dict]:

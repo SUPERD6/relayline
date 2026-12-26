@@ -169,12 +169,13 @@ class Seen:
 
 class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
-    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less."""
+    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less. `opened_by`: the AI that
+    opened the person's page, "" when none did."""
 
-    def __init__(self, kind: str, name: str | None = None, project: Path | None = None):
+    def __init__(self, kind: str, name: str | None = None, project: Path | None = None, opened_by: str = ""):
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
-        self.kind, self.name = kind, name
+        self.kind, self.name, self.opened_by = kind, name, opened_by
         self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
@@ -503,8 +504,8 @@ class Reads:
         for x in asks:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
-                need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"], self.p, lang),       # its title: somebody wrote that
+                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200, commits=True), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"] + (f"; speaks against it: {x['against']}" if x.get("against") else ""), self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
@@ -526,6 +527,8 @@ class Reads:
             cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
+            if isinstance(day, dict) and day.get("unreadable"):
+                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd) + there)
             return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
         with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
             more = jobcost.raised(rec)
@@ -538,7 +541,7 @@ class Reads:
         after = "ask_leave" if x["kind"] == "big" else "ask_again" if x["kind"] == "job" and x["need"] not in ("job_other", "job_again") else None
         return clean(" ".join(filter(None, (say("ask_" + x["need"], self.p, lang=lang, **words), x["cmd"] and f"`{x['cmd']}`",
                                             x["url"] or x["kind"] == "issue" and x["id"],
-                                            after and say(after, self.p, lang=lang, **words)))))
+                                            after and say(after, self.p, lang=lang, **words)))), commits=True)
 
     # ---- for one caller ----
 

@@ -390,6 +390,8 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   **({"missing_cost_n": unknown} if unknown else {})})
             gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
     runs = rs["docs"]["runs"]
+    if not rs["runs"].get("docs"):
+        runs.clear()                                   # the stage never began (older records kept a place for it)
     for name in rs["runs"]:
         if name in rs["done"] or not (idle := _before(p, rs, name)[1]):
             continue

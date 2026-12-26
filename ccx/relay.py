@@ -12,8 +12,9 @@ import sys
 import time
 import uuid
 
-from .config import codex_write_reach, load_config, paths, relay_enabled
+from .config import codex_write_reach, load_config, paths, relay_enabled, require_hub
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
+from .check_shell import refuse_unless_every_line_runs
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
 from .agents.codex import reach_args, reach_note
@@ -50,6 +51,23 @@ def require_enabled(cfg: dict) -> None:
         raise ValueError("experimental relay is disabled; set relay.enabled true explicitly")
 
 
+def without(groups: list, mine) -> list:
+    """The hook groups of one event without the handlers whose command is `mine`; a group that had only those goes, every
+    other one stays as it is (even an empty one belongs to its owner)."""
+    out = []
+    for group in groups:
+        handlers = group.get("hooks", []) if isinstance(group, dict) else None
+        if not isinstance(handlers, list):
+            out.append(group)
+            continue
+        keep = [h for h in handlers if not (isinstance(h, dict) and mine(str(h.get("command", ""))))]
+        if len(keep) == len(handlers):
+            out.append(group)
+        elif keep:
+            out.append({**group, "hooks": keep})
+    return out
+
+
 def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     """Update only our handler; preserve third-party handlers even in the same group."""
     before = json.dumps(data, sort_keys=True)
@@ -63,21 +81,8 @@ def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     original_groups = hooks.get("StopFailure", [])
     if not isinstance(original_groups, list):
         return False
-    groups = []
-    removed = False
-    for group in original_groups:
-        if not isinstance(group, dict) or not isinstance(group.get("hooks", []), list):
-            groups.append(group)
-            continue
-        original = group.get("hooks", [])
-        handlers = [h for h in original
-                    if not (isinstance(h, dict) and "ccx" in str(h.get("command", ""))
-                            and " relay capture --hook" in str(h.get("command", "")))]
-        removed = removed or len(handlers) != len(original)
-        if len(handlers) == len(original):
-            groups.append(group)  # even an empty foreign group belongs to its owner
-        elif handlers:
-            groups.append({**group, "hooks": handlers})
+    groups = without(original_groups, lambda c: "ccx" in c and " relay capture --hook" in c)
+    removed = groups != original_groups
     if enabled:
         groups.append({"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]})
     if not enabled and not removed:
@@ -102,6 +107,7 @@ def make_check(cmd: str, source: str) -> dict:
         raise ValueError(f"unknown check source {source!r}")
     if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > CHECK_MAX_CHARS or "\x00" in cmd:
         raise ValueError(f"--check must be a non-empty command of at most {CHECK_MAX_CHARS} characters")
+    refuse_unless_every_line_runs(cmd)
     return {"cmd": cmd, "source": source, "sha256": hashlib.sha256(cmd.encode("utf-8")).hexdigest()}
 
 
@@ -256,6 +262,7 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
 
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
     from .stop import dispatch_guard
+    require_hub()
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
@@ -268,7 +275,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     from .available import why_not_paid
     if why := why_not_paid(paths(), cfg, target):       # as `ccx run` asks before a start
         raise ValueError(why)
-    from . import repofiles
+    from . import onlyperson, repofiles
+    onlyperson.first_change(cwd)
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
         raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
     if line := repofiles.notice(target, cwd):

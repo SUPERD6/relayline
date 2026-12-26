@@ -6,7 +6,7 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, keptgit, landed, lead, ledger, oslock, plan_check, printed, project,
+from . import (accept, autonomy, grant_dispatch, grants, keptgit, landed, lead, ledger, onlyperson, oslock, plan_check, printed, project,
                queue as wq, queuerules, unfinished, untracked, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
@@ -108,6 +108,8 @@ def _prepare(p, op, queue=None):
     pieces = {}
     for i in ids:
         it = items.get(i)
+        if merge and it and it.get("worktree") and (after := accept.own_end(p, root, it)[1]):
+            raise ValueError(accept.not_beforehand(after))
         pieces[i] = {**_metadata(p, it, merge), **_source(root, it, merge)}
         if it != raw.get(i):
             # judged() overlays the latest run and rejection. Keep the on-disk item for the locked read.
@@ -276,7 +278,7 @@ def guard(p, *, preview=None, undo_hash=None) -> grants.Guard:
     """Preview, approve or peek. Consuming needs the command's executor under its own lock."""
     def read(op):
         prepared = _prepare(p, op)
-        if op["kind"] == "undo" and undo_hash is not None and grants.content_hash({}, prepared["preview"]) != undo_hash:
+        if op["kind"] == "undo" and undo_hash is not None and grants.content_hash({}, landed.said_whole(prepared["preview"])) != undo_hash:
             # The page checked the whole dry run, including paths it must refuse. Never draft a different one.
             raise grants.Refused("changed", detail=prepared["preview"].get("refused") or "undo plan changed")
         return prepared if "pieces" in prepared else _target(p, op, prepared)
@@ -361,6 +363,7 @@ def _merge(p, gid, op):
             result = attempt(False, live)
             from .ability import after_verdict
             after_verdict(p)
+            onlyperson.settled(p, {x["run"] for x in result[0].get("accepted") or [] if x.get("run")})
             return result
 
         return _consume(p, gid, op, act, prepared=prepared, blocked=preview if code else None)

@@ -150,6 +150,7 @@ records = [
     "quota",
     "relay_lock",
     "relay_state",
+    "firstchange",
     "repofiles",
     "resources",
     "statefiles",
@@ -159,6 +160,7 @@ records = [
     "fixrounds",
     "notin",
     "wholejob",
+    "synced",
 ]
 # plan, run, check, review, judge, land, undo, hand over
 work = [
@@ -291,6 +293,7 @@ views = [
     "pagebuttons",
     "quotaview",
     "relay_hint",
+    "publish",
     "report",
     "tokenflow",
     "viewdata",
@@ -329,6 +332,7 @@ shells = [
     "commands.held",
     "commands.install",
     "commands.intake",
+    "commands.list_on",
     "commands.memory",
     "commands.models",
     "commands.owed",

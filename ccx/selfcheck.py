@@ -20,7 +20,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from . import agents, oslock
+from . import agents, firstchange, oslock
 from .childenv import for_questions
 from .config import ccx_argv
 from .gitpaths import remove_tree
@@ -229,6 +229,7 @@ def _run(p, cfg: dict, agent: str, tool, mode: str) -> dict:
         with Service(tool, look, leave) as service:
             env = _env(box, home, agent, service.url) | tool.setup(home, service.url)
             _repository(project, env)
+            firstchange.agree(project, "made by ccx for this check", box / "hub")
             said = _ccx(["run", "--from", "user", "--to", agent, *_model(cfg, agent), "--mode", mode, "--review", "off",
                          "--no-ab", "--no-escalate", "--no-fallback", "--no-subagents", "--context", "off", "--autonomy", "L2", "--new",
                          TASK],

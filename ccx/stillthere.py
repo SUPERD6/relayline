@@ -21,13 +21,23 @@ def record(p, run_id: str | None) -> dict | None:
 
 def names(root: Path, *args) -> set[str]:
     rc, out = autonomy._git(root, "-c", "core.quotepath=false", *args)
-    return set(out.splitlines()) if rc == 0 else set()
+    return {x for x in out.split("\n") if x} if rc == 0 else set()       # git quotes a "\n" in a name, and no other line end
 
 
 def merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
     """The tree a clean merge of the two gives; None on a conflict or a git before 2.38 (2.40 for --merge-base)."""
     rc, out = autonomy._git(root, "merge-tree", "--write-tree", *how, ours, theirs)
     return out.splitlines()[0] if rc == 0 and out else None
+
+
+def _is_tree(root: Path, tree: str | None, commit: str) -> bool:
+    """Is `tree` (None: git could not make it) just what that commit holds?"""
+    return bool(tree) and tree == autonomy._git(root, "rev-parse", f"{commit}^{{tree}}")[1]
+
+
+def _apart(root: Path, a: str, b: str) -> bool | None:
+    """Do the two hold different files? None: git cannot tell."""
+    return {0: False, 1: True}.get(autonomy._git(root, "diff-tree", "--quiet", a, b)[0])
 
 
 def own_way(root: Path, merge: str, tip: str) -> list[str]:
@@ -46,7 +56,7 @@ def _back(root: Path, out: str, at: str) -> str | None:
     """Is what the commit `out` took out in `at` again: "all" of it, "some" of it, or None."""
     def as_it_is(c: str, theirs: str, base: str) -> bool | None:        # does this merge change nothing there? None: a conflict
         tree = merge_tree(root, c, theirs, f"--merge-base={base}")
-        return tree and tree == autonomy._git(root, "rev-parse", f"{c}^{{tree}}")[1]
+        return _is_tree(root, tree, c) if tree else None
     if as_it_is(at, f"{out}^1", out):
         return "all"
     if (gone := as_it_is(at, out, f"{out}^1")) is not None:             # would taking it out once more change nothing?
@@ -140,10 +150,27 @@ def came_in(root: Path, sha: str, tip: str) -> tuple[str | None, str]:
     return next(((x[1], x[0]) for x in reversed(rows) if x[1] not in inside), (None, sha))
 
 
+def out_again(root: Path, base: str, work: str, tip: str) -> tuple[bool | None, set[str]]:
+    """(is all that came in between these two commits out of `tip` again, None: git cannot tell; its files that are not there as
+    they were before it)."""
+    brought, now = ({x.split("\t", 1)[1]: x.split()[3] for x in names(root, "diff-tree", "-r", "--no-renames", "--no-abbrev", base, at)}
+                    for at in (work, tip))                                      # {file: the id of its text, zeros when it is gone}
+    texts = {x for x in brought.values() if x.strip("0")}
+    files = {*brought} & {*now} | {n for n, x in now.items() if x in texts}     # by its text too: it may have another name by now
+    if not files:                                                               # under another name and edited there
+        moved = (x.split("\t") for x in names(root, "diff-tree", "-r", "-M", "--diff-filter=R", "--no-abbrev", work, tip))
+        files = {new for _, old, new in moved if old in brought}
+    if not files:
+        known = _apart(root, base, tip) is not None and _apart(root, base, work) == bool(brought)
+        return True if known else None, files
+    tree = merge_tree(root, tip, base, f"--merge-base={work}")          # would taking it out change nothing?
+    return _is_tree(root, tree, tip) if tree else None, files
+
+
 def not_all_there(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
     """`tip` has the piece's commit `sha` already: None when its changes are still there too, else why not (a revert
     leaves the commit in). What brought it in, a merge or the run itself, is merged again and must change nothing."""
-    if autonomy._git(root, "diff-tree", "--quiet", sha, tip)[0] == 0:
+    if _apart(root, sha, tip) is False:
         return None
     base, work = came_in(root, sha, tip)
     if not base:                                                # fast-forward: from where the run started
@@ -154,7 +181,7 @@ def not_all_there(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
     files = (names(root, "diff-tree", "-r", "--name-only", base, work)
              & names(root, "diff-tree", "-r", "--name-only", work, tip)) if known else set()
     tree = merge_tree(root, tip, work, f"--merge-base={base}") if files else None
-    if known and (not files or tree == autonomy._git(root, "rev-parse", f"{tip}^{{tree}}")[1]):
+    if known and (not files or _is_tree(root, tree, tip)):
         return None
     return ("its changes are not all there now, reverted maybe (改动不全在了，可能被撤掉过；要它就先撤销那次 revert)"
             if tree else "ccx cannot tell whether its changes are still there (无法确认它的改动还在不在)"

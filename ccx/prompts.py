@@ -291,8 +291,8 @@ You now run on a stronger model. Re-check the earlier reasoning, finish the orig
 
 
 def still_asked(result: dict | None) -> str:
-    """For the attempt after one that was blocked by a question: without it, it would go on as if nothing had been asked."""
-    asked = (result or {}).get("open_questions") if (result or {}).get("status") == "blocked" else None
+    """For the attempt after one that stopped at a question: without it, it would go on as if nothing had been asked."""
+    asked = (result or {}).get("open_questions") if (result or {}).get("status") in ("blocked", "partial") else None
     asked = " | ".join(str(x) for x in (asked if isinstance(asked, list) else [asked]) if str(x or "").strip())
     return asked and (f"\n\nThe attempt before you asked: {asked[:600]}\nLook for the answer in the project. If only a person can "
                       "know it, do not guess: end with status blocked and ask it again in open_questions.")

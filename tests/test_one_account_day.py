@@ -12,7 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, metering, needsyou, recover, snapshots  # noqa: E402
+from ccx import daymoney, ledger, livecap, metering, needsyou, queue, recover, snapshots  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -29,7 +30,9 @@ class Day(Env):
         self.p = Paths(self.hub)
 
     def cap(self, usd, more=""):
-        """The same daily_usd for the three names; `more` goes into [providers.deepseek]."""
+        """The same daily_usd for the three names, so that runs may take `usd` of it (daymoney.SPARE is kept back); `more` goes
+        into [providers.deepseek]."""
+        usd /= 0.75
         f = self.hub / "ccx" / "tiers.toml"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(f"[providers.deepseek]\ndaily_usd = {usd}\n{more}\n[providers.deepseek-codex]\ndaily_usd = {usd}\n"
@@ -131,13 +134,13 @@ class TestNoLimitWritten(Day):
         self.env["MINE_KEY"] = KEY
         self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\n')
         self.assertEqual({r["agent"]: r for r in self.go("agents")["agents"]}["mine"]["daily_usd"], 1)
-        self.assertEqual(self.left("mine"), (1, ""))
+        self.assertEqual(self.left("mine"), (0.75, ""))
         rec = self.rec(self.run_by("claude", "--provider", "mine", "--model", "dear")["run_id"])
-        self.assertEqual((rec["day_part"]["usd"], rec["day_part"]["daily_usd"]), (0.5, 1))
+        self.assertEqual((rec["day_part"]["usd"], rec["day_part"]["daily_usd"]), (0.375, 1))
         self.assertGreater(rec["attempts"][0]["ae_usd"], 1)
         before = self.calls()
         r = self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear"))
-        self.assertIn("mine: today's budget is used up (daily_usd = 1;", r.stdout + r.stderr)
+        self.assertIn("mine: today's budget is used up (daily_usd = 1, 25% of it kept for a request on its way;", r.stdout + r.stderr)
         self.assertEqual(self.calls(), before)
         self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\ndaily_usd = 5000\n')
         self.assertEqual(daymoney.limits(self.cfg(), "mine")[0][0], 5000)
@@ -151,6 +154,28 @@ class TestNoLimitWritten(Day):
 
     def test_a_subscription_has_none(self):
         self.assertEqual([daymoney.limits(self.cfg(), who) for who in ("claude", "codex")], [[], []])
+
+    def test_what_is_no_table_is_refused_in_words(self):
+        f = self.hub / "ccx" / "tiers.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        for table, who, value, asked in (("pay_per_token", "dsh", "false", "dsh"), ("pay_per_token", "codex", "false", "codex"),
+                                         ("pay_per_token", "dsh", "1.0", "deepseek"), ("providers", "glm", "true", "deepseek")):
+            with self.subTest(who=who, value=value, asked=asked):
+                f.write_text(f"[{table}]\n{who} = {value}\n", encoding="utf-8")
+                for r in (self.ccx(*self.argv(asked)), *([self.ccx("agents")] if who != "codex" else [])):
+                    self.assertIn(f"[{table}] {who} = {value.capitalize()} is not a table", r.stdout + r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_one_that_reports_only_at_its_end_says_so(self):
+        self.env["MINE_KEY"] = KEY
+        f = self.hub / "ccx" / "tiers.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('[providers.mine]\nagent = "gemini"\nenv = { GEMINI_API_KEY = "$MINE_KEY" }\n'
+                     'prices.flash = { input = 1, cached = 1, output = 1 }\n', encoding="utf-8")
+        r = self.ccx(*self.argv("gemini", "--provider", "mine", "--model", "flash", "--dry-run"))
+        self.assertEqual(json.loads(r.stdout)["max_usd_late"]["agents"], ["mine"], r.stdout)
+        self.assertIn("daily_usd cannot stop mine while it works", json.loads(r.stdout)["max_usd_late"]["note"])
 
 
 class TestTogether(Day):
@@ -176,7 +201,7 @@ class TestTogether(Day):
             with self.subTest(flags):
                 self.fresh()
                 part = self.rec(self.run_by("dsh", *flags, CCX_CAUSED_BY="ai:claude")["run_id"])["day_part"]
-                self.assertEqual((part["usd"], part["with"], part["held"], part["daily_usd"]), (usd, THREE, False, 1))
+                self.assertEqual((part["usd"], part["with"], part["held"], part["daily_usd"]), (usd, THREE, False, 1 / 0.75))
 
     def test_a_cap_kept_from_the_run_before_counts_as_it_was_given(self):
         """A connection's `--max-usd 2` is on every job it starts: that asks for no more of the day than any other job."""
@@ -202,11 +227,24 @@ class TestTogether(Day):
                 self.assertIn(f"ccx resume {out['run_id']}", out["hint"])
                 rec = self.rec(out["run_id"])
                 self.assertEqual((len(rec["attempts"]), rec["day_part"]["usd"], rec.get("max_usd_cap")), (1, 0.0001, None))
-                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {"cap": "daily_usd = 0.0002"}])
+                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {"cap": f"daily_usd = {0.0002 / 0.75}"}])
                 self.cap(1)                          # the next day, or more money: the old part does not hold it
                 on = self.go("resume", out["run_id"], "go on")
                 self.assertTrue(on["ok"], on)
                 self.assertGreater(self.rec(on["run_id"])["day_part"]["usd"], 0.4)
+
+    def test_a_quarter_is_kept_for_the_request_on_its_way(self):
+        self.cap(1.5)                                # daily_usd = 2
+        rec = self.rec(self.run_by("dsh", "--max-usd", "9")["run_id"])
+        self.assertEqual((rec["day_part"]["usd"], rec["day_part"]["daily_usd"]), (1.5, 2))       # stopped there while it works
+        f = self.put({**rec, "attempts": [{**rec["attempts"][0], "ae_usd": 1.5}]})
+        self.p.ledger.unlink()
+        rest, why = self.left()
+        self.assertEqual((rest, "daily_usd = 2, shared by deepseek, deepseek-codex, dsh, 25% of it kept" in why), (0, True), why)
+        _, no = daymoney.take(self.p, self.cfg(), "deepseek", {"run_id": "x", "attempts": []}, lambda: self.fail("it took a part"))
+        self.assertEqual((no["cap"], no["spent"]), (2, 1.5))
+        f.write_text(json.dumps({**rec, "attempts": [{**rec["attempts"][0], "ae_usd": 1.49}]}), encoding="utf-8")
+        self.assertAlmostEqual(self.left()[0], 0.01)
 
     def test_what_it_cost_before_another_agent_took_over_counts(self):
         """The part in the record is then the other account's, or there is none."""
@@ -314,7 +352,70 @@ class TestTogether(Day):
         self.assertAlmostEqual(self.left()[0], whole, places=6)
 
 
+class TestReadWhileItWorks(Day):
+    """Codex on an account billed per token: its session file says what it has used (#1616)."""
+    def test_a_question_is_stopped_at_its_part(self):
+        self.cap(0.0002)
+        t0 = time.monotonic()
+        out = self.go("ask", "--from", "user", "--to", "deepseek-codex", "--model", "deepseek-flash", "look", **HANG)
+        self.assertLess(time.monotonic() - t0, 40)
+        self.assertEqual((out["ok"], out["kind"]), (False, "max_usd"), out)
+        self.assertNotIn("--ephemeral", self.calls()[-1]["argv"])                   # that keeps no such file
+        self.assertIs(self.rec(out["run_id"])["session_kept"], True)                # so `ccx archive` looks after it
+        self.go("ask", "--from", "user", "--to", "codex", "look")
+        self.assertIn("--ephemeral", self.calls()[-1]["argv"])                      # a subscription's leaves none, as before
+
+    def test_with_a_home_of_its_own(self):
+        own = self.hub.parent / "own-codex"
+        own.mkdir(exist_ok=True)
+        self.cap(0.0002)
+        f = self.hub / "ccx" / "tiers.toml"
+        text = f.read_text(encoding="utf-8").replace("[providers.deepseek-codex]\n", f"[providers.deepseek-codex]\nenv.CODEX_HOME = {json.dumps(str(own))}\n")
+        f.write_text(text, encoding="utf-8")
+        t0 = time.monotonic()
+        out = self.run_by("deepseek-codex", "--model", "deepseek-flash", **HANG)
+        self.assertTrue(list(own.rglob("rollout-*.jsonl")), "it wrote elsewhere")
+        self.assertLess(time.monotonic() - t0, 40)
+        self.assertEqual(out["kind"], "max_usd", out)
+        self.assertGreater(self.rec(out["run_id"])["attempts"][0]["ae_usd"], 0)
+
+
 class TestHeld(Day):
+    def test_a_record_nobody_can_read_holds_all_of_the_day(self):
+        self.cap(1)
+        child, rid = self.start(*self.argv("deepseek", "--model", "deepseek-flash"), FAKE_STATUS="hang", FAKE_HANG_S="60")
+        rec, f = self.rec(rid), self.p.runs / rid / "run.json"
+        with mock.patch("ccx.ledger.look_record", side_effect=lambda x, *a, _look=ledger.look_record: (None, ledger.REFUSED) if x == f else _look(x, *a)):
+            for who in THREE:
+                rest, why = self.left(who)
+                self.assertEqual((rest, f"the record of run {rid} cannot be read" in why), (0, True), why)
+            _, no = daymoney.take(self.p, self.cfg(), "dsh", {"run_id": "x", "attempts": []}, lambda: self.fail("it took a part"))
+            self.assertEqual((no["cap"], no["spent"]), (no["day"]["daily_usd"], round(no["day"]["daily_usd"], 4)))
+            self.assertEqual(self.left("claude"), (None, ""))
+            self.assertEqual(no["day"]["unreadable"], [rid])
+            closed = lambda x, *a, _stat=Path.stat, **k: (_ for _ in ()).throw(PermissionError()) if x.parent == f.parent else _stat(x, *a, **k)
+            hit = {**no, "stopped_before": "attempt"}
+            self.assertNotIn("raise", livecap.go_on(hit))                            # nor is that said later
+            self.assertNotIn("raise", workqueue._go_on({"id": "q1", "why": queue.STOPPED, "cap_hit": workqueue._cap_hit(hit)}))
+            self.assertEqual(needsyou._used_up(hit), ["w_day_unreadable", {"runs": rid}])
+            with mock.patch.object(Path, "stat", closed):                            # its folder is closed: the folder's own time tells
+                self.assertEqual(self.left("dsh")[0], 0)
+                was = f.parent.stat().st_mtime
+                os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)
+                self.assertAlmostEqual(self.left("dsh")[0], 1)
+                os.utime(f.parent, (was, was))
+        self.assertAlmostEqual(self.left("dsh")[0], 0.5)                             # it can be read again
+        self.ccx("stop", rid)
+        self.p.ledger.unlink(missing_ok=True)
+        f.write_text("{", encoding="utf-8")                                          # damaged for good
+        self.assertEqual(self.left()[0], 0)
+        r = self.ccx(*self.argv("dsh"))
+        self.assertIn(f"the record of run {rid} cannot be read", r.stdout + r.stderr)
+        self.assertNotIn("raise it", r.stdout + r.stderr)                            # a higher cap would not help
+        for x in f.parent.iterdir():
+            os.utime(x, (time.time() - 86400 * 1.5,) * 2)
+        self.assertEqual(self.left(), (1, ""))                                       # not today's money
+
     def test_a_run_at_work_holds_its_part_until_it_ends(self):
         self.cap(1)
         child, rid = self.start(*self.argv("deepseek", "--model", "deepseek-flash"), FAKE_STATUS="hang", FAKE_HANG_S="60")

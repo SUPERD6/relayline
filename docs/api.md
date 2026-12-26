@@ -89,6 +89,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
   same files stays too; in the same place, and it answers `cannot` and touches nothing. A job that you accepted, had changed and accepted
   once more goes out from the last round back, all of them or none, and `back` brings all of them in again.
   When ccx was killed while a later round came in over one that was there already (or while `back` brought them in), `can` has only `accept`: that finishes it, and then all of it can go out.
+  When the note of an earlier accept is damaged or gone, `in_folder` is `unknown`, `can` has neither `accept`, `undo` nor `bring_back`, `heed` says why, and both calls answer `cannot` with the name of the note.
 - What git merged into the project (a piece of a queue, or `ccx q accept`) is not taken back here: the answer names `ccx undo RUN`,
   which does it in a terminal with one new commit. The row then says `undone`, and to have it back you revert that commit.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed
@@ -195,7 +196,7 @@ you get:
 | `asked` | `text`, may be missing | What was asked for, as it was said |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
 | `problem` | `text`, may be missing | Why it did not work |
-| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold |
+| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
@@ -811,6 +812,8 @@ What you should know before it starts. Words may be added.
 | `quota_low` | the one you want has little quota left |
 | `quota_out` | the one you want has none left |
 | `signed_out` | nobody is signed in, on this computer, to the one that would do it |
+| `first_change` | no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project |
+| `first_typed` | no AI has changed files in this project before, and starting it from here does not show that it is you who agrees: it waits until you have typed the line that `start` answers |
 | `no_undo` | it cannot be taken back afterwards |
 | `cost_unknown` | its cost cannot be told |
 | `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |

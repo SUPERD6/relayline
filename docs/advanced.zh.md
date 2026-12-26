@@ -87,7 +87,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `intake` | 不推荐（直接把 issue 链接给总管会话）。你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
-| `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
+| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 自己建的技能链接、登记的 MCP 服务；后来被改过的、没有记录的留着并点名；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
@@ -108,8 +108,10 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 `ccx q nod` 是对现在没做完的每一块一次点头，某一块自己拆出来的小块也算。之后 `ccx q run --bg` 一块块做下去，不再问；
 重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；最多试 `defaults.queue_failure_limit` 次（3 次），
-连着两次同一个错就停。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你用 `ccx q decide` 回答、
-再运行 `ccx q run`，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。要改文件又只能共用项目文件夹的块
+连着两次同一个错就停。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
+`ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。你开跑过、自己跑到头的单子，剩下的都在等回答
+或等补审（`review.late`）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
+你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
 （有没提交的改动，或者不在 git 里），一块一块轮着做；只读但带检查的块，也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
@@ -184,7 +186,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `routing.require_ready`（`true`） | 优先已安装且有本地登录证据的 CLI | 普通功能 |
 | `routing.auto_paid`（`false`） | 按量付费的那家只在你点名，或者写进 `[review]` 当审查者时才用；`true`：密钥放好以后，`--to auto` 也可以选它（不超过它的 `daily_usd`） | 实验性（只用假程序测过） |
 | `routing.default`（`auto`） | `self_first`：先自己做的派活门（[self-first](self-first.zh.md)） | 实验性（未实测） |
-| `routing.small_self`（`false`） | `route` 和 `propose` 建议小活自己做（[小任务](small-tasks.zh.md)） | 实验性（等实测一轮支持） |
+| `routing.small_self`（`true`） | `route` 和 `propose` 建议小活自己做；点名交给谁的照派（[小任务](small-tasks.zh.md)） | 2026-12-26 起默认开，维护者看 pg1 的结果定的；「1 个文件」这个界线没测过 |
 | `routing.small_self_by`（`files`）、`routing.small_self_files`（1） | “小”按什么量：文件数，或 `cost` | `cost`：实验性 |
 | `routing.small_self_overhead_usd`（0.035）、`routing.small_self_quota`（0.9） | `cost` 的门槛，和用到多少额度后小活照旧委派 | 实验性（0.035 是 pg1 账本中位数） |
 | `routing.small_self_run`（`false`） | 对主导拒绝小活的 `ccx run`；`--force` 可绕过 | 实验性 |
@@ -287,7 +289,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外，`quota.routing` 设为 `off` 时也不排；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（真的换过一次，2026-12-23：Antigravity 的活换给 Claude，当时还没写任何文件；额度排序和其他情况只有假 CLI 和重放样本） |
 | `quota.paid_overflow`（空） | 你对「套餐用完接着付费」说的话：`agent=off` / `on`（你看过开关），`agent=ok` 或日期（同意接着花真钱）；[细节](features.zh.md#用完套餐接着付费) | 只用假命令行试过 |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
-| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
+| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish`。只发 `usage/index.html` 和 `usage/summary.json` 两份；那里有别的已暂存文件或没推的提交，就停下并说明；放在 GitHub 上的必须是私有仓库，靠 `gh` 去问（这时要装 `gh`）。别的网站没法问，回执里写 `not checked` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
 | `ui.agent_friendly`（`off`） | 给桌面 agent 用的固定布局 `ccx ui`（[功能](features.zh.md)） | 实验性（还没有真的桌面 agent 点过一遍） |
 | 环境变量 `CCX_NO_BENCH_REFRESH=1` | 开局不做每周一次的公开基准刷新 | 普通功能 |

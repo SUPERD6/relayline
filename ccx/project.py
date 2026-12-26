@@ -15,8 +15,10 @@ import re
 import shutil
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 from . import memory, oslock, tailread
@@ -195,6 +197,18 @@ def _slug(name: str) -> str:
     return stem[:80] or "item"
 
 
+def _new_file(folder: Path, name: str) -> Path:
+    """An empty file of that name that was not there before, `-2`, `-3` ... before its ending when the name is taken: also when
+    two ccx ask at the same moment, only one of them gets a name."""
+    first = folder / name
+    for n in range(1, 10_000):
+        f = first if n == 1 else first.with_name(f"{first.stem}-{n}{first.suffix}")
+        with suppress(FileExistsError):
+            f.open("xb").close()
+            return f
+    raise FileExistsError(f"{first}: too many files of that name")
+
+
 def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None = None,
               name: str | None = None) -> dict:
     """Keep the original in inbox/, put ONE line about it in the journal (that line is all the other
@@ -202,12 +216,16 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     pp = ProjectPaths(root)
     pp.inbox.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d")
-    if src is not None:
-        dst = pp.inbox / f"{stamp}-{_slug(name or src.name)}"
-        shutil.copy2(src, dst)
-    else:
-        dst = pp.inbox / f"{stamp}-{_slug(name or 'note')}.md"
-        dst.write_text(text or "", encoding="utf-8")
+    dst = _new_file(pp.inbox, f"{stamp}-{_slug(name or src.name)}" if src is not None else f"{stamp}-{_slug(name or 'note')}.md")
+    try:
+        if src is not None:
+            shutil.copy2(src, dst)
+        else:
+            dst.write_text(text or "", encoding="utf-8")
+    except BaseException:
+        with suppress(OSError):
+            dst.unlink()            # nothing was kept in it
+        raise
     rel = dst.relative_to(root).as_posix()
     try:
         entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
@@ -218,18 +236,45 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     return {"saved": rel, "journal": entry}
 
 
-def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False, later: list | None = None) -> str:
+def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = False, later: list | None = None,
+               *, budget: int | None = None, used: int = 0) -> str:
     """`in_a_turn`: said to a conversation that is already open, which no session start shows a handoff to it.
     `later`: as in `memory.delta`."""
-    new = memory.delta(ProjectPaths(root), me, advance=advance, later=later)
+    marks = [] if budget is not None else later
+    new = memory.delta(ProjectPaths(root), me, advance=advance, later=marks)
     if not new:
         return ""
+    new.sort(key=lambda e: e["seq"])
     lines = [f"[ccx project {root.name}: new since your last session]"]
     to_me = re.compile(rf"Handoff (\S+) -> (?:{re.escape(me)}|any): .*\(full text: (\S+)\)$", re.S)
     if in_a_turn and (got := [m for e in new if e["topic"] == "handoff" and (m := to_me.match(e["text"]))]):
         lines.append(f"A handoff to you from {got[-1][1]} waits in {got[-1][2]}. Only if the person wants you to go on with that "
-                     "work: read it first, and say in one line how far it got and what is next.")       # first: the end is cut
-    lines += [f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in new]
+                     "work: read it first, and say in one line how far it got and what is next.")
+    used += sum(len(s) + 1 for s in lines[1:])  # like the board, count the content after the heading
+    i = 0
+    for seq, group in groupby(new, key=lambda e: e["seq"]):
+        batch = list(group)  # A single cursor cannot stop between two notes sharing a number.
+        rows = [f"- #{seq} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in batch]
+        if budget is not None and used + len("\n".join(rows)) > budget:
+            path = (root / ".ccx" / "journal.jsonl").resolve().as_posix()
+            if i == 0:
+                # A busy board must not starve the journal. The reader may be in a different worktree.
+                size = max(32, min(160, (budget - used - len(path)) // len(batch) - 28))
+                rows = [f"- #{seq}: {e['text'][:size]} …" for e in batch]
+                rows[-1] += f" (full: {path})"
+            else:
+                lines.append(f"… {len(new) - i} more unread project notes next turn (from #{seq} in {path})")
+                if marks:
+                    marks = [partial(marks[0], new[i - 1]["seq"])]
+                break
+        lines.extend(rows)
+        used += sum(len(row) + 1 for row in rows)
+        i += len(batch)
+    if budget is not None and marks:
+        if later is None:
+            marks[0]()
+        else:
+            later.extend(marks)
     return "\n".join(lines)
 
 

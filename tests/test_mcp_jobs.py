@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
+from ccx import firstchange, holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
 from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -86,6 +86,8 @@ class Client:
 
 
 class JobsEnv(AdapterEnv):
+    agreed = True          # that AIs change its project: the server starts with -S and loads no tests/agreed
+
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -97,6 +99,8 @@ class JobsEnv(AdapterEnv):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(self.repo), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
+        if self.agreed:
+            firstchange.agree(self.repo, hub=Path(self.hub))
         self.env["FAKE_WRITE"] = "half.py=x = 1"
         self.clients = []
 
@@ -232,6 +236,22 @@ class TestJobs(JobsEnv):
                 out = jobs._short("r1", {**rec, "capacity_recovery": moves}, False)
                 self.assertEqual((out["state"], "moved" in out), ("failed", False))
                 self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
+
+    def test_a_receipt_masks_a_password_before_the_cut(self):
+        """Every line of it: a cut could leave the middle of one."""
+        said = 'run it with --password "hunter2 correct horse" now ' + "x" * 600
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "finished", "kind": "error",
+               "attempts": [], "error": said, "quota_no_switch": {"why": said},
+               "result": {"status": "done", "summary": said, "open_questions": [said], "stay_in_folder": said},
+               "review": {"verdict": "not-run", "error": said, "passed_over": [said], "issues": [said]}}
+        jobs = self._jobs()
+        for out in (jobs._short("r1", rec, False), jobs._part("r1", rec, "summary"), jobs._part("r1", {**rec, "result": {}}, "summary")):
+            text = json.dumps(out)
+            self.assertIn("--password [redacted]", text)
+            for word in ("hunter2", "correct"):
+                self.assertNotIn(word, text)
+        self.assertEqual(mcp_jobs._cut("take over at " + "ab12" * 10, 240), "take over at " + "ab12" * 10)     # a commit
+        self.assertEqual(mcp_jobs._cut("sign with " + "ab12" * 16, 240), "sign with [redacted]")
 
     def test_what_a_stopped_job_left_behind_is_named(self):
         rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",
@@ -989,6 +1009,24 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.ccx(*shlex.split(out["only_the_person"].split("run: ccx ")[1])).returncode, 0)
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
+
+    def test_rules_written_since_the_last_scan_count_too(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        (self.repo / "CLAUDE.md").write_text("# Rules\n- Ask the owner for approval before any change.\n", encoding="utf-8")
+        out = self.client().call("run", task="add half.py", to="codex")
+        self.assertEqual((out["state"], out.get("rules")), ("needs the person", ["- Ask the owner for approval before any change."]), out)
+        self.assertEqual(self.runs(), [])
+
+    def test_the_rules_of_a_folder_inside_a_listed_project_count_for_it(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        part = self.repo / "part"
+        part.mkdir()
+        (part / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change here.\n", encoding="utf-8")
+        jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write")
+        jobs.project = part
+        with mock.patch.dict(os.environ, self.env):
+            jobs.p = Paths(self.hub)
+            self.assertEqual((jobs._consent("read", None) or {}).get("rules"), ["- Ask the owner for approval before any change here."])
 
     def test_the_list_of_projects_is_needed_once_there_is_one(self):
         self._waits_for_the_person()

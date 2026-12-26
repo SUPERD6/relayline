@@ -213,13 +213,13 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
 
 def keep_prompt(run_dir, text: str) -> str | None:
     """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
-    from .transcript import redact
+    from .transcript import redact_words
     name, n = PROMPT, 1
     while (run_dir / name).exists():             # one file for each that went on
         n += 1
         name = PROMPT.replace(".", f"-{n}.")
     try:
-        (run_dir / name).write_text(redact(text), encoding="utf-8", errors="replace")
+        (run_dir / name).write_text(redact_words(text), encoding="utf-8", errors="replace")
         return name
     except OSError:
         return None

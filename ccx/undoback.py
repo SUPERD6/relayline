@@ -19,6 +19,7 @@ from .untracked import behind_link, blobs, marks_of, undo_path
 
 NO_FILTER = (b"unspecified", b"unset")
 _UNKNOWN = object()
+EMPTY = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")      # no text in it
 
 
 def _git(repo: Path, *args: str, data: bytes = b"") -> bytes:
@@ -31,6 +32,48 @@ def far(repo: Path) -> Path:
     if os.name != "nt" or str(repo).startswith("\\\\"):
         return repo
     return Path("\\\\?\\" + str(repo.absolute()))
+
+
+def beside(repo: Path, base: str, names: list[str], untracked: list[str]) -> list[str]:
+    """The files that an undo or an accept, killed as it changed them, left with a file beside them (ccx/swap.py). `names`: files that
+    may be gone for that, `untracked`: what lies about now."""
+    top, left = far(repo), {n for n in untracked if swap.LEFT.fullmatch(Path(n).name)}
+    out = [n for n in names if os.path.lexists(swap.aside(top / n))]
+    if left:
+        folders = {Path(n).parent for n in left}
+        with suppress(OSError, subprocess.CalledProcessError):
+            for said in (["ls-files", "-z", "--full-name"], ["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]):
+                names = [*names, *map(os.fsdecode, _git(repo, *said).split(b"\0"))]
+        out += [n for n in names if n and Path(n).parent in folders and swap.aside(Path(n)).as_posix() in left]
+    outside = behind_link(repo, out) if out else ()
+    return [n for n in dict.fromkeys(out) if n not in outside]
+
+
+def recover(repo: Path, names: list[str], clean: bool) -> bool:
+    """Whether one of these (of `beside`) is where it belongs again. `clean`: what lies beside one that is there goes, when git
+    has that text too. The project's lock is held."""
+    top, moved = far(repo), False
+    for n in names:
+        with suppress(OSError):
+            if os.path.lexists(top / n):
+                if not clean:
+                    continue
+                old = swap.aside(top / n)
+                text = os.fsencode(os.readlink(old)) if old.is_symlink() else old.read_bytes()
+                had = not text or any(_has(repo, x) for x in {text, text.replace(b"\r\n", b"\n")})
+                swap.recover(top, {n: (swap.print_of(old),) if had else ()}, strict=False)
+            else:
+                swap.recover(top, {n: ()}, strict=False)
+            moved = True
+    return moved
+
+
+def _has(repo: Path, text: bytes) -> bool:
+    """Whether git keeps this text, so that it is no loss."""
+    try:
+        return _git(repo, "cat-file", "-t", _git(repo, "hash-object", "--stdin", data=text).decode().strip()).strip() == b"blob"
+    except subprocess.CalledProcessError:
+        return False
 
 
 # ---- files the run made ----
@@ -46,18 +89,27 @@ def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
     return out
 
 
-def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
+def exact(repo: Path, read: dict[str, str]) -> dict[str, str] | None:
+    """{name: the id of its bytes} of those of `read` ({name: git's id of its text}) where the two differ: git takes other line
+    ends for the same text. None when one of them cannot be read any more."""
+    got = blobs(repo, [*read], exact=True)
+    return {n: x for n, x in got.items() if x != read[n]} if len(got) == len(read) else None
+
+
+def written_since(repo: Path, names: list[str], ends: list[dict], in_git: bool = False) -> list[str]:
     """Those of these files, which the run made and git did not track when it ended, that somebody wrote in since. `ends`: the
-    undo.json of the runs that ended last."""
+    undo.json of the runs that ended last. `in_git`: git tracks them now, and may have written them with other line ends itself."""
     was = [(e.get("end_blobs") or {}, e.get("end_ts")) for e in ends]
     now = blobs(repo, [n for n in names if any(n in b for b, _ in was)])
+    bytes_now = {} if in_git else blobs(repo, [*now], exact=True)
     out = []
     for n in names:
         if n.endswith("/"):                         # a repository of its own, which undo never moves
             continue
         known = [b[n] for b, _ in was if n in b]
         if known:
-            if now.get(n) not in known:
+            by_bytes = [e["end_raw"].get(n, e["end_blobs"][n]) for e in ends if n in (e.get("end_blobs") or {}) and isinstance(e.get("end_raw"), dict)]
+            if now.get(n) not in known or not in_git and len(by_bytes) == len(known) and bytes_now.get(n) not in by_bytes:
                 out.append(n)
             continue
         # too big to be read then, one too many, or a link: by its size and time; a run of an older ccx has only the time it ended
@@ -131,6 +183,75 @@ def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, byt
                 mode, _, blob = said.split()
                 out[os.fsdecode(name)] = (mode, blob)
     return out
+
+
+def staged_before(repo: Path, base: str, start: str | None, names: list[str]) -> dict[str, str]:
+    """{name: its entry in the index as the run began} where that was another version than the file itself had."""
+    if not names or not start or start == base:
+        return {}
+    was, files = _rows(repo, start, names), _rows(repo, base, names)
+    return {n: _entry(x) for n, x in was.items() if n in files and x != files[n] and b"160000" not in (x[0], files[n][0])}
+
+
+def _entry(row: tuple[bytes, bytes]) -> str:
+    return os.fsdecode(b"%s %s 0" % row)
+
+
+def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, str]:
+    """{name: its entry in the index before that} of those that these `runs` (their undo.json, first to last) gave another one,
+    which is there still. What somebody staged between two of them is not theirs, and it is as far back as this goes.
+    `index(names)`: {name: its entries} now."""
+    if not all(s.get("index_began") and s.get("end_index") for s in runs):         # then nobody can tell whose it is
+        return {}
+    names = set()
+    for snap in runs:
+        names |= {os.fsdecode(n) for n in _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", snap["index_began"], snap["end_index"]).split(b"\0") if n}
+    now = {n: x[0] for n, x in (index(sorted(names)) or {}).items() if len(x) == 1 and not x[0].startswith("160000")} if names else {}
+    trees = [[_rows(repo, snap[k], sorted(now)) for k in ("index_began", "end_index")] for snap in reversed(runs)] if now else []
+    out = {}
+    for n, entry in now.items():
+        at = entry
+        for was, left in trees:
+            if at != (_entry(left[n]) if n in left else ""):                       # somebody's own from here on
+                break
+            at = _entry(was[n]) if n in was else ""
+        if at and at != entry:
+            out[n] = at
+    return out
+
+
+def as_left(rounds: list[dict], ours: dict[str, tuple]) -> dict[str, tuple]:
+    """What `Join` has to know (the last of `touched`) of files in `ours`, which are as the last run left them."""
+    out = {}
+    for snap in rounds:
+        marks = {unquoted(raw): mark for raw, mark in (snap.get("end_marks") or {}).items() if _readable(raw)}
+        out |= {n: (ours[n], text, marks[n]) for n, text in (snap.get("end_texts") or {}).items() if n in ours and text and n in marks}
+    return out
+
+
+def only_staged(repo: Path, names: list[str], trees: list[str | None], runs: list[dict]) -> list[str]:
+    """Those of which the index holds a version that nothing else has: not the file as it is now, not any of these trees, and
+    none of these `runs` (their undo.json) put it there."""
+    entries, left = b"", {}
+    for i in range(0, len(names), 100):
+        entries += _git(repo, "ls-files", "-s", "-z", "--full-name", "--", *names[i:i + 100])
+    for row in entries.split(b"\0"):
+        said, _, name = row.partition(b"\t")
+        if name and said[:6] != b"160000" and said.endswith(b" 0") and (blob := said.split()[1]) not in EMPTY:
+            left[os.fsdecode(name)] = blob
+    for tree in dict.fromkeys(t for t in trees if t):
+        if not left:
+            break
+        with suppress(OSError, subprocess.CalledProcessError):         # git has cleaned it up
+            has = _rows(repo, tree, sorted(left))
+            left = {n: blob for n, blob in left.items() if n not in has or has[n][1] != blob}
+    for snap in runs if left else ():
+        if snap.get("index_began") and snap.get("end_index"):          # else nobody can tell who staged it
+            with suppress(OSError, subprocess.CalledProcessError):
+                was, then = (_rows(repo, snap[k], sorted(left)) for k in ("index_began", "end_index"))
+                left = {n: blob for n, blob in left.items() if was.get(n) == then.get(n) or then.get(n, ("", ""))[1] != blob}
+    now = blobs(repo, sorted(left)) if left else {}
+    return sorted(n for n, blob in left.items() if now.get(n, "").encode() != blob)
 
 
 def _where(repo: Path, ours: dict[str, tuple[Path, str | list]]) -> dict[str, tuple[bytes, bytes]]:
@@ -290,7 +411,9 @@ class Join:
             if len(entry) > 1 or stage != "0" or mode not in ("100644", "100755"):
                 return None
             to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == left[0] else mode
-            if os.fsencode(blob) not in (before[1], began[1] if began else None):
+            if began and began[1] != before[1] and os.fsencode(blob) == left[1]:        # the run staged it over what was staged
+                row = f"{os.fsdecode(began[0])} {os.fsdecode(began[1])} 0"
+            elif os.fsencode(blob) not in (before[1], began[1] if began else None):
                 was_in = self._text(blob)
                 if (to := without.join(end, was_in, start)) is None:
                     return None
@@ -386,17 +509,17 @@ class Steps:
         for n, was in self.was.items() if self.git_wrote else ():
             f = repo / n
             try:
-                if (swap.print_of(f) or None) == was:
+                if (now := swap.print_of(f) or None) == was:
                     continue
                 if os.path.lexists(f) and not self._gits(n):
                     left.append(n)
                 elif was is None:
-                    swap.remove(repo, f)
+                    swap.remove(repo, f, now)
                 elif swap.print_of(copies / n) == was:
-                    swap.place(copies / n, f)
+                    swap.place(copies / n, f, now)
                 else:
                     left.append(n)
-            except OSError:
+            except (OSError, swap.Cannot):
                 left.append(n)
         if self.loose and self.loose.done:
             left += swap.put_back(repo, self.loose.moves)

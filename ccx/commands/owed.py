@@ -1,12 +1,14 @@
 """`ccx owed`: the work that is not reviewed yet, and the later review of it (ccx/owed.py, ccx/latereview.py)."""
 from __future__ import annotations
 
+import contextlib
 import time
 
-from .. import latereview, ledger, oslock, owed
+from .. import latereview, ledger, oslock, owed, queuerules
 from ..assessment import review_word
 from ..config import load_config, paths
 from .common import _out
+from .list_on import news
 
 
 def _row(p, rec: dict) -> dict:
@@ -20,6 +22,13 @@ def _row(p, rec: dict) -> dict:
     row["left_to_you"] = owed.left_to_you(rec)
     row["being_reviewed"] = True if owed.being_made(p, rec["run_id"]) else None
     return {k: v for k, v in row.items() if v not in (None, "", [])}
+
+
+def _lists(p, run_id: str, due: bool) -> None:
+    """What waited for this review goes on by itself, where the person said yes to the whole list."""
+    with contextlib.suppress(OSError, ValueError):
+        for root in queuerules.lists_of(ledger.load_run(p, run_id)):
+            news(root, **({latereview.OFF: ""} if due else {}))          # set for this process, not for the work of the list
 
 
 def cmd_owed(a) -> int:
@@ -41,7 +50,7 @@ def cmd_owed(a) -> int:
     if a.due and not owed.on(cfg):
         return 0
     try:
-        done = latereview.pay_all(p, cfg, only=a.id, due=a.due)
+        done = latereview.pay_all(p, cfg, only=a.id, due=a.due, then=lambda run_id: _lists(p, run_id, a.due))
     except oslock.Busy:
         _out({"reviewed": [], "next": "another ccx is making these reviews right now"})
         return 0

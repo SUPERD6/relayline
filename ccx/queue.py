@@ -23,8 +23,10 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import random
 import re
+import sys
 import threading
 import time
 import uuid
@@ -437,11 +439,11 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
-       "cap_hit": {"said": str, "day?": bool, "usd?": float},
+       "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float},
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
 STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
 
@@ -718,6 +720,12 @@ def _waiting_twin(q: dict, want: dict) -> dict | None:
     return twin and {**body(twin), "id": twin["id"], "status": "todo", "to_confirm": WAITS}
 
 
+def _title(brief, size: int = 60) -> str:
+    """The beginning of a brief, for a piece that was given no title; secrets are masked before the cut, not after."""
+    from .transcript import redact_words
+    return redact_words(str(brief)[:4000], commits=True)[:size]
+
+
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
               piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
@@ -798,6 +806,7 @@ def current_budget(root: Path) -> float | None:
 
 
 def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
+    """`lower_only`: never above the one that is there when it is written."""
     with _lock(root):
         if lower_only:
             current = current_budget(root)
@@ -909,11 +918,12 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
             continue
         o = q["items"][j]
         st = o["status"]
+        first = before and it["id"] not in prerequisites(q, j)       # not one that waits for this very piece (a part of a split)
         if overlaps(it, o):
-            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
                     or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
                 out.append(j)
-        elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
+        elif (st == "doing" or (first and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
     return out
 
@@ -1457,7 +1467,7 @@ def parse_split(result: dict | None) -> list[dict] | None:
     out = []
     for p in pieces if isinstance(pieces, list) else []:
         if isinstance(p, dict) and p.get("brief"):
-            out.append({"title": str(p.get("title") or p["brief"][:60]), "brief": str(p["brief"]),
+            out.append({"title": str(p.get("title") or _title(p["brief"])), "brief": str(p["brief"]),
                         "deps": [int(d) for d in p.get("deps", []) if isinstance(d, int)]})
     return out or None
 
@@ -1465,15 +1475,99 @@ def parse_split(result: dict | None) -> list[dict] | None:
 LEAST_CAP = 0.000001
 
 
-def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = None) -> float | None:
+def named_cap(it: dict, typed: float | None, since: float | None = None) -> float | None:
     """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
-    piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
-    unless the part is started `alone`, by its ID with --retry (#1944). `since`: when `typed` was said, if ccx says it again
-    now; what a person named for this piece after that (`cap_at`) holds."""
-    share = it.get("cap_share")
-    if typed is None or since is not None and (it.get("cap_at") or 0) > since:
-        return it.get("max_usd")
-    return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
+    piece it starts. `since`: when `typed` was said, if ccx says it again now; what a person named for this piece after that
+    (`cap_at`) holds. For a part of a split piece see `may_cost`."""
+    return it.get("max_usd") if typed is None or since is not None and (it.get("cap_at") or 0) > since else typed
+
+
+def _cost(q: dict, it: dict) -> float:
+    """What this piece and its parts have cost."""
+    return float(it.get("cost_usd") or 0) + sum(_cost(q, k) for k in children(q, it["id"]))
+
+
+def _unknown(q: dict, it: dict) -> bool:
+    """Has this piece, or one of its parts, cost something nobody knows?"""
+    return bool(it.get("cost_unknown")) or any(_unknown(q, k) for k in children(q, it["id"]))
+
+
+def payer(q: dict, it: dict, own: bool = True) -> dict:
+    """Whose cap pays for this part: the piece that was split first, however often its parts were split again; or, with
+    `own`, a part on the way there (itself too) that a person gave a cap of its own (`--retry ID --max-usd N`)."""
+    while it.get("part") and not (own and it.get("cap_own")) and (up := q["items"].get(it.get("parent") or "")):
+        it = up
+    return it
+
+
+def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = None, since: float | None = None) -> float | None:
+    """What this part may cost together with all that is paid from the same cap. 0: no limit; None: none was ever said.
+    It is the cap of the piece that was split, or the `--max-usd` last typed for the list (`cap_of`, kept on the piece that
+    was split first) when that is lower or the piece had none; else `[run] max_usd`. `typed`: as if that were typed for
+    the list now, or, when ccx says it again, at `since`."""
+    who, first = payer(q, it), payer(q, it, own=False)
+    listed, at = first.get("cap_of"), first.get("cap_of_at") or 0
+    if typed is not None and (since is None or since >= at):
+        listed, at = typed, math.inf if since is None else since
+    if (who.get("cap_at") or 0) > at:
+        listed = None                                                   # a person gave the piece or the part its own after that
+    caps = [x for x in (who.get("max_usd"), listed) if x is not None]
+    while listed is None and first.get("cap_of") is None and it["id"] != who["id"]:      # typed under an older ccx, which wrote
+        if it.get("max_usd") not in (None, it.get("cap_share")):                         # it on each part (or its share, no more)
+            caps.append(it["max_usd"])
+        it = q["items"][it["parent"]]
+    return min(filter(None, caps), default=0) if caps else usual
+
+
+def _paid_with(q: dict, payer: dict):
+    """The parts that use the cap of this piece, also the parts of parts."""
+    for k in children(q, payer["id"]):
+        if k.get("part"):
+            yield k
+            if not k.get("cap_own"):
+                yield from _paid_with(q, k)
+
+
+def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float | None:
+    """What this part may cost in all if it starts now (`LEAST_CAP`: nothing is left; else as `shared_cap`). What the others have
+    cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
+    among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
+    what this one leaves."""
+    whole, who = shared_cap(q, it, usual), payer(q, it)
+    if not whole or who["id"] == it["id"]:
+        return whole
+    parts = list(_paid_with(q, who))
+    split, own, others = {k["parent"] for k in parts}, float(it.get("cost_usd") or 0), [k for k in parts if k["id"] != it["id"]]
+    ends = [k for k in others if k["id"] not in split]
+    left = whole - float(who.get("cost_usd") or 0)
+    even = max(0.0, left) / (len(ends) + sum(bool(k.get("cost_unknown")) for k in others if k["id"] in split) + 1)
+    for k in others:
+        used = _cost(q, k) if k.get("cap_own") else float(k.get("cost_usd") or 0)
+        if k["status"] == "doing":
+            used = max(used, held and k.get("cap_now") or 0)
+        elif _unknown(q, k) if k.get("cap_own") else k.get("cost_unknown"):       # no less than its equal share
+            used = max(used, even)
+        left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
+    beside = [k for k in ends if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
+              and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]
+    return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))
+
+
+def is_capped(it: dict) -> bool:
+    """Does a cap typed for the list say something about this piece? About a part also when it failed: it is one cap for all."""
+    return it["status"] not in ("done", "split") if it.get("part") else it["status"] not in (*TERMINAL, "split")
+
+
+def typed_for_list(root: Path, typed: float, since: float | None, may) -> None:
+    """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
+    they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these?"""
+    q, left = load(root), {}
+    for it in q["items"].values():
+        if it.get("part") and is_capped(it):
+            left.setdefault(payer(q, it, own=False)["id"], []).append(it)
+    for i, parts in left.items():
+        if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
+            update(root, i, cap_of=typed, cap_of_at=time.time() if since is None else since)
 
 
 def _share(amount, spent, n: int) -> float | None:
@@ -1499,9 +1593,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share, cap = (_share(parent.get(k), parent.get("cost_usd"), len(pieces)) for k in ("budget_usd", "max_usd"))
-    if cap == 0 and parent["max_usd"]:             # all of it is used: 0 would be no limit
-        cap = LEAST_CAP
+    share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len(pieces))        # of the cap: worked out at each start, may_cost
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1511,9 +1603,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
-                           to=parent.get("to"), budget_usd=share)
-            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {}),
-                                           **({"cap_at": parent["cap_at"]} if parent.get("cap_at") else {})}
+                           to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"))
             ids.append(it["id"])
             rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
@@ -1600,7 +1690,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
             raise ValueError("the plan's dependencies form a cycle: " + ", ".join(k for k in keys if k not in placed))
         order.append(nxt)
         placed.add(nxt)
-    titles = {k: str(t.get("title") or t.get("brief") or "")[:80] for k, t in zip(keys, tasks)}
+    titles = {k: _title(t.get("title") or t.get("brief") or "", 80) for k, t in zip(keys, tasks)}
     thin = [k for k, t in zip(keys, tasks) if not t.get("brief")]
     if thin:
         warnings.append(f"{', '.join(thin)}: no brief, so each one's brief was built from its title, the plan's "
@@ -1621,7 +1711,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = new_item(q, str(t.get("title") or own[:60]), brief,
+        it = new_item(q, str(t.get("title") or _title(own)), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
@@ -1645,8 +1735,13 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
 
 def overlaps(a: dict, b: dict) -> bool:
     """Two items that name a common file (`files`, from task-split) must not run side by side."""
-    fa = {f.replace("\\", "/").removeprefix("./") for f in a.get("files") or []}
-    return bool(fa & {f.replace("\\", "/").removeprefix("./") for f in b.get("files") or []})
+    return bool(_file_names(a) & _file_names(b))
+
+
+def _file_names(it: dict) -> set[str]:
+    """Its files, each under one name: `./A.py` and `a.py` are one file where the system makes no difference of case."""
+    names = {posixpath.normpath(f.replace("\\", "/")) for f in it.get("files") or []}
+    return {n.lower() for n in names} if os.name == "nt" or sys.platform == "darwin" else names
 
 
 def shared_uses(a: dict, b: dict, root=None) -> list[str]:

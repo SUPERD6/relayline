@@ -10,9 +10,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import delegate, jobcost, ledger, needsyou  # noqa: E402
-from ccx.commands import after  # noqa: E402
+from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.mcp_jobs import Jobs  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -243,6 +244,13 @@ class TestCap(Job):
         self.assertIsNone(two.get("max_usd_cap"))
         self.assertEqual(two["caps_given"], ["max_usd"])
 
+    def test_the_cap_counts_the_whole_job_whatever_the_run_is_called(self):
+        one = self.first("--review", "off", "--max-usd", "0.001")
+        before = len(self.calls())
+        self.after(one, "--label", "q:q1", code=(3,))
+        self.assertIn("nothing was started: this job has used", self.err)
+        self.assertEqual(len(self.calls()), before)
+
     def test_a_cap_from_the_settings_is_the_one_of_now(self):
         self.ccx("config", "set", "run.max_usd", "0.0000001")
         one = self.first("--review", "off")
@@ -341,6 +349,31 @@ class TestCap(Job):
         got = jobcost.before(self.p, {**self.rec(one), "review": {"verdict": "pass", "usd": 0.5, "used": {"tokens": 16, "cache_reads": 5}}})
         self.assertAlmostEqual(got["chain_usd"] - was["chain_usd"], 0.5)                          # once, not twice
         self.assertEqual((got["chain_tokens"] - was["chain_tokens"], got["chain_cache_reads"] - was["chain_cache_reads"]), (16, 5))
+
+    def test_a_review_that_was_dropped_counts_once_for_the_job(self):
+        one = self.first("--review", "off", "--max-usd", "5")
+        was = jobcost.before(self.p, self.rec(one))
+        dropped = {**self.rec(one), "review_dropped": {"usd": 0.5, "tokens": 16}}
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # its record has it
+        row = {"run_id": "r-review", "label": f"review:{one}", "agent": "codex", "ae_usd": 0.5, "usage": {"input": 9, "cached": 5, "output": 2}}
+        with open(self.p.ledger, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # and the ledger, too
+        self.assertAlmostEqual(receipt._spent(dropped) - receipt._spent(self.rec(one)), 0.5)               # within the run itself
+        self.assertEqual(receipt._tokens(dropped)["tokens"] - receipt._tokens(self.rec(one))["tokens"], 16)
+        for of in (workqueue._item_cost, ui._usd, Jobs._usd):                        # a queue's budgets, the page, a tool's answer
+            self.assertAlmostEqual(of(dropped) - of(self.rec(one)), 0.5, msg=of)
+        self.assertIn("$1.6000", board.post_run(self.p.hub / "board.jsonl", {"run_id": "r-x", "attempts": [{"ae_usd": 1.0, "usage": {"input": 1}}],
+                                                "review": {"usd": 0.1}, "review_dropped": {"usd": 0.5}}, "finished")["text"])
+
+    def test_a_dropped_review_of_unknown_cost_is_said(self):
+        done = mock.Mock(is_alive=lambda: False)
+        rec = {"run_id": "r", "attempts": [], "review_dropped": {"usd": 0.1, "tokens": 5, "usd_unknown": 1, "by": "codex:x"}}
+        delegate._finish_review({"thread": done, "cancel": mock.Mock(), "run_id": "r",
+                                 "shadow": {"review": {"usd": 0, "usd_unknown": 1, "used_unknown": 1}}}, rec, self.p, keep=False)
+        self.assertEqual(rec["review_dropped"], {"usd": 0.1, "tokens": 5, "usd_unknown": 2, "used_unknown": 1, "by": "codex:x"})
+        self.assertEqual(receipt._unknown(rec), 2)
+        self.assertTrue(workqueue._cost_unknown(self.p, rec))
 
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",

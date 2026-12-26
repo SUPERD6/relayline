@@ -10,12 +10,13 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import accept, autonomy, cli, events, grant_actions, grantcheck, grants, landing, ledger, ui_grants, workspace
+from ccx import accept, autonomy, cli, events, grant_actions, grantcheck, grants, landing, ledger, onlyperson, ui_grants, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -126,6 +127,14 @@ class TestEveryCommand(GrantEnv):
                                         "undo": {"undo"}, "budget": set()}[name], "the run says by whose yes it was")
                 after = self.state()
                 self.refused(self.run_it(argv, gid), gid, "used", after)
+
+    def test_a_request_for_the_same_run_is_gone_after_an_accept(self):
+        argv = self.argv("accept")
+        run = next(it["run"] for it in wq.load(self.work)["items"].values() if it["id"] in argv)
+        onlyperson._keep(self.p, {"id": "0123456789ab", "what": "merge", "line": "ccx q", "said": "ccx q", "folder": "x", "at": time.time(), "about": [run]}, "")
+        self.assertEqual(len(onlyperson.waiting(self.p)[0]), 1)
+        self.assertEqual(self.run_it(argv, self.issue(argv))[0], 0)
+        self.assertEqual(onlyperson.waiting(self.p), ([], 0))
 
     def test_a_recorded_yes_is_too_weak(self):
         for name in ENTRY:
