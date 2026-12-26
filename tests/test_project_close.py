@@ -358,6 +358,14 @@ def test_what_nobody_goes_on_with_keeps_nothing(proj, more):
     assert closing.preview(root, p)["unfinished"] == []
 
 
+@pytest.mark.parametrize("mode, still", [("read", []), ("write", ["r-1"])])
+def test_a_look_goes_on_with_a_look_that_never_began(proj, mode, still):
+    root, p = proj
+    stopped(p, worktree(root, "r-1"), "r-1", "env", mode=mode)
+    record(p, root, "r-2", state="finished", kind="ok", ok=True, mode="read", resumed_from="r-1")
+    assert held(root, p)[0] == still
+
+
 def test_another_ai_that_carried_its_conversation_on_went_on_with_it(proj):
     """`ccx run --carry-on`, the command `ccx show` gives after a crash: that run says only which conversation it took."""
     root, p = proj

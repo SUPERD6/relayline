@@ -1043,10 +1043,11 @@ def _went_on_from(p: Paths, rec: dict) -> str | None:
 
 
 def _only(rec: dict) -> str:
-    """"idle": its AI never began; "look": it could change no files; "" for a run that could."""
+    """What keeps it from having changed files: "idle" (its AI never began), "look" (it was to change none), both, or ""."""
+    look = "look" if rec.get("mode") == "read" else ""
     if rec.get("kind") in NOTHING_RAN or rec.get("kind") in ("env", "user_stopped") and not ledger.attempts_of(rec):
-        return "idle"
-    return "look" if rec.get("mode") == "read" else ""
+        return "idle " + look
+    return look
 
 
 def waits_for(rec: dict) -> str:
@@ -1076,9 +1077,9 @@ def gone_on_with(runs: Iterable[tuple[str, str | None, str]]) -> set[str]:
         ups[rid], only[rid] = up, what
     for rid, up in ups.items():
         seen: set[str] = set()
-        while up and up not in seen and only[rid] != "idle":
+        while up and up not in seen and "idle" not in only[rid]:
             seen.add(up)
-            if only[rid] != "look" or only.get(up) == "look":
+            if only[rid] != "look" or "look" in only.get(up, ""):
                 out.add(up)
             up = ups.get(up) if only.get(up) else None
     return out
@@ -1099,9 +1100,10 @@ def runs_places(p: Paths) -> list[RunAt]:
         label = str(rec.get("label") or "")
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
-        work = not _is_answer(rec) and rec.get("mode") != "read" and rec.get("kind") not in NOTHING_RAN
-        went_on.append((d.name, up := _went_on_from(p, rec), only := _only(rec)))
-        if work and not only:                   # one that only looked at it took over nothing
+        only = _only(rec)
+        work = not _is_answer(rec) and not only
+        went_on.append((d.name, up := _went_on_from(p, rec), only))
+        if work:                                # one that only looked at it took over nothing
             taken_over.add(up)
         elif up:
             looks[d.name] = up
