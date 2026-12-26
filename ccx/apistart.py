@@ -21,6 +21,7 @@ from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
+from .gitpaths import worktree_repo
 from .modes import infer_mode
 from .notin import taken_back, taken_in
 from .pickable import auto_agents
@@ -288,13 +289,14 @@ class Plans:
 
     def _was_done(self, f: Facts, mode: str) -> bool:
         """Did an earlier round of this job come to something that still stands, although its last one was stopped or broke off?"""
-        among, out = [r["run_id"] for r in f.job.runs], {rid for rid, _, gone in f.merges if gone}
+        from .stillthere import taken_out
+        among, root = [r["run_id"] for r in f.job.runs], worktree_repo(f.work["cwd"]) if f.apart else None
         for r in reversed(f.job.runs):
             if r.get("mode") == mode:
                 if judged(r) is False:                     # what was before it was turned down with it
                     return False
-                if (judged(r) or state_word(Jobs._state(r, False)) not in NOTHING) and r["run_id"] not in out and (
-                        taken_in(self.p.runs / r["run_id"]) != "out" and not taken_back(self.p.runs, r, among)):
+                if (judged(r) or state_word(Jobs._state(r, False)) not in NOTHING) and taken_in(self.p.runs / r["run_id"]) != "out" and not (
+                        taken_back(self.p.runs, r, among) or root and taken_out(self.p, root, [r["run_id"]], None)):
                     return True
         return False
 

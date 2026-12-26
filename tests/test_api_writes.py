@@ -552,6 +552,30 @@ class TestAccept(Writes):
         for call, more in (("undo", {"back": True}), ("undo", {}), ("accept", {"ok": True})):
             self.assertEqual(self.error(call, now, **more), ("cannot", f"git revert {commit}"), (call, more))
 
+    def taken_out_and_stopped(self, back=False):
+        """The same words after a terminal took out two rounds, merged by the name of the last, and a message was stopped."""
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        jid = self.copied()["id"]
+        self.on(jid, "d.py=w = 1", 1)
+        last = next(r for r in self.runs() if ledger.load_run(self.p, r).get("resumed_from") == jid)
+        said = self.ccx("q", "accept", last, "--cwd", str(self.work))
+        self.assertTrue((self.work / "b.py").exists() and (self.work / "d.py").exists(), said.stdout + said.stderr)
+        commit = self.out(last)
+        with writes(**HANGS):
+            self.ask("go_on", job=jid, seen=self.ask("job", id=jid)["job"]["rev"], say="why so?", request_id="q")
+            self.ask("stop", job=jid, request_id="s")
+            self.assertEqual(self.ended(jid)["state"], "stopped")
+        if back:
+            subprocess.run(["git", "revert", "--no-edit", commit], cwd=self.work, check=True, capture_output=True)
+        same = self.ask("plan", wish={"task": "add y to b.py", "mode": "write", "to": {"agent": "codex"}})["plan"].get("same_as")
+        self.assertEqual(same, jid if back else None)
+
+    def test_the_same_words_after_it_was_taken_out(self):
+        self.taken_out_and_stopped()
+
+    def test_the_same_words_after_it_was_put_back(self):
+        self.taken_out_and_stopped(back=True)
+
     def goes_on_after(self, **to):
         """A round after a terminal took it out does not come in without that part, whoever made it; with it back, it does."""
         rid = self.merged()
