@@ -62,7 +62,7 @@ _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
 _ORDER = re.compile(
-    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s+(?:on|log|me|us)\b)"
+    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s+(?:sure|certain|on|log|me|us)\b)"
     r"|" + _POLITE + r"write\b(?!\s+(?:it|this|that|them|up|down|me|us)\b)"
     r"|" + _PLEASE + r"(?:修改(?!历史|记录)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
     r"|把.{1,40}?(?:[改修删换]|加(?![载密速]))|[^\s,，]{1,10}?(?:[改换][成为]|改[大小快慢长短]))(?!了|[^,，]{0,2}[的过])", re.I)
@@ -76,7 +76,12 @@ _LOOKS = re.compile(
     _POLITE + r"(?:review|explain|find|look|compare|inspect|read|summari[sz]e|assess|evaluate|investigate|diagnose|list|report|audit|check|analy[sz]e|tell|show|give|let me|"
     r"propose|suggest|describe|run|test|build|try|see|debug|reproduce)\b"
     r"|" + _PLEASE + r"(?:查|看|瞧|审|检查|分析|解释|说|讲|告诉|评|对比|比较|总结|列|想|调查|诊断|跑|运行|测|试|找|给我|出个|出一)", re.I)
-_WONDERS = re.compile(r"\bwhy\b|\b(?:tell|show|give) me\b|\blet me know\b|\bfind out\b|\breproduc|\bdo you think\b|\bhow to\b|为什么|怎么|如何|原因|复现|怎样", re.I)
+# wherever it stands: "do a code review of PR 12: fix the login", "把这次的改动检查一下"; not "review" as the last step of a change
+_WONDERS = re.compile(r"\breview|\blook(?:ing)?\s+(?:at|into|over|through)\b|\b(?:a|quick|close|good) look\b|\baudit|\bexplain|\bwalk (?:me|us)\b|\bgo (?:through|over)\b|\bverify\b|\binvestigat|\bdiagnos|\banaly[sz]|"
+                      r"\bunderstand|\bdescribe\b|\bcompare\b|\bsummar|看看|看一|看下|看眼|我看|审查|审阅|审一|审下|评审|评估|估一|估算|分析|解释|查一|查下|查查|检查|讲讲|讲一|说说|介绍|描述|梳理|了解|理解|确认|验证|对比|调查|诊断|"
+                      r"\bwhy\b|\b(?:tell|show|give) me\b|\blet me know\b|\bfind out\b|\breproduc|\bdo you think\b|\bhow to\b|为什么|怎么|如何|原因|复现|怎样", re.I)
+# a check as the last step of a change: "…, then run the tests", 「…，最后检查一下」
+_LAST = re.compile(r"(?:最后|(?:做|改|写|修)(?:完|好)(?:之?后|了)?)[^,，。;；!！?？\n]*|\b(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\b[^,.;!?\n]*", re.I)
 _MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?\s*$", re.I)
 # "make a page", "做个网页": something that is built can only be meant as a change; "做个网站安全检查" is to look
 _BUILD = re.compile(
@@ -114,9 +119,11 @@ def _built(t: str):
 
 def _orders(t: str) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
-    looks = _WONDERS.search(t) or any(_LOOKS.match(c) for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
+    asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
+    first = _LAST.sub("", t)
+    looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
     for s in _SENTENCE.findall(t):
-        if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s):
+        if s in asks:
             continue
         talk = False                                       # "how to find and fix": the second verb is as far from an order as the first
         for c in _CLAUSE.split(s):
