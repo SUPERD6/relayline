@@ -24,6 +24,22 @@ failure retains the existing verdict. Linux/macOS keep their existing shell path
 Checks selected for Bash that contain backslash paths add a `shell_warning` field:
 use forward slashes or quote Windows paths carefully because Bash interprets escapes.
 
+## A check of several lines
+
+Every line runs, from the top, until one fails; the check then fails with that line's exit code, and the lines after it
+do not run. The folder and the variables one line sets hold for the next. A command that goes on over several lines (a
+loop, a quotation, a here-document, a line that ends with `\`, in cmd.exe with `^`) counts as one. Empty lines and
+remarks are passed over. A line that may fail says so itself: `ruff check . || true`; looking at `$?` in the next line is
+too late. `exit` ends the check there, as it says. A check of one line runs exactly as before.
+
+What cannot be run that way is refused with the reason before any agent is paid, or reported as `check_broken` where
+the check is met later (`ccx q accept --check`). In a POSIX shell that is text the shell cannot read to its end.
+cmd.exe can do less, so there it is also: a quotation or a bracket that goes on in the next line (`python -c "..."` of
+two lines), a line that ends with `&&`, `|` or a space and `\`, a `rem` behind `&`, and a `%NAME%` that an earlier line
+set or changed, such as `%ERRORLEVEL%`: cmd.exe fills those in before the first line runs (programs do see the new
+value). Put such steps in a script file and let the check run it. ccx knows only what the lines themselves `set`: a
+`%NAME%` that a batch file sets keeps its old value in the lines after it.
+
 ## Check program not found
 
 If the first word of `--check` is a bare program name (`node`, `ruff`) that cannot be found, the check never ran, so
