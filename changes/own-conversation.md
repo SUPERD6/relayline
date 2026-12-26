@@ -1,0 +1,6 @@
+- **`--project` with a whole path names the project in that very folder, or none.** A folder that is not in the catalog could be taken for another project with a name like it. ccx now says that the folder is no project it knows and, when it lies inside one, which.
+- **Two projects whose folders look the same to Claude Code or to dsh no longer read each other's conversations.** Both tools leave out of the name of a conversation's folder what is no letter or digit, so two Chinese names of the same length share one. ccx now goes by the folder the conversation itself says it was opened in.
+- **dsh: a named seat, or a queue lane, that goes from reading to writing (or back) starts a new conversation.** The old one keeps the permission it began with.
+- **dsh: a run that is cut off can be gone on with.** ccx now takes the conversation's number from its first line, as with the other tools.
+- **A long task counts toward the time limit while it is handed over.** A program that never read it could keep ccx waiting without end, and `ccx stop` was not seen either.
+- **Codex through another provider: `--no-subagents` leaves its connectors off as well,** as every other run through a provider does.

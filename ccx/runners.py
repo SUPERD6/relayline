@@ -72,7 +72,8 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex":
         sid = ev.get("thread_id") if ev.get("type") == "thread.started" else None
     else:
-        sid = ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
+        sid = (ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it, and dsh's
+               or (ev.get("sessionId") if ev.get("type") == "session" else None))
     return sid if isinstance(sid, str) else None
 
 
@@ -1261,12 +1262,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
-        try:
-            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-            proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
+
+        def _tell():
+            try:
+                # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+                proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        # apart: a program that never reads a long brief must meet the time limit and `ccx stop` as well
+        threading.Thread(target=_tell, daemon=True).start()
 
         def _kill():
             fired.append(True)

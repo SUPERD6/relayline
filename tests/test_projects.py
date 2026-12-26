@@ -257,6 +257,20 @@ def test_run_project_with_approval_rules_stops_until_the_lead_read_them(tmp_path
     assert code == 0 and out["project"]["approval_rules"]
 
 
+@pytest.mark.parametrize("asked", ["shop-old", "shop.bak", "elsewhere/shop", "other", "shop/src"])
+def test_a_whole_path_names_that_folder_or_no_project(tmp_path, asked):
+    shop = tmp_path / "ws" / "shop"
+    (tmp_path / "ws" / asked).mkdir(parents=True)
+    shop.mkdir(exist_ok=True)
+    cat = {"projects": [{"name": "shop", "path": str(shop), "aliases": ["store"]}]}
+    for path in (str(tmp_path / "ws" / asked), (tmp_path / "ws" / asked).as_posix() + "/"):
+        with pytest.raises(ValueError, match="no project of the catalog is in exactly this folder") as e:
+            projects.resolve(cat, path)
+        assert ("it lies inside shop" in str(e.value)) == (asked == "shop/src")
+    for words in (str(shop), str(shop) + os.sep, "shop", "store", "fix the shop"):
+        assert projects.resolve(cat, words)["path"] == str(shop)
+
+
 def test_run_project_not_unique_lists_candidates(tmp_path):
     catalog(tmp_path)
     code, out = run_ccx(run_env(tmp_path), "run", "--from", "claude", "--project", "wrapper ui", "x")

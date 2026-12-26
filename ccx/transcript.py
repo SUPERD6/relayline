@@ -15,6 +15,7 @@ Neither format always carries a plan; the git state is the ground truth and is i
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -386,12 +387,35 @@ def long_path(p: Path, below: int = 0) -> Path:
     return Path("\\\\?\\" + str(p.resolve()))
 
 
+def _slug(folder) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def _of_another_folder(f: Path, root: Path) -> bool:
+    """The name of Claude Code's folder for a project is lossy (`claude_project_dirs`), so two projects can share one:
+    does this session say it was opened in the other? It says so in the first record with a folder of that name. One
+    that names no such folder (brought here from elsewhere) is taken as this project's, as is one that cannot be read."""
+    here, name = _resolved(root), _slug(_resolved(root))[:CLAUDE_SLUG_MAX]
+    try:
+        with f.open("rb") as lines:
+            for raw in itertools.islice(lines, 2000):
+                try:
+                    cwd = loads_deep_safe(raw.decode("utf-8", errors="replace")).get("cwd") if b'"cwd"' in raw else None
+                except (ValueError, AttributeError):           # a record cut off, or no record
+                    continue
+                if isinstance(cwd, str) and _slug(at := _resolved(cwd))[:CLAUDE_SLUG_MAX] == name:
+                    return at != here
+    except OSError:
+        pass
+    return False
+
+
 def claude_project_dirs(root: Path, home: Path | None = None) -> list[Path]:
     """The folders Claude Code keeps root's sessions in: <projects>/<root, every non-alphanumeric a '-'>; a name
     longer than 200 characters is cut to 200 plus "-<hash>", so those are found by the first 200 (two projects that
     share them both match)."""
     from .config import claude_home
-    slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(root).resolve()))
+    slug = _slug(Path(root).resolve())
     base = long_path((home or claude_home()) / "projects", min(len(slug), CLAUDE_SLUG_MAX + 8) + 50)
     if len(slug) <= CLAUDE_SLUG_MAX:
         return [base / slug] if (base / slug).exists() else []
@@ -537,7 +561,7 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
     cands = sorted((f for d in claude_project_dirs(root, home or ch()) for f in d.glob("*.jsonl")),
                    key=lambda f: f.stat().st_mtime, reverse=True)
     for f in cands:
-        if (session and f.stem == session) or (not session and f.stem not in exclude):
+        if (session and f.stem == session) or (not session and f.stem not in exclude and not _of_another_folder(f, root)):
             return f
     # a session named by its id may have been opened in another folder (one further up, a project below)
     return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
