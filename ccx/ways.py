@@ -599,10 +599,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
             s = j["error"] if j.get("kind") == NOT_STARTED else ((j.get("result") or {}).get("summary") or "").strip()
+            from .transcript import masked
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
             if j.get("git_held") and stopped("pick", j):
                 slot, s = None, out["error"]
-            out["pick"] = {"slot": slot, "why": s[:400], "items": (j.get("result") or {}).get("open_questions") or []}
+            out["pick"] = {"slot": slot, "why": s if len(s) <= 400 else masked(s)[:400], "items": (j.get("result") or {}).get("open_questions") or []}
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items() if r.get("run_id")}

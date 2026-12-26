@@ -27,13 +27,13 @@ from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, 
                         require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
-from ..receipt import compact, human_summary, masked, recap
+from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..runners import proc_start
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
@@ -228,6 +228,7 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
             snapshots.sweep(p)
             swept = time.time()
         if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
+            from ..transcript import masked
             tail = ""
             try:
                 tail = masked((p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace"))[-2000:]
@@ -1245,6 +1246,7 @@ def cmd_send(a) -> int:
         return 2
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    from ..transcript import masked
     _out({"ok": r.returncode == 0, "thread": a.thread, "output": masked((r.stdout or r.stderr).strip())[-800:]})
     return 0 if r.returncode == 0 else 2
 
@@ -1558,7 +1560,7 @@ def _cmd_verify(a) -> int:
             done = review_sample(paths(), picks)
             _out({"judged": done, "overturned": sum(d["overturned"] for d in done)})
         else:
-            _out({"sample": masked(picks), "how": "look at each, then `ccx verify RUN_ID --ok 1|0` (run this in a terminal "
+            _out({"sample": picks, "how": "look at each, then `ccx verify RUN_ID --ok 1|0` (run this in a terminal "
                   "to answer one by one)"})
         return 0
     if a.list:
@@ -1572,7 +1574,7 @@ def _cmd_verify(a) -> int:
                          f"`ccx verify --list --days 0` lists all")
         if counts["unreadable"]:
             notes.append(f"could not read {counts['unreadable']} run record(s)")
-        _out({"pending": masked(items), **counts, **({"note": "; ".join(notes)} if notes else {})})
+        _out({"pending": items, **counts, **({"note": "; ".join(notes)} if notes else {})})
         return 0
     if a.dismiss:
         if not a.run_id or a.ok is not None:
@@ -1703,7 +1705,6 @@ def _pipeline_resume(a, p) -> int:
     cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
     res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
-    res = masked(res)
     _out(res)
     if "stages" in res and res.get("state"):
         human_tail(pipeline.receipt_lines(res))
@@ -2075,7 +2076,8 @@ def _absent(skipped: list[dict]) -> bool:
 def _why(e: Exception) -> str:
     """For a receipt; what a person has to do, about held git settings (#1656), a used-up quota or a run that did not start,
     is not cut off."""
-    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else f"{type(e).__name__}: {e}"[:300]
+    from ..transcript import masked
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else masked(f"{type(e).__name__}: {e}")[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

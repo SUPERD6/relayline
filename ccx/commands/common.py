@@ -28,15 +28,22 @@ def _out(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
+def answer_out(obj) -> None:
+    """`_out` for what a job hands back to the AI that asked for it: with secrets masked, as over MCP (transcript.masked)."""
+    from ..transcript import masked
+    _out(masked(obj))
+
+
 def lead_out(res: dict, cfg: dict | None = None) -> None:
     """A run's result as the lead is handed it: one JSON line when nothing needs its eyes, else the whole result
     (ccx/leadview.py; `output.lead full` restores the whole one always)."""
     from .. import leadview
+    from ..transcript import masked
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
     obj, one = leadview.render(res, cfg)
-    print(leadview.dumps(leadview.with_headline(obj), one))
+    print(leadview.dumps(leadview.with_headline(masked(obj)), one))
 
 
 def human_tail(lines: list[str], stream=None) -> None:

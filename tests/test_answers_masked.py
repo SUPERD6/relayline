@@ -1,10 +1,13 @@
 """What a job hands back to the AI that asked for it is shown with secrets masked, as over MCP; the record keeps it as it was."""
-import copy
 import json
 import sys
+import time
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
-from ccx import receipt, wake
+from ccx import discuss, receipt, transcript, wake
+from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
 from test_ccx import Env
 
@@ -31,6 +34,7 @@ class TestAnswers(Env):
         self.go("show", rid, "--wait", "1")
         self.go("show", rid, "--any")
         self.go("resume", rid, "Say it again")
+        self.go("say", "--to", "codex", "Say it to me", "--from", "claude", "--resume", rid)
         self.assertIn(KEY, self.ccx("show", rid, "--full").stdout)              # the record, as it is
         self.assertNotIn(KEY, wake.final_line(paths(), rid))
 
@@ -44,8 +48,21 @@ class TestAnswers(Env):
         self.go("way", "build-review", "make a.py", FAKE_WRITE="a.py=x = 1")
         self.assertNotIn(KEY[8:], self.ccx("verify", "--list").stdout)
 
+    def test_talk(self):
+        did = discuss.new_id()
+        discuss.save(paths(), {"id": did, "ts": time.time(), "question": "How?", "state": "done", "turns": [{"agent": "codex", "summary": SAID}]})
+        self.go("discuss", "--show", did)
+
+    def test_all_the_review_found(self):
+        """`ccx show` has the whole of what a receipt cuts: hints send there."""
+        rid = json.loads(self.go("run", "--to", "codex", "--mode", "read", "--review", "off", "How does it work?"))["run_id"]
+        f = self.hub / "ccx" / "runs" / rid / "run.json"
+        f.write_text(json.dumps({**self.record(rid), "review": {"verdict": "issues", "by": "claude", "issues": ["short"], "issues_full": ["the whole of it " + KEY]}}), encoding="utf-8")
+        shown = json.loads(self.go("show", rid))
+        self.assertIn("the whole of it", shown["review"]["issues"][0])
+
     def test_the_list_keeps_what_was_said(self):
-        """The piece of the list has the words as they were; what the list prints does not."""
+        """What the batch hands back is masked; the list itself keeps the words as they were, and prints them in full when asked to."""
         self.ccx("q", "add", "look", "--brief", "How does it work?", "--mode", "read", "--to", "codex")
         r = self.ccx("q", "run", env={"FAKE_SUMMARY": SAID})
         self.assertEqual(json.loads(r.stdout)["results"][0]["status"], "done")
@@ -65,23 +82,31 @@ class TestAnswers(Env):
         self.assertNotIn(KEY[8:], json.dumps(shown))
 
 
-def test_every_text_of_a_receipt():
-    """Whatever field it is in, and where a text is cut; a commit's number and the record stay."""
+def printed(show, obj):
+    out = StringIO()
+    with redirect_stdout(out):
+        show(obj)
+    return out.getvalue()
+
+
+def test_every_text_that_is_handed_back():
+    """Whatever field it is in; a commit's number and what the person is to copy stay."""
+    given = {"summary": f"at {COMMIT}", "check": {"cmd": f"x --password {KEY}"}, "review": {"issues": [SAID]}, "n": 1, "none": None}
+    for show in (answer_out, lead_out):
+        said = printed(show, {**given, "run_id": "r", "status": "done", "ok": False})
+        assert KEY[:8] not in said and COMMIT in said and '"n": 1' in said
+    assert KEY in given["check"]["cmd"]
+    assert "a" * 64 in printed(answer_out, {"for_the_person": {"copy": "a" * 64}})
+
+
+def test_masked_before_it_is_cut():
     rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": False, "state": "finished", "kind": "review_failed", "cwd": "", "attempts": [],
-           "result": {"status": "done", "summary": f"at {COMMIT}", "verification": SAID, "open_questions": [SAID], "next_step": SAID},
-           "review": {"verdict": "issues", "by": "claude", "issues": ["x" * 265 + " " + KEY]},
-           "check": {"cmd": f"x --password {KEY}", "passed": True, "exit": 0}, "quota_no_switch": {"from": "codex", "why": SAID}}
-    was = copy.deepcopy(rec)
-    out = receipt.compact(rec)
-    said = json.dumps(out) + receipt.recap(rec, out) + "\n".join(receipt.human_summary(rec, out))
-    assert KEY[:20] not in said and COMMIT in said
-    assert rec == was
+           "result": {"status": "done", "summary": "x"}, "review": {"verdict": "issues", "by": "claude", "issues": ["x" * 270 + " " + KEY]}}
+    assert KEY[:8] not in receipt.compact(rec)["needs_lead"]
+    assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
+    assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
 
 
-def test_a_command_that_lost_a_word_says_so():
-    rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": False, "state": "finished", "kind": "error", "cwd": "", "attempts": [],
-           "stopped_midway": {"agent": "codex", "exit": 1, "to": "claude", "command": f"ccx run --to claude --check 'x --password {KEY}'"}}
-    out = receipt.compact(rec)
-    assert KEY not in out["next"] and "put back what `next` has as [redacted]" in out["hint"]
-    rec["stopped_midway"]["command"] = "ccx run --to claude"
-    assert "put back" not in receipt.compact(rec)["hint"]
+def test_the_end_of_a_check_that_was_cut_in_a_key():
+    assert transcript.check_tail({"tail": KEY[9:] + " and\nmore", "tail_cut": True}) == "and\nmore"
+    assert transcript.check_tail({"tail": "all of it"}) == "all of it"

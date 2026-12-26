@@ -212,7 +212,8 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     What to do has room of its own, so a long list never pushes it out. A lead waiting on one of the runs is told too, unless the batch leaves
     nothing to do: its wait shows that run, not the pieces that now wait for it."""
     from .board import MARK
-    out = {"ask": f"it ended without a result: {crash!r}"[:300]} if out is None else out
+    from .transcript import masked
+    out = {"ask": masked(f"it ended without a result: {crash!r}")[:300]} if out is None else out
     ids: dict[str, list] = {}
     for r in out.get("results") or []:
         kind = r.get("status") or ("split" if r.get("split_into") else "skipped" if r.get("skipped") else "other")
@@ -257,22 +258,23 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     from . import ledger
     from .fixrounds import follow_chain
     from .receipt import compact, recap
+    from .transcript import masked
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below
         rec = None
     if not rec or rec.get("state") == "running":
-        why = f": {error!r}"[:300] if error is not None else ""
+        why = masked(f": {error!r}")[:300] if error is not None else ""
         return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id}` and its bg.log"
     said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
     if not said:
         try:
             from .wholejob import whole
             told = whole(p, rec)
-            return recap(told, compact(told))
+            return masked(recap(told, compact(told)))
         except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
             said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
-    said = " ".join(str(said).split())
+    said = masked(" ".join(str(said).split()))
     if not said.startswith("held: "):          # a hold (ccx/holds.py) ends with what the person has to type
         said = said[:400]
     return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; "

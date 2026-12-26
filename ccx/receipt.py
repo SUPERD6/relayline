@@ -183,25 +183,9 @@ def left_behind(record: dict) -> list[str]:
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
 
-def masked(x):
-    """The same with secrets masked in every text of it; a commit's number stays."""
-    from .transcript import redact_words
-    if isinstance(x, str):
-        return redact_words(x, commits=True)
-    if isinstance(x, dict):
-        return {k: masked(v) for k, v in x.items()}
-    return [masked(v) for v in x] if isinstance(x, (list, tuple)) else x
-
-
 def compact(record: dict, cfg: dict | None = None) -> dict:
-    """What the orchestrator actually reads. Keep it small. The words in it are masked; the record keeps them as they were."""
-    out = masked(_compact(record, cfg))
-    if "[redacted]" in str(out.get("next")):
-        out["hint"] += "; put back what `next` has as [redacted]"
-    return out
-
-
-def _compact(record: dict, cfg: dict | None) -> dict:
+    """What the orchestrator actually reads. Keep it small. Its words are as they were said: who prints it masks them."""
+    from .transcript import masked
     from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts

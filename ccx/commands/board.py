@@ -133,6 +133,7 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
         return {"ok": False, "held": True, "thread": tid, "why": act["why"],
                 "next": "it is on the board; Codex sees it on its next turn"}
     from ..semantic_cli import direct_argv
+    from ..transcript import masked
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", tid, "--message", pushed_text(e)])
     except ValueError as x:
@@ -140,7 +141,7 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
                 "next": "it is on the board; Codex sees it on its next turn"}
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    return {"ok": r.returncode == 0, "thread": tid, "output": (r.stdout or r.stderr).strip()[-400:]}
+    return {"ok": r.returncode == 0, "thread": tid, "output": masked((r.stdout or r.stderr).strip())[-400:]}
 
 
 def _answers_go_to(sender: str) -> str:
@@ -156,7 +157,7 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
                   escalate=False, cwd=root, side_message=True)
     rec = run(req, paths())
     out = compact(rec)
-    answer, who = (rec.get("result") or {}).get("summary") or rec.get("error") or "", board.vendor_of(out.get("agent") or "")
+    answer, who = out.get("summary") or "", board.vendor_of(out.get("agent") or "")
     # exit_ok, not out["ok"]: a "blocked" answer is still posted, as before compact's ok said no to it
     from ..assessment import exit_ok
     if exit_ok(rec) and answer and who in board.VENDORS:
@@ -183,8 +184,9 @@ def cmd_say(a) -> int:
         else:
             out["now"] = push_codex(root, e, a.codex_thread, a.wait)
     if a.resume:
+        from ..transcript import masked
         try:
-            out["resumed"] = resume_answer(root, e, a.resume)
+            out["resumed"] = masked(resume_answer(root, e, a.resume))
         except DispatchStopped as exc:
             out["resumed"] = _paused_delivery(exc)
     _out(out)

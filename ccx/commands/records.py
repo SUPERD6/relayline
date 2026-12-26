@@ -14,8 +14,8 @@ from ..landed import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
-from .common import _out, lead_out, lead_session_id
-from ..receipt import compact, masked, recap
+from .common import _out, answer_out, lead_out, lead_session_id
+from ..receipt import compact, recap
 from ..usage import unread_fields, unread_note
 
 
@@ -187,8 +187,6 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     if full:
         return leadview.with_headline(rec)
     res = compact(rec, cfg)
-    if (check := res.get("check")) and check["passed"] is not True and (tail := rec["check"].get("tail")):
-        check["tail"] = masked(tail)                    # what a receipt sends here for
     route = rec.get("route") or {}
     if route.get("role"):
         from .. import roles
@@ -203,6 +201,18 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
         res["chain"] = f"{asked} -> {rid}"          # the review fix round's result is the final one
     res["recap"] = recap(rec, res)
     return leadview.with_headline(res)
+
+
+def _more(res: dict, rec: dict) -> dict:
+    """What a receipt leaves out and sends its reader here for: what the review found in full, the end of a failed check."""
+    rec = wholejob.whole(paths(), rec)
+    if full := (rec.get("review") or {}).get("issues_full"):
+        res["review"] = {**(res.get("review") or {}), "issues": full}
+    check = rec.get("check") or {}
+    if check.get("tail") and check.get("passed") is not True:
+        from ..transcript import check_tail
+        res["check"] = {**(res.get("check") or {}), "tail": check_tail(check)}
+    return res
 
 
 def _doing(p, rec, rid) -> dict:
@@ -250,7 +260,7 @@ def cmd_show(a) -> int:
                "waited_s": round(time.time() - t0, 1)}
         if running:
             out["next"] = f"ccx show {' '.join(running)} --any --wait"
-        _out(out)
+        (_out if a.full else answer_out)(out)
         return 0
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
@@ -293,7 +303,7 @@ def cmd_show(a) -> int:
         print(f"\nlogs: {p.runs / rid}")
         print("\n" + "\n".join(_happened(p, rec)))
         return 0
-    res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
+    res = _more(_result(rec, run_id, rid, False), rec)       # as --wait reports the chain, including role evidence
     if fix_round_due(p, rec):
         # the review found problems and its fix round is about to start: this record is not the result yet
         res.update(ok=False, fix_round="starting", next=f"ccx show {run_id} --wait")
@@ -313,7 +323,7 @@ def cmd_show(a) -> int:
         cfg = load_config(p)
     except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown
         cfg = {}
-    _out(leadview.with_headline(leadview.whole(res, cfg)))
+    answer_out(leadview.with_headline(leadview.whole(res, cfg)))
     return 0
 
 

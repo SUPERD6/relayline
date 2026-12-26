@@ -214,6 +214,22 @@ def _without_private_keys(text: str) -> str:
     return "".join(out) + text[at:]
 
 
+def masked(x):
+    """The same with `redact_words` on every text in it: what is printed for an AI. A commit's number stays, and so does what a
+    person is to copy (`for_the_person`)."""
+    if isinstance(x, str):
+        return redact_words(x, commits=True)
+    if isinstance(x, dict):
+        return {k: v if k == "for_the_person" else masked(v) for k, v in x.items()}
+    return [masked(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+def check_tail(check: dict) -> str:
+    """The end of what a check printed, with secrets masked. One that was cut begins anywhere, in a key too: from its second word on."""
+    tail = str(check.get("tail") or "")
+    return masked(re.sub(r"^\S+\s*", "", tail) if check.get("tail_cut") else tail)
+
+
 def redact_agreed(text: str) -> str:
     """What the person agrees to or types themselves, a command with a job's words in it: all that `redact`, COMMAND_SECRETS
     and `redact_words` find, but a commit's number stays."""

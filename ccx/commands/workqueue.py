@@ -33,7 +33,7 @@ from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, other_mode, resolve, user_file
+from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
@@ -164,7 +164,7 @@ def _cmd_q(a) -> int:
             from ..ability import after_verdict
             after_verdict(p)
             onlyperson.settled(p, {x["run"] for x in out.get("accepted") or [] if x.get("run")})
-        _out(out)
+        answer_out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
@@ -1039,7 +1039,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         res = compact(rec)
         status = res.get("status")
         cost = _item_cost(rec)
-        fields = {"run": rec["run_id"], "agent": rec["to"], "summary": ((rec.get("result") or {}).get("summary") or rec.get("error") or "")[:300],
+        fields = {"run": rec["run_id"], "agent": rec["to"], "summary": (res.get("summary") or "")[:300],
                   "cost_usd": round(float(it.get("cost_usd") or 0) + cost, 6), "resume": False, "live": None}
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
@@ -2007,7 +2007,7 @@ def _run(a, root: Path) -> int:
              **{k: out[k] for k in ("held", "unverified", "list", "went_on") if out.get(k)}})
     except OSError:
         pass
-    _out(out)
+    answer_out(out)
     if bg:
         _tell_lead(a, root, out)
     return code
