@@ -718,6 +718,12 @@ def _waiting_twin(q: dict, want: dict) -> dict | None:
     return twin and {**body(twin), "id": twin["id"], "status": "todo", "to_confirm": WAITS}
 
 
+def _title(brief, size: int = 60) -> str:
+    """The beginning of a brief, for a piece that was given no title; secrets are masked before the cut, not after."""
+    from .transcript import redact_words
+    return redact_words(str(brief)[:4000], commits=True)[:size]
+
+
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
               piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
@@ -1458,7 +1464,7 @@ def parse_split(result: dict | None) -> list[dict] | None:
     out = []
     for p in pieces if isinstance(pieces, list) else []:
         if isinstance(p, dict) and p.get("brief"):
-            out.append({"title": str(p.get("title") or p["brief"][:60]), "brief": str(p["brief"]),
+            out.append({"title": str(p.get("title") or _title(p["brief"])), "brief": str(p["brief"]),
                         "deps": [int(d) for d in p.get("deps", []) if isinstance(d, int)]})
     return out or None
 
@@ -1601,7 +1607,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
             raise ValueError("the plan's dependencies form a cycle: " + ", ".join(k for k in keys if k not in placed))
         order.append(nxt)
         placed.add(nxt)
-    titles = {k: str(t.get("title") or t.get("brief") or "")[:80] for k, t in zip(keys, tasks)}
+    titles = {k: _title(t.get("title") or t.get("brief") or "", 80) for k, t in zip(keys, tasks)}
     thin = [k for k, t in zip(keys, tasks) if not t.get("brief")]
     if thin:
         warnings.append(f"{', '.join(thin)}: no brief, so each one's brief was built from its title, the plan's "
@@ -1622,7 +1628,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = new_item(q, str(t.get("title") or own[:60]), brief,
+        it = new_item(q, str(t.get("title") or _title(own)), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,

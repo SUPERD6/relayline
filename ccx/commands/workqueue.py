@@ -33,7 +33,7 @@ from ..runners import proc_start
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, resolve, user_file
+from .common import _caller, _out, other_mode, resolve, user_file
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
 
@@ -918,8 +918,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
-        if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
-            warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
+        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+                     or other_mode(last, spec["mode"], kw["to"])):
+            warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)

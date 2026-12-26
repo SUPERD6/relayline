@@ -108,6 +108,11 @@ def _session_keeps_mode(agent: str) -> bool:
     return agent in NAMES and get(agent).run_env is not None
 
 
+def other_mode(r: dict, mode: str | None, to: str) -> bool:
+    """Run `r`'s session cannot take a task in `mode`: it keeps the read-only / write it started with."""
+    return bool(mode and r.get("mode") and r["mode"] != mode and _session_keeps_mode(to))
+
+
 # how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
 CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
 
@@ -134,7 +139,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
-        if mode and r.get("mode") and r["mode"] != mode and _session_keeps_mode(to):
+        if other_mode(r, mode, to):
             return None
         return r["run_id"]
     return None
@@ -196,8 +201,9 @@ SEAT_WINDOW_SEC = 7 * 86400    # a named seat keeps its session a week (re-readi
 SEAT_MAX_DEPTH = 30             # still cheaper than starting over); after 30 tasks it starts fresh
 
 
-def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
-    """The last run of a named seat ("reviewer") in this folder on this agent: its session takes the next task."""
+def find_seat(p, seat: str, cwd: Path, to: str, mode: str | None = None) -> str | None:
+    """The last run of a named seat ("reviewer") in this folder on this agent: its session takes the next task, unless that
+    is in another mode (`mode`) than the session keeps."""
     from ..archive import archived_ids
     gone = archived_ids(p)
     here = str(cwd.resolve())
@@ -206,7 +212,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH or other_mode(r, mode, to):
             return None
         return r["run_id"]
     return None

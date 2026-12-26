@@ -719,6 +719,28 @@ class TestReviewFixes(DeltaBase):
             ref = cs.turn_delta(self.p, self.root, "claude:ref")
         self.assertEqual(out, ref)
 
+    def test_a_later_tools_save_does_not_write_down_what_was_read_since(self):
+        """The first tool's last piece is not cut down to what is kept, and the next tool saves before the turn ends."""
+        self.add(self.line("UserMessage", "请用新的做法") + self.noise(200, 500))
+        end = self.line("AgentMessage", "SECRET-REPLY-" + "x" * 500) + self.line("UserMessage", "WHOLE-ASK " + "u" * 400 + " the end of it")
+        self.add(end)
+        cf = self.root / ".ccx" / "seen" / "others.claude_inc.json"
+        real, find, step = tailread.read_lines, cs.find, 60_000
+
+        def cut_short(agent, root, *a, places=None, **kw):
+            if agent == "codex":
+                return find(agent, root, *a, places=places, **kw)
+            places["a session"] = True
+            raise hookbudget.Exhausted()
+        with mock.patch.object(tailread, "read_lines", lambda path, off, limit=step: real(path, off, step)), \
+                mock.patch.object(cs, "find", cut_short), self.assertRaises(hookbudget.Exhausted):
+            cs.turn_delta(self.p, self.root, "claude:inc", others=["codex", "deepseek"])
+        raw = cf.read_text(encoding="utf-8")
+        kept = json.loads(raw)
+        self.assertEqual(kept["deepseek"], {"places": {"a session": True}})
+        self.assertTrue(kept["codex"]["pending"])                                  # it was saved on its way
+        self.assertFalse([w for w in ("SECRET-REPLY", "WHOLE-ASK") if w in raw])
+
     def test_pending_of_the_wrong_shape_is_dropped_not_an_error(self):
         self.add(self.line("UserMessage", "请用新的做法，不要再用旧的") + self.noise(3))
         cf = self.root / ".ccx" / "seen" / "others.claude_inc.json"

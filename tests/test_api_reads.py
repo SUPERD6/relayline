@@ -404,6 +404,16 @@ class TestReads(AdapterEnv):
         self.assertIn("ccx q confirm", by["look"]["yourself"])
         self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
 
+    def test_the_line_to_type_keeps_the_commit_and_shows_no_key(self):
+        key, commit = "sk-" + "a1b2" * 8, "ab12" * 10
+        for word in (key, commit, "PASSWORD_PROD: hunter2", "PASSWORD_PROD=hunter2 {\"password\":\"hunter22\"}"):
+            self.ccx("discuss", f"revert {word} on main", "--confirmed", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.record()})
+        needs = self.ask("look")["needs"]
+        self.assertEqual([n["kind"] for n in needs], ["only_you"] * 4)
+        self.assertFalse(key in json.dumps(needs) or "hunter" in json.dumps(needs), needs)
+        self.assertEqual(sorted(f'"revert {commit} on main"' in n["yourself"] for n in needs), [False, False, False, True], needs)
+        self.assertTrue(any(commit in n["ask"] for n in needs), needs)
+
     def test_a_job_that_was_put_off_says_all_there_is_to_do(self):
         """After the line is typed the job does not begin by itself."""
         line = 'ccx autonomy set L2 --project "example"'
