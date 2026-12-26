@@ -3,6 +3,7 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -49,7 +50,7 @@ def fell_silent(oc) -> bool:
     return bool(oc) and oc.stalled and oc.kind == "timeout" and not oc.result
 
 
-def not_over(oc, ended: tuple, p, cfg: dict) -> str | None:
+def not_over(oc, ended: tuple, cfg: dict) -> str | None:
     """Of one that ccx ended itself: why it is not certain that nothing of it is at work any more, so that nobody may edit
     beside it. None when ccx could look at everything and found nothing."""
     left, whole = _left_by(*ended)
@@ -57,11 +58,9 @@ def not_over(oc, ended: tuple, p, cfg: dict) -> str | None:
         return why_beside(said_left(left))
     if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
         return f"it is not certain that all of it has ended ({doubt})"
-    record, depth = ended[2], (cfg.get("defaults") or {}).get("max_depth", 1)
-    if record.get("mode") != "write" or not record.get("cwd") or type(depth) is int and depth <= 1:
-        return None
-    from . import folderhold            # it may have delegated, and a run of its own is none of the programs above
-    return folderhold.at_work(p, Path(record["cwd"]), doubts=False)
+    deep = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1 < int((cfg.get("defaults") or {}).get("max_depth", 1))
+    # a run of its own, and what that left, are none of the programs above
+    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if deep else None
 
 
 def why_beside(left: list[str]) -> str:

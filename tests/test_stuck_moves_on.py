@@ -2,11 +2,9 @@
 files as they are, once ccx is certain that nothing of the first one is at work; otherwise the job stops, and says why. Fake CLIs only."""
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -185,12 +183,12 @@ def test_who_goes_on_after_silence(oc, agent, way):
     assert takeover_run.way_on({"defaults": {"crash_fallback": True}}, agent, oc, ephemeral=True) is None
 
 
-def not_over(oc, rec, *looks, cfg=None, p=None):
+def not_over(oc, rec, *looks, cfg=None):
     """What it says when ccx's looks at what still runs give this, one after the other, the last one again and again."""
     looks = [*looks]
     with mock.patch("ccx.runners.left_others", return_value=[]), mock.patch.object(takeover_run, "WAIT_S", 0.6), \
             mock.patch("ccx.runners.still_at_work", side_effect=lambda run, **kw: looks.pop(0) if len(looks) > 1 else looks[0]):
-        return takeover_run.not_over(oc, (1, None, rec), p, cfg or {})
+        return takeover_run.not_over(oc, (1, None, rec), cfg or {})
 
 
 @pytest.mark.parametrize("job,at_work,says", [
@@ -217,7 +215,7 @@ def test_what_it_was_told_of_by_the_stop_is_asked_for_again():
     rec = {"run_id": "r1", "attempts": [{"agent": "claude", "left_running": [{"pid": 7, "name": "node", "started": "t"}]}]}
     with mock.patch("ccx.runners.left_others", return_value=[]), mock.patch.object(takeover_run, "WAIT_S", 0), \
             mock.patch("ccx.runners.still_at_work", side_effect=lambda run, told=(), **kw: (list(told), True)):
-        assert "node (7)" in takeover_run.not_over(silent(), (1, None, rec), None, {})
+        assert "node (7)" in takeover_run.not_over(silent(), (1, None, rec), {})
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the Job Object there")
@@ -231,21 +229,12 @@ def test_a_look_before_the_stop_that_was_cut_short_leaves_it_in_doubt(tmp_path):
         assert oc.stalled and bool(oc.tree_job) is not whole, oc
 
 
-def test_a_run_that_it_started_itself_may_be_at_work_too(tmp_path):
-    """Only where an agent may delegate (defaults.max_depth): that run is no program of the stuck one."""
-    from ccx.config import Paths
-    p, now = Paths(tmp_path / "hub"), time.strftime("%Y%m%d-%H%M%S")
-    (tmp_path / "work").mkdir()
-    folder = p.runs / f"{now}-abc123"
-    folder.mkdir(parents=True)
-    folder.joinpath("run.json").write_text(json.dumps({
-        "run_id": folder.name, "state": "running", "mode": "write", "to": "codex", "cwd": str(tmp_path / "work"), "host": socket.gethostname(),
-        "ccx_pid": os.getppid(), "ccx_start": proc_start(os.getppid()), "parent_run": "r1"}), encoding="utf-8")
-    rec = {"run_id": "r1", "mode": "write", "cwd": str(tmp_path / "work"), "attempts": [{"agent": "claude"}]}
-    deep = {"defaults": {"max_depth": 2}}
-    assert f"run {folder.name} (codex) is at work in this folder" in not_over(silent(), rec, ([], True), cfg=deep, p=p)
-    assert not_over(silent(), rec, ([], True), p=p) is None
-    assert not_over(silent(), {**rec, "mode": "read"}, ([], True), cfg=deep, p=p) is None
+def test_one_that_may_have_delegated_is_never_over_for_certain(monkeypatch):
+    rec = {"run_id": "r1", "attempts": [{"agent": "claude"}]}
+    for depth, deepest, sure in (("", 1, True), ("", 2, False), ("1", 2, True), ("1", 3, False)):      # how deep ccx is itself, how deep it may go
+        monkeypatch.setenv("CCX_DEPTH", depth)
+        said = not_over(silent(), rec, ([], True), cfg={"defaults": {"max_depth": deepest}})
+        assert said is None if sure else "it may have delegated part of the job" in said
 
 
 def test_the_list_of_moves_has_words_for_it():
