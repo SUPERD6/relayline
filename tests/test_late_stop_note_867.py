@@ -33,6 +33,7 @@ def test_late_stop_without_review_says_so_in_hint_and_next():
     for part in ("a ccx stop was requested near the end", "no independent review, no fix round",
                  f"ccx show {RID}"):
         assert part in res["hint"], res["hint"]
+    assert "--full" not in res["hint"]
     nxt = human_summary(rec, res)[2]
     assert nxt.startswith("Next: look at the result, then record your verdict") and "ccx stop was requested" in nxt
 

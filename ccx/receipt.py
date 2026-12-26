@@ -717,7 +717,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     if res.get("who_changed"):                # who it was, in full and first: not the short form as well
         notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
-    from .transcript import cut
+    from .transcript import cut, masked
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else cut(said, 157) + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
@@ -747,5 +747,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+    return [*masked([f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]),
             *res.get("for_the_person", "").splitlines()]

@@ -55,8 +55,7 @@ def human_tail(lines: list[str], stream=None) -> None:
     except (AttributeError, ValueError, OSError):
         tty = False
     if tty and lines:
-        from ..transcript import masked
-        print("\n" + "\n".join(masked(lines)), file=stream)
+        print("\n" + "\n".join(lines), file=stream)
 
 
 def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None, lone: bool = False):

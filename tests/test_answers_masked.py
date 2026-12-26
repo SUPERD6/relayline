@@ -9,7 +9,7 @@ from pathlib import Path
 from ccx import discuss, leadview, receipt, transcript, wake
 from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
-from ccx.review import verdict
+from ccx.review import downgrade, verdict
 from test_ccx import Env
 
 KEY = "sk-" + "a1B2c3D4" * 5
@@ -97,24 +97,30 @@ def test_every_text_that_is_handed_back():
         said = printed(show, {**given, "run_id": "r", "status": "done", "ok": False})
         assert KEY[:8] not in said and COMMIT in said and '"n": 1' in said
     assert KEY in given["check"]["cmd"]
-    assert "a" * 64 in printed(answer_out, {"for_the_person": {"copy": "a" * 64}})
+    copied = {"for_the_person": "ccx held " + "a" * 64}
+    assert "a" * 64 in printed(answer_out, copied)
 
 
 def test_masked_before_it_is_cut():
-    long = "x" * 285 + " " + KEY
+    long, some = "x" * 280 + " " + KEY, KEY[:8]
     done = {"run_id": "r", "agent": "codex", "ok": True, "status": "done", "summary": long, "files_changed": ["a.py"], "check": {"cmd": "t", "passed": True, "exit": 0}}
     assert leadview.render(done, {})[1]                                       # one line, with the summary cut
-    assert KEY[:8] not in printed(lead_out, done)
-    review = verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long, "[note] " + long]})
-    assert KEY in review["issues_full"][0] and KEY[:8] not in json.dumps({**review, "issues_full": None})
+    assert some not in printed(lead_out, done)
+    for review in (verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long]}), verdict({"summary": "REVIEW: pass", "open_questions": ["[note] " + long]}),
+                   downgrade({"verdict": "issues", "issues": ["[must] " + long]})):
+        assert some not in json.dumps([review["issues"], review.get("notes")]) and "xxx" in json.dumps([review["issues"], review.get("notes")])
+    assert KEY in verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long]})["issues_full"][0]
     rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": False, "state": "finished", "kind": "review_failed", "cwd": "", "attempts": [],
-           "result": {"status": "done", "summary": long[150:]}, "review": {**review, "by": "claude"}}
+           "result": {"status": "done", "summary": long[135:]}, "review": {"verdict": "issues", "by": "claude", "issues": ["x" * 270 + " " + KEY]}}
     out = receipt.compact(rec)
-    assert KEY[:8] not in out["needs_lead"] and KEY[:8] not in "".join(receipt.human_summary(rec, out))
+    assert some not in out["needs_lead"] and some not in "".join(receipt.human_summary(rec, out))
+    off = {**out, "review": {"verdict": "not-run", "error": "x" * 63 + " " + KEY}}
+    assert "review not run (xxx" in receipt.recap(rec, off) and some not in receipt.recap(rec, off)
     assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
 
 
 def test_the_end_of_a_check_that_was_cut_in_a_key():
     assert transcript.check_tail({"tail": KEY[9:] + " and\nmore", "tail_cut": True}) == "and\nmore"
+    assert transcript.check_tail({"tail": "ccx: a note\n" + KEY[9:] + " more", "tail_cut": True}) == "ccx: a note\nmore"
     assert transcript.check_tail({"tail": "all of it"}) == "all of it"
