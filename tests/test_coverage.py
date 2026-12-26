@@ -137,6 +137,12 @@ class TestSummarize(unittest.TestCase):
         for more in ("pytest tests/sub/test_c.py", "pytest tests", "pytest", "python tests/sub/test_c.py", "make test"):
             c = cv.summarize(f"pytest --ignore=tests/sub tests {'&' if more == 'make test' else '&&'} {more}", self.root, self.root, ["tests/sub/test_c.py"], [])
             self.assertEqual((c["left_out"], c.get("basis_changed")), (["tests/sub/test_c.py"], True), more)
+        for cmd in ("python -m unittest tests.test_a && pytest --ignore=tests/test_a.py tests/test_b.py",
+                    "pytest --ignore=tests/test_a.py tests/test_b.py ; python -m unittest tests.test_a"):
+            c = cv.summarize(cmd, self.root, self.root, ["tests/test_a.py"], [])
+            self.assertTrue(c["basis_changed"], cmd)
+            self.assertEqual(evidence({"check": {"passed": True, "covers": c}})["evidence_level"], "unverified")
+            self.assertEqual(cv.summarize(cmd, self.root, self.root, [], ["tests/test_a.py"])["written"], ["tests/test_a.py"], cmd)
         c = cv.summarize("pytest tests/* --ignore=tests/sub/test_c.py", self.root, self.root, ["tests/sub/test_c.py"], [])
         self.assertTrue(c["basis_changed"], c)
         c = cv.summarize("pytest --ignore=tests/sub/test_c.py tests/sub && pytest tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])

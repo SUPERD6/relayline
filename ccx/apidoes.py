@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, stillthere, stop, viewdata,
                waitlist, workspace, without)
-from .apijobs import NOT_BEGUN, Facts, clean, line, told
+from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say

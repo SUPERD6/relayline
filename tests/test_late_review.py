@@ -1625,7 +1625,8 @@ class TestTwoCompaniesWroteIt(Late):
         self.bring_back("codex")
         self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
         said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
-        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`old.py`", "`sub/big.csv`"])
+        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`sub/big.csv`"])
+        self.assertIn("+old = 2", self.reviews()[0]["prompt"])          # tracked by git: the reviewer has its text
 
     def test_what_only_the_second_one_changed_outside_the_folder_is_not_the_first_ones(self):
         sub = self.repo / "sub"

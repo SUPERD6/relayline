@@ -275,7 +275,7 @@ class Plans:
         for f in sorted(facts.values(), key=lambda f: when(f.job.runs[0].get("ts")) or 0, reverse=True):
             if (when(f.job.runs[0].get("ts")) or 0) < time.time() - SAME:
                 break
-            if f.job.project == project and f.work.get("mode") == mode and f.state not in NOTHING and f.taken != "no" and not f.undone:
+            if f.job.project == project and f.work.get("mode") == mode and f.work_state not in NOTHING and f.taken != "no" and not f.undone:
                 with suppress(*DAMAGED):
                     if words(f.asked()) == words(task):
                         out.append(f)

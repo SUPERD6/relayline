@@ -521,7 +521,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
     gone = _ignored(files, r.left_out, cwd, repo, tgts) if r.left_out else []
     files = [f for f in files if f not in gone]
-    keys = {_key(f) for f in files or gone}
+    keys, maybe = {_key(f) for f in files or gone}, {_key(f) for f in [*files, *gone]}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 
     def inside(f: str) -> bool:
@@ -529,8 +529,8 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         folder, _, name = k.rpartition("/")
         if name.lstrip(".") in ("conftest.py", "pytest.ini", "pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini"):
             d = folder and folder + "/"                 # fixtures and settings of every test below its folder
-            return any(x.startswith(d) for x in keys) or any(u.startswith(d) or d.startswith(u) for u in under)
-        return k.endswith(".py") and (k in keys or any(k.startswith(d) for d in under))
+            return any(x.startswith(d) for x in maybe) or any(u.startswith(d) or d.startswith(u) for u in under)
+        return k.endswith(".py") and (k in maybe or any(k.startswith(d) for d in under))
     ed = [f for f in edited if inside(f)]
     ad = [f for f in (added or []) if inside(f) and f not in ed]
     wr = [f for f in written if inside(f) and f not in ed]
@@ -540,7 +540,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     if not complete:
         out["partial"] = True              # a big folder outside git: the walk stopped, n_files is a floor
     if gone:
-        out["left_out"] = gone[:SHOWN]     # --ignore: in the folder, and not run
+        out["left_out"] = gone[:SHOWN]     # --ignore: told not to run them
     if filters:
         out["filtered"] = filters[:3]      # -k / -m / --deselect / a node id: only part of those files ran
     if lists := _conftest_ignores(files, repo):
