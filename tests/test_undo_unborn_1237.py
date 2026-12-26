@@ -201,7 +201,7 @@ def test_a_repository_with_commits_is_read_as_before(fresh):
     git(repo, "add", "a.py")
     git(repo, "commit", "-qm", "init")
     d, snap = begin(repo, p)
-    assert sorted(snap) == ["base", "head", "programs", "repo", "untracked"]
+    assert sorted(snap) == ["base", "head", "index_began", "programs", "repo", "untracked"]
     write(repo / "a.py", "v2, by the run\n")
     finish(repo, p, d)
     assert undo(p, RID)["restore"] == ["a.py"] and tree_state(repo)["tree"]
