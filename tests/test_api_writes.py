@@ -380,8 +380,9 @@ class TestAccept(Writes):
     def test_a_request_to_merge_it_does_not_wait_after_that(self):
         row = self.copied()
         rid = self.rounds()[-1]
-        self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", rid, "--into-protected"], [rid], []))
-        self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", "r-other", "--into-protected"], ["r-other"], []))
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):               # what the person typed is not kept for them
+            for x in (rid, "r-other"):
+                self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", x, "--into-protected"], [x], []))
         (self.work / "b.py").write_text("mine\n")
         self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="n")
         self.assertEqual(len(onlyperson.waiting(self.p)[0]), 2)
