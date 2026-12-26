@@ -321,6 +321,10 @@ class TestJobs(JobsEnv):
         self.assertLess(len(short), 320)
         again = codex.call("show", since=re.search(r'since "([\d.]+)"', short).group(1))
         self.assertEqual((again["notes"][0], "jobs" in again), ("claude: " + text, False))
+        c.call("note", to="codex", text='run it with --password "hunter2 and more", then stop')
+        told = codex.call("show", since=again["upto"])["notes"]                         # in full, but no password
+        self.assertNotIn("hunter2", str(told))
+        self.assertIn("then stop", str(told))
 
     def test_an_ai_can_ask_who_can_take_work_now(self):
         c = self.client("look")
@@ -1829,6 +1833,30 @@ class TestJobs(JobsEnv):
         self.assertNotIn("edited after", diff())
         git("add", "notes.txt")                                            # it was there before the job
         git("commit", "-qm", "mine")
+        self.assertIn("edited after this job", diff())
+
+    def test_what_ccx_writes_down_and_line_ends_of_git_are_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        git("config", "core.autocrlf", "false")
+        self.env["FAKE_WRITE"] = "half.py=x = 1\n"
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("handed on\n", encoding="utf-8")
+        self.assertIn(".ccx/handoffs/x.md", subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.repo, capture_output=True, text=True).stdout)
+        self.assertNotIn("edited after", diff())
+        git("add", "half.py")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())
+        git("config", "core.autocrlf", "true")                              # as on Windows: git writes the file anew
+        (self.repo / "half.py").unlink()
+        git("checkout", "--", "half.py")
+        self.assertIn(b"\r\n", (self.repo / "half.py").read_bytes())
+        self.assertNotIn("edited after", diff())
+        (self.repo / "half.py").write_text("x = 3\n", encoding="utf-8")
         self.assertIn("edited after this job", diff())
 
     def test_a_diff_that_git_could_not_give_whole_is_not_shown_as_whole(self):

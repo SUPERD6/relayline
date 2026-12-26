@@ -20,6 +20,7 @@ from . import board, decisions as queue_decisions, desk_seen, holds, ledger, met
 from . import notin, waiting, wholejob, workbench_history, workspace
 from .assessment import asks, assess, review_of
 from .gitpaths import _group
+from .transcript import redact_words
 from .workbench_history import parent as _parent
 
 RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
@@ -240,7 +241,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
                    at=item.get("updated"), title=queue_decisions.describe(pending), held=pending,
                    answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
     elif status == "asks":
-        row.update(key=_digest(pid, "question", rid), question=" ".join(asks(rec)), answer_with=needsyou.answer_line(rec))
+        row.update(key=_digest(pid, "question", rid), question=redact_words(" ".join(asks(rec)), commits=True), answer_with=needsyou.answer_line(rec))
     return Entry(root, row, rec, item, dropped=dropped, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 

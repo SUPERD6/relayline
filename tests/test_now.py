@@ -334,6 +334,10 @@ def test_a_run_that_stopped_with_a_question_asks_it_in_every_list(project):
     assert "b_retry" not in [b["label"] for b in act["buttons"]]
     assert needsyou._asks(ledger.load_run(p, "broke"), None, time.time(), None)["what"] == "a_failed"
     _run(p, project, "answered", resumed_from="zone")
+    _run(p, project, "key", ok=False, result={**asked, "open_questions": ['Is --password "hunter2 and more" still right?']})
+    shown = [{r["run_id"]: r for r in workbench.Desk(p, project, 7).snapshot()["tasks"]}["key"]["question"],
+             needsyou._asks(ledger.load_run(p, "key"), None, time.time(), None)["why"][1]["s"], str(now(project, "--json"))]
+    assert not [x for x in shown if "hunter2" in x] and all("still right?" in x for x in shown)          # wherever it is shown
     assert "zone" not in [r["run_id"] for r in now(project, "--json")["items"]]           # it went on, once
 
 

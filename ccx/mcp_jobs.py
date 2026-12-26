@@ -1051,7 +1051,7 @@ class Jobs:
         return {"upto": upto} if not since else _kept({
             "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": _cut(r["title"], 70),
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
-            "notes": [f"{r['sender']}: {r['message'].strip()}" for r in notes], "upto": upto, "more": more or None})
+            "notes": [f"{r['sender']}: {redact_words(r['message'], commits=True).strip()}" for r in notes], "upto": upto, "more": more or None})
 
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0

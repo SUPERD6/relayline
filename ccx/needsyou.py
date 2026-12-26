@@ -12,6 +12,7 @@ from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
 from .receipt import clock
 from .runroot import capped_piece, project_root
+from .transcript import redact_words
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
 from .viewreader import Reader
 
@@ -197,7 +198,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                             _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
                                                    "the task was already met"])]}
     if (asked := asks(rec)) and not leadview.waits_for_the_person(rec):          # it goes on with the answer, not when told to try again
-        return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": " ".join(asked)}],
+        return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": redact_words(" ".join(asked), commits=True)}],
                 "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
     if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known

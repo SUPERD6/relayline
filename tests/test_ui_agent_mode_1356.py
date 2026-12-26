@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, config, holds, queue, settings, ui, workspace
+from ccx import cli, config, holds, onlyperson, queue, settings, ui, workspace
 from test_ccx import Env
 from test_ui import EVIL, get, put_run
 from test_ui_conv import machine_six
@@ -397,12 +397,14 @@ def test_what_waits_and_what_is_left_are_told_in_a_browser(server, tmp_path, mon
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"issues": {"me/tasks#7": {"number": 7, "title": "Export", "url": "https://github.com/me/tasks/issues/7",
                                                            "status": "waiting", "question": "Which format?"}}}), encoding="utf-8")
+        onlyperson.leave(server.p, "merge", root, ["q", "accept", "r1", "--into-protected"], ["r1"], ["the check failed"])
         holds.hold("git", root, look_at=root / ".git" / "config", names=["core.pager"], why="a run changed it", run_id="r1")
         browser.evaluate("document.querySelector('#refresh').click(); true")
         browser.wait_for("document.querySelector('#decisions').innerText.includes('Which format?')")
         said = browser.evaluate("document.querySelector('#decisions').innerText")
         assert table["ask_t_issue"] in said and "https://github.com/me/tasks/issues/7" in said and table["af_clear"] not in said
         assert table["ask_t_held"] in said and "--kind git --ok" in said and "{" not in said
+        assert table["ask_against"].replace("{what}", "the check failed") in said
         assert "at most $4.80" in browser.evaluate("document.querySelector('#budget').innerText")
         f.write_text("{", encoding="utf-8")                                    # what waits is not known: not called nothing
         for h in holds.held_all(root):

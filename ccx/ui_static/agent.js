@@ -469,6 +469,7 @@
     const p = {w: a.who, look: a.look_at, do: a.do, path: a.path}, row = add(box, "article");
     add(row, "strong", t("ask_t_" + a.kind, p));
     add(row, "p", [a.project, a.title].filter(Boolean).join(" · "));
+    if (a.against) add(row, "p", t("ask_against", {what: a.against}));
     add(row, "p", t("ask_" + a.need, p));
     if (a.cmd) add(row, "code", a.cmd);
     if (a.url) add(row, "p", a.url);
