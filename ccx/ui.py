@@ -97,6 +97,7 @@ from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
+from .cliparts import CANNOT_READ
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .takeover_run import hands
@@ -544,6 +545,8 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
         if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
             key = "h_own_files"
+        if key == "h_env" and str(rec.get("env_error") or "").startswith(CANNOT_READ):
+            key = "h_env_newer"
         if key == "h_timeout" and rec.get("stalled"):
             key = "h_stalled"
         out.append({"ts": t, "k": key, "p": {"t": title},

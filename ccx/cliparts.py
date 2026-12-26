@@ -8,6 +8,7 @@ import locale
 import re
 import subprocess
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -156,6 +157,7 @@ class Outcome:
     # a total that counts a resumed conversation from its start (Antigravity's `result`)
     own_usage: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
+    usage_short: bool = False    # a part of `usage` is missing: it came under a name or in a form this ccx does not know (`counts`)
     usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
     exit_code: int | None = None        # what the program ended with; None: it never started (in the record of a
                                         # failed attempt)
@@ -188,6 +190,56 @@ class Outcome:
 def usage_dict(fresh=0, write=0, write_1h=0, cached=0, out=0) -> dict:
     return {"input_tokens": int(fresh), "cache_write_tokens": int(write), "cache_write_1h_tokens": int(write_1h),
             "cached_input_tokens": int(cached), "output_tokens": int(out)}
+
+
+CANNOT_READ = "ccx cannot read what this CLI printed"        # kind `env` (envfail): no other model would do better
+
+
+def read_back(parse, stdout: str, stderr: str, rc: int, last_file=None, session: str | None = None) -> Outcome:
+    """What `parse` (Adapter.parse) makes of it. A release that says something in another form than this ccx knows ends the
+    attempt with that error, like any other failed one: ccx itself goes on and writes its receipt. `session`: what is known
+    of it already, to read back what it used and to go on in it."""
+    try:
+        out = parse(stdout, stderr, rc, last_file)
+        out.session_id = out.session_id if isinstance(out.session_id, (str, type(None))) else session
+        return out
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError) as e:
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        return Outcome(ok=False, kind="error", session_id=session, usage_short=True, error=f"{CANNOT_READ} ({Path(at.filename).name}:{at.lineno}, "
+                       f"{type(e).__name__}: {str(e)[:200]}): is it newer than this ccx knows?")
+
+
+_NO_COUNT = {"reasoning", "thinking", "thought", "thoughts", "cost", "usd", "duration", "ms", "tool", "tools", "calls", "turns",
+             "requests", "searches", "window", "max"}
+
+
+def _no_count(name: object) -> bool:
+    """A number of another kind (a price, a time, how many tool calls), or one that is in the others already."""
+    words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(name))}
+    return bool(words & _NO_COUNT) or words in ({"total"}, {"total", "tokens"})
+
+
+def _number(v: object) -> float | None:
+    """`v` as a number of tokens; None for what is none."""
+    v = int(v) if isinstance(v, str) and v.isascii() and v.isdigit() else v
+    return v if type(v) in (int, float) and 0 <= v < float("inf") else None
+
+
+def counts(usage: object, *names: str, may_lack: str = "") -> tuple[list[int], bool]:
+    """(the count under each of `names` in what a CLI says it used, whether they are all there is). A new release may give
+    a count another name: one of `names` is then not there and an unknown name has a number. What it counts is not
+    guessed: the sum is too low, and whoever shows it has to say so (`Outcome.usage_short`). A name that is just not
+    there is 0, and one more kind of number beside all the known ones changes nothing. `may_lack`: the one this CLI
+    often leaves out, so that a new kind of number does not look like its new name."""
+    if not isinstance(usage, dict):
+        return [0] * len(names), not usage
+    found = [usage.get(name) for name in names]
+    out = [int(_number(v) or 0) for v in found]
+    whole = all(v is None or _number(v) == n for v, n in zip(found, out))
+    if any(v is None for name, v in zip(names, found) if name != may_lack):
+        parts = [usage, *(v for k, v in usage.items() if k not in names and isinstance(v, dict) and not _no_count(k))]
+        whole = whole and not any(_number(v) and k not in names and not _no_count(k) for part in parts for k, v in part.items())
+    return out, whole
 
 
 def _json_from_text(text: str) -> dict | None:
