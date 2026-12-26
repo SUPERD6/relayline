@@ -197,7 +197,7 @@ def test_after_moving_the_folder_out_of_the_repository_apply_goes_through_and_ke
     assert not list((repo / ".ccx" / "undo" / RID).rglob("inner.txt"))                   # nothing of it moved aside
 
 
-def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeypatch):
+def test_a_failed_backup_leaves_every_file_alone_and_no_partial_copy(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "later.txt").write_text("edit after the run\n", encoding="utf-8")
@@ -214,9 +214,9 @@ def test_a_failed_backup_leaves_that_file_alone_and_no_partial_copy(env, monkeyp
     out = undo(p, RID, apply=True)
     trash = repo / ".ccx" / "undo" / RID
     assert out["not_restored"] == ["later.txt"] and out["backed_up"] == ["other.txt"]
-    assert "NOT put back" in out["warning"] and "later.txt" in out["warning"]
+    assert "NOT put back" in out["refused"] and "later.txt" in out["refused"] and out["applied"] is False
     assert (repo / "later.txt").read_text(encoding="utf-8") == "edit after the run\n"   # still there, not lost
-    assert (repo / "other.txt").read_text(encoding="utf-8") == "orig\n"
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "another edit\n" and not (run_dir / "undone.json").exists()
     assert (trash / "other.txt").read_text(encoding="utf-8") == "another edit\n"
     assert not (trash / "later.txt").exists() and not list(trash.rglob("*.ccx-tmp"))   # no partial, no leftover
 
@@ -370,7 +370,7 @@ def test_when_everything_came_after_the_run_nothing_is_done_or_recorded(env):
     assert (repo / "later.txt").read_text(encoding="utf-8") == "another session's edit\n"
 
 
-def test_a_file_the_run_changed_and_someone_edited_later_is_left_whole(env):
+def test_files_the_run_changed_or_made_and_someone_edited_later_are_left_whole(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -379,12 +379,11 @@ def test_a_file_the_run_changed_and_someone_edited_later_is_left_whole(env):
     (repo / "mine.py").write_text("by agent\nmore, later\n", encoding="utf-8")
     (repo / "new_mine.py").write_text("agent new, edited later\n", encoding="utf-8")
     out = undo(p, RID, apply=True)
-    assert out["restore"] == [] and out["left_alone"] == ["mine.py"] and out["move_aside"] == ["new_mine.py"]
-    assert "NOT UNDONE: these files were also changed by this run" in out["warning"]
-    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_undone"] == ["mine.py"]
+    assert out["restore"] == out["move_aside"] == [] and out["changed_since"] == ["mine.py", "new_mine.py"] and out["applied"] is False
+    assert "changed again after this run had worked on them: mine.py, new_mine.py" in out["refused"]
+    assert not (run_dir / "undone.json").exists() and not (repo / ".ccx" / "undo").exists()
     assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\nmore, later\n"
-    moved = repo / ".ccx" / "undo" / RID / "new_mine.py"       # an untracked file from the run goes with later edits
-    assert moved.read_text(encoding="utf-8") == "agent new, edited later\n"
+    assert (repo / "new_mine.py").read_text(encoding="utf-8") == "agent new, edited later\n"
 
 
 def test_a_path_made_again_untracked_after_the_run_is_not_checked_out(env):
@@ -394,7 +393,7 @@ def test_a_path_made_again_untracked_after_the_run_is_not_checked_out(env):
     end(repo, p, run_dir, ["other.txt"])
     (repo / "other.txt").write_text("another session's new file\n", encoding="utf-8")
     out = undo(p, RID, apply=True)
-    assert out["left_alone"] == ["other.txt"] and out["applied"] is False
+    assert out["changed_since"] == ["other.txt"] and out["applied"] is False
     assert (repo / "other.txt").read_text(encoding="utf-8") == "another session's new file\n"
 
 
@@ -443,14 +442,13 @@ def test_wrong_is_recorded_even_when_no_file_can_be_undone(env):
     (repo / "mine.py").write_text("by agent, then edited\n", encoding="utf-8")
     out = undo(p, RID, apply=True, wrong=True)
     assert out["applied"] is False and out["verdict"] == "recorded as wrong (undo --wrong)"
-    assert "No file was changed, but the run is recorded as wrong" in out["nothing_to_undo"]
-    assert "NOT UNDONE" in out["nothing_to_undo"] and "mine.py" in out["nothing_to_undo"]
+    assert "No file was changed, but the run is recorded as wrong" in out["refused"] and "mine.py" in out["refused"]
     verdict = ledger.load_run(p, RID)["verdict"]
     assert verdict["ok"] is False and not verdict.get("soft")
     assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent, then edited\n"
     assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
     again = undo(p, RID, apply=True, wrong=True)                       # a verdict that is there stays
-    assert "verdict" not in again and "already has a verdict" in again["nothing_to_undo"]
+    assert "verdict" not in again and "already has a verdict" in again["refused"]
 
 
 def test_when_git_lost_the_end_tree_the_warning_says_what_still_is_told(env):
@@ -477,7 +475,7 @@ def test_a_file_set_back_to_an_earlier_links_content_is_a_later_change(env):
     later_link(repo, p)                                                 # leaves "by the fix round"
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")      # someone sets the first run's content again
     for undone in (RID, "r833-fix"):
-        assert undo(p, undone)["left_alone"] == ["mine.py"], undone
+        assert undo(p, undone)["changed_since"] == ["mine.py"], undone
 
 
 def test_files_renamed_after_the_run_are_left_under_their_new_names(env):
@@ -493,7 +491,7 @@ def test_files_renamed_after_the_run_are_left_under_their_new_names(env):
     assert (repo / "later.txt").read_text(encoding="utf-8") == "orig\n"      # gone after the run: restored
 
 
-def test_piece_undo_leaves_later_files_too(env):
+def test_a_piece_whose_file_was_changed_again_is_left_whole(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -504,10 +502,10 @@ def test_piece_undo_leaves_later_files_too(env):
     (repo / "later.txt").write_text("edit after\n", encoding="utf-8")
     (repo / "other.txt").write_text("edited again after\n", encoding="utf-8")
     out = undo(p, RID, apply=True, piece="a")
-    assert out["restore"] == ["mine.py"] and out["left_alone"] == ["later.txt", "other.txt"]
-    assert "that change is still in them" in out["warning"] and not (run_dir / "undone.json").exists()
+    assert out["restore"] == [] and out["left_alone"] == ["later.txt"] and out["changed_since"] == ["other.txt"]
+    assert "other.txt" in out["refused"] and not (run_dir / "undone.json").exists()
     assert (repo / "later.txt").read_text(encoding="utf-8") == "edit after\n"
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
 
 
 def test_a_later_run_that_did_not_join_the_chain_is_undone_first(env):
@@ -524,7 +522,7 @@ def test_a_later_run_that_did_not_join_the_chain_is_undone_first(env):
     ledger.write_record(d, {"run_id": "r833-next", "to": "codex", "attempts": [], "ts": time.time(),
                             "state": "finished", "result": {"status": "done", "files_changed": ["mine.py"]}})
     first = undo(p, RID)                                    # the follow-up is a run of its own: its change is later
-    assert first["restore"] == [] and "mine.py" in first["left_alone"] and "NOT UNDONE" in first["nothing_to_undo"]
+    assert first["restore"] == [] and first["changed_since"] == ["mine.py"] and "mine.py" in first["apply_blocked"]
     undo(p, "r833-next", apply=True)
     undo(p, RID, apply=True)
     assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
@@ -543,7 +541,7 @@ def test_two_later_runs_are_named_newest_first_and_an_unrelated_one_is_not(env):
         (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
         (repo / ("other.txt" if name == "r833-z" else "mine.py")).write_text(text, encoding="utf-8")
         mark_run_end(d, repo)
-    msg = undo(p, RID)["nothing_to_undo"]
+    msg = undo(p, RID)["apply_blocked"]
     assert "run(s) r833-b, r833-c went on from this one" in msg and "r833-z" not in msg
     assert msg.index("ccx undo r833-c --apply") < msg.index("ccx undo r833-b --apply") < msg.index(
         f"ccx undo {RID} --apply")
@@ -605,12 +603,13 @@ class TestSharedFolderEndToEnd(Env):
         r = self.ccx("resume", first, "more", "--review", "off",
                      env={"FAKE_WRITE": "mine.py=again;helpers.py=by the resume;resume_new.py=x"})
         second = json.loads(r.stdout)["run_id"]
-        out = json.loads(self.ccx("undo", first, "--apply").stdout)
-        self.assertIn(f"run(s) {second} went on from this one", out["warning"])
+        r = self.ccx("undo", first, "--apply")
+        why = json.loads(r.stdout)["refused"]
+        self.assertEqual((r.returncode, (self.work / "mine.py").read_text(encoding="utf-8")), (2, "again"))
+        self.assertIn(f"run(s) {second} went on from this one", why)
         for n in ("helpers.py", "mine.py", "resume_new.py"):
-            self.assertIn(n, out["warning"].split("changed there: ")[1].split(")")[0])
-        self.assertLess(out["warning"].index(f"ccx undo {second} --apply"),
-                        out["warning"].index(f"ccx undo {first} --apply"))
+            self.assertIn(n, why.split("changed there: ")[1].split(")")[0])
+        self.assertLess(why.index(f"ccx undo {second} --apply"), why.index(f"ccx undo {first} --apply"))
         self.ccx("undo", second, "--apply")                 # the order the answer gave
         self.ccx("undo", first, "--apply")
         now = {f.name: f.read_text(encoding="utf-8") for f in self.work.iterdir()
@@ -766,6 +765,16 @@ def test_a_case_only_rename_out_of_the_index_keeps_the_rewrite_in_the_copy(env):
     assert [text(f) for f in (repo / ".ccx" / "undo" / RID).iterdir()] == ["rewritten\n"]
 
 
+def not_apart(repo, p, run_dir):
+    """The run's change and a later one are in the same file under two spellings: nothing is touched, and it is named as git has it."""
+    before = {f: text(f) for f in repo.iterdir() if f.is_file()}
+    msg = undo(p, RID)["apply_blocked"]
+    out = undo(p, RID, apply=True)
+    assert out["applied"] is False and out["changed_since"] == ["mine.py"] and "nothing was changed" in out["refused"]
+    assert {f: text(f) for f in repo.iterdir() if f.is_file()} == before and not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+    return msg
+
+
 def test_a_case_only_pair_judged_late_is_left_whole(env):
     repo, p, run_dir = env
     needs_folding(repo)
@@ -773,9 +782,7 @@ def test_a_case_only_pair_judged_late_is_left_whole(env):
     recased(repo)
     end(repo, p, run_dir, ["mine.py"])
     put(repo / "MINE.py", "rewritten\nedited after the run\n")       # #898: unchanged since the end is not late
-    out = undo(p, RID, apply=True)
-    assert out["left_alone"] == ["mine.py"] and out["move_aside"] == [] and out["restore"] == []
-    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "rewritten\nedited after the run\n"
+    not_apart(repo, p, run_dir)
 
 
 def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):
@@ -788,7 +795,7 @@ def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(shutil, "copy2", broken)
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"] and out["move_aside"] == [] and out["moved_to"] is None
+    assert out["not_restored"] == ["mine.py"] and out["move_aside"] == [] and "refused" in out
     assert text(repo / "mine.py") == "rewritten\n"
 
 
@@ -806,7 +813,7 @@ def test_a_staged_only_new_file_reset_and_rewritten_keeps_the_rewrite_in_the_cop
     assert text(repo / ".ccx" / "undo" / RID / "s.txt") == "by the run\n"
 
 
-def test_a_late_pair_is_named_once_among_the_tracked_files(env):
+def test_a_late_pair_is_named_once(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     _git(repo, "rm", "-q", "other.txt")
@@ -814,9 +821,7 @@ def test_a_late_pair_is_named_once_among_the_tracked_files(env):
     end(repo, p, run_dir, ["mine.py", "other.txt"])
     put(repo / "other.txt", "another session's new file\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["other.txt"]
-    assert "tracked files changed since the run ended: other.txt" in dry["warning"]
-    assert "new since the run ended" not in dry["warning"]
+    assert dry["changed_since"] == ["other.txt"] and "left_alone" not in dry and dry["apply_blocked"].count("other.txt") == 1
 
 
 def test_two_files_that_differ_only_in_case_stay_in_both_lists(env):
@@ -860,25 +865,12 @@ def made_again_in_another_case_after_the_run(repo, p, run_dir, also=()):
     put(repo / "MINE.py", "another session's\n")
 
 
-def test_a_pair_late_on_the_new_side_only_is_left_on_both_sides(env):
+@pytest.mark.parametrize("also", [(), ("other.txt",)])
+def test_a_pair_late_on_the_new_side_only_is_left_on_both_sides(env, also):
     repo, p, run_dir = env
     needs_folding(repo)
-    made_again_in_another_case_after_the_run(repo, p, run_dir, also=("other.txt",))
-    out = undo(p, RID, apply=True)
-    assert (out["restore"], out["move_aside"], out["left_alone"]) == (["other.txt"], [], ["mine.py"])
-    assert text(repo / "MINE.py") == "another session's\n" and text(repo / "other.txt") == "orig\n"
-    assert json.loads(text(run_dir / "undone.json"))["not_undone"] == ["mine.py"]
-
-
-def test_when_every_pair_is_late_nothing_is_done_or_recorded(env):
-    repo, p, run_dir = env
-    needs_folding(repo)
-    made_again_in_another_case_after_the_run(repo, p, run_dir)
-    out = undo(p, RID, apply=True)
-    assert out["applied"] is False and out["left_alone"] == ["mine.py"] and "NOT UNDONE" in out["nothing_to_undo"]
-    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "another session's\n"
-    assert "two spellings" in out["nothing_to_undo"] and "MINE.py = mine.py" in out["nothing_to_undo"]
-    assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+    made_again_in_another_case_after_the_run(repo, p, run_dir, also=also)
+    not_apart(repo, p, run_dir)
 
 
 def test_a_later_run_s_change_under_the_other_spelling_is_named(env):
@@ -894,8 +886,8 @@ def test_a_later_run_s_change_under_the_other_spelling_is_named(env):
     (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
     put(repo / "MINE.py", "by the follow-up\n")
     mark_run_end(d, repo)
-    msg = undo(p, RID)["nothing_to_undo"]
-    assert "run(s) r833-next went on from this one" in msg and "changed there: MINE.py" in msg
+    msg = not_apart(repo, p, run_dir)
+    assert "r833-next" in msg, msg
 
 
 def unpaired(monkeypatch):
@@ -914,13 +906,10 @@ def test_a_move_never_overwrites_what_is_already_in_the_copies_folder(env, monke
     out = undo(p, RID, apply=True)
     trash = repo / ".ccx" / "undo" / RID
     assert text(trash / "mine.py") == "rewritten\n"                              # the copy survived
-    assert out["not_moved"] == ["mine.py"] and out["move_aside"] == ["new.txt"] and "left_alone" not in out
-    said = out["warning"].split("NOT moved aside")[1]
-    assert "NOT moved aside" in out["warning"] and "mine.py" in said and "new.txt" not in said
-    assert "put back all the same" in said and "the content it had is in the copy" in said
-    assert json.loads(text(run_dir / "undone.json"))["not_moved"] == ["mine.py"]
-    assert text(repo / "mine.py") == "orig\n" and text(trash / "new.txt") == "new\n"
-    assert out["moved_to"] == str(trash)
+    said = out["refused"].split("NOT moved aside")[1]
+    assert out["not_moved"] == ["mine.py"] and "mine.py" in said and "new.txt" not in said
+    assert text(repo / "mine.py") == "rewritten\n" and text(repo / "new.txt") == "new\n"        # all as it was
+    assert not (run_dir / "undone.json").exists() and not (trash / "new.txt").exists()
 
 
 def test_a_second_apply_of_a_pair_uses_its_own_folder(env):
@@ -954,12 +943,12 @@ def test_piece_undo_of_a_pair_puts_it_back_and_keeps_its_content(env):
     assert text(repo / "other.txt") == "by piece b\n" and not (run_dir / "undone.json").exists()
 
 
-def test_piece_undo_says_what_it_did_not_move_without_recording_the_run_undone(env, monkeypatch):
+def test_piece_undo_that_cannot_move_a_file_touches_nothing(env, monkeypatch):
     repo, p, run_dir = env
     two_pieces(repo, p, run_dir)
     unpaired(monkeypatch)
     out = undo(p, RID, apply=True, piece="a")
-    assert out["not_moved"] == ["mine.py"] and "NOT moved aside" in out["warning"]
+    assert out["not_moved"] == ["mine.py"] and "NOT moved aside" in out["refused"] and text(repo / "mine.py") == "by piece a\n"
     assert text(repo / ".ccx" / "undo" / RID / "mine.py") == "by piece a\n" and not (run_dir / "undone.json").exists()
 
 
@@ -988,8 +977,8 @@ def test_what_is_neither_a_file_nor_a_link_is_not_checked_out(env, monkeypatch):
     said = undo(p, RID)["warning"].split("neither a file nor a link")                    # the preview says so
     assert len(said) == 2 and "does not put back" in said[1] and "mine.py" in said[1] and "other.txt" not in said[1]
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"] and out["backed_up"] == ["other.txt"]
-    assert text(repo / "mine.py") == "by agent\n" and text(repo / "other.txt") == "orig\n"
+    assert out["not_restored"] == ["mine.py"] and out["applied"] is False
+    assert text(repo / "mine.py") == text(repo / "other.txt") == "by agent\n"
 
 
 def made_a_link(repo, run_dir, untracked):

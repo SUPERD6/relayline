@@ -80,7 +80,7 @@ something in the end, the other reviews that once both can work again, and it st
 - `review.mode tests` is not covered.
 - What somebody else edits in the same folder while a run works, or while its check runs, counts as the run's own.
 - Ignored files the agent added by force, files outside the folder it worked in, and large untracked files that changed are not in the
-  diff of a late review. The reviewer is told their names. Of more than 5000 untracked files only the first 5000 are compared.
+  diff of a late review. The reviewer is told their names. Of more than 5000 untracked files only the first 5000 are read; of the others it is told the names of those that changed.
 - An ignored file that the second company moves or copies into the work under another name counts as written by that one.
 - While it is on, every run that may write files has git store the new and changed ones at least twice, and once more
   for each run it goes on from or agent that takes over (at most a minute each): noticeable with big files that `.gitignore` does not leave out.

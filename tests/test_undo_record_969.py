@@ -1,6 +1,4 @@
-"""#969: what an `--apply` left undone has to be in `undone.json`, or the page says "Undone". Two cases were missing:
-a file whose copy failed, so it was not put back (`not_restored`), and a file the run itself made that was added to
-git after it ended, so it is left (`new_left`). Only the record changes, not which files undo touches. Real git in a
+"""#969: what an `--apply` left undone has to be in `undone.json`, or the page says "Undone". Real git in a
 temp folder; no model, no real CLI."""
 import json
 import shutil
@@ -12,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui  # noqa: E402
+from ccx import ui, workspace  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 import test_undo_chain_gap_890 as gap  # noqa: E402
 from test_ui_undo_partial_892 import offers_undo, piece  # noqa: E402
@@ -49,7 +47,44 @@ def copy_fails_for(monkeypatch, name):
     monkeypatch.setattr(shutil, "copy2", flaky)
 
 
-def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monkeypatch):
+def move_fails_for(monkeypatch, name):
+    """In use by another program just then: that new file of the run cannot be moved aside, when the rest is done already."""
+    real = workspace._move_new
+
+    def held(repo, src, dst):
+        if src.name == name:
+            raise FileExistsError(name)
+        return real(repo, src, dst)
+    monkeypatch.setattr(workspace, "_move_new", held)
+
+
+def test_a_file_that_cannot_be_moved_puts_the_rest_back_as_it_was(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    (repo / "new.txt").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py", "new.txt"])
+    move_fails_for(monkeypatch, "new.txt")
+    out = undo(p, RID, apply=True)
+    assert out["not_moved"] == ["new.txt"] and workspace.undo_exit(out) == 2
+    assert (repo / "new.txt").exists() and (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
+    assert "new.txt" in out["refused"] and "every file is as it was" in out["refused"] and not (run_dir / "undone.json").exists()
+    assert offers_undo(piece(p, run_dir))
+
+
+def test_a_file_that_git_hides_is_recorded_and_the_page_says_partly(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    monkeypatch.setattr(workspace.lineends, "hidden", lambda *_: ["other.txt"])
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and out["hidden_from_git"] == ["other.txt"] and workspace.undo_exit(out) == 2
+    pc = piece(p, run_dir)
+    assert pc["undone"] and pc["undo_left"] == {"not_restored": ["other.txt"], "not_restored_n": 1} and not offers_undo(pc)
+
+
+def test_a_file_whose_copy_failed_keeps_the_rest_as_it_is_too(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -57,16 +92,13 @@ def test_a_file_whose_copy_failed_is_recorded_and_the_page_says_partly(env, monk
     end(repo, p, run_dir, ["mine.py", "other.txt"])
     copy_fails_for(monkeypatch, "mine.py")
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["mine.py"]
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
-    assert record(p)["not_restored"] == ["mine.py"] and "new_left" not in record(p)
-    pc = piece(p, run_dir)
-    assert pc["undone"] and pc["undo_left"] == {"not_restored": ["mine.py"], "not_restored_n": 1}
-    assert not offers_undo(pc)
+    assert out["not_restored"] == ["mine.py"] and "mine.py" in out["refused"] and workspace.undo_exit(out) == 2
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "by agent\n" and not (run_dir / "undone.json").exists()
+    assert offers_undo(piece(p, run_dir))
 
 
 @pytest.mark.parametrize("how", ["add", "commit"])
-def test_a_new_file_of_the_run_added_to_git_later_is_recorded(env, how):
+def test_a_new_file_of_the_run_that_was_only_given_to_git_later_goes_too(env, how):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -76,11 +108,10 @@ def test_a_new_file_of_the_run_added_to_git_later_is_recorded(env, how):
     if how == "commit":
         _git(repo, "commit", "-qm", "lead")
     out = undo(p, RID, apply=True)
-    assert out["left_alone"] == ["new é.py"] and (repo / "new é.py").exists()
-    done = record(p)
-    assert done["new_left"] == ["new é.py"] and "not_undone" not in done
+    assert out["move_aside"] == ["new é.py"] and "left_alone" not in out and not (repo / "new é.py").exists()
+    assert not {"new_left", "not_undone"} & set(record(p))
     pc = piece(p, run_dir)
-    assert pc["undone"] and pc["undo_left"] == {"new_left": ["new é.py"], "new_left_n": 1}
+    assert pc["undone"] and "undo_left" not in pc
 
 
 def test_files_the_run_did_not_make_are_not_in_new_left(env):
@@ -98,9 +129,9 @@ def test_files_the_run_did_not_make_are_not_in_new_left(env):
     assert pc["undone"] and "undo_unreadable" not in pc and "undo_left" not in pc
 
 
-def test_a_changed_tracked_file_stays_in_not_undone_only(env):
-    """The run took mine.py out of the index (it is untracked at its end), someone added it again afterwards: its
-    change is already listed as not undone, it is not a new file of the run."""
+def test_a_changed_tracked_file_keeps_the_rest_as_it_is_too(env):
+    """The run took mine.py out of the index (it is untracked at its end), someone added it again afterwards,
+    with other text: nothing is undone, and nothing is recorded."""
     repo, p, run_dir = env
     start(repo, run_dir)
     _git(repo, "rm", "-q", "--cached", "mine.py")
@@ -109,9 +140,8 @@ def test_a_changed_tracked_file_stays_in_not_undone_only(env):
     end(repo, p, run_dir, ["mine.py", "other.txt"])
     (repo / "mine.py").write_text("later\n", encoding="utf-8")
     _git(repo, "add", "mine.py")
-    undo(p, RID, apply=True)
-    done = record(p)
-    assert done["not_undone"] == ["mine.py"] and "new_left" not in done
+    assert undo(p, RID, apply=True)["changed_since"] == ["mine.py"]
+    assert (repo / "other.txt").read_text(encoding="utf-8") == "by agent\n" and not (run_dir / "undone.json").exists()
 
 
 def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, monkeypatch):
@@ -121,12 +151,11 @@ def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, mon
     gap.first_run(repo, p)
     gap.cache(repo)
     gap.resume(repo, p, gap.SECOND, gap.FIRST)
-    _git(repo, "add", "resume_b.py")                                   # a new file of the run taken along
-    copy_fails_for(monkeypatch, "helpers.py")
+    monkeypatch.setattr(workspace.lineends, "hidden", lambda *_: ["other.txt"])
     assert undo(p, gap.FIRST, apply=True)["also_undone"] == [gap.SECOND]
     first, second = record(p, gap.FIRST), record(p, gap.SECOND)
     for done in (first, second):
-        assert done["not_restored"] == ["helpers.py"] and done["new_left"] == ["resume_b.py"]
+        assert done["not_restored"] == ["other.txt"]
     assert "lists_scope" not in first and second["lists_scope"] == "group"
 
 

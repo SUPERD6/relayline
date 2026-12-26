@@ -51,6 +51,14 @@ def _prepare(repo, p, index_only, rel=NAME, *, other=False):
     return trash
 
 
+def _refused(repo, p, out, *names, other=True):
+    """One file cannot be put back: then none is (the other one, `mine.py`, is as the run left it), and nothing is recorded as undone."""
+    assert out["applied"] is False and out["not_restored"] == list(names) and all(n in out["refused"].partition("NOT put back")[2] for n in names)
+    assert not (p.runs / RID / "undone.json").exists()
+    if other:
+        assert "mine.py" in out["backed_up"] and (repo / "mine.py").read_bytes() == b"another edit"
+
+
 def _unchanged(repo, index_only):
     src = repo / NAME
     if index_only:
@@ -80,15 +88,12 @@ def test_a_failed_stat_after_preview_keeps_the_file_and_index(env, monkeypatch, 
         out = workspace._undo(p, RID, apply=True, check_plan=lambda plan: patch.setattr(os, "lstat", once))
     assert failed == [target]
     _unchanged(repo, False)
-    assert out["applied"] and out["not_restored"] == [NAME] and NAME in out["warning"]
-    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
+    _refused(repo, p, out, NAME, other=other)
     assert not (trash / NAME).exists()
     if other:
-        assert out["backed_up"] == ["mine.py"] and out["moved_to"] == str(trash)
         assert (trash / "mine.py").read_bytes() == b"another edit"
-        assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
     else:
-        assert "backed_up" not in out and out["moved_to"] is None
+        assert "backed_up" not in out
 
 
 @both
@@ -108,8 +113,7 @@ def test_stat_failure_is_not_a_deletion_in_preview_or_apply(env, monkeypatch, in
         out = workspace.undo(p, RID, apply=True)
     _unchanged(repo, index_only)
     assert "gone" not in warning and "cannot inspect" in warning and NAME in warning
-    assert out["not_restored"] == [NAME] and out["moved_to"] is None
-    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
+    _refused(repo, p, out, NAME, other=False)
 
 
 @windows
@@ -152,7 +156,8 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     _unchanged(repo, False)
     assert src.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
     assert dst.read_bytes() == b"earlier backup" and dst.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
-    assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+    _refused(repo, p, out, NAME, other=False)
+    assert "backed_up" not in out
     if replacement is None:
         assert list(dst.parent.iterdir()) == [dst]
     elif replacement == "old-backup":
@@ -212,7 +217,8 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         assert out["backed_up"] == [NAME] and links[dst] == links[src] and src.read_bytes() == b"base"
     else:
         _unchanged(repo, False)
-        assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+        _refused(repo, p, out, NAME, other=False)
+        assert "backed_up" not in out
         if result == "earlier-link":
             assert dst.read_bytes() == b"earlier backup"
         elif result == "wrong-text":
@@ -307,7 +313,7 @@ def test_unverified_subfolder_receives_no_data_even_after_root_selection(env, mo
 
 
 @both
-def test_a_copy_arriving_at_publication_survives_and_only_that_file_stays(env, monkeypatch, index_only):
+def test_a_copy_arriving_at_publication_survives_and_nothing_is_undone(env, monkeypatch, index_only):
     repo, p = env
     trash = _prepare(repo, p, index_only, other=True)
     dst = trash / NAME
@@ -325,13 +331,8 @@ def test_a_copy_arriving_at_publication_survives_and_only_that_file_stays(env, m
     out = workspace.undo(p, RID, apply=True)
     assert dst.read_bytes() == b"earlier backup" and list(dst.parent.iterdir()) == [dst]
     _unchanged(repo, index_only)
-    assert out["applied"] and out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
-    assert out["moved_to"] == str(trash) and NAME in out["warning"].partition("NOT put back")[2]
-    if index_only:
-        assert f"Kept in the git index: {NAME}" in out["warning"]
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
-    assert (trash / "mine.py").read_bytes() == b"another edit"
-    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
+    _refused(repo, p, out, NAME)
+    assert str(trash) in out["refused"] and (trash / "mine.py").read_bytes() == b"another edit"
 
 
 @windows
@@ -375,7 +376,8 @@ def test_parent_folders_stay_in_place_during_the_write_and_are_released(env, mon
     out = workspace.undo(p, RID, apply=True)
     if fail:
         _unchanged(repo, index_only)
-        assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+        _refused(repo, p, out, NAME, other=False)
+        assert "backed_up" not in out
         assert not list(dst.parent.iterdir())
     else:
         assert out["backed_up"] == [NAME] and dst.read_bytes() == (STAGED if index_only else WORK)
@@ -440,7 +442,8 @@ def test_backup_requires_the_expected_bytes(env, monkeypatch, index_only, length
     monkeypatch.setattr(shutil, "copy2", copy)
     out = workspace.undo(p, RID, apply=True)
     _unchanged(repo, index_only)
-    assert out["not_restored"] == [NAME] and "backed_up" not in out
+    _refused(repo, p, out, NAME, other=False)
+    assert "backed_up" not in out
     assert not os.path.lexists(dst)
 
 
@@ -477,7 +480,7 @@ def test_file_moved_after_preview_must_not_cost_its_staged_version(env):
     out = workspace._undo(p, RID, apply=True, check_plan=move)
     assert git(repo, "show", f":0:{NAME}").encode() == STAGED
     assert not (repo / NAME).exists() and (repo.parent / "saved-work").read_bytes() == WORK
-    assert out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
+    _refused(repo, p, out, NAME)
 
 
 @windows
@@ -499,7 +502,7 @@ def test_copy_is_verified_through_the_open_file(env, monkeypatch, index_only):
     assert not opens, "the open recovery file should supply the bytes as well as its identity"
 
 
-def test_a_partial_undo_only_reports_the_entries_actually_unstaged(env, monkeypatch):
+def test_an_entry_that_cannot_be_saved_stays_in_the_index(env, monkeypatch):
     repo, p = env
     _prepare(repo, p, True)
     original = Path.write_bytes
@@ -512,9 +515,7 @@ def test_a_partial_undo_only_reports_the_entries_actually_unstaged(env, monkeypa
     monkeypatch.setattr(Path, "write_bytes", full)
     out = workspace.undo(p, RID, apply=True)
     _unchanged(repo, True)
-    assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
-    assert "takes them out of the index" not in out["warning"]
-    assert "then takes the entry out of the index" not in out["warning"]
+    _refused(repo, p, out, NAME, other=False)
 
 
 def test_a_tracked_deletion_reappearing_during_another_copy_is_not_overwritten(env, monkeypatch):
@@ -536,7 +537,7 @@ def test_a_tracked_deletion_reappearing_during_another_copy_is_not_overwritten(e
     out = workspace.undo(p, RID, apply=True)
     assert missing.read_bytes() == b"returned"
     assert out["not_restored"] == ["helpers.py"] and out["backed_up"] == ["mine.py"]
-    assert (repo / "mine.py").read_text() == "orig\n"
+    assert (repo / "mine.py").read_bytes() == WORK and "refused" in out
 
 
 def test_reviewing_another_copy_cannot_lose_a_new_edit_to_the_first(env, monkeypatch):
@@ -563,10 +564,9 @@ def test_reviewing_another_copy_cannot_lose_a_new_edit_to_the_first(env, monkeyp
     assert len(checked) == 2 and len(edit) == 1
     first, second = checked
     if edit[0] == "written":
-        assert first.read_bytes() == b"replacement" and first.name in out["not_restored"]
+        assert first.read_bytes() == b"replacement" and first.name in out["not_restored"] and second.read_bytes() == WORK
     else:
-        assert first.read_text() == "orig\n"
-    assert second.read_text() == "orig\n"
+        assert first.read_text() == second.read_text() == "orig\n"
     assert (repo / ".ccx" / "undo" / RID / first.name).read_bytes() == WORK
     first.rename(repo.parent / "after-apply")  # no handle remains held
 
@@ -604,8 +604,7 @@ def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
     out = workspace.undo(p, RID, apply=True)
     assert staged == [True] and (trash / NAME).read_bytes() == STAGED
     assert NAME in index(repo) and git(repo, "show", f":0:{NAME}") == "updated"
-    assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
-    assert (repo / "mine.py").read_text() == "orig\n"
+    _refused(repo, p, out, NAME)                  # also after the checkout: that is taken back
 
 
 def test_an_index_backup_edited_during_the_other_checks_leaves_the_index_intact(env, monkeypatch):
@@ -624,11 +623,12 @@ def test_an_index_backup_edited_during_the_other_checks_leaves_the_index_intact(
 
     monkeypatch.setattr(workspace, "_still_saved", edit_recovery_copy)
     out = workspace.undo(p, RID, apply=True)
-    assert len(edit) == 1 and (repo / "mine.py").read_text() == "orig\n"
+    assert len(edit) == 1
     if edit == ["changed"]:
         _unchanged(repo, True)
-        assert out["not_restored"] == [NAME]
+        _refused(repo, p, out, NAME)
     else:
+        assert (repo / "mine.py").read_text() == "orig\n"
         assert (trash / NAME).read_bytes() == STAGED
         assert NAME not in index(repo)
 
@@ -655,7 +655,7 @@ def test_a_staged_file_lost_during_checkout_stays_in_the_index(env, monkeypatch)
     out = workspace.undo(p, RID, apply=True)
     assert (repo.parent / "moved-out").read_bytes() == STAGED
     assert path.name in index(repo) and git(repo, "show", f":0:{path.name}").encode() == STAGED
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
@@ -670,7 +670,7 @@ def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
     assert "helpers.py" in out["not_restored"]
     assert not (repo / "helpers.py").exists()
     assert git(repo, "show", ":0:helpers.py").encode() == STAGED
-    assert (repo / "mine.py").read_text() == "orig\n"
+    assert (repo / "mine.py").read_bytes() == WORK and "refused" in out
 
 
 @pytest.mark.parametrize("staged_too", [False, True], ids=["unstaged", "staged-and-unstaged"])
@@ -739,8 +739,7 @@ def test_a_git_that_cannot_put_the_working_file_back_changes_nothing_and_undo_ca
     with monkeypatch.context() as m:
         m.setattr(workspace, "_git_said",
                   lambda *a: (1, "git: 'restore' is not a git command") if "restore" in a else act(*a))
-        with pytest.raises(RuntimeError, match="git restore failed"):
-            workspace.undo(p, RID, apply=True)
+        assert "git restore failed" in workspace.undo(p, RID, apply=True)["refused"]
     assert other.read_bytes() == b"from the run" and not path.exists()
     assert not (p.runs / RID / "undone.json").exists()
     assert workspace.undo(p, RID, apply=True)["applied"]
@@ -759,7 +758,7 @@ def test_edits_staged_by_the_run_on_a_file_that_was_dirty_at_the_start_are_kept(
 
     run(repo, p, RID, work)
     out = workspace.undo(p, RID, apply=True)
-    assert out["not_restored"] == [path.name] and "staged edits have no working copy" in out["warning"]
+    assert out["not_restored"] == [path.name] and "staged edits have no working copy" in out["refused"]
     assert git(repo, "show", f":0:{path.name}").encode() == STAGED
 
 
@@ -787,7 +786,7 @@ def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_vers
     out = workspace.undo(p, RID, apply=True)
     assert path.read_bytes() == b"x" * len(STAGED)
     assert git(repo, "show", f":0:{path.name}").encode() == STAGED
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypatch):
@@ -811,9 +810,8 @@ def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypat
     monkeypatch.setattr(workspace, "_git_said", after_checkout)
     out = workspace.undo(p, RID, apply=True)
     assert path.name not in index(repo)
-    assert path.read_bytes() == STAGED and (repo / "mine.py").read_text() == "orig\n"
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
-    assert "Kept in the git index" not in out["warning"]
+    assert path.read_bytes() == STAGED
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 @pytest.mark.parametrize("when", ["first-index-read", "during-backup", "final-file-check"])
@@ -872,7 +870,7 @@ def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base,
     assert added in index(repo)
     assert out["not_restored"] == [base]
     assert git(repo, "show", f":0:{added}").encode() == STAGED
-    assert not (repo / "d").exists() and (repo / "mine.py").read_text() == "orig\n"
+    assert not (repo / "d").exists() and (repo / "mine.py").read_bytes() == WORK and "refused" in out
 
 
 def test_an_entry_already_unstaged_is_not_reported_as_kept(env, monkeypatch):
@@ -888,10 +886,9 @@ def test_an_entry_already_unstaged_is_not_reported_as_kept(env, monkeypatch):
     monkeypatch.setattr(workspace, "_save_index_entry", unstage)
     out = workspace.undo(p, RID, apply=True)
     assert NAME not in index(repo) and (trash / NAME).read_bytes() == STAGED
-    assert "Kept in the git index" not in out["warning"]
-    assert NAME in out["warning"]
-    assert "staged version changed or could not be read" in out["warning"]
-    assert "working file or backup changed" not in out["warning"]
+    _refused(repo, p, out, NAME, other=False)
+    assert "staged version changed or could not be read" in out["refused"]
+    assert "working file or backup changed" not in out["refused"]
 
 
 @pytest.mark.parametrize("change", ["unreadable", "replaced"])
@@ -918,6 +915,6 @@ def test_index_issue_with_intact_backup_reports_only_the_index(env, monkeypatch,
     out = workspace.undo(p, RID, apply=True)
     assert (trash / NAME).read_bytes() == STAGED
     assert git(repo, "show", f":0:{NAME}").encode() == (STAGED if change == "unreadable" else b"later")
-    assert out["not_restored"] == [NAME]
-    assert "staged version changed or could not be read" in out["warning"]
-    assert "working file or backup changed" not in out["warning"]
+    _refused(repo, p, out, NAME, other=False)
+    assert "staged version changed or could not be read" in out["refused"]
+    assert "working file or backup changed" not in out["refused"]

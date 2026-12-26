@@ -290,7 +290,8 @@ class Does:
     @staticmethod
     def _will_stop(said: dict) -> bool:
         """Has its own ccx been told, on this computer, as far as its record shows? It is still getting ready, say, or at its
-        check. A stop of everything calls that `stop_unknown` too, as it is not over yet. All that it started has to end too."""
+        check. A stop of everything calls that `stop_unknown` too, as it is not over yet. The runs it started have to end too
+        when it was named (`children`); in a stop of everything each has a row of its own, and the job it is says it."""
         return said.get("status") != "stop_unknown" or bool(said.get("requested") and "host" not in said and all(
             r.get("stopped") or Does._will_stop(r) for r in said.get("children") or ()))
 
@@ -512,7 +513,8 @@ class Does:
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not f.can_undo:
-            raise Refused("cannot", self._say("no_undo", a))
+            twice = f.copy and f.copy.get("in") and f.copy["files"]             # what it brought in the first time is under it
+            raise Refused("cannot", self._say("undo_twice" if twice else "no_undo", a))
         if f.copy:
             return dict.fromkeys((*UNDO_LISTS, *NOT_BACK), [])
         from .ui import undo_preview

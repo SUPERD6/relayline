@@ -738,9 +738,8 @@ def test_undo_from_the_page_refuses_when_it_would_put_back_a_file_the_run_did_no
 
 @pytest.mark.skipif(not HAS_GIT, reason="the undo snapshot needs git")
 def test_undo_from_the_page_refuses_when_it_would_revert_other_work(server):
-    """`ccx undo` puts back every file that differs from the run's base: a later edit of a file the run never
-    touched (or a later commit, or another run's work) would be reverted too. The page refuses then, at prepare
-    and again at run (an edit made between the two clicks), and says to use `ccx undo <id>` in a terminal."""
+    """A later edit in a file that the run changed: the page refuses, at prepare and again at run (an edit made between the
+    two clicks), and touches nothing. One in a file that the run never touched is in nobody's way."""
     srv, base, p = server
     shop, t, pc = _review_piece(json.loads(get(srv, "/api/data")[2]))
     i = next(i for i, b in enumerate(pc["ctl"]) if b["label"] == "b_undo")
@@ -748,15 +747,18 @@ def test_undo_from_the_page_refuses_when_it_would_revert_other_work(server):
     want = {"project": shop["id"], "task": t["id"], "piece": pc["id"], "btn": f"c{i}"}
     code, prep = post(srv, "/api/act/prepare", want)
     assert code == 200 and prep["nonce"]
-    readme = root / "README.md"
-    readme.write_text(readme.read_text(encoding="utf-8") + "\nan edit of the person's own\n", encoding="utf-8")
+    for name in ("README.md", "orders.py"):
+        f = root / name
+        f.write_text(f.read_text(encoding="utf-8") + "\n# an edit of the person's own\n", encoding="utf-8")
+        if name == "README.md":
+            code, prep = post(srv, "/api/act/prepare", want)
+            assert code == 200 and "README.md" not in json.dumps(prep["undo"]), prep
     code, out = post(srv, "/api/act/run", {"nonce": prep["nonce"]})          # checked again before it runs
-    assert code != 200 and "README.md" in json.dumps(out), out
+    assert code != 200 and "orders.py" in json.dumps(out), out
     code, out = post(srv, "/api/act/prepare", want)
-    assert code != 200 and "README.md" in json.dumps(out) and "ccx undo demo-r-review" in json.dumps(out), out
-    assert "would leave files that appeared or changed after the run" in json.dumps(out), out          # #833
+    assert code != 200 and "orders.py" in json.dumps(out) and "nothing is touched" in json.dumps(out), out
     assert "apply" in (root / "orders.py").read_text(encoding="utf-8")        # nothing was put back
-    assert "an edit of the person's own" in readme.read_text(encoding="utf-8")
+    assert all("an edit of the person's own" in (root / n).read_text(encoding="utf-8") for n in ("README.md", "orders.py"))
     assert not (p.runs / "demo-r-review" / "undone.json").exists()
 
 

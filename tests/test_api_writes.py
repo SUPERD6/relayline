@@ -740,7 +740,7 @@ class TestAccept(Writes):
 
     def test_an_error_before_anything_moved_leaves_nothing_half_done(self):
         row = self.copied("b.py=y = 2")
-        with mock.patch.object(filemoves, "_swap", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch.object(filemoves, "swap", side_effect=PermissionError(13, "Permission denied")):
             self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
         self.assertEqual(self.ask("job", id=row["id"])["job"]["in_folder"], "no")
 
@@ -907,6 +907,16 @@ class TestUndo(Writes):
         self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
 
+    def test_what_could_only_be_undone_in_part_can_be_brought_back(self):
+        (self.work / ".env").write_text("KEY=1\n", encoding="utf-8")                      # may hold a key: no copy is kept
+        ask, yes = self.undone(self.made("a.py=x = 1;.env=KEY=2"))
+        done = yes()
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "undone" in done["job"]), (True, "x = 0\n", False))
+        self.assertIn(".env", done["say"])
+        self.assertIn("bring_back", done["job"]["can"])
+        self.ask("undo", job=done["job"]["id"], seen=done["job"]["rev"], back=True, request_id="b")
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / ".env").read_text()), ("x = 1", "KEY=2"))
+
     def test_killed_between_the_undo_and_its_note(self):
         row = self.made("a.py=x = 1")
         ask, yes = self.undone(row)
@@ -971,11 +981,13 @@ class TestUndo(Writes):
     def test_nothing_newer_is_lost(self):
         row = self.made("a.py=x = 1")
         ask, yes = self.undone(row)
-        (self.work / "extra.py").write_text("mine", encoding="utf-8")                        # it is not as it was shown any more
+        (self.work / "extra.py").write_text("mine", encoding="utf-8")                        # elsewhere: no reason to refuse
+        (self.work / "a.py").write_text("x = 2", encoding="utf-8")                           # it is not as it was shown any more
         got = self.api.call("confirm", {"token": ask["confirm"]["token"]}, ME)
-        self.assertEqual((got["ok"], (self.work / "a.py").read_text(), (self.work / "extra.py").read_text()), (False, "x = 1", "mine"))
-        (self.work / "extra.py").unlink()
+        self.assertEqual((got["ok"], (self.work / "a.py").read_text()), (False, "x = 2"))
+        (self.work / "a.py").write_text("x = 1", encoding="utf-8")
         done = yes()
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "extra.py").read_text()), ("x = 0\n", "mine"))
         (self.work / "a.py").write_text("newer", encoding="utf-8")
         self.assertIn("a.py", self.no("cannot", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b"))
         self.assertEqual((self.work / "a.py").read_text(), "newer")
@@ -1005,7 +1017,7 @@ class TestNoGit(Calls):
         (self.work / "big.bin").write_bytes(b"1" * (keptgit.BIG_BYTES + 1))              # never copied, and changed since
         ask = self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]
         done = self.ask("confirm", token=ask["confirm"]["token"])["done"]
-        self.assertEqual((done["did"], (self.work / "a.py").read_text(), done["job"]["undone"]), (True, "x = 0\n", True))
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "undone" in done["job"]), (True, "x = 0\n", False))      # it may be the job's
         self.assertIn("big.bin", ask["confirm"]["say"])
         self.assertIn("big.bin", done["say"])
         self.assertNotIn("as_before", done["job"])
