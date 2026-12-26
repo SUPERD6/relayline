@@ -131,8 +131,8 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
 
 
 def answer_line(rec: dict) -> str:
-    """What the person types to answer the question of a run (assessment.asks), with a higher cap when its job has used up the one it had."""
-    return " ".join([f'ccx resume {rec["run_id"]} "..."', *raised_cap(rec)])
+    """What the person types to answer the question of a run (assessment.asks), the answer in FILE, with a higher cap when its job has used up the one it had."""
+    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_cap(rec)])
 
 
 def raised_cap(rec: dict) -> list[str]:

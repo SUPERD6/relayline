@@ -199,7 +199,8 @@ def test_a_question_is_shown_with_the_command_that_answers_it(tmp_path, desk):
         await open("{run}"); const zh = $("detail").textContent;
         await open("{piece}"); const other = $("detail").textContent;
         await open("{run}"); await click($("language")); return [zh, other, $("detail").textContent];""")
-    assert "它停下来问：Which <b>zone</b>?" in zh and 'ccx resume asker "..."' in zh and "It stopped to ask: Which <b>zone</b>?" in en
+    assert "它停下来问：Which <b>zone</b>?" in zh and 'ccx resume asker --brief-file FILE' in zh and "It stopped to ask: Which <b>zone</b>?" in en
+    assert "把 FILE 换成" in zh and "写进引号里" in other
     assert "Keep the old one?" in other and 'decide q1.1 --answer "..."' in other
 
 

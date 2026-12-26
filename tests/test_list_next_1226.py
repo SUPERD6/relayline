@@ -360,7 +360,7 @@ class TestALaterTryIsTheSameTask(ListEnv):
     def test_also_after_it_worked_in_a_copy(self):
         self.project(**{"a.py": "x = 1\n"})
         failed = [{**FAILED, "summary": f"broken {w}", "write": {"w.txt": "1"}} for w in ("here", "tree", "leaf")]
-        self.answers(one=failed, two=[wrote(hang=2, write={"two.txt": "2"})])
+        self.answers(one=failed, two=[wrote(beside=["one", 3], write={"two.txt": "2"})])       # at work until the last try of "one"
         i, _ = self.add("one", "--mode", "write"), self.add("two", "--mode", "write")
         self.q("nod")
         self.ccx("q", "run", *KEEP)

@@ -397,7 +397,8 @@ def test_what_waits_and_what_is_left_are_told_in_a_browser(server, tmp_path, mon
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"issues": {"me/tasks#7": {"number": 7, "title": "Export", "url": "https://github.com/me/tasks/issues/7",
                                                            "status": "waiting", "question": "Which format?"}}}), encoding="utf-8")
-        onlyperson.leave(server.p, "merge", root, ["q", "accept", "r1", "--into-protected"], ["r1"], ["the check failed"])
+        monkeypatch.setenv("CLAUDECODE", "1")                                  # what the person typed is not kept for them
+        assert onlyperson.leave(server.p, "merge", root, ["q", "accept", "r1", "--into-protected"], ["r1"], ["the check failed"])
         holds.hold("git", root, look_at=root / ".git" / "config", names=["core.pager"], why="a run changed it", run_id="r1")
         browser.evaluate("document.querySelector('#refresh').click(); true")
         browser.wait_for("document.querySelector('#decisions').innerText.includes('Which format?')")
