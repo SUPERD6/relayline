@@ -392,23 +392,22 @@ def covered(tgts: list[str], cwd: Path, repo: Path, pattern: str | None = None) 
     return files, dirs, complete
 
 
-def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str], alone: bool) -> dict[str, bool]:
+def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path, tgts: list[str]) -> list[str]:
     """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening. What the command names itself
-    (`tgts`) is run all the same, a folder with what is not left out below it. What lies in another folder that it names
-    goes by that folder (pytest 9.1.1), but True (surely not run) only when each name leaves it out and the
-    command is that one run (`alone`): with `--keep-duplicates`, or by what else is in the command, it may have run."""
+    (`tgts`) is run all the same, a folder with what is not left out below it; what lies in another folder that it names
+    goes by that folder (pytest 9.1.1). By `--keep-duplicates`, a pattern the shell fills in or a second command it may
+    have run after all: an edit of it still counts."""
     def plain(p: object) -> str:
         return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
     paths = {plain(cwd / x) for opt, x in left_out if opt == "--ignore"}
     globs = [plain(cwd / x) for opt, x in left_out if opt == "--ignore-glob"]
-    named, out = {plain(cwd / t.split("::")[0]) for t in tgts}, {}
+    named, out = {plain(cwd / t.split("::")[0]) for t in tgts}, []
     for f in files:
         full = plain(repo / f)
         above = [full, *(full.rsplit("/", i)[0] for i in range(1, full.count("/")))]
-        starts = [i for i, x in enumerate(above) if x in named] or [f.count("/") + 1]
-        first = next((i for i, x in enumerate(above) if x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs)), len(above))
-        if first < max(starts):
-            out[f] = alone and first < min(starts)
+        start = max((i for i, x in enumerate(above) if x in named), default=f.count("/") + 1)
+        if any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above[:start]):
+            out.append(f)
     return out
 
 
@@ -520,10 +519,9 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
-    gone = _ignored(files, r.left_out, cwd, repo, tgts, r.runs == 1 and only_tests(cmd)) if r.left_out else {}
+    gone = _ignored(files, r.left_out, cwd, repo, tgts) if r.left_out else []
     files = [f for f in files if f not in gone]
-    judged = files or [f for f, surely in gone.items() if not surely]
-    keys, away = {_key(f) for f in judged}, {_key(f) for f, surely in gone.items() if surely}
+    keys = {_key(f) for f in files or gone}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 
     def inside(f: str) -> bool:
@@ -532,7 +530,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         if name.lstrip(".") in ("conftest.py", "pytest.ini", "pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini"):
             d = folder and folder + "/"                 # fixtures and settings of every test below its folder
             return any(x.startswith(d) for x in keys) or any(u.startswith(d) or d.startswith(u) for u in under)
-        return k.endswith(".py") and k not in away and (k in keys or any(k.startswith(d) for d in under))
+        return k.endswith(".py") and (k in keys or any(k.startswith(d) for d in under))
     ed = [f for f in edited if inside(f)]
     ad = [f for f in (added or []) if inside(f) and f not in ed]
     wr = [f for f in written if inside(f) and f not in ed]
@@ -542,7 +540,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     if not complete:
         out["partial"] = True              # a big folder outside git: the walk stopped, n_files is a floor
     if gone:
-        out["left_out"] = [*gone][:SHOWN]  # --ignore: in the folder, and not run (or not by each part of the command)
+        out["left_out"] = gone[:SHOWN]     # --ignore: in the folder, and not run
     if filters:
         out["filtered"] = filters[:3]      # -k / -m / --deselect / a node id: only part of those files ran
     if lists := _conftest_ignores(files, repo):
@@ -554,10 +552,10 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         out["added_to"] = ad
     if wr:
         out["written"] = wr
-    if judged and {_key(f) for f in written} >= keys and all(map(is_test_settings, ed)):
+    if keys and {_key(f) for f in written} >= keys and all(map(is_test_settings, ed)):
         out["own_tests_only"] = True       # every test the check runs is one the sub-agent wrote
     own = [f for f in ed if rewritten is None or _key(f) in {_key(x) for x in rewritten}]
-    if judged and complete and {_key(f) for f in [*written, *own]} >= keys and only_tests(cmd):
+    if keys and complete and {_key(f) for f in [*written, *own]} >= keys and only_tests(cmd):
         # P0-8: every test file the check ran is one this run wrote or changed: its pass is the sub-agent's own
         # yardstick (pg1: 18/18 hidden-test failures passed a test_own.py). added_to is left out: the tests those
         # files had before the run still ran; so is a command that also runs something else (only_tests)

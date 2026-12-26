@@ -125,7 +125,7 @@ class TestSummarize(unittest.TestCase):
             c = cv.summarize(f"pytest {opt} tests", self.root, self.root, [name], [])
             self.assertEqual((c["left_out"], c["n_files"]), ([name], whole["n_files"] - 1), opt)
             self.assertNotIn(name, c["files"])
-            self.assertNotIn("edited", c)
+            self.assertTrue(c["basis_changed"], opt)              # it may have run all the same (a second command, a duplicate name)
             self.assertIn(f"without {name}", cv.text(c))
         # what the command names is run although it is left out: pytest 9.1.1 does so
         for cmd in ("pytest --ignore=tests tests", "pytest --ignore=tests tests/test_a.py", "pytest --ignore-glob='*_a.py' tests/test_a.py::test_x"):
@@ -135,12 +135,12 @@ class TestSummarize(unittest.TestCase):
             self.assertEqual((c["left_out"], c["basis_changed"]), (["tests/sub/test_c.py"], True), cmd)
         # what else is in the command may have run it, so an edit of it still counts
         for more in ("pytest tests/sub/test_c.py", "pytest tests", "pytest", "python tests/sub/test_c.py", "make test"):
-            c = cv.summarize("pytest --ignore=tests/sub tests && " + more, self.root, self.root, ["tests/sub/test_c.py"], [])
+            c = cv.summarize(f"pytest --ignore=tests/sub tests {'&' if more == 'make test' else '&&'} {more}", self.root, self.root, ["tests/sub/test_c.py"], [])
             self.assertEqual((c["left_out"], c.get("basis_changed")), (["tests/sub/test_c.py"], True), more)
-        c = cv.summarize("pytest --ignore=tests/sub tests/sub ; pytest --ignore=tests tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])
+        c = cv.summarize("pytest tests/* --ignore=tests/sub/test_c.py", self.root, self.root, ["tests/sub/test_c.py"], [])
+        self.assertTrue(c["basis_changed"], c)
+        c = cv.summarize("pytest --ignore=tests/sub/test_c.py tests/sub && pytest tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])
         self.assertTrue(c["own_tests_only"] and c["self_authored"], c)
-        c = cv.summarize("pytest --ignore=tests/sub tests", self.root, self.root, ["tests/sub/test_c.py"], [])
-        self.assertNotIn("basis_changed", c)
         c = cv.summarize("pytest --ignore=tests/sub tests/sub/test_c.py", self.root, self.root, [], ["tests/sub/test_c.py"])
         self.assertTrue(c["own_tests_only"], c)
         c = cv.summarize("pytest --ignore-glob='*.py' tests", self.root, self.root, [], [])
