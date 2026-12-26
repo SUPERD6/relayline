@@ -10,13 +10,17 @@ from ccx.config import Paths
 
 KEY = "FAKE" + "x1" * 6
 HEX = "0123456789abcdef" * 2
+UUID = "0a1b2c3d-1111-2222-3333-0a1b2c3d4e5f"
 
 
 @pytest.mark.parametrize("args", [
     ["--api-key", KEY], ["--password", "1234"], ["--api-key=xy1"], ["-e", "TOKEN=abc"], ["https://u:pw1@h/x"],
     ["https://h/x?key=abcde1"], ["--header", "Authorization: Bearer abc"], ["--header", "x-api-key:abc12"], [HEX],
     ["--pat", "abcde"], ["--key", "abcdef"], ["-c", "X_SECRET='a b' prog"], ["ghp_" + "a1" * 15],
-    ["--config", '{"apiKey":"abcdef1"}'], ["--connection-string", "Server=x;Password=ab1;"]])
+    ["--config", '{"apiKey":"abcdef1"}'], ["--config", '"{\\"exaApiKey\\":\\"' + UUID + '\\"}"'], ["--config", '{"key":"abc1"}'],
+    [f"https://mcp.example.com/fc-{HEX}/v2/mcp"], [f"https://mcp.example.com/api/{UUID}/mcp"], [f"sbp_{HEX}"], ["--auth", "me:hunter2"],
+    ["me:hunter2@tcp(localhost:3306)/db"], ["-e", "PGPASSWORD=1234"],
+    ["https://mcp.example.com/s/" + "aB3" * 9 + "/mcp"], ["--connection-string", "Server=x;Password=ab1;"]])
 def test_a_command_with_a_key(args):
     assert key_in_command("npx", args)
 
@@ -26,7 +30,12 @@ def test_a_command_with_a_key(args):
     ["--api-key", "$KEY"], ["--api-key", "${API_KEY}"], ["-m", "mcp_server_time", "--local-timezone", "America/New_York"],
     ["--key", "~/.ssh/id"], ["C:\\Users\\me\\proj"], ["--port=8080", "--host", "127.0.0.1:80"], ["https://mcp.example.com/sse"],
     ["--max-tokens", "4096"], ["--env-file", ".env"], ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "ghcr.io/github/github-mcp-server"],
-    ["--header", "Authorization: Bearer ${AUTH}"], ["postgresql://localhost/mydb"], []])
+    ["--header", "Authorization: Bearer ${AUTH}"], ["postgresql://localhost/mydb"], [],
+    ["run", "--user", "1000:1000", "img"], ["-u", "1000:1000"], ["--user-data-dir=C:\\Users\\me\\p"], ["--max-tokens=4096"],
+    ["-e", "MAX_TOKENS=4096"], ["--proxy-bypass", "localhost"], ["--from", f"git+https://github.com/o/r@{HEX}01234567", "r"],
+    ["run", f"ghcr.io/o/img@sha256:{HEX}{HEX}"], ["run", f"ghcr.io/o/img:1.2@sha256:{HEX}{HEX}"], ["--no-token", "--port", "8080"],
+    ["postgresql://me:$PGPASSWORD@localhost/db"], ["git@github.com:o/r.git"], ["https://github.com/o/r#" + HEX + "01234567"],
+    ["C:\\Users\\Me\\MyServer2024Build\\run.js"], ["-v", "/srv/data:/data"], ["--key-env", "MY_KEY"]])
 def test_a_command_without_one(args):
     assert not key_in_command("npx", args)
 
@@ -43,10 +52,10 @@ def tools(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "_run_mcp", lambda argv, label: ran.append(argv))
     p = Paths(tmp_path / "hub")
 
-    def run(servers: dict):
+    def run(servers: dict, apply=True):
         (home / "config.toml").write_text("".join(
             f"[mcp_servers.{n}]\ncommand = {json.dumps(c)}\nargs = {json.dumps(a)}\n" for n, (c, a) in servers.items()), encoding="utf-8")
-        plan = sync.sync_all(p, apply=True, parts=["mcp"])
+        plan = sync.sync_all(p, apply=apply, parts=["mcp"])
         return plan, "\n".join([*plan.actions, *plan.warnings])
     return p, ran, run
 
@@ -59,14 +68,30 @@ def test_a_server_with_a_key_is_named_and_not_copied(tools):
     assert KEY not in text + said + json.dumps(ran) and "'paid'" in said and "'inline'" in said
 
 
-def test_one_an_earlier_version_copied_is_not_registered(tools):
+@pytest.mark.parametrize("there, apply", [(False, True), (True, True), (True, False)])
+def test_one_an_earlier_version_copied_is_said_and_not_registered(tools, monkeypatch, there, apply):
     p, ran, run = tools
+    monkeypatch.setattr(sync, "_claude_has", lambda name: there)
     p.mcp_registry.parent.mkdir(parents=True)
     p.mcp_registry.write_text(json.dumps({"servers": {
         "paid": {"command": "npx", "args": ["--api-key", KEY]},
         "ccx": {"command": "python", "args": ["/x/ccx/mcp_handoff.py", "serve", "--actor", "codex"]}}}), encoding="utf-8")
-    plan, said = run({"paid": ("npx", ["--api-key", KEY])})
-    assert ran == [] and KEY not in said and "'paid' not added to Claude" in said and "'ccx' not added to Codex" in said
+    plan, said = run({"paid": ("npx", ["--api-key", KEY])}, apply)
+    assert ran == [] and KEY not in said and "'paid' in " in said and "'ccx' in " in said and "take it out" in said
+
+
+def test_what_ccx_cannot_add_does_not_stop_the_rest(tools, monkeypatch):
+    p, ran, run = tools
+    p.mcp_registry.parent.mkdir(parents=True)
+    p.mcp_registry.write_text(json.dumps({"mcpServers": {
+        "web": {"type": "http", "url": "https://h/mcp"}, "odd": {"command": "x", "args": 5}, "docs": {"command": "node"}}}), encoding="utf-8")
+    plan, said = run({})
+    assert {a[5] if a[0] == "claude" else a[3] for a in ran} == {"docs"} and "'web' not added to Codex" in said and "'web' not added to Claude" in said
+    assert "'odd' in " in said and "not a list" in said
+    monkeypatch.setattr(sync, "_claude_has", lambda name: True)
+    ran.clear()
+    plan, said = run({"web": ("x", []), "docs": ("node", [])})
+    assert ran == [] and "'web'" not in said
 
 
 def test_a_connection_to_ccx_stays_with_its_tool(tools):

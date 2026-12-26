@@ -710,8 +710,8 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
             continue
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
-        if why := _keep_apart(s, ["claude", "codex"]):
-            plan.warnings.append(f"MCP '{name}': not copied, {why}")
+        if why := _keep_apart(s):
+            plan.warnings.append(f"MCP '{name}' was NOT copied from Codex: {why}. Add it yourself in the other tool if it needs it")
             continue
         # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
         env = s.get("env")
@@ -731,13 +731,15 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
                                  "add them yourself in the other tool if it needs them")
 
 
-def _keep_apart(s: dict, targets: list[str]) -> str:
+def _keep_apart(s: dict) -> str:
     """Why ccx does not hand this server from one tool to another ("" when it may). Never says what it found."""
-    args = s.get("args") or []
+    args, targets = s.get("args") or [], s.get("targets") or []
+    if not isinstance(args, list):
+        return "its arguments are not a list"
     if backup.key_in_command(s["command"], args):
-        return "its command seems to hold a key or a password; add it yourself in the other tool if it needs it"
-    if len(targets) > 1 and any("mcp_handoff" in str(x) for x in (s["command"], *args)):
-        return "a connection to ccx is made for one tool, under its name and with its rights; make one for the other tool too (docs/mcp-jobs.md)"
+        return "its command seems to hold a key or a password"
+    if any("mcp_handoff" in str(x) for x in (s["command"], *args)) and not isinstance(targets, str) and len(targets) != 1:
+        return "a connection to ccx is made for one tool, under its name and with its rights"
     return ""
 
 
@@ -767,19 +769,31 @@ def _claude_has(name: str) -> bool:
     return r.returncode == 0
 
 
+def held_back(p: Paths, reg: dict, plan: Plan) -> set[str]:
+    """Those of the registry ccx registers with no tool, each said by its name: also one both tools have already, for an
+    earlier ccx may have copied it from Codex."""
+    why = {name: _keep_apart(s) for name, s in reg["servers"].items() if s.get("command")}
+    held = {name for name, x in why.items() if x}
+    plan.warnings += [f"MCP '{name}' in {p.mcp_registry}: {why[name]}, so ccx registers it with no tool. If an earlier `ccx sync` "
+                      "copied it there from Codex, take it out there and from the other tool" for name in why if name in held]
+    return held
+
+
 def sync_mcp(p: Paths, plan: Plan) -> None:
     reg = load_registry(p)
+    held = held_back(p, reg, plan)
+    by_hand = "MCP '{name}' not added to {tool}: ccx only adds one that is started by a command; add it there yourself"
     ct = codex_home() / "config.toml"
     codex_conf = tomllib.loads(ct.read_text(encoding="utf-8")) if ct.exists() else {}
     have_codex = set((codex_conf.get("mcp_servers") or {}).keys())
     for name, s in reg.get("servers", {}).items():
+        if name in held:
+            continue
         targets = s.get("targets", ["claude", "codex"])
-        apart = _keep_apart(s, targets)
         if "codex" in targets and name not in have_codex:
-            if apart:
-                plan.warnings.append(f"MCP '{name}' not added to Codex: {apart}")
-                continue
-            if find_bin("codex"):
+            if not s.get("command"):
+                plan.warnings.append(by_hand.format(name=name, tool="Codex"))
+            elif find_bin("codex"):
                 argv = [*bin_argv("codex"), "mcp", "add", name]
                 for k, v in (s.get("env") or {}).items():
                     argv += ["--env", f"{k}={v}"]
@@ -793,8 +807,8 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                 continue
             if _claude_has(name):
                 continue
-            if apart:
-                plan.warnings.append(f"MCP '{name}' not added to Claude: {apart}")
+            if not s.get("command"):
+                plan.warnings.append(by_hand.format(name=name, tool="Claude"))
                 continue
             cfg = {"type": "stdio", "command": s["command"], "args": s.get("args", []),
                    "env": s.get("env", {})}
@@ -833,6 +847,7 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
         if apply:
             sync_mcp(p, plan)
         else:
+            held_back(p, load_registry(p), plan)
             plan.actions.append("[dry-run] register registry servers missing from claude/codex")
     if "command" in parts:
         bashname.add(p, plan)

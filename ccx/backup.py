@@ -53,6 +53,14 @@ _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(
                      r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
 
+# in a command: NAME=VALUE, "NAME": "VALUE", `NAME: Bearer VALUE`; the login in an address; hex too long for anything but a
+# key, a commit's number or an image's digest
+_GIVEN = re.compile(r"""(?<![\w-])(?=([\w-]+)["']*[ \t]*[=:][ \t]*["']*(?:(?:bearer|basic|token|oauth)[ \t]+)?([^\s&"',;]+))""", re.I)
+_LOGIN = re.compile(r"(?<=://)[^\s/@:]*:(?P<v>[^\s/@]+)@|(?<!\S)[^\s/@:]+:(?P<w>[^\s/@]+)@(?=(?:tcp|unix)\()")
+_LOGIN_AFTER = ("-u", "--user", "--auth", "--basic-auth", "--proxy-user", "--login")
+_LONG_HEX = re.compile(r"(?<![0-9a-f@#])(?<!sha256:)(?<!sha512:)[0-9a-f]{32,}(?![0-9a-z])", re.I)
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
 
 def _state(p: Paths) -> Path:
     return p.state / "backup.json"
@@ -310,18 +318,24 @@ def _in(x, name: str = "") -> bool:
 
 
 def key_in_command(command: str, args: list) -> bool:
-    """A key or a password in a command another tool is to be given. Stricter than for a pack, where a file left out is
-    lost: a short one, one of digits only and a bare run of hex digits count too."""
-    from .transcript import COMMAND_SECRETS, KEYS
-    parts = [str(x) for x in (command, *args)]
-    line = " " + " ".join(parts)
-    if KEYS.search(line) or re.search(r"(?<![\w-])[0-9a-f]{32,}(?![\w-])", line, re.I) or _in(parts):
+    """A key or a password in a command that another tool would be given: by its look, by the name before it, or the
+    password of an address. A wrong yes costs a line to the person, not a file, so a short one counts, unlike for a pack."""
+    from .transcript import KEYS
+    line = " ".join(str(x) for x in (command, *args)).replace("\\\"", '"')
+    if KEYS.search(line) or _LONG_HEX.search(line):
         return True
-    if any(v and not _POINTS.match(v) for v in (_SCHEME.sub("", x, count=1) for x in _values(line, COMMAND_SECRETS))):
+    words = [w.strip("\"'") for w in line.split()]
+    named = _GIVEN.findall(line) + [(a, b) for a, b in zip(words, words[1:]) if a.startswith("-") and not b.startswith("-")]
+    if any(_names_a_key(name) and not _POINTS.match(v) for name, v in named):
         return True
-    named = re.findall(r"""(?<![\w-])(?=([\w-]+)[=:][ \t]*(?:(?:bearer|basic|token|oauth)[ \t]+)?([^\s&"',;]+))""", line, re.I)      # NAME=VALUE
-    named += [(a, b) for a, b in zip(parts, parts[1:]) if a.startswith("-") and not b.startswith("-")]      # --name VALUE
-    return any(_in(v, name) for name, v in named)
+    logins = [m["v"] or m["w"] for m in _LOGIN.finditer(line)] + [b.partition(":")[2] for a, b in zip(words, words[1:]) if a in _LOGIN_AFTER]
+    return any(v and not v.isdigit() and v[0] not in "\\/" and not _POINTS.match(v) for v in logins) or any(
+        len(x) >= 20 and (_RUN.fullmatch(x) or _UUID.fullmatch(x)) for url in re.findall(r"https?://\S+", line) for x in re.split(r"[/?&=#\"']", url))
+
+
+def _names_a_key(name: str) -> bool:
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", "_", name)                   # apiKey -> api_Key
+    return bool(_NAMED.search(words)) and not _ABOUT.search(words) and not re.match(r"-*(?:no|without)-", words)
 
 
 def _said_in(text: str) -> bool:
