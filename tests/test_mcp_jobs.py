@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import socket
@@ -287,6 +288,19 @@ class TestJobs(JobsEnv):
             codex.call("note", to="claude", text=f"n{i}")
         self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
         self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
+
+    def test_the_end_of_a_long_note_can_be_read(self):
+        c, codex = self.client("look"), self.client("look", actor="codex")
+        since = codex.call("show")["upto"]
+        text = "Look at half.py first.\n" + "x" * 280 + "TAIL"
+        c.call("note", to="codex", text=text)
+        c.call("note", to="codex", text="and then rest")
+        self.assertEqual(codex.call("show", since=since)["notes"], ["claude: " + text, "claude: and then rest"])        # told once: in full
+        short = next(n for n in codex.call("show")["notes"] if "half.py" in n)             # told each time: its beginning, and how to read on
+        self.assertNotIn("TAIL", short)
+        self.assertLess(len(short), 320)
+        again = codex.call("show", since=re.search(r'since "([\d.]+)"', short).group(1))
+        self.assertEqual((again["notes"][0], "jobs" in again), ("claude: " + text, False))
 
     def test_an_ai_can_ask_who_can_take_work_now(self):
         c = self.client("look")

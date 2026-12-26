@@ -1376,6 +1376,15 @@ def tree_state(cwd: Path) -> dict | None:
             **({"big": snap["big"]} if "big" in snap else {})}
 
 
+def left_as_it_was(cwd: Path, snap: dict | None) -> bool | None:
+    """Is the folder still as the run of this snapshot left it? None: how it left it is not known."""
+    try:
+        after = (snap or {}).get("after")
+        return tree_state(cwd) == after and all(untracked_by_run(snap).values()) if after else None
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return None
+
+
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
     """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
     atomic_json(run_dir / "undo.json", snap)       # a full disk (#1876) leaves the one before it as it was

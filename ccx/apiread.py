@@ -444,9 +444,10 @@ class Reads:
                 if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
                         x = a.get("ae_usd")
-                        if ledger.is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                        number = ledger.is_finite_num(x) and x >= 0
+                        if number:
                             usd = (usd or 0) + x
-                        elif x is not None or cost_unknown(a):
+                        if cost_unknown(a) or x is not None and not number:
                             unpriced += 1
                     unpriced += 1                          # the step it is at
         if usd is not None and not math.isfinite(usd):

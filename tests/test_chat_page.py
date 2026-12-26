@@ -508,7 +508,7 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         b.wait_for(f"({shown}).includes('Reviewed, no problem found.')")
         # the named one did not finish it; steps without a price; a problem found later stands beside the result
         b.evaluate(look % "lane:'done',state:'said_done',need:undefined,moved:{from:{agent:'codex'},to:{agent:'claude'},why:'quota',named:true},spent:{usd:null,unpriced:2}")
-        b.wait_for(f"({shown}).includes('You named Codex') && ({shown}).includes('2 more steps without a price')")
+        b.wait_for(f"({shown}).includes('You named Codex') && ({shown}).includes('What 2 more steps cost is not fully known')")
         # clicks beside an open question go along with its answer, also what was taken back, and a new language does not lose them
         text = "document.querySelector('#reply').innerText"
         say = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"

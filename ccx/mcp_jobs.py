@@ -1044,7 +1044,7 @@ class Jobs:
         return {"upto": upto} if not since else _kept({
             "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": r["title"],
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
-            "notes": [f"{r['sender']}: {_cut(r['message'], 240)}" for r in notes], "upto": upto, "more": more or None})
+            "notes": [f"{r['sender']}: {r['message'].strip()}" for r in notes], "upto": upto, "more": more or None})
 
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
@@ -1195,7 +1195,7 @@ class Jobs:
             self._sweep()
             self._observe()
             upto = self._news()                            # before the list is made: what comes in between is told twice, not lost
-            return self._list(self._items()) | upto
+            return self._list(self._items(), upto["upto"].split(".")[0]) | upto
         self._sweep()
         began = swept = time.monotonic()
         until = began + min(a.get("wait", 0), self.wait_limit)
@@ -1362,16 +1362,10 @@ class Jobs:
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""
-        from .workspace import run_snapshot, tree_state, untracked_by_run
-        try:
-            snap = run_snapshot(self.p, rec) or {}
-            after = snap.get("after")
-            if after and tree_state(Path(rec["cwd"])) == after and all(untracked_by_run(snap).values()):
-                return ""
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-            after = None
-        return ("(the folder was edited after this job: later changes are in here too)\n" if after else
-                "(it is not known how the job left the folder: later changes may be in here too)\n")
+        from .workspace import left_as_it_was, run_snapshot
+        same = left_as_it_was(Path(rec["cwd"]), run_snapshot(self.p, rec))
+        return ("" if same else "(it is not known how the job left the folder: later changes may be in here too)\n" if same is None else
+                "(the folder was edited after this job: later changes are in here too)\n")
 
     @staticmethod
     def _apart(rec: dict) -> str | None:
@@ -1438,13 +1432,13 @@ class Jobs:
         return [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
                 if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
 
-    def _list(self, items: list[dict]) -> dict:
+    def _list(self, items: list[dict], jobs_upto: str) -> dict:
         db = self._db()
         try:
             put_off = db.execute("SELECT * FROM waiting WHERE room=? AND withdrawn=0 AND created>? AND run_id NOT IN "
                                  "(SELECT run_id FROM jobs) ORDER BY seq DESC",
                                  (self.room, time.time() - nested.DAYS * 86400)).fetchall()
-            rows = db.execute("SELECT sender, message FROM notes WHERE room=? AND recipient=? AND reply IS NULL AND "
+            rows = db.execute("SELECT seq, sender, message FROM notes WHERE room=? AND recipient=? AND reply IS NULL AND "
                               "claim_id IS NULL AND expires>? ORDER BY seq DESC", (self.room, self.actor, int(time.time()))
                               ).fetchall()
             titles = dict(db.execute("SELECT run_id, title FROM states WHERE room=? AND title<>''", (self.room,)).fetchall())
@@ -1473,7 +1467,10 @@ class Jobs:
         lines = held
         if len(jobs) > 10:
             lines.append(f"and {len(jobs) - 10} more")
-        notes = [f"{r['sender']}: {_cut(r['message'], 240)}" for r in rows[:5]]
+        notes = []
+        for r in rows[:5]:                                 # listed each time, so only how it begins; what is new is given in full
+            text = _cut(r["message"], 240)
+            notes.append(f"{r['sender']}: {text}" + (f' (all of it: since "{jobs_upto}.{r["seq"] - 1}")' if text.endswith("…") and len(text) == 240 else ""))
         return {"jobs": lines, "notes": notes + ([f"and {len(rows) - 5} older ones"] if len(rows) > 5 else [])}
 
     # ---- views and notes ----

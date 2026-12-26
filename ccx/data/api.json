@@ -357,7 +357,7 @@
    "zh": "折算金额：是估的，不是账单",
    "fields": {
     "usd": {"type": "usd", "optional": true, "en": "Missing: not known, never 0", "zh": "没有就是不知道，别当成 0"},
-    "unpriced": {"type": "number", "optional": true, "en": "Steps whose cost is not known and not in `usd`", "zh": "有几步不知道价钱、没算进去"}
+    "unpriced": {"type": "number", "optional": true, "en": "Steps whose cost is not known, or not all of it: `usd` has only the part that is", "zh": "有几步的花费不知道或没读全，`usd` 里只有读到的那部分"}
    }
   },
   "quota": {

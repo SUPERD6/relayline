@@ -113,6 +113,41 @@ class TestReads(AdapterEnv):
         self.assertEqual(row["id"], rid)
         self.assertEqual(self.row(again)["id"], rid)
 
+    def test_what_others_changed_later_is_not_in_the_jobs_change(self):
+        (self.work / "tests").mkdir()
+        (self.work / "tests" / "old.txt").write_text("not in git\n", encoding="utf-8")
+        (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "a.py"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("add x to a.py", FAKE_WRITE="new file.py=x = 1")
+        diff = lambda **more: self.ask("text", {"id": rid, "what": "diff"}, **more)["text"]
+        whole = diff()
+        self.assertTrue(whole.lstrip().startswith("--- /dev/null"), whole)
+        (self.work / "a.py").write_text("somebody = 2\n", encoding="utf-8")                  # git has it
+        (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")                 # git does not
+        (self.work / "tests" / "old.txt").write_text("other text\n", encoding="utf-8")
+        text = diff()
+        self.assertIn("+x = 1", text)
+        for theirs in ("somebody", "a.py", "theirs", "mine.py", "old.txt"):
+            self.assertNotIn(theirs, text)
+        self.assertIn("edited after", text.splitlines()[0])                                  # the same file may be among what was edited
+        self.assertIn("改过", diff(lang="zh").splitlines()[0])
+
+    def test_a_job_that_changed_nothing_has_no_change_of_others(self):
+        rid = self.go("look at a.py", code=2)
+        (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")
+        self.assertEqual(self.ask("text", {"id": rid, "what": "diff"})["text"], "")
+
+    def test_a_change_of_which_the_end_is_not_known_says_so(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        file = self.p.runs / rid / "undo.json"
+        snap = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({k: v for k, v in snap.items() if k != "after"}), encoding="utf-8")
+        (self.work / "mine.py").write_text("later = 3\n", encoding="utf-8")
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("not known how the job left", text.splitlines()[0])
+        self.assertIn("+x = 1", text)
+
     def test_rounds_that_began_in_the_same_second(self):
         for n in range(6):                                              # an id says nothing about which came first
             ts = 1798000000 + n * 60
@@ -342,6 +377,14 @@ class TestReads(AdapterEnv):
         self.p.ledger.write_text("".join(json.dumps({"run_id": f"r{n}", "ts": ts, "day_ts": day, "ae_by_agent": {"codex": usd}}) + "\n" for n, (ts, day, usd) in
                                          enumerate([(now - 600, now + 1, 3), (now + 1, now - 5, 5)])), encoding="utf-8")
         self.assertEqual(self.ask("look")["spend"]["spent"], {"usd": 3})
+
+    def test_the_known_part_of_a_cut_off_step_is_counted(self):
+        """What a stopped step surely cost is a part of what the job cost; that there is more is said beside it."""
+        steps = [{"agent": "codex", "ae_usd": 0.5}, {"agent": "codex", "ae_usd": 0.25, "usage_partial": True, "started_at": time.time() - 60}]
+        rid = self.record(attempts=steps)
+        self.assertEqual(self.row(rid)["spent"], {"usd": 0.75, "unpriced": 1})
+        self.record(attempts=steps, state="running", ok=False, result=None, ccx_pid=os.getpid(), ts=max(ledger.midnight() + 1, time.time() - 90))
+        self.assertEqual(self.ask("look")["spend"]["spent"], {"usd": 0.75, "unpriced": 2})             # and the step it is at
 
     def test_a_review_under_way(self):
         rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())

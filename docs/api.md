@@ -490,7 +490,7 @@ API-equivalent dollars: an estimate, never a bill.
 | Field | Type | Meaning |
 |---|---|---|
 | `usd` | `usd`, may be missing | Missing: not known, never 0 |
-| `unpriced` | `number`, may be missing | Steps whose cost is not known and not in `usd` |
+| `unpriced` | `number`, may be missing | Steps whose cost is not known, or not all of it: `usd` has only the part that is |
 
 ### `quota`
 

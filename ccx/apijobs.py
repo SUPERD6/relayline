@@ -28,7 +28,7 @@ from .takeover_run import LEFT, hands
 from .transcript import COMMAND_SECRETS, redact
 from .usage import _ts
 from .wholejob import is_side, parent, whole_of
-from .workspace import run_snapshot
+from .workspace import left_as_it_was, run_snapshot
 
 UNFINISHED = ("partial", "blocked", "failed", "stopped", "interrupted")
 NOT_BEGUN = ("needs_the_person", "not_started")
@@ -488,11 +488,10 @@ class Facts:
         usd, unknown, priced = 0.0, 0, False
         for rec in (*self.job.runs, *self.job.asides):
             for a in ledger.attempts_of(rec):
-                if cost_unknown(a):
-                    unknown += 1
-                elif ledger.is_finite_num(a.get("ae_usd")):
+                number = ledger.is_finite_num(a.get("ae_usd"))
+                if number:                                 # of one cut off, too: that much it surely cost
                     usd, priced = usd + a["ae_usd"], True
-                elif a.get("ae_usd") is not None:          # no number: it cost something
+                if cost_unknown(a) or a.get("ae_usd") is not None and not number:         # no number: it cost something
                     unknown += 1
             review = _dict(rec.get("review"))
             if ledger.is_finite_num(review.get("usd")):
@@ -749,8 +748,15 @@ class Facts:
             raise LookupError(self.told(holds.said(hold, "git")))
         try:
             snap = run_snapshot(self.p, first, stored=True)
+            here = [r for r in self.parts if r.get("cwd") == self.work["cwd"]] or [self.work]
+            lists = [handdown.files_of(self.p, r, self.job.root) for r in here]
+            its = {n for names, _ in lists for n in names}
+            # when git kept what each round left, what others changed since is not the job's
+            known = not self.running and not any(source for _, source in lists) and bool(its or self.files() == 0)
             with keptgit.kept(snap):
-                return clean(changes(cwd, snap)[1])
+                text = clean(changes(cwd, snap, only=its if known else None)[1])
+                same = self.running or left_as_it_was(cwd, run_snapshot(self.p, here[-1], stored=True) if known else None)
+            return text if same or not text else self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc
 
