@@ -1171,6 +1171,12 @@ def _asked_before(req: Request, p: Paths, prev: dict) -> tuple[bool, str | None]
     return not req.continued, task
 
 
+def _asked_now(words: str, task: str, fix_round: bool) -> str:
+    """A follow-up's own words under the task as first given, which they may hold (as whole lines): it is not said twice."""
+    return ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
+            "\n\nWhat to do now (asked after the work above):\n") + f"\n{words.strip()}\n".replace(f"\n{task}\n", "\n(the task above)\n").strip()
+
+
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
     """As daymoney.start, for the next attempt (of another agent, or of the same one once more) when that plan is nearly used
     up by now and would go on for money. The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
@@ -2192,9 +2198,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                    spent_usd=req.chain_usd + _spent(record)) if oc else relaypack.build(p, prev, cwd, task=first_task)
             if relaypack.worth_telling(pack):
                 body += "\n\n" + relaypack.render(pack, with_task=False)
-        if follow_up:
-            body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
-                     "\n\nWhat to do now (asked after the work above):\n") + f"\n{req.brief.strip()}\n".replace(f"\n{first_task}\n", "\n(the task above)\n").strip()
+        body += _asked_now(req.brief, first_task, fix_round) if follow_up else ""
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
 
     def anew(oc: Outcome | None) -> str:
