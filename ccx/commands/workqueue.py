@@ -1450,8 +1450,12 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         st["clean"], inside = None, _left_inside(p, st)
         tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st)
 
+        here = bool(inside) or any(_writes_here(it) and not _own_copy(it, tree) for it in batch)
+
         def step(it, warm):
-            if not standing or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
+            if warm and _own_copy(it, tree) and worktree_repo(str((_run_record(p, warm) or {}).get("cwd") or root)) is None:
+                warm = None                # that session works in the project folder, where this piece is not to write
+            if not standing or not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
             if inside:
                 resources.release(p, claims.get(it["id"]))
@@ -1972,6 +1976,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
                 progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **unk)
+                if worktree_repo(str(last.get("cwd") or root)) is not None:          # its copy, which nobody had written down yet
+                    progress.update(worktree=str(canonical(last["cwd"])), branch=last.get("branch"))
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED)
                 else:

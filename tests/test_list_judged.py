@@ -55,6 +55,12 @@ class ListEnv(NodEnv):
         items = wq.load(self.work)["items"]
         return [items[i]["status"] for i in ids]
 
+    def together(self, one, two):
+        """Did the last tries of these two pieces run at the same time?"""
+        (a, a_end), (b, b_end) = [(r["ts"], r["ts"] + r["attempts"][-1]["seconds"])
+                                  for r in (ledger.load_run(paths(), self.item(i)["run"]) for i in (one, two))]
+        return a < b_end and b < a_end
+
 
 class TestAQuestionIsForThePerson(ListEnv):
     def test_no_stronger_model_is_told_to_finish_first(self):
@@ -139,7 +145,7 @@ class TestOneFolder(ListEnv):
     def beside_a_check(self, *args):
         """A piece that only reads has the whole suite as its check, and that is red while the other one writes."""
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(c=[wrote(write={"test_c.py": "from c import L\n"}, hang=6, then={"c.py": "L = 1\n"})], r=[DONE])
+        self.answers(c=[wrote(write={"test_c.py": "from c import L\n"}, hang=6, then={"c.py": "L = 1\n"})], r=[wrote("read", write={}, hang=2)])
         ids = [self.writes("c"), self.add("r", "--check", SUITE)]
         self.q("nod")
         self.run_list(0, *args)
@@ -167,7 +173,7 @@ class TestOneFolder(ListEnv):
         (self.work / "mine.py").write_text("1\n", encoding="utf-8")
         self.answers(a=[ASKS, wrote(write={"test_a.py": "from a import L\n"}, hang=6, then={"a.py": "L = 1\n"})],
                      b=[ASKS, wrote(write={"test_b.py": "from b import L\n"}, hang=2, then={"b.py": "L = 1\n"})])
-        ids = [self.writes(w, "--check", SUITE) for w in "ab"]
+        ids = [self.writes(w) for w in "ab"]
         self.q("nod")
         held = self.run_list(0, *args)["held"]
         for command in (["add", "mine.py"], ["commit", "-qm", "mine"]):
@@ -183,6 +189,35 @@ class TestOneFolder(ListEnv):
 
     def test_and_in_lanes(self):
         self.answered("--lanes", "2")
+
+    def test_a_new_one_after_it_in_its_lane_gets_a_copy_all_the_same(self):
+        """The lane offers it the session of the piece before, which works in the project folder."""
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        (self.work / "mine.py").write_text("1\n", encoding="utf-8")
+        self.answers(first=[ASKS], a=[ASKS, wrote(write={"a.py": "1\n"})],
+                     c=[wrote(write={"test_c.py": "from c import L\n"}, hang=12, then={"c.py": "L = 1\n"})],
+                     b=[ASKS, wrote(write={"b.py": "1\n"}, hang=5)])
+        first = self.add("first")
+        a, c, b = self.writes("a"), self.writes("c", "--dep", first), self.writes("b")
+        self.q("nod")
+        held = self.run_list(0)["held"]
+        for command in (["add", "mine.py"], ["commit", "-qm", "mine"]):
+            subprocess.run(["git", *command], cwd=self.work, env=self.env, check=True, capture_output=True)
+        for i in (first, a, b):
+            self.q("decide", held[i]["id"], "--answer", "euro")
+        self.q("done", first, "--ok", "1")
+        self.run_list(0, "--lanes", "2")
+        self.assertEqual(self.state(a, b, c), ["done"] * 3)
+        self.assertEqual([len(self.asked(w)) for w in "abc"], [2, 2, 1])
+        self.assertTrue(self.item(c)["worktree"])
+
+    def test_checks_do_not_wait_for_each_other(self):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(r=[wrote("read", write={}, hang=6)])
+        ids = [self.add(f"r{n}", "--check", SUITE) for n in range(2)]
+        self.q("nod")
+        self.run_list(0, "--lanes", "2")
+        self.assertTrue(self.together(*ids))
 
     def test_a_clean_project_still_gives_each_its_own_copy(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
@@ -205,18 +240,23 @@ class TestStillAtWork(ListEnv):
         slow = self.writes("slow")
         if yes:
             self.q("nod")
+        return slow, self.killed(slow, wrote="half.py")[0]
+
+    def killed(self, *ids, wrote=""):
+        """`ccx q run` ends once the AI of each of these pieces is at work; their records."""
         run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work,
                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
         def begun():
-            rec = ledger.look_record(paths().runs / str(self.item(slow).get("live")) / "run.json")[0] or {}
-            return (self.work / "half.py").exists() and rec.get("session_id") and rec.get("pid") and rec
-        rec = wait_for(begun, 60)
+            recs = [ledger.look_record(paths().runs / str(self.item(i).get("live")) / "run.json")[0] or {} for i in ids]
+            return (self.work / wrote).exists() and all(r.get("session_id") and r.get("pid") for r in recs) and recs
+        recs = wait_for(begun, 60)
         run.kill()
         run.wait(timeout=30)
-        self.assertTrue(rec, "it never got to work")
-        self.addCleanup(end_own, rec["pid"], rec.get("pid_start"))
-        return slow, rec
+        self.assertTrue(recs, "they never got to work")
+        for rec in recs:
+            self.addCleanup(end_own, rec["pid"], rec.get("pid_start"))
+        return recs
 
     def goes_on_later(self, slow, rec, command):
         end_own(rec["pid"], rec.get("pid_start"))
@@ -267,6 +307,21 @@ class TestStillAtWork(ListEnv):
                 self.run_list(0, *lanes)
                 self.assertEqual(self.state(slow, other), ["doing", "done"])
                 self.assertTrue(self.item(other)["worktree"])
+
+    def test_those_in_copies_of_their_own_are_in_nobodys_way(self):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(one=[wrote(hang=120), wrote(write={"one.py": "1\n"}, hang=8)], two=[wrote(hang=120)],
+                     new=[wrote(write={"new.py": "1\n"}, hang=8)])
+        one, two = self.writes("one"), self.writes("two")
+        self.q("nod")
+        recs = self.killed(one, two)
+        end_own(recs[0]["pid"], recs[0].get("pid_start"))
+        (self.work / "mine.py").write_text("1\n", encoding="utf-8")         # no copy for a new one
+        new = self.writes("new")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.state(one, two, new), ["done", "doing", "done"])
+        self.assertTrue(self.together(one, new))
 
     def test_a_start_that_does_not_take_it_up_names_it(self):
         """`ccx q run` without a yes: as ever pieces share a folder that is not clean, and the answer says with whom."""
