@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
-from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, recover, runners,
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
                tidy, workspace)
 from .config import Paths
 from .fixrounds import NOTHING_RAN
@@ -394,6 +394,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
     return c != p and c.is_relative_to(p)
 
 
+@readscope.once
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
@@ -1034,7 +1035,10 @@ def _went_on_from(p: Paths, rec: dict) -> str | None:
     up, route = rec.get("resumed_from"), rec.get("route")
     if not up and isinstance(route, dict) and route.get("carried_on"):
         from . import jobcost
-        up = jobcost.carried_from(p, rec)
+        try:
+            up = jobcost.carried_from(p, rec)
+        except (OSError, ValueError, KeyError, TypeError):      # not known: then that one still waits
+            up = None
     return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec)) else None
 
 
@@ -1047,15 +1051,17 @@ def _only(rec: dict) -> str:
 
 def waits_for(rec: dict) -> str:
     """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
-    without one), "limit" (quota, a model that is full or not there, a login, budget, time, a crash, or something on this computer to be put right);
-    "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
+    without one), "env" (something on this computer to be put right), "limit" (quota, a model that is full or not there, a
+    login, budget, time, a crash); "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
     piece of a queue: the queue says what becomes of that."""
     if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)
             or str(rec.get("label") or "").startswith((*ledger.OWN_LABELS, "q:"))):
         return ""
     kind, said = rec.get("kind"), rec.get("result")
+    if kind == "env":
+        return "env"
     if rec.get("auth_problem") or rec.get("stopped_midway") or kind in (
-            "quota", "capacity", "model", "auth", "over_budget", "max_usd", "timeout", "env"):
+            "quota", "capacity", "model", "auth", "over_budget", "max_usd", "timeout"):
         return "limit"
     # (needs_write: it only looked, and what it asks for is another run)
     return "answer" if isinstance(said, dict) and said.get("status") == "blocked" and kind != "needs_write" else ""
@@ -1070,13 +1076,15 @@ def gone_on_with(runs: Iterable[tuple[str, str | None, str]]) -> set[str]:
         ups[rid], only[rid] = up, what
     for rid, up in ups.items():
         seen: set[str] = set()
-        while up and up not in seen and only[rid] != "idle" and (only[rid] != "look" or only.get(up)):
+        while up and up not in seen and only[rid] != "idle":
             seen.add(up)
+            if only[rid] != "look" or only.get(up) == "look":
+                out.add(up)
             up = ups.get(up) if only.get(up) else None
-        out |= seen
     return out
 
 
+@readscope.once
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
     seen, went_on, taken_over, looks = [], [], set(), {}
@@ -1091,7 +1099,7 @@ def runs_places(p: Paths) -> list[RunAt]:
         label = str(rec.get("label") or "")
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
-        work = not _is_answer(rec) and rec.get("mode") != "read"
+        work = not _is_answer(rec) and rec.get("mode") != "read" and rec.get("kind") not in NOTHING_RAN
         went_on.append((d.name, up := _went_on_from(p, rec), only := _only(rec)))
         if work and not only:                   # one that only looked at it took over nothing
             taken_over.add(up)

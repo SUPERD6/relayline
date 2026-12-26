@@ -318,7 +318,8 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
     stopped(p, wt, "r-1", how)
     said, = closing.preview(root, p)["unfinished"]
     assert said["kind"] == "run" and ("answer" if how == "asks" else "before it was done") in said["text"]
-    assert ('ccx resume r-1 "YOUR ANSWER"' if how == "asks" else 'ccx resume r-1 "go on"') in said["next"]
+    words = {"asks": '"YOUR ANSWER"', "env": '--env-fixed "go on"'}.get(how, '"go on"')
+    assert f"then ccx resume r-1 {words}; or" in said["next"]
     assert held(root, p) == (["r-1"], ["unfinished"])
 
 
@@ -366,6 +367,9 @@ def test_another_ai_that_carried_its_conversation_on_went_on_with_it(proj):
     p.ledger.write_text(json.dumps({"run_id": "r-1", "ts": 1.0, "to": "codex", "usage4": {}, "sessions": ["s-1"]}) + "\n", encoding="utf-8")
     record(p, wt, "r-2", state="finished", kind="ok", ok=True, mode="write", route={"carried_on": {"session": "s-1"}})
     assert held(root, p) == ([], [])
+    p.ledger.unlink()
+    p.ledger.mkdir()                                                    # cannot be read: it still waits, and nothing breaks
+    assert {r.run_id: r.open for r in guardrails.runs_places(p)} == {"r-1": True, "r-2": False}
 
 
 def test_one_whose_folder_is_gone_already_cannot_be_gone_on_with(proj):
