@@ -148,7 +148,7 @@ def _posix_parts(text: str, shell: list[str]) -> list[str]:
     where one is complete."""
     def unread(script: str) -> str:
         # from standard input: some shells take no notice of `-n` beside `-c` and would run it
-        r = subprocess.run([*shell, "-n"], input=script.encode(), capture_output=True, timeout=30)
+        r = subprocess.run([*shell, "-n"], input=os.fsencode(script), capture_output=True, timeout=30)
         said = r.stderr.decode("utf-8", errors="replace").strip() or f"exit {r.returncode}"
         return said.splitlines()[0][:200] if r.returncode else ""
 

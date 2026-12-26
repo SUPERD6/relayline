@@ -101,6 +101,8 @@ SHELLS = [["/bin/sh"], ["/bin/bash", "--noprofile", "--norc"]] if not WINDOWS el
     ("echo \"a \\\nb\"\nfalse\necho end", 1, "a b\n"),
     ("for x in 1 2\ndo\n  echo $x\n  false\n  echo no\ndone", 1, "1\n"),
     ("for x in 1 2; do\n  test $x = 2\ndone\necho end", 1, ""),
+    ("for x in 1 2\ndo\n  if test $x = 1; then exit 1; fi\ndone\necho end", 1, ""),
+    ("x=$(false)\necho end", 1, ""),
     ("for x in 1 2\ndo\n  (test $x = 2)\ndone\necho end", 1, ""),
     ("for x in 1 2\ndo\n  echo $x | grep -q 2\ndone\necho end", 1, ""),
     ("(\ncd /\nfalse\necho no\n)\necho end", 1, ""),
@@ -131,7 +133,7 @@ def test_a_posix_command_over_several_lines_stays_whole(tmp_path, shell, cmd, ex
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("cmd", [
     "(\nfalse\ntrue\n) || exit 1\necho end", "for x in 1 2\ndo\n  test $x = 2 && echo $x\ndone\necho end",
-    "false | cat\necho end",
+    "false | cat\necho end", "for x in 1 2\ndo\n  ! test $x = 1\ndone\necho end", "echo \"$(false)\"\necho end",
 ])
 def test_what_the_page_says_a_posix_shell_does_not_tell(tmp_path, shell, cmd):
     """docs/check-shell.md names these as not judged; when one of them is, that page is to be put right."""
