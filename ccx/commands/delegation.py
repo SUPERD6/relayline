@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -1382,33 +1383,33 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
-def _of_project(root: Path, task: str = "", session: str | None = None):
-    """Is this row or record a run in the project whose tasks are at `root`? A ccx worktree, also one that is gone, belongs to
-    its project, and so does a folder that was in it; of another one that is gone nobody can tell, so no. The run whose
-    session is noted with the step is one too, wherever it worked, unless the project it worked in has this task itself."""
-    asked: dict[str, tuple[bool, bool]] = {}
+def _of_project(root: Path, task: str, session: str | None = None):
+    """Is this row or record a run of `task` in the project whose tasks are at `root`? It is of the nearest project at or above
+    the folder it worked in that has the task; a worktree, also one of ccx that is gone, counts as its repository. Where none
+    has it, the run whose session is noted with the step is ours. What cannot be looked at is not."""
+    asked: dict[str, Path | None | bool] = {}
     home = canonical(root)
 
-    def look(cwd: str) -> tuple[bool, bool]:
-        """(it is of this project, it is of another one that has the task)"""
+    def has(d: Path) -> bool:
+        try:
+            return stat.S_ISDIR(os.stat(d / ".ccx" / "tasks" / task).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    def whose(cwd: str) -> Path | None | bool:
         with suppress(OSError, ValueError, RuntimeError):
             at = canonical(worktree_repo(cwd) or cwd)
-            if not at.is_dir():
-                return home in at.parents, False
-            top = canonical(learn.cp_root(at))
-            if top == home or home in at.parents and not in_git(home) and not in_git(at):
-                return True, False
-            return False, bool(task) and (top / ".ccx" / "tasks" / task).is_dir()
-        return False, False
+            top = canonical(learn.cp_root(at)) if at.is_dir() else at
+            return next((d for d in (top, at, *at.parents) if has(d)), None)
+        return False
 
     def one(row: dict) -> bool:
         cwd = row.get("cwd")
         if not isinstance(cwd, str) or not cwd:
             return False
         if cwd not in asked:
-            asked[cwd] = look(cwd)
-        its, theirs = asked[cwd]
-        return its or bool(session) and row.get("session_id") == session and not theirs
+            asked[cwd] = whose(cwd)
+        return asked[cwd] == home or asked[cwd] is None and bool(session) and row.get("session_id") == session
     return one
 
 

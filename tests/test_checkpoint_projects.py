@@ -92,23 +92,31 @@ def test_one_that_could_not_be_noted_is_said(tmp_path, monkeypatch, capsys):
 
 
 def test_whose_run_it_is(tmp_path):
-    a, b = project(tmp_path / "a"), project(tmp_path / "b")
+    a, b, other = project(tmp_path / "a"), project(tmp_path / "b"), project(tmp_path / "other")
+    shutil.rmtree(other / ".ccx" / "tasks")
     (a / "sub").mkdir()
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], cwd=a, check=True)
     subprocess.run(["git", "worktree", "add", "-q", "-b", "side", str(tmp_path / "wt")], cwd=a, check=True, capture_output=True)
-    here = delegation._of_project(learn.cp_root(a))
-    for cwd in (a, a / "sub", a / "gone", tmp_path / "wt", a / ".ccx" / "worktrees" / "gone"):
-        assert here({"cwd": str(cwd)}), cwd
-    for cwd in (str(b), str(tmp_path / "gone"), "", None, 5):
-        assert not here({"cwd": cwd}), cwd
-    noted = {"cwd": str(b), "session_id": "s-1"}            # with the step
-    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-1")(noted)
-    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-2")(noted)
-    shutil.rmtree(b / ".ccx" / "tasks")
-    assert delegation._of_project(learn.cp_root(a), "t-1", "s-1")(noted)
-    assert not delegation._of_project(learn.cp_root(a), "t-1", "s-2")(noted)
-    plain = tmp_path / "plain"                      # no git: a folder in it is of it, a repository in it is not
-    (plain / "sub").mkdir(parents=True)
+    plain = tmp_path / "plain"                      # no git
+    for d in ("sub", ".ccx/tasks/t-1", "copy/sub", "copy/.ccx/tasks/t-1"):
+        (plain / d).mkdir(parents=True)
     project(plain / "repo")
-    here = delegation._of_project(learn.cp_root(plain))
-    assert [here({"cwd": str(plain / d)}) for d in ("", "sub", "repo")] == [True, True, False]
+    shutil.rmtree(plain / "repo" / ".ccx" / "tasks")
+    for home, its, not_its, open_ in (
+            (a, (a, a / "sub", a / "gone", tmp_path / "wt", a / ".ccx" / "worktrees" / "gone"), (b, plain, "", None, 5, "\0"),
+             (other, tmp_path / "gone")),
+            (plain, (plain, plain / "sub", plain / "repo"), (plain / "copy", plain / "copy" / "sub", a, b), (other,)),
+            (plain / "copy", (plain / "copy", plain / "copy" / "sub"), (plain, plain / "sub", plain / "repo"), (other,))):
+        here = delegation._of_project(learn.cp_root(home), "t-1", "s-1")
+        for places, noted, not_noted in ((its, True, True), (not_its, False, False), (open_, True, False)):
+            for cwd in places:
+                cwd = str(cwd) if isinstance(cwd, Path) else cwd
+                got = [here({"cwd": cwd, "session_id": s}) for s in ("s-1", "s-2")]
+                assert got == [noted, not_noted], (home, cwd)
+
+
+def test_a_place_that_cannot_be_looked_at_is_not_ours(tmp_path, monkeypatch):
+    a, b = project(tmp_path / "a"), project(tmp_path / "b")
+    here = delegation._of_project(learn.cp_root(a), "t-1", "s-1")
+    monkeypatch.setattr(delegation.os, "stat", mock.Mock(side_effect=PermissionError(13, "no")))
+    assert not here({"cwd": str(b), "session_id": "s-1"})
