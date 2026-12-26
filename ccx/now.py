@@ -9,6 +9,7 @@ from pathlib import Path
 from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
+from .transcript import redact_words
 
 HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
             "active": "Sessions in this folder",
@@ -171,7 +172,7 @@ def _checkpoints(root, items, reader):
             yield {"source": "checkpoint", "task": folder.name, "title": viewdata._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
-                   "next": _short(current.get("reason") or current.get("title") or "", 90) or None,
+                   "next": redact_words(str(current.get("reason") or current.get("title") or ""), commits=True) or None,
                    "facts": {"state": state, "step": current.get("n")},
                    "_saved": None if state == "running" else _saved_at(task, folder)}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
@@ -239,7 +240,6 @@ def _mark_later(items):
 
 
 def _short(value, size=60):
-    from .transcript import redact_words
     text = printed.spaced(redact_words(str(value), commits=True)).encode("utf-8", "replace").decode("utf-8")       # masked before the cut
     return text if len(text) <= size else text[:size - 1] + "…"
 
