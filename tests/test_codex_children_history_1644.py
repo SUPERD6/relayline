@@ -94,6 +94,8 @@ def test_a_request_that_was_cut_short_stays_on_its_own_time_and_model(fake):
         return [(round(time.time() - e["ts"], -1), e["model"], e["usage"]["input_tokens"])
                 for e in usage.codex_events(time.time() - 90, set())[0]]
     cut = [turn(39, "a"), _request(38, 8000, 0, 0), turn(21, "b"), _request(20, 500, 0, 0)]
+    assert _write(bad=[*cut[:3], tokens(time.time() - 20, 8000, 0, 0)])[CHILD]["input"] == 8000
+    assert used() == [(40, "a", 8000)]                                          # a total before the next turn's request
     for total in (8500, 500):                                                   # Codex's next total has it in, or not
         assert _write(bad=[*cut, tokens(time.time() - 20, total, 0, 0)])[CHILD]["input"] == 8500
         assert used() == [(40, "a", 8000), (20, "b", 500)]
@@ -112,3 +114,14 @@ def test_a_request_in_another_form_is_said_and_an_odd_line_costs_nothing(fake):
         got: list = []
         assert usage.codex_children(PARENT, time.time() - 90, unread=got)[CHILD]["input"] == (30 if more else 20)
         assert got == unread
+
+
+@pytest.mark.parametrize("first", ["[]", '{"type": "session_meta", "payload": {"id": "r", "source": {"subagent": "review"}}}'])
+def test_another_session_with_an_odd_header_costs_nothing(fake, first):
+    """Codex's own `/review` is such a session: while it was recent, no usage of Codex could be read."""
+    sessions_dir().mkdir(parents=True, exist_ok=True)
+    (sessions_dir() / "rollout-r.jsonl").write_text(
+        first + "\n" + text([tokens(time.time() - 9, 7, 0, 0)]), encoding="utf-8")
+    assert _write((10, 125, 15, 23)) == {CHILD: {"input": 125, "cached": 15, "output": 23}}
+    events, _ = usage.codex_events(time.time() - 90, set())
+    assert sorted(e["usage"]["input_tokens"] for e in events) == [7, 110]

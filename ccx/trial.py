@@ -227,7 +227,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
                                               "agent", "session")}
                        | ({"unmeasured": r["unmeasured"]} if r.get("unmeasured") else
                           {"unmeasured": "no price for its model when it was tagged"}       # a row of an older ccx
-                          if r.get("lead_tokens") and not r.get("lead_usd") else {})
+                          if any(r.get(f"{side}_tokens") and not r.get(f"{side}_usd") for side in ("lead", "sub")) else {})
                        | {"ok": bool(r.get("ok")), "judged": "none" if r.get("ok") is None else "lead"})
     return out
 

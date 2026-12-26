@@ -25,11 +25,12 @@ def codex_headless(meta: dict) -> bool:
 
 
 def codex_parent(meta: dict) -> str | None:
-    """The thread that spawned this Codex session as a sub-agent (multi_agent), else None."""
-    src = meta.get("source")
-    if isinstance(src, dict):
-        return ((src.get("subagent") or {}).get("thread_spawn") or {}).get("parent_thread_id")
-    return None
+    """The thread that spawned this Codex session as a sub-agent (multi_agent), else None. Codex's own reviews and
+    compactions say only the kind (`"subagent": "review"`), not whose they are."""
+    at = meta.get("source")
+    for key in ("subagent", "thread_spawn", "parent_thread_id"):
+        at = at.get(key) if isinstance(at, dict) else None
+    return at if isinstance(at, str) else None
 
 
 class RolloutFolder:
@@ -41,8 +42,9 @@ class RolloutFolder:
     Usage = growth of the session's running total within the file. Summing the last requests double counts: Codex
     repeats these lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier history into the new
     file — those copied lines are older than the file's own session_meta and only set the baseline. A session whose first
-    own total is below that baseline counts from zero. Codex writes each request before the total that has it in, and a
-    turn that was cut short leaves requests without one: those count by themselves, each at its own time (`_settle`).
+    own total is below that baseline counts from zero. Codex writes each request before the total that has it in (its
+    source, 0.153, 0.164 and main of 2026-12-26: core/src/session/turn.rs), and a turn that was cut short leaves requests
+    without one: those count by themselves, each at its own time (`_settle`).
 
     `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
     running total that made up for it or None]; from -inf to inf for a line without a time. `in_gap` says for
@@ -66,8 +68,7 @@ class RolloutFolder:
             e = loads_deep_safe(line)
         except ValueError:
             return
-        if not isinstance(e, dict) or not isinstance(pl := e.get("payload") or {}, dict):
-            return                        # JSON, but no record: the file's other lines still count (#1156)
+        pl = e.get("payload") or {}
         typ = e.get("type")
         t = _ts(e.get("timestamp"))
         if typ == "session_meta":
@@ -131,14 +132,11 @@ class RolloutFolder:
         self.gap[:2] = [float("-inf"), float("inf")] if t is None else [min(self.gap[0], t), max(self.gap[1], t)]
 
     def _settle(self, t: float | None, d: dict) -> None:
-        """Count the growth `d` of the running total and the requests before it, once: all but the last request, the one
-        this total was written for, as they are, the rest at the total's time. Requests that come to more than the
-        growth are not all in it (or the counter went back): they count by themselves."""
-        rows = self.asked
-        if all(n >= sum(used[k] for _, _, used in rows) for k, n in d.items()):
-            rows = rows[:-1]
-            rows.append((t, self.model, {k: n - sum(used[k] for _, _, used in rows) for k, n in d.items()}))
-        for at, model, used in rows:
+        """Count the growth `d` of the running total and the requests before it, once: the requests as they are, what
+        else the total grew by at its own time. Requests that come to more than the growth are not all in it (or the
+        counter went back): they count by themselves."""
+        rest = {k: n - sum(used[k] for _, _, used in self.asked) for k, n in d.items()}
+        for at, model, used in [*self.asked, *([(t, self.model, rest)] if min(rest.values()) >= 0 else [])]:
             self.own = {k: n + used[k] for k, n in self.own.items()}
             if at is not None and any(used.values()):
                 self.events.append((at, self.sid, self.parent, model, max(0, used["input"] - used["cached"]),

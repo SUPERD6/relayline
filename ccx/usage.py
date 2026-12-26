@@ -314,7 +314,7 @@ def codex_children(parent: str, since: float, home: Path | None = None,
                 if codex_parent(loads_deep_safe(fh.readline() or "{}").get("payload") or {}) != parent:
                     continue
             folder = _codex_fold(f, float("inf"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):       # AttributeError: its first line is no record
             continue
         if any(folder.own.values()):
             out[folder.sid] = folder.own
@@ -342,7 +342,10 @@ def _codex_fold(f: Path, quota_since: float) -> RolloutFolder:
     """One plain rollout file, read: its usage rows, its quota samples from `quota_since` on."""
     folder = RolloutFolder(f.stem, quota_since)
     for line in _lines_holding(f.read_bytes(), tuple(m.encode("ascii") for m in codex_log.SESSION_MARKS)):
-        folder.feed(line)
+        try:
+            folder.feed(line)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue                          # JSON, but no record: the file's other lines still count (#1156)
     return folder.close()
 
 

@@ -195,6 +195,15 @@ class TestTrial(ReportEnv):
         got = trial._lead(Paths(self.hub), "claude", time.time() - 60, time.time() + 5, "lead-2", set())
         self.assertIn("no price for claude:claude-unheard-of-9", got["unmeasured"])
 
+    def test_a_conversation_an_older_ccx_tagged_without_a_price_is_not_free(self):
+        from ccx import ledger
+        p, t = Paths(self.hub), self.j("trial", "start")
+        row = {"type": "trialtag", "trial": t["id"], "arm": "native", "bucket": "code:b4", "lead_tokens": 100,
+               "lead_usd": 0.01, "sub_tokens": 0, "sub_usd": 0.0, "ok": True}
+        for more in ({}, {"lead_usd": 0.0}, {"sub_tokens": 50_000}):
+            ledger.append_event(p, {**row, **more})
+        self.assertEqual(["unmeasured" in x for x in trial.samples(p, t)], [False, True, True])
+
     def test_no_trial(self):
         self.assertIsNone(self.j("trial", "report")["trial"])
         self.assertNotEqual(self.ccx("trial", "tag", "--session", "x").returncode, 0)
