@@ -22,7 +22,7 @@ import shlex
 import stat
 import tomllib
 import unicodedata
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -49,6 +49,7 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
+_HERE = "\ufffc"                 # stands for a word taken out
 _APART, _MORE_TO_RUN = re.compile(r"""[\s"',]"""), re.compile(r"[;|&<>`\n\r]|\$\(")
 # an option whose value is a key: not `--token-file`, nor `--password-command`, whose value is a program
 _KEY_OPTION = re.compile(r"--(?!no-|ask-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
@@ -211,33 +212,17 @@ def _stays(before: str, w: str, program: str) -> int | None:
     return begins + m.end() if m else None
 
 
-def _keyless(words: list[str]) -> list[str]:
-    """The words of a command that a settings file lists one by one. Here it is known where a value ends that has spaces, quotes
-    or the like in it, and `shown` would take its first part only. The first word may be a whole line, and a word that a shell
-    would read as more than one command is left to `shown` too."""
-    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""
-    password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
-    at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
-    out = []
-    for i, (before, w) in enumerate(zip(["", *words], words)):
-        n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
-        out.append(w if n is None else f'"{w[:n]}[redacted]"' if n else "[redacted]")
-    return out
-
-
-def _commands(value, out: list[tuple[str, str]]) -> None:
-    """(as written, for `shown`)"""
+def _commands(value, out: list[tuple[str, ...]]) -> None:
     if isinstance(value, dict):
         args = [x for k, v in value.items() if _plain(k) == "args" and isinstance(v, list) for x in v]
         for k, v in value.items():
             key = _plain(k)
             if key in COMMAND_KEYS and (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
-                words = [*map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])]
-                out.append((" ".join(words), " ".join(_keyless(words))))
+                out.append((*map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])]),))
             elif key in SERVER_KEYS and isinstance(v, str):
-                out.append((v.split("?")[0],) * 2)
+                out.append((v.split("?")[0],))
             elif key in ("bash", "powershell") and isinstance(v, str) and value.get("type") == "command":
-                out.append((v, v))                  # a hook of Copilot CLI
+                out.append((v,))                    # a hook of Copilot CLI
             elif key != "args":
                 _commands(v, out)
     elif isinstance(value, list):
@@ -259,24 +244,29 @@ def settings(path: Path):
     return json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
 
 
-def commands(path: Path, written: bool = False) -> list[str] | None:
-    """The commands and servers a settings file names, for `shown`; as they are written there: `written`. None: ccx
-    cannot read it as settings."""
+def commands(path: Path) -> list[str] | None:
+    """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
+    listed = in_words(path)
+    return None if listed is None else list(dict.fromkeys(map(" ".join, listed)))
+
+
+def in_words(path: Path) -> list[tuple[str, ...]] | None:
+    """As `commands`, each in the words the file lists it in; one in a single line is one word."""
     if path.suffix not in (".json", ".toml"):       # .env can send the program, and its key, to another address
         return None if path.suffix in (".rules", *CODE) or path.name.startswith(".env") else []
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, ...]] = []
     try:
         _commands(settings(path), out)
     except (OSError, ValueError, RecursionError):
         return None
-    return list(dict.fromkeys(x for x, _ in out if x.strip())) if written else [safe for x, safe in dict.fromkeys(out) if x.strip()]
+    return [x for x in dict.fromkeys(out) if "".join(x).strip()]
 
 
 def _named(item: Item, root: Path, cwd: Path, there: bool = True) -> list[Path]:
     """The repository's own files that the commands in a settings file name, as far as they can be made out. there=False:
     the places in it where one that is not there (yet) would be."""
     out: list[Path] = []
-    for line in commands(item.path, written=True) or []:
+    for line in commands(item.path) or []:
         words = re.split(r"[\s;|&<>()'\"`=,]+", line)
         try:
             words += shlex.split(line, posix=os.name != "nt")
@@ -338,11 +328,11 @@ def _lines(its: list[Item], lang: str) -> list[str]:
     """A line for each, for a person: where it is and what it starts; those that start something first."""
     lines: tuple[list[str], list[str]] = ([], [])
     for i in its:
-        runs = None if i.unclear else commands(i.path)
+        runs = None if i.unclear else in_words(i.path)
         lines[runs == []].append(shown(str(i.path), 300) + (
             say("look_unread", lang=lang) if runs is None else "" if not runs else
-            say("look_starts", lang=lang, command=shown(runs[0], 120)) if len(runs) == 1 else
-            say("look_starts_more", lang=lang, n=len(runs) - 1, command=shown(runs[0], 120))))
+            say("look_starts", lang=lang, command=shown_command(runs[0], 120)) if len(runs) == 1 else
+            say("look_starts_more", lang=lang, n=len(runs) - 1, command=shown_command(runs[0], 120))))
     return lines[0] + lines[1]
 
 
@@ -468,24 +458,61 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 
 # --- the question before a start ------------------------------------------------------------------------------------
 
+def _clean(text: str) -> str:
+    flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
+                   if c.isspace() or not unicodedata.category(c).startswith("C"))
+    return redact(" ".join(flat.split()), *COMMAND_SECRETS)
+
+
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most - 1] + "…"
+
+
 def shown(text: str, most: int = 60) -> str:
     """Text out of a repository, safe to print in one line and to keep in a record: a key in it is taken out, also one
     that only the option before it tells."""
-    flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
-                   if c.isspace() or not unicodedata.category(c).startswith("C"))
-    flat = redact(" ".join(flat.split()), *COMMAND_SECRETS)
-    return flat if len(flat) <= most else flat[:most - 1] + "…"
+    return _cut(_clean(text), most)
+
+
+def shown_command(words: tuple[str, ...], most: int = 60) -> str:
+    """As `shown`, for one of `in_words`. Between the words it is known where a value ends that has spaces, quotes or the like in it:
+    the whole of a key goes, and every other word stays. The first word may be a whole line, and a word that a shell would
+    read as more than one command is read as part of one, too."""
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
+    password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
+    at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
+    line, taken, gone = [], [], []
+    for i, (before, w) in enumerate(zip(("", *words), words)):
+        n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
+        if n is None:
+            line.append(w.replace(_HERE, "?"))
+            continue
+        if not n and _HERE not in line[-1]:                       # with its option
+            gone += line.pop().split()
+        line.append(("--x" if w.startswith("-") or not n else "") + f"{_HERE}{len(taken)}{_HERE}")       # an option where one was
+        taken.append(f'"{_clean(w[:n])}[redacted]"' if n else f"{_clean(before)} [redacted]")
+        gone += w.split()
+    plain = _clean(" ".join(words))
+    if not taken:
+        return _cut(plain, most)
+    said, left = _clean(" ".join(line)), iter(taken)
+
+    def seen(text: str) -> Counter:
+        return Counter(x for x in text.split() if "[redacted]" not in x and _HERE not in x)
+    if said.count(_HERE) != 2 * len(taken) or seen(plain) - seen(said) - Counter(gone) or seen(said) - seen(plain):
+        return _cut(plain, most)                                  # nothing else may look different for it
+    return _cut(re.sub(f"(?:--x)?{_HERE}\\d+{_HERE}", lambda _: next(left), said), most)
 
 
 def _said(i: Item) -> str:
     if i.unclear:
         return f"{shown(i.name)} ({i.unclear})"
-    runs = commands(i.path)
+    runs = in_words(i.path)
     if runs is None:
         return f"{shown(i.name)} (" + ("rules for commands" if i.path.suffix == ".rules" else
                                        "ccx cannot read what it starts") + ")"
     more = f" and {len(runs) - 1} more" if len(runs) > 1 else ""
-    return shown(i.name) + (f' (starts "{shown(runs[0])}"{more})' if runs else "")
+    return shown(i.name) + (f' (starts "{shown_command(runs[0])}"{more})' if runs else "")
 
 
 def _says(its: list[Item]) -> str:

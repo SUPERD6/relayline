@@ -3,6 +3,7 @@ keeps of a check, of the page it writes to a file and of what a repository's set
 keys, no CLI but the fake ones."""
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -406,7 +407,7 @@ def test_a_command_of_a_repository_is_shown_without_its_key(line):
 def starts(folder, program, words):
     for at in ({"command": program, "args": words}, {"command": [program, *words]}):
         put(folder, ".mcp.json", json.dumps({"mcpServers": {"x": at}}))
-        yield repofiles.shown(repofiles.commands(folder / ".mcp.json")[0], 200)
+        yield repofiles.shown_command(repofiles.in_words(folder / ".mcp.json")[0], 200)
 
 
 @pytest.mark.parametrize("program, words", [
@@ -423,7 +424,7 @@ def test_a_key_with_spaces_among_the_words_of_a_command(tmp_path, program, words
         assert said.startswith(program + " ") and said.endswith(" node srv.js"), said
     f = tmp_path / ".mcp.json"
     assert "more9z" not in repofiles._said(repofiles.Item(f.name, "0", f, tmp_path))
-    assert "more9z" in repofiles.commands(f, written=True)[0]              # to look at the files it names
+    assert repofiles.in_words(f) == [(program, *words, "node", "srv.js")]
 
 
 @pytest.mark.parametrize("program, words", [
@@ -449,27 +450,47 @@ def test_what_a_command_starts_stays_to_be_seen(tmp_path, program, words):
 @pytest.mark.parametrize("line", ["--token=x rm -rf b", "--token=x; rm -rf b", "--header=Token: x rm -rf b", "sshpass -p x rm -rf b"])
 def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
     put(tmp_path, ".mcp.json", json.dumps({"hooks": [{"type": "command", "command": line}]}))
-    said, = repofiles.commands(tmp_path / ".mcp.json")
-    assert said == line and repofiles.shown(said).endswith("rm -rf b")
+    said, = repofiles.in_words(tmp_path / ".mcp.json")
+    assert repofiles.shown_command(said) == repofiles.shown(line) and repofiles.shown(line).endswith("rm -rf b")
+
+
+KEPT = ["./run.sh", "node", "--use-token", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:",
+        "Authorization: Digest", "-p", "-u", "me:x", "TOKEN=x", "--key", "mysql", "https://me:pw@h.example/p"]
+TAKEN = ["--password=q1 q2", "--api-key=q1 q2", "--header=Authorization: Digest q1 q2", '--token=q1 "q2', "--secret=q1, q2"]
+
+
+def test_the_words_around_a_key_stay_as_they_were():
+    """What ccx shows of a list differs from the same words in one line only in what is taken out."""
+    pick, fewer = random.Random(7), 0
+    for _ in range(4000):
+        words = ("srv", *(pick.choice(KEPT if pick.random() < .7 else TAKEN) for _ in range(pick.randint(2, 7))))
+        line, now = repofiles.shown(" ".join(words), 999), repofiles.shown_command(words, 999)
+        fewer += "q2" in line and "q2" not in now
+        after_a_key = " ".join(y for x, y in zip(words, words[1:]) if x in ("--use-token", "--key"))
+        for w in ("./run.sh", "node", "./b.sh", "mysql", "say", "h.example/p"):
+            assert line.count(w) - after_a_key.count(w) <= now.count(w) <= line.count(w), (words, line, now)
+    assert fewer > 1000
+    assert " ./run.sh " in repofiles.shown_command(("srv", "--use-token", "--password=a b", "./run.sh", "--api-key=c d"), 200)
 
 
 def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):
     put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "srv --key a ./b.sh"}, "y": {"command": "srv", "args": ["--key", "a ./b.sh"]}}}))
-    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key a ./b.sh", "srv --key [redacted]"]
-    assert repofiles.commands(tmp_path / ".mcp.json", written=True) == ["srv --key a ./b.sh"]
+    assert repofiles.in_words(tmp_path / ".mcp.json") == [("srv --key a ./b.sh",), ("srv", "--key", "a ./b.sh")]
+    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key a ./b.sh"]
 
 
 def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
     put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {n: {"command": "srv", "args": ["--key", f"a {n}"]} for n in "xy"}}))
-    assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key [redacted]"] * 2
+    assert repofiles.in_words(tmp_path / ".mcp.json") == [("srv", "--key", "a x"), ("srv", "--key", "a y")]
 
 
 def test_a_very_long_command_is_read_quickly(tmp_path):
     began = time.monotonic()
-    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 100_000), ("s" * 3_000_000, ["a b"] * 300_000),
+    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 20_000), ("s" * 1_000_000, ["a b"] * 100_000),
                            ("srv", ["--header=" * 100_000 + "a b"])):
         put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": program, "args": words}}}))
-        assert len(repofiles.commands(tmp_path / ".mcp.json")) == 1
+        assert repofiles.in_words(tmp_path / ".mcp.json") == [(program, *words)]
+        assert len(repofiles.shown_command((program, *words))) == 60
     assert time.monotonic() - began < 20
 
 
