@@ -1155,12 +1155,22 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _who_knows_the_task(p: Paths, prev: dict, plan: list[dict]) -> list[dict]:
+    """A follow-up whose task as first given cannot be read any more has no rung on another agent: it could not be told."""
+    own = [x for x in plan if x["agent"] == plan[0]["agent"]]
+    if len(own) == len(plan) or task_text(p, prev):
+        return plan
+    print(f"ccx: the task as first given to run {prev.get('run_id')} could not be read, so only {plan[0]['agent']} can go on with it",
+          file=sys.stderr, flush=True)
+    return own
+
+
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
-    """As daymoney.start, for the next agent of the ladder whose plan is nearly used up by now and would go on for money.
-    The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
+    """As daymoney.start, for the next attempt (of another agent, or of the same one once more) when that plan is nearly used
+    up by now and would go on for money. The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
     from . import quotaprobe
     from .available import paid_hold, paid_why, why_not_paid
-    if not record["attempts"] or record["attempts"][-1].get("agent") == spec["agent"] or daymoney.limits(cfg, spec["agent"]):
+    if not record["attempts"] or daymoney.limits(cfg, spec["agent"]):
         return None                             # the first one was looked at in the plan, and one paid per token has no plan
     quota.read_again(p, spec["agent"])          # the attempts before it may have taken hours
     quotaprobe.maybe_refresh(p, cfg, [spec["agent"]])
@@ -2180,6 +2190,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
                      "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip()
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
+
+    def anew(oc: Outcome) -> str:
+        """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task."""
+        return (takeover_prompt(oc) if follow_up else None) or first_prompt
+    plan = _who_knows_the_task(p, prev, plan) if follow_up else plan
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -3029,7 +3044,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = first_prompt, None
+                    prompt, session = anew(oc), None
                     if chk.get("new_failures"):
                         prompt += "\n" + retry_tail
                 dispatch_phase = "escalation"
@@ -3050,7 +3065,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if plan[i + 1]["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status=SELF_CHECKED, summary=SELF_CHECKED_RETRY)
                 else:
-                    prompt, session = first_prompt, None
+                    prompt, session = anew(oc), None
                 dispatch_phase = "escalation"
                 i += 1
                 continue
@@ -3058,13 +3073,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
-                      if session else first_prompt) + still_asked(oc.result)
+                      if session else anew(oc)) + still_asked(oc.result)
             dispatch_phase = "escalation"
             i += 1
             continue
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] != to and not oc.auth_problem:
-            # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same brief
-            prompt, session = first_prompt + still_asked(oc.result), None
+            # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same task
+            prompt, session = anew(oc) + still_asked(oc.result), None
             dispatch_phase = "escalation"
             i += 1
             continue

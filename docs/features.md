@@ -1623,7 +1623,7 @@ on after ccx was gone or `ccx stop --abandon`, its whole part counts until midni
 Not held while it works, so that one attempt can pass the cap: an agent that reports its usage only at its end
 (Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
 usage in a form ccx does not know, and one that works on after its ccx is gone. What it reports at its end counts for the next run;
-when it reports nothing its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
+when it reports nothing, or its ccx is gone, its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
 spent with that key outside ccx, or by a ccx with another hub (on another computer, say).
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
@@ -1955,7 +1955,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 `off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
 A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
 started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
-`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. Every further attempt of a run is looked at again when its turn comes, of the same tool too:
 one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,

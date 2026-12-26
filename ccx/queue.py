@@ -441,7 +441,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
-       "cap_hit": {"said": str, "day?": bool, "usd?": float},
+       "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float},
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
 STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
 

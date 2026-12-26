@@ -23,7 +23,7 @@ from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
-from ..metering import own_usd
+from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
@@ -555,7 +555,7 @@ def _capped(rec: dict) -> dict:
 
 def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
-        return {"said": livecap.said(hit), "day": True}
+        return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
@@ -643,7 +643,7 @@ def _go_on(it: dict) -> str:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
-                + (f"` {livecap.GO_ON}" if hit.get("day") else
+                + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
                    "(0 = no limit)")
                 + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
@@ -697,6 +697,8 @@ def _cost_unknown(p, rec: dict) -> bool:
     chain = (rec.get("cost_chain") or {}).get("runs")
     if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
         return True                                    # a fix round whose chain was not worked out: its first run is missing
+    if of_reviews(rec, "usd_unknown"):
+        return True
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:

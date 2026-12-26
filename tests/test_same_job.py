@@ -366,6 +366,7 @@ class TestCap(Job):
                                  "shadow": {"review": {"usd": 0, "usd_unknown": 1, "used_unknown": 1}}}, rec, self.p, keep=False)
         self.assertEqual(rec["review_dropped"], {"usd": 0.1, "tokens": 5, "usd_unknown": 2, "used_unknown": 1, "by": "codex:x"})
         self.assertEqual(receipt._unknown(rec), 2)
+        self.assertTrue(workqueue._cost_unknown(self.p, rec))
 
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",

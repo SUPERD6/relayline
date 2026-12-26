@@ -526,6 +526,8 @@ class Reads:
             cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
+            if isinstance(day, dict) and day.get("unreadable"):
+                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd) + there)
             return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
         with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
             more = jobcost.raised(rec)

@@ -12,7 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, livecap, metering, needsyou, recover, snapshots  # noqa: E402
+from ccx import daymoney, ledger, livecap, metering, needsyou, queue, recover, snapshots  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -395,6 +396,7 @@ class TestHeld(Day):
             closed = lambda x, *a, _stat=Path.stat, **k: (_ for _ in ()).throw(PermissionError()) if x.parent == f.parent else _stat(x, *a, **k)
             hit = {**no, "stopped_before": "attempt"}
             self.assertNotIn("raise", livecap.go_on(hit))                            # nor is that said later
+            self.assertNotIn("raise", workqueue._go_on({"id": "q1", "why": queue.STOPPED, "cap_hit": workqueue._cap_hit(hit)}))
             self.assertEqual(needsyou._used_up(hit), ["w_day_unreadable", {"runs": rid}])
             with mock.patch.object(Path, "stat", closed):                            # its folder is closed: the folder's own time tells
                 self.assertEqual(self.left("dsh")[0], 0)

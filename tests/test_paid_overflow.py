@@ -408,7 +408,9 @@ class Run(Env):
         self.assertEqual((no["kind"], no["skip"], rec["not_started"]), ("timeout", None, {"agent": "claude", "why": no["why"]}))
         ended = delegate._unpaid_stop(Outcome(ok=False, kind="timeout", stalled=True, error="hung"), no)
         self.assertEqual((ended.kind, ended.stalled, ended.ok), ("timeout", True, False))
-        self.assertIsNone(delegate._past_plan(p, load_config(p), spec, {"attempts": [{"agent": "claude"}]}, later))       # it is at work already
+        self.assertIsNone(delegate._past_plan(p, load_config(p), spec, {"attempts": []}, later))       # the plan has looked at the first one
+        _, no = delegate._past_plan(p, load_config(p), spec, {"attempts": [{"agent": "claude"}]}, later)      # the same one once more
+        self.assertEqual(no["skip"], 1)
 
     def test_why_nobody_took_over_says_the_money(self):
         for age, paid, says in ((2, True, "goes on for money once the plan is used up"), (1, False, "little quota left")):
@@ -446,6 +448,21 @@ class Run(Env):
         out = json.loads(r.stdout)
         rec = json.loads((paths().runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"}, r.stderr)
+        self.assertEqual(rec["not_started"]["agent"], "claude")
+        self.assertIn("could cost real money", r.stdout)
+
+    def test_the_same_one_is_not_started_again_once_it_would_cost_money(self):
+        self.repo()
+        self.quota(0.1, True)
+        used = json.loads((paths().state / "quota.jsonl").read_text(encoding="utf-8")) | {"used": 0.95}
+        (self.work / "check.py").write_text(
+            f"import json, time\nopen({str(paths().state / 'quota.jsonl')!r}, 'a').write(json.dumps({used!r} | {{'ts': time.time()}}) + '\\n')\n"
+            "raise SystemExit(1)\n", encoding="utf-8")
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--model", "haiku", "--effort", "low", "--mode", "write", "--force", "--review", "off",
+                     "--check", f"{sys.executable} check.py", "x")
+        out = json.loads(r.stdout)
+        rec = json.loads((paths().runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual((len(rec["attempts"]), out["kind"]), (1, "check_failed"), r.stderr)      # there was a stronger model to go on with
         self.assertEqual(rec["not_started"]["agent"], "claude")
         self.assertIn("could cost real money", r.stdout)
 
