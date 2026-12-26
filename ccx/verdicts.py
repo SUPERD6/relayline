@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import lead, learn, ledger, notin, oslock, waitlist
+from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
 from .assessment import assess, check_status, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -150,7 +150,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
     now = now or time.time()
     rows = ledger.rows(p)
     judged = {r.get("run_id") for r in rows if r.get("type") in ("verify", "dismiss")}
-    out, trust, held, broken = [], None, 0, None
+    out, trust, held, broken, earlier = [], None, 0, None, wholejob.Earlier(p)
     for r in rows:
         if r.get("type") or r.get("run_id") in judged or not r.get("ok") or r.get("status") != "done":
             continue
@@ -177,7 +177,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         if record.get("max_usd"):       # P0-15: the cap stopped a step (a review, say): the lead decides
             continue
         check = record.get("check")
-        rev = review_status(record)
+        rev = review_status(earlier(record))
         if rev not in ("passed", "missing", "skipped", "not-independent", "part"):     # the last: no review evidence (#1315)
             continue
         status = check_status(record)

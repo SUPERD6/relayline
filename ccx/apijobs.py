@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
 from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
+from .folders import in_git
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
 from .lang import say
@@ -220,6 +221,7 @@ class Facts:
         self.landed = self.landed and not self.taken_from
         self.running = self._running()
         self.state = "blocked" if self.asks() and not self.running else state_word(Jobs._state(rec, self.running))
+        self.work_state = state_word(Jobs._state(self.beside, False)) if self.beside else self.state
         self.check = self._check()
         self.review = self._review(review_on)
         self.verdict = next((v for v in (self.of.get("verdict"), verdicts.get(self.judged))
@@ -336,7 +338,7 @@ class Facts:
         if rec.get("review"):                              # it was due, and nobody could do it
             return "not_run"
         # ccx writes nothing when its rules ask for no review. Only for a job that came to its end is that the reason
-        quiet = (self.beside or self.state in ("done", "partial")) and (rec.get("mode") == "read" or asked == "auto" and review_on)
+        quiet = self.work_state in ("done", "partial") and (rec.get("mode") == "read" or asked == "auto" and review_on)
         return "skipped" if quiet else "missing"
 
     # ---- how sure ----
@@ -347,7 +349,7 @@ class Facts:
             return "not_yet"
         if "unknown" in (self.check, self.review):
             return "unknown"
-        if self.state in UNFINISHED and not self.beside and not open_issues(self.rec):
+        if self.work_state in UNFINISHED and not open_issues(self.of):
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues" or open_issues(self.of):
             return "failed"
@@ -366,7 +368,7 @@ class Facts:
     def _proof_why(self) -> str | None:
         proof, by = self.proof, str(review_of(self.of).get("by") or "?").split(":")[0]
         if proof == "unfinished":
-            return self.say("why_asks") if self.asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
+            return self.say("why_asks") if self.asks() and not (self.beside and self.work_state in UNFINISHED) else self.say("why_unfinished", what=self.say("state_" + (self.work_state if self.work_state in UNFINISHED else self.state)))
         if proof == "failed":
             return self.say("why_check_failed") if self.check == "failed" else self.say(
                 "why_review_open" if open_issues(self.of) else "why_review_issues", who=by)
@@ -520,7 +522,7 @@ class Facts:
         return said + (self.say("step_seen", what=seen) if seen else "")
 
     def ended_at(self) -> int | None:
-        return None if self.running or self.state in NOT_BEGUN else self._round_ended(self.rec)
+        return None if self.running or not self.began else self._round_ended(self.rec) or self._round_ended(self.of)
 
     def _round_ended(self, rec: dict) -> int | None:
         known = [when(_dict(rec.get("review")).get("ended_at")), worked_until(rec)]
@@ -542,7 +544,7 @@ class Facts:
         out = []
         if self.began:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
-                if (self.beside or self.state not in ("interrupted", "stopped")) and self.taken != "no":
+                if self.work_state not in ("interrupted", "stopped") and self.taken != "no":
                     out.append("accept")
             if not self.no_folder and not self.listed:     # both would do the work twice
                 out.append("go_on")
@@ -604,6 +606,8 @@ class Facts:
             return "named"
         if rec.get("review_mode") == "off":
             return "told_not_to"
+        if self.review in ("skipped", "missing", "not_run") and (cwd := Path(str(rec.get("cwd") or "."))).is_dir() and not in_git(cwd):
+            return "no_git"
         if self.review in ("passed", "issues"):
             return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else \
                 "no_check" if review.get("reason") in ("no acceptance command", "only the sub-agent's own check") else None

@@ -353,9 +353,10 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap. `hidden`: _Copy.unseen."""
-    from .delegate import all_asked, run
+    from .delegate import all_asked, asked_here, run
     from .request import Request
     from .review import Saved, review_run
+    from .workspace import run_snapshot
     shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
     shadow["kind"] = None
     spent = [rec["review"], *before]
@@ -365,7 +366,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
     asked = all_asked(p, rec)
-    req = Request(to=rec["to"], brief=asked, whole_task=asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
+    req = Request(to=rec["to"], brief=asked, whole_task=asked_here(p, rec, run_snapshot(p, rec)) or asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
     jobcost.later(p, req, rec, shadow)

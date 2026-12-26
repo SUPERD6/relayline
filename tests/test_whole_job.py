@@ -5,6 +5,7 @@ tools, the interface of the pages, `ccx q accept`. Real git and the real command
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -36,6 +37,10 @@ class Whole(Writes):
     def work_with_problems(self, *more, review="issues,issues", write="a.py=x = 1"):
         return self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, *more,
                            "make x in a.py", write=write, review=review)
+
+    def no_fix_rounds(self):
+        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
+            f.write("[review]\nfix_rounds = 0\n")
 
     def ask_about(self, rid):
         got = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "read", "--review", "off", "--new", "--after", rid, "what did you change?")
@@ -208,6 +213,24 @@ class TestAQuestionThatStopped(Whole):
                     self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == page["id"]], [])        # that drops the question
                     self.assertNotIn(asked, needsyou.waiting_runs(self.p))
 
+    def test_a_question_that_was_stopped(self):
+        """Nothing waits for the person then, and the button is there all the same: so are the problems."""
+        first = self.work_with_problems("--worktree")["run_id"]
+        asked = self.stopped(first, "quota")
+        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "user_stopped", "stop_requested": True})
+        page, more = self.page()
+        self.assertEqual((page["state"], page["mode"], page["proof"], "accept" in page["can"]), ("stopped", "write", "failed", True))
+        self.assertEqual({f["fixed"] for f in more["findings"]}, {"unknown", "no"})
+
+    def test_work_that_was_not_finished_is_not_offered(self):
+        """It was stopped itself: a question about it that stopped too makes it no more finished."""
+        first = self.work_with_problems("--worktree", "--review", "off")["run_id"]
+        ledger.write_record(self.p.runs / first, {**self.rec(first), "kind": "user_stopped", "ok": False, "stop_requested": True})
+        before, _ = self.page()
+        self.stopped(first, "blocked")
+        page, _ = self.page()
+        self.assertEqual([(x["proof"], "accept" in x["can"]) for x in (before, page)], [("unfinished", False)] * 2)
+
     def test_work_that_nobody_reviewed_or_that_passed(self):
         for review, proof, said in ((None, "not_reviewed", "missing"), ("pass", "unfinished", "passed")):
             with self.subTest(review):
@@ -275,6 +298,53 @@ class TestRecordsOfAnEarlierCcx(Whole):
         self.ccx("verify", first, "--ok", "1")
         self.assertNotIn("open_issues", self.show(last))
         self.assertEqual(self.show(last)["assessment"]["review"], "part")
+
+    def test_taken_back_since(self):
+        self.no_fix_rounds()
+        first = self.work_with_problems(review="issues")["run_id"]
+        _, last = self.second(of=first)
+        self.assertIn("open_issues", self.show(last))
+        self.ccx("undo", first, "--apply")
+        self.assertFalse((self.work / "a.py").exists())
+        self.assertNotIn("open_issues", self.show(last))
+
+    def test_what_was_done_in_between(self):
+        """Gone on with by the first name: problems of the one in between are found, and those that its fix settled are not."""
+        first = self.work_with_problems("--worktree", review="pass")["run_id"]
+        between = self.run_it("resume", first, "more", write="m.py=m = 1", review="issues,issues")["run_id"]
+        _, last = self.second(of=first)
+        self.assertEqual((self.show(last)["open_issues"]["run"], self.accepted(last)), (between, False))
+        self.ccx("verify", last, "--ok", "1")
+        fixed = self.work_with_problems(review="issues,pass", write="n.py=n = 1")["run_id"]
+        _, last = self.second(of=self.rec(fixed)["review_of"], n="d")
+        self.assertNotIn("open_issues", self.show(last))
+
+    def test_one_that_was_turned_down_hides_no_older_problems(self):
+        first, last = self.second()
+        self.ccx("verify", last, "--ok", "0")
+        third = self.run_it("resume", last, "again", write="c.py=z = 1", review="pass")
+        self.assertEqual(third["open_issues"]["run"], first)
+
+    def test_nobody_calls_it_probably_right(self):
+        first, last = self.second("--check", "python -c 'assert 1'")
+        rows = [r for r in ledger.rows(self.p) if r.get("run_id") == last]
+        self.assertTrue(rows)
+        from ccx import verdicts
+        self.assertNotIn(last, [x["run_id"] for x in verdicts.soft_verdicts(self.p, now=time.time() + 9e5)])
+
+    def test_a_damaged_one_hides_no_other(self):
+        for more in ({"resumed_from": 7}, {"ts": "x"}, {"resumed_from": "r1", "review_of": ["x"]}, {"snapshots": 3}):
+            rec = {**_rec("r2", resumed_from="r1"), **more}
+            wholejob.Earlier(P, {"r1": _rec("r1", review=BAD), "r2": rec})(rec)
+
+    def test_many_of_them_are_read_once(self):
+        runs = {f"r{i:03}": {**_rec(f"r{i:03}", ts=float(i)), **({"resumed_from": f"r{i - 1:03}"} if i else {"review": BAD})} for i in range(45)}
+        with mock.patch.object(wholejob.ledger, "load_run", side_effect=AssertionError("at hand")), \
+                mock.patch.object(wholejob.ledger, "look_record", side_effect=AssertionError("at hand")), \
+                mock.patch.object(wholejob, "_snap", wraps=wholejob._snap) as snaps:
+            earlier = wholejob.Earlier(P, runs)
+            self.assertEqual({earlier(r)["open_before"]["run"] for r in [*runs.values()][1:]}, {"r000"})
+        self.assertLess(snaps.call_count, 200)
 
     def test_a_review_of_the_whole_and_no_problems(self):
         fix = self.work_with_problems("--worktree")["run_id"]
@@ -406,10 +476,6 @@ class TestEditedInBetween(Whole):
         self.no_fix_rounds()
         self.after_a_question(self.work_with_problems(review="issues")["run_id"], "a.py=x = 2", "pass")
         self.assertEqual(self.fixed(), {"yes"})
-
-    def no_fix_rounds(self):
-        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
-            f.write("[review]\nfix_rounds = 0\n")
 
     def after_a_question(self, rid, write, review):
         asked = self.ask_about(rid)["run_id"]
@@ -618,7 +684,7 @@ def test_the_fix_of_a_pipeline_is_reviewed_by_its_next_stage(tmp_path, stage, op
     """The second: somebody went on by hand from such a run, whose record has the pipeline's name."""
     p, record = mock.Mock(runs=tmp_path), {"run_id": "r2", "pipeline": {"id": "w-1", **stage}}
     wholejob.note_before(p, record, [_rec("r1", review=BAD)], {"chain_from": "r1"}, lambda *_: {})
-    assert ("open_before" in record) is open_
+    assert bool(record["open_before"]) is open_
 
 
 def test_problems_known_are_kept_when_what_was_left_cannot_be_told(tmp_path):

@@ -460,7 +460,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    rec = wholejob.looked_up(rd.p, rec)
+    rec = wholejob.Earlier(rd.p)(rec)
     act = None if wholejob.about_open_work(rd.p, rec) else _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
@@ -979,6 +979,7 @@ def _outcome(rec: dict, verdict: dict | None) -> str:
 def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run: dict[str, str]) -> dict:
     """One run as the map's receipt line: who sent it to whom, the tier and rung it ran on, its spend, what the check
     covered (P1-10: files, and whether the run edited its own yardstick), the review's answer and the verdict."""
+    rec = wholejob.Earlier(p)(rec)
     atts = rec.get("attempts") or []
     c = rec.get("check") or {}
     cov = c.get("covers") or {}
@@ -1561,6 +1562,7 @@ def _record_status(rec: dict) -> str:
 
 
 def _run_row(rd: Reader, rec: dict) -> dict:
+    rec = wholejob.Earlier(rd.p)(rec)
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
     root = shown_root(rec.get("cwd"))
@@ -1642,6 +1644,7 @@ def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", u
 def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
     from .reqstats import run_fields
     d, rec = _run_record(rd, rid)
+    rec = wholejob.Earlier(rd.p)(rec)
     check = rec.get("check") or {}
     review = review_of(rec)
     fixes = []

@@ -20,6 +20,7 @@ from .apijobs import kept, line, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
+from .folders import in_git
 from .modes import infer_mode
 from .pickable import auto_agents
 from .plan import reasons_text
@@ -277,7 +278,7 @@ class Plans:
             out = jobs.dry(a)
             by = worker(out["first_rung"])
         bare = {**a, "flags": list(a["flags"])}
-        reviewer, why_review = self._reviewer(a, out, wish, barred, cfg, bool(project.get("git")))
+        reviewer, why_review = self._reviewer(a, out, wish, barred, cfg, in_git(root))
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
@@ -363,7 +364,7 @@ class Plans:
                 raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
             bare, wish, barred = shown["asked"]
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
-            if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg())) != shown["review"]:       # switched off, or it is another now
+            if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg(), in_git(root))) != shown["review"]:       # switched off, or it is another now
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
         return self.begin(jobs, args | {"request_id": request(a)}, still)
 

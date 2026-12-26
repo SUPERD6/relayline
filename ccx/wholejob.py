@@ -52,16 +52,25 @@ def _worked(rec: dict) -> bool:
     return rec.get("mode") == "write" and rec.get("kind") not in NOTHING_RAN
 
 
-def _closed(work: dict, rec: dict) -> bool:
-    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself."""
+def _word_before(work: dict, rec: dict) -> bool:
+    """Was `work` judged before `rec` was asked for?"""
     try:
-        return said(work) is True and work["verdict"]["ts"] <= rec["ts"]
+        return said(work) is not None and work["verdict"]["ts"] <= rec["ts"]
     except (KeyError, TypeError):
         return False
 
 
+def _closed(work: dict, rec: dict) -> bool:
+    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself."""
+    return said(work) is True and _word_before(work, rec)
+
+
 def _ids(runs) -> list[str]:
     return [r["run_id"] for r in runs if isinstance(r.get("run_id"), str)]
+
+
+def _by_id(runs) -> dict[str, dict]:
+    return {r["run_id"]: r for r in runs if isinstance(r.get("run_id"), str)}
 
 
 def _gone(p, run: dict, among: list[str]) -> bool:
@@ -107,7 +116,7 @@ def _work(p, rec: dict) -> dict | None:
         before = list(_earlier(p, rec))
         run = _last_work(before, rec)
         run = run and last_that_ran(p, run)
-        return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else looked_up(p, run, before)
+        return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else Earlier(p)(run)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
         return None
 
@@ -124,11 +133,13 @@ def mode_of_job(p, rec: dict) -> str | None:
 
 def about_open_work(p, rec: dict) -> bool:
     """Is it a question about work that nobody has settled? Then the work waits for the person, not the question too. Nor does one
-    that waits for an answer, or broke off, when that work was accepted after it was asked."""
+    that waits for an answer, or broke off, when that work was judged after it was asked."""
     work = _work(p, rec)
     if work is None or work.get("dismissed"):
         return False
-    return said(work) is None if only_looked(rec) else said(work) is True and said(rec) is None
+    if only_looked(rec):
+        return said(work) is None
+    return said(rec) is None and said(work) is not None and not _word_before(work, rec)
 
 
 def left_in(rec: dict) -> list[dict]:
@@ -176,12 +187,12 @@ def with_work(rec: dict, work: dict | None) -> dict:
 
 def whole_of(p, runs: list[dict]) -> dict:
     """`whole` for a job whose records are at hand, oldest first."""
-    return with_work(looked_up(p, runs[-1], runs), _work_of(p, runs))
+    return with_work(Earlier(p, _by_id(runs))(runs[-1]), _work_of(p, runs))
 
 
 def _work_of(p, runs: list[dict]) -> dict | None:
     work = _last_work(reversed(runs[:-1]), runs[-1])
-    return None if not work or _gone(p, work, _ids(runs)) else looked_up(p, work, runs)
+    return None if not work or _gone(p, work, _ids(runs)) else Earlier(p, _by_id(runs))(work)
 
 
 def files_of(p, runs: list[dict]) -> dict | None:
@@ -194,7 +205,7 @@ def files_of(p, runs: list[dict]) -> dict | None:
 
 def whole(p, rec: dict) -> dict:
     """What to show for a run, or to settle its job by."""
-    return with_work(looked_up(p, rec), _work(p, rec)) if isinstance(rec, dict) else rec
+    return with_work(Earlier(p)(rec), _work(p, rec)) if isinstance(rec, dict) else rec
 
 
 def found_in(work: dict) -> dict | None:
@@ -240,10 +251,10 @@ def before(rec: dict) -> str | None:
     return None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
 
 
-def work_so_far(p, record: dict, prev: dict, job: list[dict]) -> list[dict]:
+def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | None = None) -> list[dict]:
     """What `record` finds when it goes on from `prev`, newest first: that run, those before it, and of `job` (all the runs of the
-    job, newest first) what was done here since, as whoever goes on may name an earlier one. A fix round begins with the run it fixes."""
-    up = [prev, *_earlier(p, prev, before)]
+    job, newest first) what was done here since, as whoever goes on may name an earlier one. A fix round begins with the run it fixes. `up`: `prev` and those before it, when they are at hand."""
+    up = up or [prev, *_earlier(p, prev, before)]
     place = {r["run_id"]: i for i, r in enumerate(job)}
     known = {record.get("run_id"), *_ids(up)}
     oldest = place.get(prev.get("run_id"), 0) if record.get("review_round") else 0
@@ -254,35 +265,73 @@ def work_so_far(p, record: dict, prev: dict, job: list[dict]) -> list[dict]:
 
 def _unlooked(rec: dict) -> bool:
     """Is it the record of an earlier ccx, which did not look for problems that were open when it went on from another run?"""
-    return ("open_before" not in rec and rec.get("mode") == "write" and rec.get("state") != "running" and said(rec) is None
-            and rec.get("kind") not in NOTHING_RAN and not is_side(rec) and bool(before(rec)))
+    return ("open_before" not in rec and rec.get("mode") == "write" and rec.get("state") != "running" and said(rec) is not True
+            and rec.get("kind") not in NOTHING_RAN and not is_side(rec) and isinstance(before(rec), str))
+
+
+class Earlier:
+    """Records of an earlier ccx, with what `note_before` would have written into them (`open_before`). Never written back. What
+    was settled or taken back since is not open. When the runs before one cannot be read, nobody is known to have reviewed the
+    whole of it. `records`: {id: record} at hand; without them those of the time in question are read. Make one for each look at
+    the records: it keeps what it found."""
+
+    def __init__(self, p, records: dict | None = None):
+        self.p, self.records, self.read, self.found, self.after = p, records or {}, records is None, {}, None
+
+    def __call__(self, rec: dict) -> dict:
+        if not _unlooked(rec):
+            return rec
+        rid = rec.get("run_id")
+        if rid not in self.found:
+            self.found[rid] = rec                          # what a circle of records comes back to
+            self.found[rid] = self._look(rec)
+        return self.found[rid]
+
+    def _look(self, rec: dict) -> dict:
+        rec = dict(rec)
+        try:
+            up, job, lost = self._job(rec)
+            note_before(self.p, rec, [self(r) for r in work_so_far(self.p, rec, up[0], job, up)] if up else [], _snap(self.p, rec), _snap)
+        except Exception as e:  # noqa: BLE001 — a damaged record hides no other
+            lost = f"{type(e).__name__}: {str(e)[:200]}"
+        if lost and not rec.get("open_before"):
+            rec["files_before_error"] = rec.get("files_before_error") or lost
+        return rec
+
+    def _job(self, rec: dict) -> tuple[list[dict], list[dict], str | None]:
+        """(the runs that it goes on from, all of its job that began before it, each the newest first; why some of the former are missing)"""
+        up, lost, seen = [], None, {rec.get("run_id")}
+        while isinstance(rid := before((up or [rec])[-1]), str) and rid not in seen and len(seen) < 50:
+            seen.add(rid)
+            run = self.records.get(rid) or ledger.look_record(self.p.runs / rid / "run.json")[0]
+            if not isinstance(run, dict):
+                lost = f"the record of run {rid} cannot be read"
+                break
+            up.append(run)
+        if self.after is None or self.read:
+            if self.read:                                  # ids begin with the time: what may lie between the first of them and this one
+                first, last = min(_ids(up), default="")[:15], str(rec.get("run_id"))
+                names = [d.name for d in self.p.runs.iterdir() if first <= d.name <= last and d.name not in self.records] if up else []
+                self.records |= {n: r for n in names if isinstance(r := ledger.look_record(self.p.runs / n / "run.json")[0], dict)}
+            self.after = {}
+            for run in self.records.values():
+                if isinstance(rid := before(run), str) and not is_side(run):          # a message that was answered is not work on the job
+                    self.after.setdefault(rid, []).append(run)
+        job, todo = {r["run_id"]: r for r in up}, _ids(up)
+        while todo:
+            for run in self.after.get(todo.pop(), ()):
+                if run.get("run_id") not in job and _began(run) < _began(rec):
+                    job[run["run_id"]] = run
+                    todo.append(run["run_id"])
+        return up, sorted(job.values(), key=_began, reverse=True), lost
+
+
+def _began(rec: dict) -> tuple[float, str]:
+    return rec["ts"] if ledger.is_finite_num(rec.get("ts")) else 0.0, str(rec.get("run_id"))
 
 
 def _snap(p, rec: dict) -> dict:
     return notin.snapshot(p.runs / str(rec.get("run_id")))
-
-
-def looked_up(p, rec: dict, runs=()) -> dict:
-    """`rec` with what `note_before` would have written, where an earlier ccx made that record. Never written back. What was
-    settled or taken back since then is not open. When the runs before it cannot be read, it is work that nobody has reviewed as a
-    whole. `runs`: records at hand."""
-    if not _unlooked(rec):
-        return rec
-    at_hand, line, seen = {r.get("run_id"): r for r in runs}, [rec], {rec.get("run_id")}
-    why = None
-    try:
-        while (up := before(line[-1])) and up not in seen and len(seen) < 50:
-            seen.add(up)
-            line.append(at_hand.get(up) or ledger.load_run(p, up))
-    except (OSError, ValueError, RecursionError) as e:
-        why = f"{type(e).__name__}: {str(e)[:200]}"
-    for i in range(len(line) - 2, -1, -1):                 # the oldest first: each goes by what those before it have
-        if _unlooked(line[i]):
-            line[i] = dict(line[i])
-            note_before(p, line[i], line[i + 1:], _snap(p, line[i]), _snap)
-    if why and not line[0].get("open_before"):
-        line[0] = {**line[0], "files_before_error": line[0].get("files_before_error") or why}
-    return line[0]
 
 
 def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of) -> None:

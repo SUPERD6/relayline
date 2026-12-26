@@ -648,13 +648,18 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
     try:
         b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
                    "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
-                   "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']});"
+                   "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
                    "return new Response(JSON.stringify(out),{status:r.status})}})()")
         b.evaluate("document.querySelector('[data-f=s1]').click()")
         b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
         said = b.evaluate("document.querySelector('#job').innerText")
         assert "Got it" not in said and "Did not pass" in said and "If you accept it as it is, this question is dropped." in said
         assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept"
+        # it was stopped: nothing waits for the person, and the button is there
+        b.evaluate("document.querySelector('[data-f=close]').click();window.more={state:'stopped',need:undefined,can:['accept','go_on']};"
+                   "document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('Stopped.')")
+        assert "off by one in the loop" in b.evaluate("document.querySelector('#job').innerText")
     finally:
         b.close()
 

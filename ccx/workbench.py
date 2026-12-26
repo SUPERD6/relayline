@@ -155,7 +155,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
-    rec = wholejob.looked_up(rd.p, rec) if rec else rec
+    rec = wholejob.Earlier(rd.p)(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))
