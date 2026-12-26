@@ -171,7 +171,7 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
         out["left_out"] = ", ".join(left)
     if without:
         out["without"] = ", ".join(without)
-    if still := [*still_left(record), *left_by(*ended, wait=0)]:
+    if still := [*left_by(*ended, wait=0), *still_left(record)]:          # what was just found first
         out["running"] = said_left(still)
     return out
 
