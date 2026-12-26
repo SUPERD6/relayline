@@ -470,7 +470,7 @@ class TestFailedRow(unittest.TestCase):
                 mock.patch.object(workqueue, "compact", return_value={"status": "done"}), \
                 mock.patch.object(workqueue, "_cost", return_value=0.5), \
                 mock.patch.object(workqueue, "_tree_fields", side_effect=RuntimeError("after the run")):
-            row = workqueue._one(it, root, "claude", SimpleNamespace(), {})
+            row = workqueue._one(it, root, "claude", SimpleNamespace(state=root / "state", runs=root / "runs"), {})
         self.assertEqual((row["status"], row["run"]), ("failed", "r-1"))
         self.assertIn("after the run", row["error"])
         got = wq.load(root)["items"][it["id"]]
@@ -485,7 +485,7 @@ class TestFailedRow(unittest.TestCase):
         # cannot find it and `show --wait` waits on it to the timeout. The empty folder goes too.
         root = _tmp(self)
         it = wq.add(root, "x", "look at x", to="codex", mode="read", minutes=5)
-        p = SimpleNamespace(runs=root / "runs")
+        p = SimpleNamespace(state=root / "state", runs=root / "runs")
         seen = {}
 
         def boom(req, _p):
@@ -506,7 +506,7 @@ class TestFailedRow(unittest.TestCase):
     def test_run_that_raises_after_writing_its_record_keeps_its_cost(self):
         root = _tmp(self)
         it = wq.add(root, "x", "look at x", to="codex", mode="read", minutes=5)
-        p = SimpleNamespace(runs=root / "runs")
+        p = SimpleNamespace(state=root / "state", runs=root / "runs")
 
         def boom(req, _p):
             d = p.runs / req.run_id
