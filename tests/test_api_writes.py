@@ -931,11 +931,13 @@ class TestUndo(Writes):
     def test_nothing_newer_is_lost(self):
         row = self.made("a.py=x = 1")
         ask, yes = self.undone(row)
-        (self.work / "extra.py").write_text("mine", encoding="utf-8")                        # it is not as it was shown any more
+        (self.work / "extra.py").write_text("mine", encoding="utf-8")                        # elsewhere: no reason to refuse
+        (self.work / "a.py").write_text("x = 2", encoding="utf-8")                           # it is not as it was shown any more
         got = self.api.call("confirm", {"token": ask["confirm"]["token"]}, ME)
-        self.assertEqual((got["ok"], (self.work / "a.py").read_text(), (self.work / "extra.py").read_text()), (False, "x = 1", "mine"))
-        (self.work / "extra.py").unlink()
+        self.assertEqual((got["ok"], (self.work / "a.py").read_text()), (False, "x = 2"))
+        (self.work / "a.py").write_text("x = 1", encoding="utf-8")
         done = yes()
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "extra.py").read_text()), ("x = 0\n", "mine"))
         (self.work / "a.py").write_text("newer", encoding="utf-8")
         self.assertIn("a.py", self.no("cannot", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b"))
         self.assertEqual((self.work / "a.py").read_text(), "newer")
