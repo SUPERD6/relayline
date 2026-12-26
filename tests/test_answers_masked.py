@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from ccx import discuss, leadview, receipt, transcript, wake
+from ccx import discuss, latereview, leadview, receipt, transcript, wake
 from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
 from ccx.review import downgrade, verdict
@@ -121,6 +121,7 @@ def test_masked_before_it_is_cut():
     assert "review not run (xxx" in receipt.recap(rec, off) and some not in receipt.recap(rec, off)
     assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
+    assert KEY[:8] not in latereview._why(ValueError("x" * 275 + " " + KEY)) and latereview._why(ValueError("no disk"), named=False) == "no disk"
 
 
 def test_the_lines_for_a_terminal():
@@ -132,6 +133,7 @@ def test_the_lines_for_a_terminal():
 
 def test_the_end_of_a_check_that_was_cut_in_a_key():
     assert transcript.check_tail({"tail": KEY[9:] + " and\nmore", "tail_cut": True}) == "and\nmore"
+    assert transcript.check_tail({"tail": "ccx: a note\n" + KEY[9:], "tail_cut": True}) == "ccx: a note\n(one long word, cut: not shown)"
     for note in ("ccx: a note\n", "ccx's own files changed while it ran\n", "ccx's own files changed\nccx: a note\n"):
         assert transcript.check_tail({"tail": note + KEY[9:] + " more", "tail_cut": True}) == note + "more"
         assert transcript.check_tail({"tail": note + "\nmore", "tail_cut": True}).startswith(note)

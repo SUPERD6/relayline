@@ -7,7 +7,7 @@ import time
 from .. import latereview, ledger, oslock, owed, queuerules
 from ..assessment import review_word
 from ..config import load_config, paths
-from .common import _out
+from .common import answer_out as _out
 from .list_on import news
 
 

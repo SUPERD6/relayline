@@ -248,9 +248,11 @@ def cut(text: str, n: int) -> str:
 
 def check_tail(check: dict) -> str:
     """The end of what a check printed, with secrets masked. One that was cut begins anywhere, in a key too: from its second word
-    on, below the lines of ccx's own it may have above it."""
+    on, below the lines of ccx's own it may have above it; of one that is a single word, that it was."""
     tail = str(check.get("tail") or "")
-    return masked(re.sub(r"^((?:ccx(?:: |'s own files )[^\n]*\n)*+)\S+\s*", r"\1", tail) if check.get("tail_cut") else tail)
+    if check.get("tail_cut") and (m := re.match(r"((?:ccx(?:: |'s own files )[^\n]*\n)*+)\S+\s*", tail)):
+        tail = m[1] + (tail[m.end():] or "(one long word, cut: not shown)")
+    return masked(tail)
 
 
 def redact_agreed(text: str) -> str:

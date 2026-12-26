@@ -121,6 +121,11 @@ def kick(p: Paths) -> bool:
         return False
 
 
+def _why(e: Exception, named: bool = True) -> str:
+    from .transcript import cut
+    return cut(f"{type(e).__name__}: {e}" if named else str(e), 300)
+
+
 def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
     `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
@@ -138,7 +143,7 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, the
                     out.append(pay(p, cfg, rec, note))
                 except Exception as e:  # noqa: BLE001 — a full disk, a file in use: the others still get their turn
                     out.append({"run_id": rec["run_id"], "review": review_word(rec["review"]),
-                                "why": f"{type(e).__name__}: {e}"[:300]})
+                                "why": _why(e)})
                 if out[-1].get("not_here"):
                     break
                 if not owed.is_owed(ledger.look_record(p.runs / rec["run_id"] / "run.json")[0]):
@@ -194,7 +199,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
         here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
-        why = str(e)[:300] if here else f"{type(e).__name__}: {e}"[:300]
+        why = _why(e, named=not here)
         _failed(p, rid, note, count=not here)
         _still_owed(p, rid, why, [], _together(cost))
         return {"run_id": rid, "review": review_word(rec["review"]), "why": why,
@@ -708,7 +713,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
                 owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
-                why = str(e)[:300] or type(e).__name__
+                why = _why(e, named=not str(e))
     finally:
         if release:
             release()
