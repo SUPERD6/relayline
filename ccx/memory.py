@@ -862,19 +862,16 @@ def compact(p: Paths) -> dict:
     The snapshot may be a file other tools also read (e.g. a shared AGENTS.md that one tool sees through
     a hard link). It is rewritten IN PLACE (same inode), never replaced, so such links keep working."""
     ensure(p)
+    if not p.memory_index.exists():
+        raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
     with locked(p):
-        was = read(p.memory_index)
-        if was is None:
-            # A project journal can predate its first context.md. Never create a missing personal external file.
-            from .project import CONTEXT_TEMPLATE, ProjectPaths
-            if not isinstance(p, ProjectPaths):
-                raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
-            text = CONTEXT_TEMPLATE
-        else:
-            text = text_of(was)
         es, shown, left = _split_journal(p)
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
+        was = read(p.memory_index)
+        if was is None:
+            raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
+        text = text_of(was)
         head, found, tail = _split_notes(text)
         blocks: dict[str, list[str]] = {}
         for topic, items in found.items():      # a heading or journal line from before the checks in `add`

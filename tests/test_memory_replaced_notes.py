@@ -14,6 +14,7 @@ from test_ccx import Env  # noqa: E402
 @pytest.fixture
 def notes(tmp_path):
     (tmp_path / ".ccx").mkdir()
+    (tmp_path / ".ccx" / "context.md").write_text("# context\n", encoding="utf-8")
     return project.ProjectPaths(tmp_path)
 
 
