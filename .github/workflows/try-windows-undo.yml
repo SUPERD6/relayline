@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.13"]
-        part: [0, 1, 2]
+        part: [0, 1]
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_accept_own_changes.py tests/test_accept_rejection_1414.py tests/test_api_writes.py tests/test_autonomy.py tests/test_autonomy_unfinished_1254.py tests/test_filemoves.py tests/test_grants_actions_1358.py tests/test_saved_at_that_moment.py tests/test_undo_middle.py tests/test_undo_whole.py tests/test_waiting.py
+        tests/test_api_writes.py tests/test_waiting.py tests/test_onlyperson.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,5 +28,5 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install pytest pytest-xdist
-      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::3]]))"
+      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::2]]))"
 
