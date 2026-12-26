@@ -833,21 +833,28 @@ class TestAccept(Writes):
         now = self.ask("job", id=row["id"])["job"]
         got = self.ask("accept", job=row["id"], seen=now["rev"], ok=True, request_id="4")["done"]["job"]
         ask = self.ask("undo", job=row["id"], seen=got["rev"], request_id="5")["done"]["confirm"]
-        for bad in (whole[:40], b"[]", b"{}"):
-            note.write_bytes(bad)
+        note.write_bytes(b"\xef\xbb\xbf" + whole)                              # an editor's mark in front of it hides nothing
+        self.assertIn("b.py", self.ask("undo", job=row["id"], seen=got["rev"], request_id="bom")["done"]["confirm"]["say"])
+        for bad in (whole[:40], b"[]", b"{}", b'{"in": true}', None):          # None: it is gone, and the later round tells of it
+            if bad is None:
+                note.unlink()
+            else:
+                note.write_bytes(bad)
             now = self.ask("job", id=row["id"])["job"]
             self.assertEqual((now["in_folder"], now["taken"], [x for x in now["can"] if x in ("accept", "undo")]), ("unknown", "yes", []))
-            self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], request_id=f"6{len(bad)}"))
+            self.assertIn(str(note), self.ask("job", id=row["id"])["heed"])
+            self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], request_id=f"6{bad and len(bad)}"))
             self.no("changed", "confirm", token=ask["token"])
             self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
         note.write_bytes(whole)                                                # there again: as if nothing had been
         self.assertTrue(self.ask("confirm", token=ask["token"])["done"]["job"]["undone"])
         self.assertEqual([(self.work / n).exists() for n in ("b.py", "c.py")], [False, False])
-        note.write_bytes(b"{")
-        now = self.ask("job", id=row["id"])["job"]
-        self.assertNotIn("bring_back", now["can"])
-        self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id="7"))
-        self.assertEqual([(self.work / n).exists() for n in ("b.py", "c.py")], [False, False])
+        for n, spoil in enumerate((lambda: note.write_bytes(b"{"), note.unlink)):
+            spoil()
+            now = self.ask("job", id=row["id"])["job"]
+            self.assertEqual(("bring_back" in now["can"], "undone" in now), (False, False))
+            self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id=f"7{n}"))
+            self.assertEqual([(self.work / x).exists() for x in ("b.py", "c.py")], [False, False])
 
     def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(self):
         row = self.copied("b.py=y = 2")

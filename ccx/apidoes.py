@@ -520,9 +520,9 @@ class Does:
         """What an undo would do now; Refused when it is not to be had here."""
         if f.by_git and not f.can_undo:                     # that takes a commit, which this page does not make
             raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
+        self._readable(f, a)
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
-        self._readable(f, a)
         if f.half_in:
             raise Refused("cannot", self._say("half_in", a))
         if not f.can_undo:
@@ -606,11 +606,10 @@ class Does:
             with self._moving(a):
                 filemoves.move_taken(self.p, f.work, False, (f.came_in or [])[1:])
             return
-        from .ui import undo_said
         rid = f.work["run_id"]
         try:
             repo = Path((workspace.run_snapshot(self.p, f.work, stored=True) or {})["repo"])
-            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=lambda plan: same(undo_said(plan))))
+            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=lambda plan: same(landed.said_whole(plan))))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")
             filemoves.note_undo(self.p, rid, out, repo)

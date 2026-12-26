@@ -311,6 +311,13 @@ def _copy_of(p, run_id: str) -> str:
     return _copy(notin.snapshot(p.runs / run_id).get("repo") or _record(p, run_id).get("cwd"))
 
 
+def said_whole(plan: dict) -> dict:
+    """This plan of an undo with what git ignores and would stay among the lines that a page's confirm box shows (#1222). What a
+    page asked about is compared with what comes later in this form only."""
+    ignored = plan.get("left_ignored")
+    return {**plan, "not_checked": ". ".join(filter(None, (plan.get("not_checked"), workspace.ignored_left(ignored))))} if ignored else plan
+
+
 def _said(p, run_id: str, copy: str, out: dict) -> dict:
     """The answer of an undo in a copy: that only the copy is put back, and which of the files the project has."""
     group = notin.undo_group(p.runs / run_id)

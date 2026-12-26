@@ -81,6 +81,26 @@ def test_line_ends_that_somebody_changed_in_a_file_the_run_made_stay(proj, autoc
     assert code == 0 and out["move_aside"] == ["app.py"] and not (proj.work / "app.py").exists()
 
 
+@pytest.mark.parametrize("rules", [{}, {".gitattributes": b"* text=auto\n"}])
+def test_line_ends_in_a_folder_without_git(home, rules):  # noqa: F811
+    home.put(rules)
+    rec, r = home.run_it("open('app.py','wb').write(b'v1\\nv2\\n')")
+    assert rec and rec["ok"], r.stdout + r.stderr
+    (home.work / "app.py").write_bytes(b"v1\r\nv2\r\n")
+    said = home.ccx("undo", rec["run_id"], "--apply")
+    assert said.returncode == 2 and "app.py" in said.stdout, said.stdout + said.stderr
+    assert (home.work / "app.py").read_bytes() == b"v1\r\nv2\r\n"
+
+
+def test_a_new_file_that_cannot_be_read_as_the_run_ends(proj, monkeypatch):  # noqa: F811
+    """Git stops at it, so nothing is noted of the bytes of any: a gap would look like "the same as git's id"."""
+    proj.put({"a.py": b"v1\r\n", "b.py": b"v1\r\n"})
+    ids = untracked.blobs(proj.work, ["a.py", "b.py"])
+    assert set(undoback.exact(proj.work, {n: "other" for n in ids})) == {"a.py", "b.py"}
+    monkeypatch.setattr(undoback, "blobs", lambda *a, **k: {"a.py": ids["a.py"]})
+    assert undoback.exact(proj.work, ids) is None
+
+
 def test_line_ends_in_the_record_of_an_earlier_ccx_are_not_guessed_at(proj):  # noqa: F811
     proj.git("config", "core.autocrlf", "true")
     before = everything_of(proj)

@@ -89,7 +89,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
   same files stays too; in the same place, and it answers `cannot` and touches nothing. A job that you accepted, had changed and accepted
   once more goes out from the last round back, all of them or none, and `back` brings all of them in again.
   When ccx was killed while a later round came in over one that was there already (or while `back` brought them in), `can` has only `accept`: that finishes it, and then all of it can go out.
-  When the note of an earlier accept cannot be read, `in_folder` is `unknown`, `can` has neither `accept` nor `undo`, and both answer `cannot` with the name of the note.
+  When the note of an earlier accept is damaged or gone, `in_folder` is `unknown`, `can` has neither `accept`, `undo` nor `bring_back`, `heed` says why, and both calls answer `cannot` with the name of the note.
 - What git merged into the project (a piece of a queue, or `ccx q accept`) is not taken back here: the answer names `ccx undo RUN`,
   which does it in a terminal with one new commit. The row then says `undone`, and to have it back you revert that commit.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed

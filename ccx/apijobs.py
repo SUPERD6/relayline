@@ -213,7 +213,7 @@ class Facts:
         self.came_in = []                                  # the rounds whose files are in the project, None when git merged one of them
         self.under, self.half_in = [], False               # the rounds before it that are there while this one is not
         its = job.runs[:job.runs.index(self.work) + 1]
-        self.unread = filemoves.unread(self.p, its) if self.apart else None        # the note of a round, which nobody can read
+        self.unread = filemoves.unread(self.p, its) if self.apart else None        # the note of a round, damaged or gone
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -395,7 +395,7 @@ class Facts:
 
     @property
     def undone(self) -> bool:
-        return self.taken_out and not self.stays
+        return self.taken_out and not self.stays and not self.unread
 
     @property
     def as_before(self) -> bool:
@@ -687,7 +687,7 @@ class Facts:
 
     def heed(self) -> str:
         """What the receipts of its runs tell the person to know, however well it went."""
-        out = []
+        out = [self.say("unread", file=str(self.unread))] if self.unread else []
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
                 out.append(self.say("heed_paid", why=line(why, 400)))

@@ -5,7 +5,6 @@ goes on when it is asked for again. Nothing is committed, and no edit made since
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shutil
 import stat
@@ -35,11 +34,7 @@ class Busy(Cannot):
 
 
 def _json(f: Path) -> dict:
-    try:
-        got = json.loads(f.read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
+    return read_json(f)[0] or {}
 
 
 def _git(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
@@ -83,22 +78,27 @@ def taken(p, rec: dict) -> dict:
     """{ts, files, names, tree, in, to} of what a job's round left in its copy and was brought into the project. `in`: it is
     there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again;
     `left`: files the person had saved meanwhile, which stayed as they were; `joined`: files that others had changed too, so that
-    only this job's part of them went; `rounds`: the earlier rounds that were moved with it."""
+    only this job's part of them went; `rounds`: the earlier rounds that were moved with it; `again`: the earlier round that was
+    in already, True when git had merged that one."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
 
 
 def unread(p, runs: list[dict]) -> Path | None:
-    """The note of one of these rounds that is there and does not say whether its files are in the project."""
+    """The note of one of these rounds that does not say whether its files are in the project: damaged, or gone while that of a
+    later round tells that there was one."""
     for r in runs:
         said, why = read_json(at := p.runs / str(r["run_id"]) / TAKEN)
-        if why or said is not None and not isinstance(said.get("in"), bool):
+        if why or said is not None and not (isinstance(said.get("in"), bool) and isinstance(said.get("items"), list)):
             return at
+        for rid in (*(said.get("rounds") or []), said.get("again")) if said else ():
+            if isinstance(rid, str) and not (gone := p.runs / rid / TAKEN).exists():
+                return gone
     return None
 
 
 def _sure(p, runs: list[dict]) -> None:
     if at := unread(p, runs):
-        raise Cannot(f"whether an earlier round is in the project cannot be told, because this note cannot be read: {at}")
+        raise Cannot(f"whether an earlier round is in the project cannot be told, because this note is damaged or gone: {at}")
 
 
 def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
@@ -245,9 +245,9 @@ def _in_already(p, rec: dict, landed) -> bool:
     return bool(taken(p, rec).get("in")) or rec["run_id"] in landed or (p.runs / rec["run_id"] / "merge.json").exists()
 
 
-def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]:
+def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, str | bool]:
     """(the tree before the rounds in this copy that are not in the project yet, the tree with what they changed, all that is
-    there now, whether an earlier round is in already)"""
+    there now, the earlier round that is in already: True for one that git merged, False for none)"""
     known = [r for r in runs if (p.runs / r["run_id"] / "undo.json").exists()]
     i = next((i for i in range(len(known) - 1, -1, -1) if _in_already(p, known[i], landed)), -1)
     merged = i >= 0 and not taken(p, known[i]).get("in")
@@ -285,7 +285,7 @@ def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, bool]
             made = _git(copy, "write-tree", index=index).decode("ascii").strip()
         finally:
             index.unlink(missing_ok=True)
-    return base, made, tree, i >= 0
+    return base, made, tree, merged or i >= 0 and known[i]["run_id"]
 
 
 def take(p, runs: list[dict], landed=()) -> int:
