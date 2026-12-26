@@ -11,10 +11,9 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import intake, jobcost, ledger, onlyperson, pipeline, pipeline_resume, queue as wq
+from ccx import intake, ledger, onlyperson, pipeline, pipeline_resume, queue as wq
 from ccx.commands import common, workqueue
 from ccx.config import Paths, load_config, paths
-from ccx.delegate import Request
 from test_list_judged import SUITE, ListEnv, wrote
 from test_nod import DONE
 from test_stop import wait_for
@@ -244,18 +243,6 @@ def test_a_part_that_gets_a_cap_of_its_own_from_outside_is_told(tmp_path):
     assert workqueue._more(was, workqueue._money(tmp_path))
 
 
-@pytest.mark.parametrize("cap, holds", [(None, 2), (0.5, 0.5)])
-def test_a_part_that_goes_on_by_hand_has_its_share_or_the_settings(tmp_path, cap, holds):
-    """Not the cap a person had named for it before a lower one for the list; and `no cap yet` is no cap of 0."""
-    p = Paths(tmp_path)
-    runs = [{"run_id": f"2026122{n}-1", "label": "q:q2", "parent_run": "q-1", "ts": n, "attempts": [], **more} for n, more in (
-        (1, {"caps_given": ["max_usd"], "caps_named": ["max_usd"], "max_usd_cap": 5}), (2, {"caps_given": ["max_usd"], "max_usd_cap": cap}))]
-    req = Request(to="claude", brief="x", cwd=tmp_path, max_usd=2)
-    with patch.object(jobcost, "runs", lambda p, rec: ({r["run_id"]: r for r in runs}, {})):
-        jobcost.take_over(p, req, runs[1])
-    assert req.max_usd == holds
-
-
 def test_the_usual_cap_is_one_for_parts_of_parts_too(tmp_path):
     whole, (one, two) = split(tmp_path)
     wq.update(tmp_path, whole, cost_usd=1)
@@ -373,6 +360,15 @@ class TestTheUsualCap(ListEnv):
         f = self.hub / "ccx" / "tiers.toml"
         f.write_text(f.read_text(encoding="utf-8").replace("max_usd = 1", "max_usd = 0"), encoding="utf-8")
         self.assertEqual(self.again(kids), [0, 0])
+
+    def test_who_named_a_share_is_kept_for_what_goes_on_by_hand(self):
+        """A share of what somebody named counts as named (0, too), one of the settings does not: those are read anew."""
+        kids, _, _ = self.halves()
+        for typed in ((), ("--max-usd=6",), ("--max-usd=0",)):
+            self.again(kids, *typed)
+            for k in kids:
+                rec = ledger.load_run(paths(), self.item(k)["run"])
+                self.assertEqual((rec.get("caps_given") or [], rec.get("caps_named") or []), (["max_usd"] * bool(typed),) * 2)
 
     def test_one_that_waits_for_money_held_by_another_is_not_stopped(self):
         kids, _, _ = self.halves("--max-usd=6")

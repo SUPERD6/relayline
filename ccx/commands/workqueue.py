@@ -1000,8 +1000,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          caps_given=("max_usd",) if part or named is not None else (),
-                          caps_named=("max_usd",) if named is not None and (max_usd is not None or not part) else (), **kw), p)
+                          **({} if named is None or part and max_usd is None and wq.shared_cap(now, it, None) is None else {      # the settings
+                              "caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
