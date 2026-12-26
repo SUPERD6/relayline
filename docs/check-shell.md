@@ -35,9 +35,10 @@ looking at `$?` in the next line is too late.
 
 Not judged, because the shell itself does not tell:
 
-- in a loop, a group or a function: what fails left of `&&` or `||` (`pytest $t && echo ok`), and a line that begins with
-  `!` (`! grep -q word $f`; with `if grep -q word $f; then exit 1; fi` it counts);
-- the lines before the last of a group, loop or function that has `&&` or `||` behind it (`( ... ) || exit 1`: leave the
+- in a loop, a group, a function or an `if`, or with `;` and more behind it: what fails left of `&&` or `||`
+  (`pytest $t && echo ok`), and a command that begins with `!` (`! grep -q word $f`; with
+  `if grep -q word $f; then exit 1; fi` it counts);
+- all but the last command that runs in a group, loop or function that has `&&` or `||` behind it (`( ... ) || exit 1`: leave the
   `|| exit 1` out) or is the condition of an `if`, `while` or `until`;
 - a program of a pipeline before the last (`pytest | tee log`), and what fails inside `$( ... )` when it is part of a command
   (`echo "$(pytest)"`); `x=$( ... )` by itself counts, in Bash by its last command;

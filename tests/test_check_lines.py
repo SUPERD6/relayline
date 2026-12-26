@@ -134,10 +134,17 @@ def test_a_posix_command_over_several_lines_stays_whole(tmp_path, shell, cmd, ex
 @pytest.mark.parametrize("cmd", [
     "(\nfalse\ntrue\n) || exit 1\necho end", "for x in 1 2\ndo\n  test $x = 2 && echo $x\ndone\necho end",
     "false | cat\necho end", "for x in 1 2\ndo\n  ! test $x = 1\ndone\necho end", "echo \"$(false)\"\necho end",
+    "for x in 1 2\ndo\n  test $x = 2\ndone || exit 1\necho end", "false && echo no; echo done\necho end",
+    "until (\nfalse\ntrue\n)\ndo\n  exit 1\ndone\necho end",
 ])
 def test_what_the_page_says_a_posix_shell_does_not_tell(tmp_path, shell, cmd):
     """docs/check-shell.md names these as not judged; when one of them is, that page is to be put right."""
     assert subprocess.run([*shell, "-c", every_line(cmd, shell)], cwd=tmp_path, capture_output=True).returncode == 0
+
+
+@posix
+def test_a_file_name_that_is_no_utf_8():
+    assert every_line("echo \udcff\necho end", ["/bin/sh"]).count("echo") == 2
 
 
 @posix
