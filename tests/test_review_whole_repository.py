@@ -1,0 +1,122 @@
+"""A run in one folder of a repository: its review is given everything that changed in the repository, and is told by
+name what it is not given."""
+import subprocess
+
+import pytest
+
+from ccx import changed, review
+from ccx.config import Paths
+from ccx.delegate import Request
+from ccx.workspace import undo_snapshot
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def put(repo, name, text):
+    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo / name).write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    top = tmp_path / "work"
+    top.mkdir()
+    git(top, "init", "-q")
+    git(top, "config", "core.autocrlf", "false")
+    for name in ("sub/a.py", "shared/b.py", "shared/c.py"):
+        put(top, name, "x = 1\n")
+    git(top, "add", "sub", "shared")
+    git(top, "commit", "-qm", "init")
+    put(top, "shared/notes.txt", "one\n")
+    return top
+
+
+def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", **more):
+    """(what the reviewer is given, record["review"])"""
+    p, asked = Paths(tmp_path / "hub"), []
+    (p.runs / "r1").mkdir(parents=True)
+    monkeypatch.setattr("ccx.workspace.run_snapshot", lambda *a, **k: snap)
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
+
+    def reviewer(req, _):
+        asked.append(req.brief)
+        return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
+                "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
+    rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / folder), "review": None,
+           "result": {"status": "done", "summary": "s", "files_changed": claimed}, **more}
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=repo / folder, review="on"), p, {}, rec, repo / folder,
+                      p.runs / "r1", run_agent=reviewer)
+    assert len(asked) == 1 and rec["review"]["verdict"] == "pass"
+    return asked[0], rec["review"]
+
+
+@pytest.mark.parametrize("claimed", [["a.py", "../shared/b.py"], ["sub/a.py"], None], ids=["named", "not named", "no list"])
+def test_a_tracked_file_outside_the_folder_is_in_what_the_reviewer_reads(repo, tmp_path, monkeypatch, claimed):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "shared/b.py", "x = 333\n")
+    (repo / "shared/c.py").unlink()
+    text, _ = reviewed(tmp_path, monkeypatch, repo, snap, claimed)
+    assert "+x = 2" in text and "+x = 333" in text and "--- a/shared/c.py" in text
+
+
+def test_every_name_of_the_change_has_its_text(repo):
+    """The two halves of one answer: a list of names that is longer than the diff says more was read than was."""
+    snap = undo_snapshot(repo / "sub")
+    for name in ("sub/a.py", "shared/b.py", "sub/new.py"):
+        put(repo, name, "x = 2\n")
+    for folder in ("sub", "shared", "."):
+        names, diff = changed.changes(repo / folder, snap)
+        for name in names:
+            assert f"+++ b/{name}\n" in diff, (folder, name)
+
+
+def test_a_key_file_outside_the_folder_is_named_without_its_text(repo):
+    put(repo, "shared/had.env", "OLDVALUE\n")
+    git(repo, "add", "shared/had.env")
+    git(repo, "commit", "-qm", "more")
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "shared/had.env", "NEWVALUE\n")
+    names, diff = changed.changes(repo / "sub", snap)
+    assert names == ["shared/had.env"] and "+++ b/shared/had.env" in diff and "VALUE" not in diff
+
+
+@pytest.mark.parametrize("written", ["shared/new.py", "../shared/new.py", "{top}/shared/new.py"])
+def test_an_untracked_one_the_run_names_is_its_own(repo, tmp_path, monkeypatch, written):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "shared/new.py", "made = 1\n")
+    put(repo, "shared/other.txt", "PRIVATE\n")
+    put(repo, "shared/notes.txt", "PRIVATE too\n")
+    text, said = reviewed(tmp_path, monkeypatch, repo, snap, ["a.py", written.format(top=repo)])
+    assert "+++ b/shared/new.py" in text and "+made = 1" in text
+    # what nobody named may be another session's: by name only, to the reviewer and in the record
+    assert "PRIVATE" not in text
+    for name in ("shared/other.txt", "shared/notes.txt"):
+        assert name in text.split("Not in the diff above: ")[1].split(" (paths")[0]
+        assert name in said["notes"][0] and "shared/new.py" not in said["notes"][0]
+
+
+def test_a_name_in_its_own_folder_is_not_taken_for_one_at_the_top(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/new.py", "made = 1\n")
+    put(repo, "new.py", "PRIVATE = 1\n")
+    text, _ = reviewed(tmp_path, monkeypatch, repo, snap, ["new.py", str(repo / "sub" / "new.py")])
+    assert "+made = 1" in text and "PRIVATE" not in text and "Not in the diff above: new.py" in text
+
+
+def test_nothing_is_said_when_the_run_was_at_the_top(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo)
+    put(repo, "shared/other.txt", "seen\n")
+    text, said = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py"], folder=".")
+    assert "+seen" in text and "Not in the diff above" not in text and not said.get("notes")
+
+
+def test_in_a_worktree_of_its_own_everything_is_the_run_s(repo, tmp_path, monkeypatch):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "shared/new.py", "made = 1\n")
+    monkeypatch.setattr(review, "worktree_repo", lambda *a, **k: repo)
+    text, _ = reviewed(tmp_path, monkeypatch, repo, snap, [])
+    assert "+made = 1" in text and "Not in the diff above" not in text

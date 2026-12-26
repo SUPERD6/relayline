@@ -531,11 +531,11 @@ class _Copy:
 
     def unseen(self, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
-        that leaves out ignored files added by force, what is outside the run's folder, and large untracked files that changed.
+        that leaves out ignored files added by force, new ones outside the run's folder, and large untracked files that changed.
         The files of `end` are in the folder (`show`)."""
         from .changed import diff_base
         from .untracked import untracked_changed
-        there = self.old.union(n for n in shown if n.startswith(self.inside))
+        there = self.old.union(shown)
         left = set(self.git("ls-tree", "-r", "-z", "--name-only", "--full-tree", end).split("\0")) if self.moved else set()
         old = [n for n in untracked_changed(self.snap) if not n.startswith(self.inside)]
         old += [n for n in self.moved if n not in left]           # gone; git's diff has none of these
