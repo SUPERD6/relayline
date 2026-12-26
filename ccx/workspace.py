@@ -2583,11 +2583,16 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     return tracked, new, "all", [n for n in dict.fromkeys((*tracked, *new)) if n in ran]
 
 
+def _after(snap: dict) -> dict:
+    """How the run of this undo.json left the tree; {} when it did not say, or not in a way that can be read."""
+    return snap["after"] if isinstance(snap.get("after"), dict) else {}
+
+
 def _made(repo: Path, base: str, of_group: list[dict], there: set[str]) -> tuple[set[str], set[str]]:
     """What these runs (their undo.json) made, by what each left at its end: (untracked then, given to git)."""
     loose, staged = set(), set()
     for s in of_group:
-        end = s.get("after") if isinstance(s.get("after"), dict) else {}
+        end = _after(s)
         loose |= _names_of(end.get("untracked")) or set()
         rc, names = _git_z(repo, "diff", "--no-renames", "--diff-filter=A", "--name-only", base, str(end["tree"])) if end.get("tree") else (1, [])
         staged |= {*names, *(end.get("big") or ())} if rc == 0 else set()
@@ -3324,7 +3329,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # by the index too: `git stash create` makes no tree when a repository was only added
         at_end = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         added_then = [_repos_in(repo, s.get("end_index")) for s in of_group]
-        at_end.update(*(x or () for x in added_then), *(_repos_in(repo, (s.get("after") or {}).get("tree")) or () for s in of_group))
+        at_end.update(*(x or () for x in added_then), *(_repos_in(repo, _after(s).get("tree")) or () for s in of_group))
         unseen = _unseen(repo, base, {*ran_loose, *ran_staged, *at_end}, {n.rstrip("/") for n in (*untracked, *changed, *before_untracked)}, closed)
         if declared is not None:
             unseen = restrict(unseen, declared)
