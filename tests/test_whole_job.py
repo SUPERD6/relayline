@@ -10,7 +10,8 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, assessment, coverage, delegate, handoff_store, needsyou, review_task, ui, wholejob
+from ccx import apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review_task, ui, wholejob
+from ccx.config import Paths
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
 
@@ -209,6 +210,29 @@ class TestEditedInBetween(Whole):
                 self.run_it("resume", first, "--review", "on" if how else "off", "and more", write=f"{n}2.py=y = 1", **how)
                 got = self.run_it("resume", first, "--review", "on", "and z", write=f"{n}3.py=z = 1", review="pass")
                 self.assertEqual((got["assessment"]["review"], "open_issues" in got), (said, said == "issues"))
+
+    def test_a_fix_round_of_the_second_names_the_one_in_between(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        self.run_it("resume", first, "--review", "off", "and more", write="b.py=y = 1")
+        for n in "cd":                                  # the next one finds it as well: that fix round has settled nothing of it
+            got = self.run_it("resume", first, "--review", "on", f"and {n}", write=f"{n}.py=z = 1", review="issues,pass")
+            self.assertEqual(got["assessment"]["review"], "part")
+            self.assertIn("b.py", got["files_before"]["files"])
+            self.assertTrue(self.rec(got["run_id"])["review_round"])
+
+    def test_one_in_between_that_was_killed_or_has_a_damaged_record(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        between = self.run_it("resume", first, "--review", "off", "and more", write="b.py=y = 1")["run_id"]
+        file = self.p.runs / between / "run.json"
+        ledger.write_record(file.parent, {**self.rec(between), "state": "running", "pid": None, "ccx_pid": None})
+        got = self.run_it("resume", first, "--review", "on", "and z", write="c.py=z = 1", review="pass")
+        self.assertEqual(got["assessment"]["review"], "part")
+        self.assertIn("b.py", got["files_before"]["files"])
+        file.write_text("{", encoding="utf-8")
+        for n, review in ("d", "pass"), ("e", "issues,pass"):           # the second time its fix round passes
+            got = self.run_it("resume", first, "--review", "on", f"and {n}", write=f"{n}.py=w = 1", review=review)
+            self.assertEqual(got["assessment"]["review"], "part")
+            self.assertIn(between, got["files_before_error"])
 
     def test_the_first_ones_undo_leaves_what_came_after_a_question(self):
         self.no_fix_rounds()
@@ -426,3 +450,27 @@ def test_the_fix_of_a_pipeline_is_reviewed_by_its_next_stage(tmp_path, stage, op
     p, record = mock.Mock(runs=tmp_path), {"run_id": "r2", "pipeline": {"id": "w-1", **stage}}
     wholejob.note_before(p, record, [_rec("r1", review=BAD)], {"chain_from": "r1"}, lambda *_: {})
     assert ("open_before" in record) is open_
+
+
+def test_problems_known_are_kept_when_what_was_left_cannot_be_told(tmp_path):
+    p, bad = Paths(tmp_path), _rec("r1", review=BAD)
+    p.runs.mkdir(parents=True)
+    record = {"run_id": "r2", "mode": "write"}
+    with mock.patch.object(delegate, "_left_by_the_ones_before", side_effect=OSError("git took too long")):
+        delegate._note_the_ones_before(p, record, bad, {"repo": "."}, False)
+    assert "git took too long" in record["files_before_error"]
+    assert record["open_before"]["run"] == "r1"
+
+
+def test_the_task_of_one_after_a_new_session_that_ccx_began(tmp_path):
+    p = Paths(tmp_path)
+    for rid, name, text, more in (("r1", "brief.md", "add b.py", {}), ("r2", "follow-up.md", "call it c.py", {"resumed_from": "r1"}),
+                                  ("r3", "brief.md", "add b.py\n\nGo on with this task", {"resumed_from": "r2", "fresh_session": True, "went_on": {"n": 1}}),
+                                  ("r4", "follow-up.md", "and d.py", {"resumed_from": "r3"})):
+        (p.runs / rid).mkdir(parents=True)
+        (p.runs / rid / name).write_text(text, encoding="utf-8")
+        ledger.write_record(p.runs / rid, {"run_id": rid, **more})
+    then = "\n\nAsked after that:\n"
+    said = f"add b.py{then}call it c.py"
+    assert delegate.all_asked(p, ledger.load_run(p, "r3")) == said
+    assert delegate.all_asked(p, ledger.load_run(p, "r4")) == f"{said}{then}and d.py"

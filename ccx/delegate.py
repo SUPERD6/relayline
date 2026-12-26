@@ -1351,15 +1351,18 @@ def _settled(run: dict) -> bool:
 
 def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
     """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
+    runs = None
     try:
-        job = [] if side else sorted(jobcost.runs(p, prev)[0].values(), key=jobcost.when, reverse=True)
-        runs = wholejob.work_so_far(p, record, prev, job)
+        job = {} if side else jobcost.with_damaged(p, prev)
+        runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
         record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
+        seen_to = next((r["run_id"] for r in runs if r.get("mode") == "write" and _settled(r)), "")
+        if lost := sorted(rid for rid, r in job.items() if not r and rid > seen_to):
+            record["files_before_error"] = f"the record of a run of this job cannot be read: {', '.join(lost)[:200]}"
     except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
-    else:
-        if not side:
-            wholejob.note_before(p, record, runs, snap, run_snapshot)
+    if runs and not side:
+        wholejob.note_before(p, record, runs, snap, run_snapshot)
 
 
 def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | None:
@@ -1380,7 +1383,8 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | N
                 if not joined:
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
-        if i == len(runs) - 1 and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
+        # it took over (`--carry-on`), or the record of the one before it is gone
+        if (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
     return told(left)
@@ -1405,13 +1409,18 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
 
 def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
-    seen = set()
-    while rec.get("went_on") and rec.get("resumed_from") and rec["run_id"] not in seen:     # it began with ccx's words, in its
-        seen.add(rec["run_id"])                                                             # brief.md when in a new session
+    run, seen = rec, set()
+    while isinstance(run, dict) and run.get("run_id") not in seen and (up := wholejob.before(run)):
+        seen.add(run.get("run_id"))
         try:
-            rec = ledger.load_run(p, rec["resumed_from"])
+            before = ledger.load_run(p, up)
         except (OSError, ValueError):
             break
+        if run.get("fresh_session") or run.get("went_on_from"):
+            if run.get("went_on"):                  # its brief.md begins with ccx's words, or has them in it
+                return all_asked(p, before) + since_then(p, rec, report=False, fixes=False, start=run["run_id"])
+            break
+        run = before
     task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
     return task + since_then(p, rec, report=False, fixes=False)
 

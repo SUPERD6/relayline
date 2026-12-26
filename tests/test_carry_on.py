@@ -1369,7 +1369,10 @@ class TestTheReceiptOfOneThatDied(Case):
         carried, _ = self.goes_on(died)
         self.edit()
         resumed = self.resumed(died["run_id"])
-        for out in carried, resumed:                        # both worked here: until both are accepted, the other one is named
+        self.assertEqual(self.ccx("verify", carried["run_id"], "--ok", "1").returncode, 0)
+        both = self.resumed(carried["run_id"])              # both worked here: the other one is named until it is accepted as well
+        self.assertEqual(both["files_before"]["run"], resumed["run_id"])
+        for out in resumed, both:
             self.assertIn("files_before", out)
             self.assertEqual(self.ccx("verify", out["run_id"], "--ok", "1").returncode, 0)
         for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
@@ -1378,6 +1381,17 @@ class TestTheReceiptOfOneThatDied(Case):
                 self.assertNotIn("files_before", again)
                 self.assertEqual(self.ccx("verify", again["run_id"], "--ok", "1").returncode, 0)
                 self.edit(f"{again['run_id']}.md")
+
+    def test_what_the_one_that_carried_on_found_stays_named(self):
+        """Somebody's own work in that conversation, after ccx's last run of it was accepted: only what took over has it on record."""
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit("y.py")
+        carried, _ = self.goes_on(died)
+        self.assertIn("y.py", carried["files_before"]["files"])
+        self.assertEqual(self.ccx("verify", died["run_id"], "--ok", "1").returncode, 0)
+        self.assertIn("y.py", self.resumed(carried["run_id"], "--review", "on")["files_before"]["files"])
 
     def test_a_message_answered_in_between_does_not_hide_it(self):
         self.repo()
@@ -1504,7 +1518,8 @@ class TestTheReceiptOfOneThatDied(Case):
         self.assertEqual(out["review"]["verdict"], "pass", out)
         self.assertEqual((out["files_before"]["files"], out["headline"]), (["a.py", "b.py", "draft.md"], "UNVERIFIED"), out)
         self.assertEqual(self.ccx("verify", done["run_id"], "--ok", "1").returncode, 0)
-        self.assertNotIn("files_before", self.resumed(done["run_id"], FAKE_WRITE="r.py=1", FAKE_CLAUDE_CHANGED="r.py"))
+        last = self.resumed(done["run_id"], FAKE_WRITE="r.py=1", FAKE_CLAUDE_CHANGED="r.py")
+        self.assertEqual((last["files_before"]["run"], last["files_before"]["files"]), (out["run_id"], ["q.py"]))        # that one is not accepted
 
     def test_what_was_committed_after_a_takeover_is_not_named(self):
         """With a change of the person's, or in two commits: nothing is left to look at."""
@@ -1618,7 +1633,7 @@ class TestTheReceiptOfOneThatDied(Case):
         for i in range(2):
             self.edit(f"more{i}.md")
             left = self.resumed(cut.name)["files_before"]
-            self.assertEqual((left["run"], left["files"]), (died["run_id"], ["b.py"]))
+            self.assertEqual((left["run"], left["files"]), (died["run_id"], ["a.py", "b.py"][1 - i:]))       # a.py: the first time's
             (cut / "undo.json").unlink(missing_ok=True)
 
     def test_when_git_cannot_tell_a_review_alone_is_not_enough(self):

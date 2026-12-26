@@ -1228,7 +1228,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
         elif v["verdict"] == "pass" and its_own(build):
             build["pipeline"]["passed"] = True            # for whoever goes on from it: what it was sent to fix is fixed
-            _save_record(p, build)
+            now = ledger.look_record(p.runs / build["run_id"] / "run.json")[0]      # somebody may have judged it meanwhile
+            _save_record(p, {**(now or build), "pipeline": build["pipeline"]})
         save()
         return v
 

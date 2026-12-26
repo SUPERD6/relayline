@@ -601,7 +601,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      named clears its files from the next resume on; what others left is then named. What a run that took over with
      `--carry-on` had found clears when you accept that run itself. When ccx cannot tell, the
      receipt says so (`files_before_error`), and a review alone is not enough either. ccx looks at the run you
-     resume, those before it, and what went on from them in this folder since.
+     resume, those before it, and what went on from them in this folder since
+     (not a message that was answered in the session).
    - What is said of a run that went on is said of the whole job, not only of its last part, in the receipt, `ccx show`, `ccx now`,
      the pages, `ccx_show` and `ccx q accept` alike:
      - After a run that only read (a question about the work), the check and the review are still those of the last run that

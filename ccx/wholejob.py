@@ -212,15 +212,20 @@ def its_own(record: dict) -> bool:
     return stage.get("stage") == "build (fix)" and stage.get("run") == record.get("run_id")
 
 
+def before(rec: dict) -> str | None:
+    """The run whose work this one goes on with, by its record; one that took over a conversation (`--carry-on`) has none."""
+    return None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
+
+
 def work_so_far(p, record: dict, prev: dict, job: list[dict]) -> list[dict]:
     """What `record` finds when it goes on from `prev`, newest first: that run, those before it, and of `job` (all the runs of the
-    job, newest first) what was done here since, as whoever goes on may name an earlier one. For a fix round it is `prev` as it is."""
-    up = [prev, *_earlier(p, prev, lambda r: None if r.get("continued") else r.get("resumed_from") or r.get("review_of"))]
-    if record.get("review_round"):
-        return up
-    known = {record.get("run_id"), *_ids(up)}
-    since = [r for r in job if r["run_id"] not in known and r.get("mode") == "write" and r.get("cwd") == record.get("cwd") and r.get("state") != "running"]
+    job, newest first) what was done here since, as whoever goes on may name an earlier one. A fix round begins with the run it fixes."""
+    up = [prev, *_earlier(p, prev, before)]
     place = {r["run_id"]: i for i, r in enumerate(job)}
+    known = {record.get("run_id"), *_ids(up)}
+    oldest = place.get(prev.get("run_id"), 0) if record.get("review_round") else 0
+    # (one that is said to be running was killed: ccx sends no second one of a job to a folder where one is at work)
+    since = [r for r in job[oldest:] if r["run_id"] not in known and r.get("mode") == "write" and r.get("cwd") == record.get("cwd")]
     return sorted([*since, *up], key=lambda r: place.get(r.get("run_id"), len(place))) if since else up
 
 
