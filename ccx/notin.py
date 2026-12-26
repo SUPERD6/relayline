@@ -50,7 +50,8 @@ def noted_merge(run_dir: Path, read) -> dict:
     return said if isinstance(said, dict) else {}
 
 
-CUT_OFF = "ccx was cut off while it moved these files into or out of the project folder: ask for it again on the chat page"
+CUT_OFF = ("ccx was cut off while it moved these files into or out of the project folder (the chat page has the button to finish that), or its "
+           "note of that is damaged (the chat page names the note and says what to do)")
 
 
 def taken_in(run_dir: Path) -> str | None:

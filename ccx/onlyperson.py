@@ -4,7 +4,8 @@ project's files, and clearing files or records away.
 A sub-agent ccx started can type any ccx command. The ones in TABLE are not done for it: what it asked for is kept in
 `<hub>/ccx/only-person/<id>.json`, and ccx/waiting.py shows it to the person with the line to type if they agree. A leading
 AI at the person's own terminal cannot be told from the person for certain, so it is not stopped: what it did is written to
-`done.jsonl` there, and the next session's start tells the person (`to_tell`). None of this holds a program that sets out
+`done.jsonl` there, and the next session's start tells the person (`to_tell`). What it asks for and ccx never does for it, a merge
+into a protected branch by `ccx autonomy merge`, waits on the same list (`leave`). None of this holds a program that sets out
 to pass ccx by (docs/threat-model.md).
 
 "yes" is a word said for the person or for the lead who judges the work: it is not kept, and only a sub-agent that is
@@ -334,6 +335,27 @@ def _through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
+def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
+    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
+    with what speaks `against` it. False: it could not be."""
+    from types import SimpleNamespace
+
+    from .transcript import redact_agreed
+    row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
+    said = [printed.one_line(redact_agreed(x), 160) for x in against[:5]]
+    said += [f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else []
+    return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
+
+
+def settled(p, runs: set[str]) -> None:
+    """These were taken in, whatever line did it: nothing about them waits any more (`leave`). A run that went on
+    from one after it was asked for is not known here: that request goes by itself after DAYS."""
+    for row in waiting(p)[0]:
+        if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
+            with contextlib.suppress(OSError):
+                _file(p, row["id"]).unlink(missing_ok=True)
+
+
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
@@ -356,7 +378,7 @@ def _request(a, argv: list[str], what: str) -> dict:
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
         if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
-            words.append(x)
+            words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
         at = str(folder)
@@ -367,12 +389,14 @@ def _request(a, argv: list[str], what: str) -> dict:
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
-    line = None if None in parts else " ".join(["ccx", *parts])
-    short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
+    from .transcript import redact_agreed
     said = " ".join(["ccx", *words])
-    from .transcript import redact_words
+    shown = redact_agreed(said)
+    # with a key in it, no line to copy: whole it would show the key, masked it would be another command
+    line = None if None in parts or shown != said else " ".join(["ccx", *parts])
+    short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
     return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
-            "line": line, "said": printed.one_line(redact_words(said, commits=True), 300), "short": " ".join(["ccx", *short[:8], *(
+            "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
 
@@ -435,7 +459,8 @@ def waiting(p) -> tuple[list[dict], int]:
             row = json.loads(f.read_text(encoding="utf-8"))
             if not (row["what"] in WORDS and row["id"] == f.stem and isinstance(row["line"], str | None)
                     and (row["line"] is None or _whole(row["line"]))
-                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))):
+                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))
+                    and isinstance(row.get("against", ""), str)):
                 raise ValueError("not a request")
             if time.time() - _then(row["at"]) < DAYS * 86400:
                 out.append(row)

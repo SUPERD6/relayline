@@ -124,15 +124,17 @@ def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False, bu
     return run_id, [], later
 
 
-def _along(p, run_id: str, where: dict[str, str], ts: float) -> list[str]:
-    """The other runs whose change the merge of `ts` brought in too: of the same copy, there by then and not taken back or
-    put in before."""
+def _along(p, project: Path, run_id: str, where: dict[str, str], ts: float, merge: object) -> list[str]:
+    """The other runs whose change this merge of `ts` brought in too: of the same copy, there by then and not taken back or
+    put in before. Not one that found all it brought there already: a piece comes in as it ended, what a later one did does not."""
     same = [i for i, x in where.items() if x == where.get(run_id) and i != run_id]
     out = []
     for i in same:
         rec, back = _record(p, i), _taken_back(p, i, [x for x in where if where[x] == where[i] and x != i])
         if (_began(p, i) <= ts and not 0 < back <= ts and (not rec or rec.get("mode") == "write" and rec.get("kind") != "no_changes")
-                and not any(x.get("ts", 0) < ts for x in _put(p, "", i))):
+                and not any(x.get("ts", 0) < ts for x in _put(p, "", i))
+                and not ((at := str(notin.snapshot(p.runs / i).get("began") or "").partition(" ")[0]) and merge
+                         and _git(project, "merge-base", "--is-ancestor", f"{merge}^2", at)[0] == 0)):
             out.append(i)
     return sorted(out)
 
@@ -235,7 +237,7 @@ def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
     mine = who in (run_id, *later)
     if not mine and state == "out":                          # an earlier run's, which is not there any more: another one's?
         return look(p, run_id, (*but, who))
-    others = _along(p, run_id if mine else who, where, x.get("ts") or float("inf"))
+    others = _along(p, project, run_id if mine else who, where, x.get("ts") or float("inf"), x.get("head"))
     group = sorted({run_id, x["run"], *others}) if x.get("run") and _same_job(p, run_id, others) else None
     into, head = autonomy.shown(x["into"]) if x.get("into") else "the project", str(x.get("head") or "")[:12]
     if mine:
@@ -309,6 +311,13 @@ def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | Non
 
 def _copy_of(p, run_id: str) -> str:
     return _copy(notin.snapshot(p.runs / run_id).get("repo") or _record(p, run_id).get("cwd"))
+
+
+def said_whole(plan: dict) -> dict:
+    """This plan of an undo with what git ignores and would stay among the lines that a page's confirm box shows (#1222). What a
+    page asked about is compared with what comes later in this form only."""
+    ignored = plan.get("left_ignored")
+    return {**plan, "not_checked": ". ".join(filter(None, (plan.get("not_checked"), workspace.ignored_left(ignored))))} if ignored else plan
 
 
 def _said(p, run_id: str, copy: str, out: dict) -> dict:

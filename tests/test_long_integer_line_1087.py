@@ -136,8 +136,8 @@ class TestCodexSessionFiles(Base):
     def test_codex_children_skips_the_file_with_the_line(self):
         sess = self.root / "codex" / "sessions"
         put(sess / "rollout-a.jsonl", BIG_LINE + "\n")
-        meta = {"payload": {"id": "c1", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "P"}}}}}
-        tok = {"payload": {"type": "token_count", "info": {"total_token_usage": {
+        meta = {"type": "session_meta", "payload": {"id": "c1", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "P"}}}}}
+        tok = {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {
             "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3}}}}
         put(sess / "rollout-b.jsonl", jl(meta) + jl(tok))
         self.assertEqual(usage.codex_children("P", 0, home=self.root / "codex"),

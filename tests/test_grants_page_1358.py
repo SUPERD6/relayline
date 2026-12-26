@@ -1375,7 +1375,19 @@ def test_protected_undo_shows_even_the_last_file(undo_page):
     assert out["undo"]["move_aside"] == plan["move_aside"]
 
 
-@pytest.mark.parametrize("change", [{"move_aside": ["new", "other"]}, {"unstage": []}])
+def test_protected_undo_names_what_git_ignores_and_stays(undo_page):
+    """The page asks with that in words; what it is compared with later is the plan as git gave it."""
+    srv, check, plan = undo_page
+    plan["left_ignored"] = ["build.log"]
+    code, r = post(srv, "/api/act/prepare", {})
+    assert code == 200, r
+    assert "build.log" in r["undo"]["not_checked"]
+    with mock.patch.object(ui, "execute", return_value={"ok": True, "exit": 0}) as execute:
+        assert confirm(srv, r)[0] == 200
+    assert len(check.calls) == execute.call_count == 1
+
+
+@pytest.mark.parametrize("change", [{"move_aside": ["new", "other"]}, {"unstage": []}, {"left_ignored": ["build.log"]}])
 def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, change):
     srv, check, plan = undo_page
     code, r = post(srv, "/api/act/prepare", {})

@@ -26,7 +26,7 @@ from .metering import cost_unknown
 from .printed import one_line
 from .rungs import split_spec
 from .takeover_run import LEFT, hands
-from .transcript import COMMAND_SECRETS, redact
+from .transcript import COMMAND_SECRETS, redact, redact_agreed
 from .usage import _ts
 from .wholejob import files_of, is_side, parent, said, whole_of
 from .workspace import run_snapshot
@@ -37,13 +37,15 @@ LANES = ("needs_you", "doing", "reviewing", "ended")
 FILES = 200
 
 
-def clean(value) -> str:
-    """Whole text for an answer, keys blacked out. A file name that is not UTF-8 can still be sent."""
-    return redact(str(value or "").encode("utf-8", "replace").decode("utf-8"), *COMMAND_SECRETS).strip()
+def clean(value, commits: bool = False) -> str:
+    """Whole text for an answer, keys blacked out. A file name that is not UTF-8 can still be sent. `commits`: for what the
+    person agrees to or types themselves, where a commit's number has to stay."""
+    text = str(value or "").encode("utf-8", "replace").decode("utf-8")
+    return (redact_agreed(text) if commits else redact(text, *COMMAND_SECRETS)).strip()
 
 
-def line(value, size: int) -> str:
-    return one_line(clean(value), size)
+def line(value, size: int, commits: bool = False) -> str:
+    return one_line(clean(value, commits), size)
 
 
 def told(what, p, lang: str | None) -> str:
@@ -226,6 +228,8 @@ class Facts:
             self.copy = {}                                 # taken out here, and then git merged it: that is what counts
         self.came_in = []                                  # the rounds whose files are in the project, None when git merged one of them
         self.under, self.half_in = [], False               # the rounds before it that are there while this one is not
+        its = job.runs[:job.runs.index(self.work) + 1]
+        self.unread = filemoves.unread(self.p, its) if self.apart else None        # the note of a round, damaged or gone
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -245,11 +249,10 @@ class Facts:
         self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
-            its = job.runs[:job.runs.index(self.work) + 1]
             self.came_in = filemoves.in_project(self.p, its, landed) if self.copy.get("in") else []
             self.under = [] if not self.copy or self.copy.get("in") else filemoves.in_project(self.p, its[:-1], landed) or []
             # it was cut off on its way in, over rounds that are there: they go out together, once all of it is in
-            self.half_in = bool(self.copy.get("to") and (self.under or self.copy.get("rounds")))
+            self.half_in = bool(self.copy.get("to") and (not self.copy.get("left") if self.copy.get("rounds") else self.under))
             self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off and not self.half_in
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
                                "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}
@@ -432,7 +435,7 @@ class Facts:
 
     @property
     def can_back(self) -> bool:
-        return self.taken_out if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
+        return self.taken_out and not self.unread if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
 
     @property
     def stays(self) -> bool:
@@ -442,7 +445,7 @@ class Facts:
 
     @property
     def undone(self) -> bool:
-        return self.taken_out and not self.stays
+        return self.taken_out and not self.stays and not self.unread
 
     @property
     def as_before(self) -> bool:
@@ -458,7 +461,7 @@ class Facts:
     def in_folder(self) -> str | None:
         if self.work.get("mode") != "write" or not self.began:
             return None
-        if self.cut_off or self.undo.get("undo_unreadable"):
+        if self.cut_off or self.unread or self.undo.get("undo_unreadable"):
             return "unknown"
         if self.taken_out:
             return "yes" if self.stays else "no"
@@ -570,15 +573,15 @@ class Facts:
         if self.running:
             return ["stop"]
         if self.cut_off:
-            return ["accept"] if self.half_in else ["accept", "undo"]
+            return [] if self.unread else ["accept"] if self.half_in else ["accept", "undo"]
         out = []
         if self.began:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
-                if self.work_state not in ("interrupted", "stopped") and self.taken != "no":
+                if self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
                     out.append("accept")
             if not self.no_folder and not self.listed:     # both would do the work twice
                 out.append("go_on")
-            if self.can_undo and not self.undo:
+            if self.can_undo and not self.undo and not self.unread:
                 out.append("undo")
             elif self.can_back:
                 out.append("bring_back")
@@ -736,7 +739,7 @@ class Facts:
 
     def heed(self) -> str:
         """What the receipts of its runs tell the person to know, however well it went."""
-        out = []
+        out = [self.say("unread", file=str(self.unread))] if self.unread else []
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
                 out.append(self.say("heed_paid", why=self.told(line(why, 400))))

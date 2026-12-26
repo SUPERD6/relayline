@@ -27,6 +27,8 @@ from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, la
                queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
+from .jsonfile import read_json
+from .keyfiles import is_key
 from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, full_tree, run_check, worktree_repo
@@ -181,7 +183,10 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         behind = autonomy.behind_start(root, here if rc == 0 and here else "HEAD", start)
         if behind:
             return behind
-    return more_than_shown(p, root, it, "HEAD", tree=tree)
+    own, after, why = own_end(p, root, it)
+    if after and tree:
+        why = why or not_beforehand(after)
+    return why or more_than_shown(p, root, it, "HEAD", own, tree=tree, landing=False)
 
 
 def _later_run(p, it: dict, rec: dict) -> str | None:
@@ -213,6 +218,59 @@ def _later_run(p, it: dict, rec: dict) -> str | None:
         return (f"run {run} worked in the same worktree after it and you have not said that it is right: look at that one, "
                 f"then `ccx q accept {run}` (同一个副本里后来又做过一次，还没看过)")
     return None
+
+
+def not_beforehand(after: str) -> str:
+    return (f"run {after} of another piece worked in the same worktree after it, which a permission given beforehand does not tell apart: "
+            "accept it yourself (这件要本人收)")
+
+
+def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None]:
+    """(the commit this piece left its worktree at, the run of another piece that worked there after it; why that cannot be told).
+    (None, None, None): no other piece came after it, and what is there is its own, or the person said that the rest is right
+    too. Pieces of one lane share a worktree, and each is committed as it ends, also one that failed."""
+    wt, run = Path(it["worktree"]), it.get("run")
+    if not run:
+        return None, None, None
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run, hops=9999) or [run]
+    began = next((n for n, i in enumerate(chain, 1) if (_rec(p, i) or {}).get("continued")), None)
+    mine = {*chain[:began], *stillthere.own_runs(it)}                   # not the piece that it went on from in this worktree
+    items = [x for i, x in wq.load(root)["items"].items() if i != it["id"]]
+    theirs = {*chain, *(x.get(k) for x in items for k in ("run", "latest_run"))} - {None} - mine
+    runs = _runs_in(p, wt, chain)
+    if runs is None and any(x.get("worktree") and canonical(x["worktree"]) == canonical(wt) for x in items):
+        return None, None, ("ccx cannot read the record of every run here, so another piece may have changed this worktree since "
+                            f"(有一次运行的记录读不出来): look for a damaged run.json in {p.runs}, then accept this again")
+    after, back, unclear = [], False, []
+    for r in sorted(r for r in runs or () if r > run and notin.stands(Path(p.runs) / r, _rec(p, r) or {})):
+        line = autonomy.run_chain(p, _rec(p, r) or {}, r, hops=9999)
+        if not line:                                        # whose it is cannot be told: the records before it break off
+            unclear.append(r)
+        other = r if not line else next((x for x in line if x in mine or x in theirs or (_rec(p, x) or {}).get("continued")), None)
+        if other is None or other in mine:                  # one that somebody ran there for this piece, or beside both
+            back = back or bool(after)
+        else:
+            after.append(r)
+    if not after:
+        return None, None, None
+    snap = read_json(Path(p.runs) / after[0] / "undo.json")[0] or {}
+    head, _, tree = str(snap.get("began") or "").partition(" ")         # how it found the files
+    if not head and not snap.get("chain_from") and snap.get("head") and snap["head"] == snap.get("base") and all(map(is_key, snap.get("untracked") or [])):
+        head = str(snap["head"])                                        # a record from before `began`: nothing was changed there
+        tree = head + "^{tree}"
+    rc, new = autonomy._git(wt, "diff-tree", "-r", "-z", "--name-only", head, tree) if head and tree else (1, "")
+    there = rc == 0 and _meet(wt, head, "HEAD") == {head} and all(is_key(x) for x in new.split("\0") if x)
+    if there and not back and not unclear:
+        return head, after[0], None
+    said = {r: (_rec(p, r) or {}).get("verdict") or {} for r in after}
+    after = next((r for r in after if said[r].get("ok") is not True or said[r].get("soft")), None)
+    if not after:
+        return None, None, None
+    return None, after, (f"run {after} worked in the same worktree after it, and "
+                         + ("its records do not say for which piece" if after in unclear else "this piece was worked on again after that" if there
+                            else "what this piece had left there was not committed by then")
+                         + ", so ccx cannot take in the one without the other (同一个副本里后来又做过别的活，分不开): look at that run's changes too. When they "
+                         f"are right, `ccx verify {after} --ok 1`, and accept this again; else merge what you want by hand, and then `{_by_hand_said(it)}`")
 
 
 def _by_hand_said(it: dict) -> str:
@@ -361,7 +419,7 @@ def _gone(p, root: Path, meet: set[str], chain: list[str], start: str, tip: str,
 
 
 def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *,
-                    tree: str | None = None) -> str | None:
+                    tree: str | None = None, landing: bool = True) -> str | None:
     """Why the lead merges it by hand: landing this piece on `tip` would change more of the project than the piece's own
     diff (from where its work started) shows, or git cannot say; None when it would not. `sha`: the commit about to be
     merged; without it, the worktree as it is now. What lands counts from where the branch meets the project: there it
@@ -376,11 +434,11 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
         autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
 
     def by_hand() -> str:
-        return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
+        return (f"{autonomy.by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
                 f"`{_by_hand_said(it)}`")
 
     keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
-    other = _piece_before(p, root, chain, tip, landing=bool(sha))
+    other = _piece_before(p, root, chain, tip, landing=landing and bool(sha))
     if other:
         return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
                 f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
@@ -798,7 +856,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
-            if keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
+            if after := own_end(p, root, items[i])[1]:
+                step["not_with_it"] = after
+            elif keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
                 step["left_out"] = keys
             if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
                 from .grants import Refused
@@ -892,7 +952,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
-                                                        "learn_skipped", "left_out")
+                                                        "learn_skipped", "left_out", "not_with_it")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
@@ -900,7 +960,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
-                                                     "check_not_run", "left_out")})
+                                                     "check_not_run", "left_out", "not_with_it")})
             if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
@@ -1335,7 +1395,15 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if pin is not None and (branch != pin.get("branch") or _look(root, ref) != (True, tip)):
         return {**row, "key": "refused", "why": "the approved branch moved before landing"}
     left: list[str] = []
-    sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left)
+    sha, after, err = own_end(p, root, it)
+    if after:
+        row["not_with_it"] = after
+    if err:                                                     # it could be told a moment ago
+        ledger.append_event(p, {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target, "branch": branch,
+                                "result": "refused", "error": err, "ts": time.time()})
+        return {**{k: v for k, v in row.items() if k != "not_with_it"}, "key": "refused", "why": err}
+    if not sha:
+        sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left)
     if left:
         row["left_out"] = staging.said(left)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,

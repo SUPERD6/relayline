@@ -7,14 +7,16 @@ import errno
 import filecmp
 import hashlib
 import os
+import re
 import shutil
 import signal
 import stat
 import threading
+import time
 from pathlib import Path
 
 from .lang import Keyed
-from .logfile import replace
+from .logfile import replace, to_disk
 from .untracked import behind_link
 
 
@@ -62,9 +64,10 @@ def copy_file(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst, follow_symlinks=False)
 
 
-def remove(top: Path, f: Path) -> None:
-    """The file, and the folders that are empty without it, as git does."""
-    f.unlink(missing_ok=True)
+def remove(top: Path, f: Path, was: str | None) -> None:
+    """The file, which is `was`, and the folders that are empty without it, as git does."""
+    if was:
+        switch(None, f, was)
     for folder in f.parents:
         if folder == top:
             break
@@ -78,7 +81,106 @@ def beside(target: Path) -> Path:
     return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
 
 
-def place(src: Path, target: Path) -> None:
+LEFT = re.compile(r"\.ccx-[0-9a-f]{16}-was")
+
+
+def aside(target: Path) -> Path:
+    return target.with_name(beside(target).name + "-was")
+
+
+def put(new: Path, target: Path) -> None:
+    """Give the file `new` this name. FileExistsError when there is something of that name; nothing is written over. As `replace`,
+    it waits for a program that looks at a file (Windows)."""
+    for i in range(60):
+        try:
+            return _put(new, target)
+        except PermissionError:
+            if i == 59:
+                raise
+            time.sleep(0.05)
+
+
+def _put(new: Path, target: Path) -> None:
+    if os.name != "nt":                                    # there a rename does that by itself
+        try:
+            os.link(new, target, follow_symlinks=False)
+            return os.unlink(new)
+        except FileExistsError:
+            raise
+        except (OSError, NotImplementedError):             # no second name for a file on this disk
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, "there is a file of that name", str(target)) from None
+    os.rename(new, target)
+
+
+class Saved(Cannot):
+    """Somebody saved this file at the very moment it was to be changed; it is as they have it."""
+
+
+def switch(new: Path | None, target: Path, was: str | None) -> None:
+    """The file `new` (None: nothing) in the place of `target`, which is `was`. What is there is moved away first and looked at
+    then: whatever an editor saved up to that moment is seen, and goes back. One that writes in the file it has open writes in
+    the one that was moved, so that is looked at once more."""
+    old, to, also = aside(target), print_of(new) if new else None, ""
+    if os.path.lexists(old):
+        raise _holds(old, target.name)
+    try:
+        if was is None:
+            return put(new, target)
+        replace(target, old)
+        if print_of(old) == was:
+            if new:
+                put(new, target)
+            if print_of(old) == was and (new or not os.path.lexists(target)):
+                return _gone(old)
+        raise Saved("changed since: " + target.name)
+    except BaseException as exc:
+        with no_stop():
+            if not os.path.lexists(old):
+                pass
+            elif not os.path.lexists(target):
+                put(old, target)
+            elif print_of(old) == was:                     # there is a copy of that, and somebody's new file where it was
+                _gone(old)
+            elif print_of(target) == to:
+                replace(old, target)
+            else:                                          # saved in both
+                also = f" (what was saved in it before that is in {old})"
+        if also or isinstance(exc, (FileExistsError, FileNotFoundError)):
+            raise Saved("changed since: " + target.name + also) from exc
+        raise
+
+
+def _holds(old: Path, name: str) -> Cannot:
+    return Cannot(f"{old} holds what was in {name} as an earlier call was stopped: look at it and move it away first", "holds_older", old=old, file=name)
+
+
+def _gone(old: Path) -> None:
+    for _ in range(60 if os.name == "nt" else 2):          # in use there, for a moment: the next call takes away what stays
+        try:
+            return old.unlink(missing_ok=True)
+        except OSError:
+            with contextlib.suppress(OSError):
+                if not old.is_symlink():                   # Windows does not delete one that is only for reading
+                    old.chmod(stat.S_IWRITE)
+            time.sleep(0.05)
+
+
+def recover(top: Path, names: dict[str, tuple], strict: bool = True) -> None:
+    """What a call that was killed inside `switch` left beside these files: {name: the prints of what may go, because there is a
+    copy of it}. A file whose place is empty is put back. To do before anybody looks at the files: one of them may seem gone."""
+    for name, known in names.items():
+        if os.path.lexists(old := aside(top / name)):
+            if not os.path.lexists(top / name):
+                put(old, top / name)
+            elif (held := print_of(old)) in known or held == print_of(top / name):
+                _gone(old)
+            elif strict:
+                raise _holds(old, name)
+
+
+def place(src: Path, target: Path, was: str | None) -> None:
+    """A copy of `src` in the place of `target`, which is `was`."""
     if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `swap` looked
         for folder, _, _ in os.walk(target, topdown=False):
             os.rmdir(folder)
@@ -87,7 +189,10 @@ def place(src: Path, target: Path) -> None:
         copy_file(src, new)
         if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
             raise OSError(errno.EIO, "what was written is not what was kept")
-        replace(new, target)
+        if os.name != "nt" and not src.is_symlink():       # a power cut: a file that gets a new name may be empty else
+            with new.open("rb") as text:
+                to_disk(text)
+        switch(new, target, was)
     finally:
         with contextlib.suppress(OSError):
             new.unlink()
@@ -107,6 +212,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                                                 for at, folders, files in os.walk(top / name)
                                                 for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
     gone = {n for n, _, _, to, _ in moves if to is None}
+    recover(top, {name: (was, to) for name, was, _, to, _ in moves})
     now = {n: print_of(top / n) or None for n, *_ in moves}
     linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
     if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
@@ -124,14 +230,19 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                 raise Cannot("changed since: " + name)
             begun.append(name)
             if to:
-                place(new, top / name)
+                place(new, top / name, now[name])
             else:
-                remove(top, top / name)
+                remove(top, top / name, now[name])
     except BaseException as exc:
+        if isinstance(exc, Saved):
+            begun.remove(name)
         with no_stop():
-            left = put_back(top, [m for m in todo if m[0] in begun])
+            going = [m for m in todo if m[0] in begun]
+            with contextlib.suppress(OSError):             # one that was in use as it was to go (Windows) would stop that
+                recover(top, {name: (was, to) for name, was, _, to, _ in going}, strict=False)
+            left = put_back(top, going)
         if left:
-            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {few(left)}; "
+            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or (exc if isinstance(exc, Cannot) else type(exc).__name__)}), and these could not be put back: {few(left)}; "
                           f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
         if isinstance(exc, OSError):
             raise Cannot(f"{exc.strerror or type(exc).__name__}: {name}") from exc
@@ -148,7 +259,7 @@ def put_back(top: Path, moves: list[tuple]) -> list[str]:
             if there != to:
                 left.append(name)
             else:
-                place(old, top / name) if was else remove(top, top / name)
-        except OSError:
+                place(old, top / name, there) if was else remove(top, top / name, there)
+        except (OSError, Cannot):
             left.append(name)
     return left

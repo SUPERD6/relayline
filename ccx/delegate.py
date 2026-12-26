@@ -1757,7 +1757,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.to = prev["to"]
             req.mode = prev["mode"]
             named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
-            req.route = req.route or prev.get("route")
+            req.route = req.route or prev.get("route") and {k: v for k, v in prev["route"].items()
+                                                            if k not in ("trial", "bucket")}       # no second task of it
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
         from . import takeover_run
         if not next_leg:

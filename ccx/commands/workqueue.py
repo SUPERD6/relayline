@@ -163,6 +163,7 @@ def _cmd_q(a) -> int:
         if not a.dry_run and not out.get("busy"):      # #1212: turned away, so nothing is written
             from ..ability import after_verdict
             after_verdict(p)
+            onlyperson.settled(p, {x["run"] for x in out.get("accepted") or [] if x.get("run")})
         _out(out)
         return code
     elif a.q_cmd in ("run", "resume"):

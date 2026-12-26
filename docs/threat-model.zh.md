@@ -106,7 +106,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。
   Windows 11 上可以让 ccx 在办这几件之前（换谁来做、谁来审的除外）先核对 PIN、指纹或人脸（[本人验证](grants.zh.md#本人验证windows-hello)，实验功能，默认关闭）。
-  那个窗口没人理的，AI 想做的事照上面那样列进「等你处理」。
+  那个窗口没人理的，AI 想做的事照上面那样列进「等你处理」。它用 `ccx autonomy merge --apply` 要求合进受保护的分支也一样列进去，这条命令自己从来不合。
 - **命令行里的「同意」只是记一笔，不证明是你本人。**「只有你」的意思是 ccx 认得出是 AI 就不办。
 - **跟着仓库来的：** 它的 `.ccx/roles.toml` 里的 `mode`、`review`、`worktree`、`check` 不会让一次运行比你设的更松；角色用哪家、
   哪个模型仍可以由它定。用它的 `.ccx/briefs/templates/` 时，你的任务一定在简报里；指到项目外面的模板不读（`ccx/roles.py`）。

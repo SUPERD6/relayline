@@ -3,11 +3,12 @@ its branch may go another way (a sync, a rebase, a resolved conflict), the other
 Git in temp folders; the runs are played by their records (undo.json, as ccx writes it) and git steps in the worktree."""
 import json
 import subprocess
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import accept as acc, autonomy, lanes, queue as wq, workspace
+from ccx import accept as acc, autonomy, grant_actions, landed, lanes, queue as wq, workspace
 from ccx.config import Paths, load_config
 from ccx.workspace import chain_snapshot, mark_run_end, undo_snapshot
 from test_queue_accept import AcceptEnv, GIT, git
@@ -105,7 +106,7 @@ class OwnEnv(AcceptEnv):
         snap = chain_snapshot(self.p, rec, Path(it["worktree"]), it["run"])
         self.play(rid, it["worktree"], steps, snap, commit=False, resumed_from=it["run"])
 
-    def another(self, q, how, steps, after=None):
+    def another(self, q, how, steps, after=None, **run):
         """A second queue item whose run went on in the worktree of `q` (from its run `after`): "resumed", or
         "continued" with a new task."""
         first, wt = self.item(q), self.item(q)["worktree"]
@@ -113,7 +114,10 @@ class OwnEnv(AcceptEnv):
         rec = {"resumed_from": after or first["run"], "continued": how == "continued"}
         snap = (undo_snapshot(Path(wt)) if how == "continued" else
                 chain_snapshot(self.p, {"run_id": r2, **rec}, Path(wt), first["run"]))
-        self.play(r2, wt, steps, snap, **rec)
+        if getattr(self, "began", False):                  # as ccx writes it since it notes how a run found the files
+            snap["began"] = workspace.files_id(Path(wt))
+            snap.pop("base")
+        self.play(r2, wt, steps, snap, **{**rec, **run})
         wq.update(self.work, q2, status="done", run=r2, agent="codex", worktree=wt, branch=first["branch"], verdict=None)
         return q2
 
@@ -135,6 +139,7 @@ class OwnEnv(AcceptEnv):
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
         self.assertEqual((self.doc(5), self.doc(25)), (line5, line25))
         self.assertTrue((self.work / "other.txt").exists() and (self.work / "piece.txt").exists())
+        return out
 
     def stops(self, q, *words, dry=True):
         before = git(self.work, "rev-parse", "HEAD")
@@ -616,6 +621,123 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
                 self.assertNotIn("settled", why)
                 self.tearDown()
                 self.setUp()
+
+    def test_the_first_one_comes_in_without_the_one_after_it(self):
+        """What the second piece did there is in no commit, in the one ccx made when it failed, or in one of its own."""
+        def more(wt):
+            (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8")
+            line(wt, 7, "second 7")
+        for how in ("committed", "not committed", "by itself", "began"):
+            with self.subTest(how=how):
+                self.began = how == "began"
+                q, wt = self.one()
+                q2 = self.another(q, "continued", lambda wt: (more(wt), how == "by itself" and save(wt)), commit=how != "not committed", ok=False, kind="check_failed")
+                wq.update(self.work, q2, status="failed")
+                before, tree = git(wt, "rev-parse", "HEAD"), git(wt, "status", "--porcelain")
+                run = self.item(q2)["run"]
+                self.assertEqual(self.take(q, dry_run=True)[0]["plan"][0]["not_with_it"], run)
+                self.assertEqual(self.lands(q)["accepted"][0]["not_with_it"], run)
+                self.assertEqual((self.doc(7), (self.work / "more.txt").exists()), ("line 7", False))
+                self.assertEqual((git(wt, "rev-parse", "HEAD"), git(wt, "status", "--porcelain")), (before, tree))
+                self.assertIsNone(self.item(q2).get("merged"))
+                self.assertIn("failed", self.take(q2)[0]["refused"][0]["why"])
+                wq.update(self.work, q2, status="done")                    # sent back and right by now, say
+                f = self.p.runs / run / "run.json"
+                f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ok": True, "kind": "ok"}), encoding="utf-8")
+                self.lands(q2)
+                self.assertEqual((self.doc(7), (self.work / "more.txt").exists()), ("second 7", True))
+                self.tearDown()
+                self.setUp()
+
+    def test_what_cannot_be_told_apart_waits_for_a_word_of_the_person(self):
+        for how in ("worked on again", "not committed before"):
+            with self.subTest(how=how):
+                q, wt = self.one()
+                if how == "not committed before":
+                    (Path(wt) / "late.txt").write_text("1\n", encoding="utf-8")
+                q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"))
+                if how == "worked on again":
+                    self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"), "zz")
+                run = self.item(q2)["run"]
+                why = self.stops(q, f"run {run} worked in the same worktree", f"ccx verify {run} --ok 1")
+                self.assertIn("again after that" if how == "worked on again" else "not committed by then", why)
+                f = self.p.runs / run / "run.json"
+                f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}), encoding="utf-8")
+                self.lands(q)
+                self.assertTrue((self.work / "more.txt").exists())
+                self.tearDown()
+                self.setUp()
+
+    def test_one_after_it_was_right_and_the_next_is_not_looked_at(self):
+        """Not to be told apart, and the word for the second piece says nothing about the third."""
+        q, wt = self.one()
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"), verdict={"ok": True})
+        self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"), "zz")
+        q3 = self.another(q2, "continued", lambda wt: (Path(wt) / "third.txt").write_text("3\n", encoding="utf-8"))
+        self.assertGreater(self.item(q3)["run"], self.item(q2)["run"])
+        self.stops(q, f"run {self.item(q3)['run']} worked in the same worktree")
+
+    def test_the_first_one_is_worked_on_again_after_the_second(self):
+        """That is the first one's, though the second went on from it: it stays out of the second."""
+        q, q2 = self.two(True)
+        self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"), "zz")
+        self.assertEqual(self.lands(q2)["accepted"][0]["not_with_it"], f"{self.item(q)['run']}-zz")
+        self.assertEqual([(self.work / x).exists() for x in ("more.txt", "fix.txt")], [True, False])
+
+    def test_out_of_the_project_again_without_the_one_after_it(self):
+        self.began = True
+        q, _ = self.one()
+        f = self.p.runs / self.item(q)["run"] / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ts": time.time() - 9}), encoding="utf-8")
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"), ts=time.time() - 5)
+        self.lands(q)
+        self.assertNotIn("in_project", landed.look(self.p, self.item(q2)["run"])[0] or {})
+        out = landed.undo(self.p, self.item(q)["run"], apply=True)
+        self.assertEqual((out.get("applied"), (self.work / "piece.txt").exists()), (True, False), out)
+        self.assertEqual((self.doc(25), (Path(self.item(q)["worktree"]) / "more.txt").exists()), ("theirs 25", True))
+
+    def test_whose_the_later_run_is_cannot_be_told(self):
+        """The record of the run that it went on from is gone, or its own is of an older ccx that did not say how it found the files."""
+        for how in ("gone", "older"):
+            with self.subTest(how=how):
+                q, wt = self.one(save)                        # it committed its work itself, so the next one goes on from the very same files
+                q2 = self.another(q, "resumed", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"))
+                run = self.item(q2)["run"]
+                if how == "gone":
+                    f = self.p.runs / run / "run.json"
+                    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "resumed_from": "20200101-000000-x"}), encoding="utf-8")
+                self.stops(q, f"run {run} worked in the same worktree")
+                self.tearDown()
+                self.setUp()
+
+    def test_gone_on_with_many_times(self):
+        """Its own runs, however many: none of them is another piece's."""
+        q, wt = self.one()
+        last = self.item(q)["run"]
+        for n in range(23):
+            rid = f"{self.item(q)['run']}-r{n:02}"
+            d = self.p.runs / rid
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"run_id": rid, "resumed_from": last, "cwd": str(wt), "mode": "write", "to": "codex", "ok": True, "kind": "ok",
+                                                    "state": "finished"}), encoding="utf-8")
+            last = rid
+        self.assertEqual(acc.own_end(self.p, self.work, self.item(q)), (None, None, None))
+
+    def test_a_permission_given_beforehand(self):
+        q, q2 = self.two()
+        op = {"kind": "merge", "project": str(self.work), "payload": {"ids": [q], "check": "x"}}
+        with self.assertRaisesRegex(ValueError, "accept it yourself"):
+            grant_actions._prepare(self.p, op)
+        self.assertIn(q2, grant_actions._prepare(self.p, {**op, "payload": {"ids": [q2], "check": "x"}})["pieces"])
+
+    def test_a_record_that_cannot_be_read(self):
+        q, _ = self.two()
+        d = self.p.runs / f"{self.item(q)['run']}-x"
+        d.mkdir()
+        (d / "run.json").write_text("{", encoding="utf-8")
+        out, code = self.take(q)
+        self.assertEqual(code, 2)
+        self.assertIn("damaged run.json", out["refused"][0]["why"])
 
     def test_the_first_one_verified_or_both_together(self):
         for resumed in (False, True):

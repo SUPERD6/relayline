@@ -2349,6 +2349,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
   `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
+  The first one comes in as it ended: `not_with_it` names the later run whose work stays out until its own piece is accepted.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
   check needs git 2.38 or newer (`merge-tree --write-tree`). Accepting a `--base head` piece
@@ -2424,7 +2425,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
   `ccx undo <id> --apply` of a run in that project or in a copy of it (#1234) meanwhile is refused at once with `busy` (exit 2) and
-  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look (a file that a killed
+  undo or accept had moved away for a moment is put back even then). An accept cut off after its merge and before
   its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
   into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
   exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that
@@ -2453,6 +2455,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `unfinished.queue` and `next` name the folder to settle it in (#1290).
   `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
   cannot tell which one that was, it merges nothing and says so (#1289).
+  Into a protected branch it never merges. With `--apply`, typed by an AI that leads, the request goes on the person's list
+  (`ccx now`, `kept_for_the_person`) with the line `ccx q accept RUN --into-protected` and with what speaks against it (no check, a stop
+  that was asked for). Typed by them, that line lands it as any accept: a joint check that fails takes it back. What it would
+  refuse now is not put there, and `next` says what is in the way. A run given in a linked worktree whose queue is in the main checkout
+  cannot be taken in like that: the person merges its branch by hand.
   It goes by the strictest of every project from the folder the run was given in (`asked_in` in its record where that is not its `cwd`) up to the top
   of that working tree (in its main checkout too, when it is a linked worktree): level, leave to merge, rules on approval.
   `--project NAME` asks NAME as well, never instead. A submodule that is not listed itself goes by the nearest project
@@ -2533,7 +2540,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **All of it or nothing.** `ccx undo` never takes back a part of a run. A file that you or a later run changed again in *other lines* is no
   obstacle: only what this run did is taken out of it, every later line stays, and `joined` names such files (nobody has checked that what stays still
   works without it; run your tests). When it was changed again in the same line or the one right next to it, when a file the run made was written in
-  since, when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
+  since (other line ends count too, which `git diff` does not show, as long as git does not track the file; `git stash -u` and `pop` can change them), when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
   nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
   stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already; what it could not, it names (exit code 3). When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
