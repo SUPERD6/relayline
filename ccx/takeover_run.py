@@ -75,8 +75,9 @@ def logins(record: dict) -> list[str]:
 def left_by(pid: int | None, pid_start: str | None, record: dict | None = None,
             wait: float = WAIT_S) -> list[tuple[int, str, str]]:
     """Programs the agent that ended last (its recorded pid and start) started that still run after a short wait, (number,
-    name, start) each, those in a session of their own included. Not those already named for one before it (`note_left`): the
-    job went on beside them. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
+    name, start) each; not on Windows also what the run's earlier tries left, and those in a session of their own. Not
+    those already named for one before it (`note_left`): the job went on beside them. Only named, never ended (on Windows the
+    link to the agent is evidence, not proof)."""
     from .runners import left_others, still_at_work
     end, record = time.monotonic() + wait, record or {}
     known = {(n, at) for n, _, at in left_of(attempts_of(record))}
