@@ -280,7 +280,7 @@ class Earlier:
 
     def __init__(self, p, records: dict | None = None, load=None):
         self.p, self.found, self.after = p, {}, {}         # after: {run: [those that went on from it]}
-        self.load = load or (lambda f: ledger.look_record(f)[0])
+        self.look = load or (lambda f: ledger.look_record(f)[0])
         self.records, self.names = {}, None if records is None else []          # names: of the folders nobody looked into yet
         for rid, run in (records or {}).items():
             self._keep(rid, run)
@@ -333,7 +333,7 @@ class Earlier:
 
     def _get(self, rid: str) -> dict | None:
         if rid not in self.records:
-            run = self.load(self.p.runs / rid / "run.json")
+            run = self.look(self.p.runs / rid / "run.json")
             self._keep(rid, {**run, "run_id": rid} if isinstance(run, dict) else None)
             if self.names:
                 self.names.discard(rid)
