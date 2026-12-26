@@ -1,6 +1,7 @@
 """A list with the person's yes goes on by itself when what it waited for has come: an answer, a review made later, the end of
 a limit, a restart. Nobody types a command; one without a yes, a stopped one and one a person ended early stay as they are.
 Fake AI tools only."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -156,6 +157,15 @@ class AnAnswer(_TheList):
                 mock.patch.object(workqueue, "_tell_lead") as told:
             self.answer(one)
         self.assertEqual((len(self.resumed), told.call_count), (1, 0))
+        self.assertEqual(len(list(self.p.state.glob("list-*.news"))), 1)     # the one at work looks for it when it ends
+        list_on.afterwards(self.work)
+        self.assertEqual((self.status(one), len(self.resumed)), ("done", 2))
+
+    def test_a_list_that_breaks_off_as_it_starts_is_not_started_again_and_again(self):
+        one, _ = self.asking()
+        with mock.patch.object(workqueue, "queue_runner", side_effect=OSError("no")), contextlib.suppress(OSError):
+            self.answer(one)
+        self.assertEqual((len(self.resumed), self.asked("one")), (1, 1))
 
     def test_an_answer_while_one_piece_is_done_by_name(self):
         """`q run --retry` is at work: the list goes on once that is over."""

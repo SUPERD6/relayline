@@ -72,7 +72,8 @@ def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped:
                                 cwd=cwd or os.getcwd(), **kw)
     if lone:
         with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(30)
+            if proc.wait(30):
+                raise OSError(f"it could not be started: see {log}")
     return proc
 
 

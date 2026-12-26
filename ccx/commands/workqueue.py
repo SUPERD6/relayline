@@ -172,7 +172,7 @@ def _cmd_q(a) -> int:
         try:
             return _with_nod(a, root, yes, came) if yes else _start(a, root)
         finally:
-            if not isinstance(sys.exc_info()[1], KeyboardInterrupt):
+            if not (isinstance(sys.exc_info()[1], KeyboardInterrupt) or getattr(a, "busy", False)):      # that one looks at its end
                 afterwards(root)
     return 0
 
@@ -881,7 +881,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
             max_usd = None                                   # it keeps the cap it has
         own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
-        together = None if own else wq.share_now(wq.load(root), it, jobcost.from_settings(cfg) if max_usd is None else jobcost.usd(max_usd))
+        now = wq.load(root)
+        together = None if own else wq.share_now(now, it, jobcost.from_settings(cfg) if max_usd is None else jobcost.usd(max_usd))
         capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
             None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
         named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
@@ -935,6 +936,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
                                           "_retry_reason" in it else {}),
                         **({"cap_own": True} if own and it.get("part") else {}),
+                        **({"cap_of": jobcost.usd(max_usd) if together and wq.above(now, it) is None else None} if it.get("part") else {}),
                         **({"cap_at": time.time()} if cap_since is None else {}))
         if it.get("part"):
             note["cap_now"] = cap or 0
@@ -1934,13 +1936,18 @@ def _run(a, root: Path) -> int:
         return code
     bg = os.environ.pop(BG, None)           # taken away: what this batch starts is not the detached child itself
     a.queue_run = "q-" + uuid.uuid4().hex
+    by_news = (getattr(a, "came", None) or {}).get("why") == "news"
+    if by_news:                             # before the look: one at work that does a single piece finds it at its end (`afterwards`)
+        listwake.news_file(paths(), root).touch()
     held = _claim(root, a.queue_run)
     if held:
-        a.ended = True                      # the one at work says it
+        a.ended = a.busy = True             # the one at work says it
         _out(_busy(held))
-        if bg and (getattr(a, "came", None) or {}).get("why") != "news":      # two answers close together: the first one's is at work
+        if bg and not by_news:              # two answers close together: the first one's is at work
             _tell_lead(a, root, _busy(held))
         return 2
+    if by_news:
+        listwake.news_file(paths(), root).unlink(missing_ok=True)      # taken up: whatever happens from here on starts no other one
     crash: BaseException | None = None
     watch = getattr(a, "watch", None)
     try:

@@ -146,7 +146,13 @@ def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, 
     """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
     from . import queue
     usual = (cfg.get("run") or {}).get("max_usd")
-    have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)) for it in items]
+
+    def caps(it: dict) -> tuple:
+        have, typed = usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)
+        if it.get("cap_of") and have == it.get("cap_share") and not (alone or it.get("cap_own") or since is not None and typed == have):
+            return it["cap_of"], usd                        # a share of what was typed for the list: it is worked out anew from `usd`
+        return have, typed
+    have = [caps(it) for it in items]
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
 

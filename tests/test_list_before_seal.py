@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import intake, ledger, pipeline, pipeline_resume, queue as wq
-from ccx.commands import workqueue
-from ccx.config import Paths, paths
+from ccx import intake, ledger, onlyperson, pipeline, pipeline_resume, queue as wq
+from ccx.commands import common, workqueue
+from ccx.config import Paths, load_config, paths
 from test_list_judged import SUITE, ListEnv, wrote
 from test_nod import DONE
 from test_stop import wait_for
@@ -146,7 +146,38 @@ def test_a_part_whose_cost_is_not_known_has_used_its_share(tmp_path):
     assert wq.share_now(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 2
 
 
+def test_nor_one_whose_own_parts_do_not_say(tmp_path):
+    _, (one, two) = split(tmp_path, max_usd=4)
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [{"title": "a", "brief": "a", "deps": []}])
+    part = next(i for i, it in wq.load(tmp_path)["items"].items() if it.get("parent") == one)
+    wq.update(tmp_path, part, status="done", cost_usd=0.1, cost_unknown=True)
+    wq.update(tmp_path, one, status="done")
+    assert wq.share_now(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 2
+
+
+def test_what_did_not_start_is_not_said_to_go_on(tmp_path):
+    with pytest.raises(OSError), patch("ccx.config.ccx_argv", lambda: [str(tmp_path / "gone")]):
+        common.detach(["now"], tmp_path / "x.log", {}, lone=True)
+
+
 class TestTheUsualCap(ListEnv):
+    def test_a_higher_one_later_is_told_and_the_same_one_is_not(self):
+        """Each part has a share of what was typed; what is typed then is compared with that, not with the share."""
+        kids, _, _ = self.halves("--max-usd=1")
+        for k in kids:
+            wq.update(self.work, k, status="todo")
+        items, cfg = [self.item(k) for k in kids], load_config(paths())
+        self.assertLess(max(it["max_usd"] for it in items), 1)
+        self.assertEqual([onlyperson.lifts(items, usd, cfg) for usd in (0.7, 1, 1.5, 20, 0)], [False, False, True, True, True])
+        told = self.hub / "ccx" / "only-person" / "done.jsonl"
+        self.env["CCX_LEAD"] = "claude"                      # an AI types it: the person is told
+        self.q("run", "--from", "claude", "--max-usd", "1")
+        self.assertFalse(told.exists())
+        for k in kids:
+            wq.update(self.work, k, status="todo")
+        self.q("run", "--from", "claude", "--max-usd", "20")
+        self.assertIn("cap", told.read_text(encoding="utf-8"))
+
     def test_one_that_is_typed_for_the_list_takes_its_place(self):
         kids, spent, caps = self.halves("--max-usd=20")
         self.assertLessEqual(sum(caps) + spent, 20.0001)
