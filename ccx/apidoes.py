@@ -508,7 +508,7 @@ class Does:
         if f.copy:
             with self._moving(a):
                 others = filemoves.also_changed(self.p, f.work, (f.came_in or [])[1:])
-            return {**dict.fromkeys((*UNDO_LISTS, *SAID), []), **({"joined_note": without.note(few(others))} if others else {})}
+            return {**dict.fromkeys((*UNDO_LISTS, *SAID), []), "joined": others, **({"joined_note": without.note(few(others))} if others else {})}
         from .ui import undo_preview
         try:
             got = undo_preview(self.p, f.work["run_id"], full=True)

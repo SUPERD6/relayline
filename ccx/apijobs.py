@@ -224,7 +224,11 @@ class Facts:
         self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
-            self.came_in = filemoves.in_project(self.p, job.runs[:job.runs.index(self.work) + 1], landed) if self.copy.get("in") else []
+            its = job.runs[:job.runs.index(self.work) + 1]
+            self.came_in = filemoves.in_project(self.p, its, landed) if self.copy.get("in") else []
+            if self.copy.get("to") and not self.copy["in"]:           # cut off on its way in: those before it are there
+                before = filemoves.in_project(self.p, its[:-1], landed)
+                self.came_in = None if before is None else [self.work, *before]
             self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
                                "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}

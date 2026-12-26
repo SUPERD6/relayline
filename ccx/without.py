@@ -79,14 +79,20 @@ def join(left: bytes, now: bytes, before: bytes, size: int | None | object = AS_
     was = left if size is AS_IT_IS else as_it_was(left, now, before, size)
     if was is not None and (out := _merged(now, was, before)) is not None:
         return out
-    # The work, or somebody since, gave every line other ends. The text by itself then, where it has one kind now
+    # The work, or somebody since, gave every line other ends. The text by itself then, where it has one kind now, and that of
+    # before where the work did it and that was one kind too; where nobody can say who did it, or what the lines had, it does not fit
     out, ends = _merged(*map(lf, (now, left, before))), ends_of(now)
     if out is None or ends is None:
         return None
     had = ends_of(before)
-    if had and (not ends or was is not None and ends_of(was) == ends):         # the work did, and they are still so
-        ends = had
-    return crlf(out) if ends == b"\r\n" else out
+    if had != b"" and had != ends:
+        if ends and was is None:
+            return None
+        if not ends or ends_of(was) == ends:                 # the work did, and they are still so
+            if had is None:
+                return None
+            ends = had
+    return out.replace(b"\n", b"\r\n") if ends == b"\r\n" else out
 
 
 def own_way(top: Path, names: list[str], merges: bool = True) -> set[str]:

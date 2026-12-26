@@ -868,7 +868,7 @@
     "api_why_read": "it only read: the answer is its own word, nobody checked it",
     "api_on_trial": "{call} is on trial and may still change: send trial: true with it (on the command line: --trial)",
     "api_undo_ask": "What this job did is taken out of these files: {n} ({files}). A copy is kept first.",
-    "api_undo_last": "Files that go back to how they were before the last round of this job: {n} ({files}). A copy is kept first. What the rounds before it changed stays.",
+    "api_undo_last": "What the last round of this job did is taken out of these files: {n} ({files}). A copy is kept first. What the rounds before it changed stays.",
     "api_undo_rules": " Among them, what decides about checks, hooks or the rules an AI follows: {files}.",
     "api_undo_named": " The job is called \"{title}\".",
     "api_need_gone": "This does not wait for you any more.",

@@ -779,6 +779,21 @@ class TestAccept(Writes):
         self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 4", "z = 3", "yes"))
         self.assertIn(": 2.", done["say"])
 
+    def test_a_second_round_that_was_cut_off_on_its_way_in_goes_out_with_the_first(self):
+        row = self.copied("b.py=y = 2")
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        row = self.goes_on(got["job"], "c.py=z = 3", "2", mode="write")
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "3"}, ME)
+        half = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((half["in_folder"], half["can"]), ("unknown", ["accept", "undo"]))
+        ask = self.ask("undo", job=row["id"], seen=half["rev"], request_id="4")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["in_folder"], done["undone"]), (False, False, "no", True))
+        done = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="5")["done"]
+        self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 2", "z = 3", "yes"))
+
     def test_the_question_says_of_which_files_only_a_part_goes(self):
         lines = [f"line {i}\n" for i in range(20)]
         for args in (("add", "long.txt"), ("commit", "-qm", "long")):
