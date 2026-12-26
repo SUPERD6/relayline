@@ -96,6 +96,12 @@ def said_left(left) -> list[str]:
     return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
 
 
+def still_left(record: dict) -> list[tuple[int, str, str]]:
+    """What was named for one of its agents (`note_left`, a stop) and whose number is still in use."""
+    from .runners import pid_alive
+    return [x for x in left_of(attempts_of(record)) if pid_alive(x[0])]
+
+
 def note_left(record: dict, ended: tuple) -> None:
     """Another agent is to go on after a limit: what the one before left running goes on its attempt, for the relay packet,
     the receipt and (not on Windows) the clean-up. It keeps nobody from going on: a server that was meant to stay would hold up the job."""
@@ -165,8 +171,8 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
         out["left_out"] = ", ".join(left)
     if without:
         out["without"] = ", ".join(without)
-    if still := still_running(*ended[:2], {"run_id": record.get("run_id")}, wait=0):         # also what was named before
-        out["running"] = still
+    if still := [*still_left(record), *left_by(*ended, wait=0)]:
+        out["running"] = said_left(still)
     return out
 
 

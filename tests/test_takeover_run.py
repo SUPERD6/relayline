@@ -268,15 +268,17 @@ class TestRun(AdapterEnv):
                                 {"run_id": "r2", "attempts": [{"agent": "claude"}]})
         self.assertEqual(left_behind(fix), ["4242 (node)"])
         self.assertEqual(wholejob.left_in(fix), [row])                      # for a question about it
+        self.assertEqual(left_behind({**fix, "attempts": [row]}), ["4242 (node)"])          # a stop found it again
         self.assertEqual(left_behind({**fix, "work_left": 3}), [])          # a damaged record
 
     def test_the_command_for_a_person_names_what_was_named_before(self):
         rec = {"run_id": "r1", "mode": "write", "cwd": str(self.repo),
-               "attempts": [{"agent": "codex", "left_running": [{"pid": 4242, "name": "node", "started": "x"}]}, {"agent": "claude"}]}
+               "attempts": [{"agent": "codex", "left_running": [{"pid": n, "name": "node", "started": "x"} for n in (4241, 4242)]}, {"agent": "claude"}]}
         req = mock.Mock(side_message=False, label="", fallback=True, user_words_file=None, task=None, worktree=False, route={},
                         check=None, max_usd=None, max_tokens=None, reviewer=None, review="auto")
         with mock.patch("ccx.runners.left_others", return_value=[]), \
-                mock.patch("ccx.runners.still_at_work", return_value=([(4242, "node", "x")], True)):
+                mock.patch("ccx.runners.still_at_work", return_value=([], True)), \
+                mock.patch("ccx.runners.pid_alive", side_effect=lambda n: n == 4242):
             said = takeover_run.by_hand(req, rec, Outcome(ok=False, exit_code=9), "s-1", lambda: "codex", (1, None, rec))
             self.assertEqual(takeover_run.still_running(1, None, rec, wait=0), [])
         self.assertEqual(said.get("running"), ["node (4242)"], said)
