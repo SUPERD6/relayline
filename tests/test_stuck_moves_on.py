@@ -138,7 +138,7 @@ class TestWholeRuns(Frozen):
                 (self.tmp2 / "order").unlink(missing_ok=True)
                 self.fallback = fallback
                 self.settings("[dispatch]\ncheap_first = true\n" if cheap else "")
-                out, rec = self.job(*(["--check", "python -m pytest -q"] if cheap else []), FREEZE_CHILD=str(f))
+                out, rec = self.job(*(["--check", "python -m pytest -q", "--no-fallback"] if cheap else []), FREEZE_CHILD=str(f))
                 self.assertEqual("dispatch" in rec, cheap)
                 pid = int(f.read_text())
                 started[pid] = proc_start(pid)
@@ -149,6 +149,7 @@ class TestWholeRuns(Frozen):
                 else:
                     self.assertRegex(rec["takeover"]["not_switched"], rf"\({pid}\) still runs and may edit the files")
                     self.assertRegex(out["recap"], rf"claude was stuck without output; nobody took over: .*\({pid}\) still runs")
+                    self.assertEqual("--no-fallback" in rec["takeover"]["not_switched"], cheap)
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
                 self.assertIn("ccx resume", out["hint"])
                 end()

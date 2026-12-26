@@ -3070,7 +3070,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
         if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
-            stay = stays or beside
+            stay = "; ".join(filter(None, (stays, beside)))
             left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)
             fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too
