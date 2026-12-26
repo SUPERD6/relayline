@@ -289,9 +289,10 @@ class Does:
 
     @staticmethod
     def _will_stop(said: dict) -> bool:
-        """Its own ccx is there, on this computer, and has been told: it is still getting ready, say. A stop of everything
-        calls that `stop_unknown` too, as it is not over yet."""
-        return said.get("status") != "stop_unknown" or bool(said.get("process_exited") or said.get("requested") and "host" not in said)
+        """Has its own ccx been told, on this computer, as far as its record shows? It is still getting ready, say, or at its
+        check. A stop of everything calls that `stop_unknown` too, as it is not over yet. All that it started has to end too."""
+        return said.get("status") != "stop_unknown" or bool(said.get("requested") and "host" not in said and all(
+            r.get("stopped") or Does._will_stop(r) for r in said.get("children") or ()))
 
     def _stop_all(self) -> dict:
         got = stop.stop_all(self.p, STOP_WAIT)

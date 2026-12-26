@@ -136,7 +136,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             asks = r["waits_for"] == "answer"
             out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
                         "ended before it was done or checked, by nobody's wish, and nobody went on with it",
-                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "stopped it")
+                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "ended it")
                                 + f"; then ccx resume {r['run_id']} " + {"answer": '"YOUR ANSWER"', "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
                                 + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
