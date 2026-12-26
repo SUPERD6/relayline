@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from ccx import ghpriv, report
+from ccx import publish as publishing
 from ccx.config import Paths
 
 
@@ -25,12 +25,12 @@ def usage(tmp_path, monkeypatch):
     git(clone, "commit", "-qm", "mine")
     git(clone, "push", "-q", "-u", "origin", "HEAD")
     made.mkdir()
-    monkeypatch.setattr(report, "load_config", lambda p: {"report": {"publish_dir": str(clone)}})
+    monkeypatch.setattr(publishing, "load_config", lambda p: {"report": {"publish_dir": str(clone)}})
 
     def publish(text="a", name="index.html"):
         (made / name).write_text(text, encoding="utf-8")
         (made / "summary.json").write_text("{}", encoding="utf-8")
-        return report.publish(Paths(tmp_path / "hub"), made / name, made / "summary.json")
+        return publishing.publish(Paths(tmp_path / "hub"), made / name, made / "summary.json")
     return publish, clone, remote
 
 
@@ -76,22 +76,65 @@ def test_what_somebody_staged_or_did_not_push_stops_it(usage):
     assert git(remote, "rev-parse", "HEAD") == before and not (clone / "usage").exists()
 
 
-def test_a_merge_or_an_empty_commit_of_somebody_else_stops_it(usage):
+def test_a_merge_that_brings_other_files_stops_it(usage):
     publish, clone, remote = usage
-    git(clone, "commit", "-q", "--allow-empty", "-m", "a note")
-    with pytest.raises(ValueError, match="not pushed yet"):
+    git(clone, "checkout", "-q", "-b", "side")
+    (clone / "side.txt").write_text("x", encoding="utf-8")
+    git(clone, "add", "side.txt")
+    git(clone, "commit", "-qm", "side")
+    git(clone, "checkout", "-q", "main")
+    git(clone, "merge", "-q", "--no-ff", "-m", "both", "side")
+    with pytest.raises(ValueError, match="not pushed yet.*side.txt"):
         publish()
 
 
-def test_its_own_report_that_could_not_be_pushed_goes_with_the_next(usage, tmp_path):
+def test_the_remote_is_asked_how_far_it_is(usage, tmp_path):
+    publish, clone, remote = usage
+    publish("a")
+    new = tmp_path / "new.git"                                   # another repository in the place of the first
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(new))
+    git(clone, "remote", "set-url", "origin", str(new))
+    with pytest.raises(ValueError, match="not pushed yet.*mine.txt"):
+        publish("b")
+    assert git(new, "for-each-ref") == ""
+    git(clone, "remote", "set-url", "origin", str(remote))       # somebody else's commit there
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(remote), str(other))
+    git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-q", "--allow-empty", "-m", "o")
+    git(other, "push", "-q")
+    with pytest.raises(ValueError, match="git pull"):
+        publish("b")
+
+
+def test_its_own_report_that_could_not_be_pushed_goes_with_the_next(usage):
     publish, clone, remote = usage
     before = git(remote, "rev-parse", "HEAD")
-    remote.rename(tmp_path / "away")
+    no = remote / "hooks" / "pre-receive"
+    no.parent.mkdir(exist_ok=True)
+    no.write_bytes(b"#!/bin/sh\nexit 1\n")
+    no.chmod(0o755)
     out = publish("a")
     assert out["committed"] and not out["pushed"] and out["push_error"]
-    (tmp_path / "away").rename(remote)
+    no.unlink()
     out = publish("a")
     assert not out["committed"] and out["pushed"] and sent(remote, before) == TWO
+
+
+def test_a_remote_that_cannot_be_reached_leaves_everything_as_it_was(usage, tmp_path):
+    publish, clone, remote = usage
+    remote.rename(tmp_path / "away")
+    with pytest.raises(ValueError, match="nothing was published: `git ls-remote` failed"):
+        publish()
+    assert not (clone / "usage").exists()
+
+
+def test_a_hook_that_only_changes_the_title_is_fine(usage):
+    publish, clone, remote = usage
+    hook = clone / ".git" / "hooks" / "commit-msg"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\necho 'chore: x' > \"$1\"\n")
+    hook.chmod(0o755)
+    assert publish("a")["pushed"] and publish("b")["pushed"]
 
 
 def test_what_a_hook_adds_is_not_sent(usage):
@@ -101,7 +144,7 @@ def test_what_a_hook_adds_is_not_sent(usage):
     hook.parent.mkdir(exist_ok=True)
     hook.write_bytes(b"#!/bin/sh\necho x > extra.txt\ngit add extra.txt\n")
     hook.chmod(0o755)
-    with pytest.raises(ValueError, match="not pushed yet"):
+    with pytest.raises(ValueError, match="a hook of .*extra.txt"):
         publish()
     assert git(remote, "rev-parse", "HEAD") == before
 
@@ -121,17 +164,79 @@ def test_no_branch_to_push_to(usage):
         publish()
 
 
-@pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
-                                 "https://name@GitHub.com/me/usage"])
-def test_github_is_asked_whether_it_is_private(usage, monkeypatch, url):
-    publish, clone, remote = usage
-    git(clone, "remote", "set-url", "--push", "origin", url)
-    asked = []
+def test_the_page_of_that_command(tmp_path, monkeypatch, usage, capsys):
+    """`--out` with another name: that page, not one an earlier report left beside it."""
+    from ccx import cli
+    _, clone, remote = usage
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "index.html").write_text("an old page", encoding="utf-8")
+    assert cli.main(["report", "--no-lead", "--out", str(out / "week.html"), "--publish"]) == 0
+    assert git(remote, "show", "HEAD:usage/index.html") == (out / "week.html").read_text(encoding="utf-8").strip()
 
-    def gh(args, **kw):
-        asked.append(args[2])
-        return subprocess.CompletedProcess(args, 0, "PUBLIC\n", "")
-    monkeypatch.setattr(ghpriv, "gh", gh)
-    with pytest.raises(ValueError, match="is PUBLIC"):
+
+SEEN = {"gh-work": "github.com", "github.com-work": "github.com", "box": "box.example.com"}
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """(what `gh` was asked, its answer)"""
+    asked, says = [], ["PRIVATE"]
+
+    def check(name, *_):
+        asked.append(name)
+        if says[0] is None:
+            raise FileNotFoundError("gh CLI not found")
+        if says[0] != "PRIVATE":
+            raise ValueError(f"{name} is {says[0]}")
+    monkeypatch.setattr(publishing, "check_private", check)
+    monkeypatch.setattr(publishing, "which", lambda name: name)
+    run = subprocess.run
+
+    def ssh(argv, **kw):
+        if argv[0] != "ssh":
+            return run(argv, **kw)
+        assert argv[1:3] == ["-G", "--"]
+        return subprocess.CompletedProcess(argv, 0, f"user git\nhostname {SEEN.get(argv[3], argv[3])}\nport 22\n", "")
+    monkeypatch.setattr(subprocess, "run", ssh)
+    return asked, says
+
+
+@pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
+                                 "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git",
+                                 "ssh://git@ssh.github.com:443/me/usage.git"])
+def test_github_is_asked(github, url):
+    asked, says = github
+    assert publishing._private(url) and asked == ["me/usage"]
+
+
+@pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", "C:\\github.com\\me", "C:/x/usage.git", "file:///srv/github.com/me/x",
+                                 "https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "box:me/usage"])
+def test_what_is_not_on_github(github, url):
+    asked, says = github
+    assert not publishing._private(url) and asked == []
+
+
+@pytest.mark.parametrize("answer, said", [("PUBLIC", "me/usage is PUBLIC"), (None, "needs `gh`, signed in")])
+def test_not_private_or_not_known(usage, github, answer, said):
+    publish, clone, remote = usage
+    git(clone, "remote", "set-url", "--push", "origin", "https://github.com/me/usage.git")
+    github[1][0] = answer
+    with pytest.raises(ValueError, match=f"nothing was published: .*{said}"):
         publish()
-    assert asked == ["me/usage"] and not (clone / "usage").exists()
+    assert not (clone / "usage").exists()
+
+
+def test_a_private_one_gets_it(usage, github, monkeypatch):
+    publish, clone, remote = usage
+    monkeypatch.setattr(publishing, "_private", lambda url: True)
+    out = publish()
+    assert out["pushed"] and out["private"] == "yes"
+
+
+def test_a_name_ssh_does_not_know(github, monkeypatch):
+    monkeypatch.setattr(publishing, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="which site"):
+        publishing._private("git@github.com-work:me/usage.git")
+    assert publishing._private("git@github.com:me/usage.git") and not publishing._private("git@gitlab.com:me/usage.git")

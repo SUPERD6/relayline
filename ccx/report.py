@@ -30,9 +30,6 @@ from __future__ import annotations
 
 import html
 import random
-import re
-import shutil
-import subprocess
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -42,7 +39,6 @@ from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
 from .jsonfile import atomic_json
 from .readscope import once
-from .runners import git_exe
 from .rungs import model_of
 
 STREAMS = [("claude", "lead"), ("claude", "sub"), ("codex", "lead"), ("codex", "sub"), ("gemini", "sub"),
@@ -880,79 +876,3 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
         if key in s:
             result[key] = s[key]
     return result
-
-
-PUBLISHED = ("usage/index.html", "usage/summary.json")
-_PUBLISH_SUBJECT = "usage report "
-
-
-def publish(p: Paths, report: Path, summary: Path) -> dict:
-    """Copy the dashboard into the user's private usage repo (report.publish_dir) and commit + push those two files.
-    Only numbers, run ids and labels are published — never prompts or file contents. Whatever else waits in that repo,
-    staged or committed, is not ccx's to send: then nothing is written there, and the error says what it is."""
-    target = (load_config(p).get("report") or {}).get("publish_dir") or ""
-    if not target:
-        raise ValueError("set the target first: ccx config set report.publish_dir <local clone of your private repo>")
-    repo = Path(target).expanduser()
-    if not (repo / ".git").exists():
-        raise ValueError(f"{repo} is not a git clone")
-
-    def run(*a) -> subprocess.CompletedProcess:
-        return subprocess.run([git_exe(repo), *a], cwd=repo, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", stdin=subprocess.DEVNULL)
-
-    def git(*a) -> str:
-        if (r := run(*a)).returncode:
-            raise ValueError(f"nothing was published: `git {a[0]}` failed in {repo}: {_said(r)}")
-        return r.stdout.strip()
-
-    branch = run("symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
-    remote, remote_branch = (run("config", "--get", f"branch.{branch}.{x}").stdout.strip() for x in ("remote", "merge"))
-    if not (branch and remote and remote_branch):
-        raise ValueError(f"nothing was published: {repo} is not on a branch that has one to push to; run `git push -u` there once")
-
-    def waiting() -> bool:
-        """Whether a commit of ccx's own waits for a push. ValueError when one of somebody else does."""
-        if run("rev-parse", "-q", "--verify", "HEAD").returncode:             # a new repo: no commit yet
-            return False
-        pushed = run("rev-parse", "-q", "--verify", "@{upstream}").stdout.strip()
-        log = ("-c", "log.showSignature=false", "log", "--no-color", *([f"^{pushed}"] if pushed else []), "HEAD")
-        subjects = git(*log, "--format=%s").split("\n")
-        files = set(git(*log, "-m", "--name-only", "--format=").split("\n")) - {""}
-        subjects = subjects if subjects != [""] else []
-        if not all(x.startswith(_PUBLISH_SUBJECT) for x in subjects) or files - set(PUBLISHED):
-            raise ValueError(f"nothing was published: {repo} has commits that are not pushed yet and are not usage reports; "
-                             "push them yourself first, or take them back")
-        return bool(subjects)
-
-    waiting()
-    if other := set(git("diff", "--cached", "--name-only").split("\n")) - {"", *PUBLISHED}:
-        raise ValueError(f"nothing was published: {repo} has other files staged ({', '.join(sorted(other)[:3])}); commit or "
-                         "unstage them first")
-    checked = _private(git("remote", "get-url", "--push", "--all", remote).splitlines())
-    (repo / "usage").mkdir(parents=True, exist_ok=True)
-    for source, name in zip((report, summary), PUBLISHED):
-        shutil.copy2(source, repo / name)
-    git("add", "--", *PUBLISHED)
-    committed = bool(git("diff", "--cached", "--name-only", "--", *PUBLISHED))
-    if committed:
-        git("commit", "-m", f"{_PUBLISH_SUBJECT}{time.strftime('%Y-%m-%d %H:%M')}", "--", *PUBLISHED)
-    out = {"published": str(repo / "usage"), "committed": committed, "pushed": False, "private": checked}
-    if waiting():                         # looked at again: a hook of that repo may have put more into the commit
-        r = run("push", "--no-follow-tags", "--recurse-submodules=no", remote, f"HEAD:{remote_branch}")
-        out.update({"pushed": True} if r.returncode == 0 else {"push_error": _said(r)})
-    return out
-
-
-def _said(r: subprocess.CompletedProcess) -> str:
-    from .transcript import COMMAND_SECRETS, redact
-    return redact(r.stderr or r.stdout or f"exit {r.returncode}", *COMMAND_SECRETS).strip()[-300:]
-
-
-def _private(urls: list[str]) -> str:
-    """Asks GitHub about each address a push goes to; ValueError unless it says PRIVATE."""
-    from .ghpriv import check_private
-    asked = [m[1] for u in urls if (m := re.search(r"github\.com(?::\d+)?[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", u, re.I))]
-    for name in asked:
-        check_private(name, "report.publish_dir", "ccx report --publish")
-    return "yes" if len(asked) == len(urls) else "not checked: ccx can only ask GitHub"

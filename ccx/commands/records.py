@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged,
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
                 wholejob, workspace)
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
@@ -38,7 +38,7 @@ def cmd_report(a) -> int:
     res = report.write(p, days=a.days, out=Path(a.out) if a.out else None, include_lead=not a.no_lead,
                        include_evals=a.include_evals)
     if a.publish:
-        res["publish"] = report.publish(p, Path(res["report"]), Path(res["summary"]))
+        res["publish"] = publish.publish(p, Path(res["report"]), Path(res["summary"]))
     _out(res)
     return 0
 
