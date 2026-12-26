@@ -26,6 +26,7 @@ TAKEN, ALONG, UNDONE = "taken.json", "taken-with.json", "undone.json"          #
 WAS, NOW = "taken-was", "taken-now"        # folders in the run's own: what the project had, and what it has after a take
 MOVING = "taken-moving"                    # the same for a move that is not just one of the two for the other
 NAMES = 200                                # names kept for the page
+COPY_GONE = "the copy it worked in is not there any more"
 INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
 
 
@@ -278,12 +279,15 @@ def take(p, runs: list[dict], landed=()) -> int:
     files. Asked again it does nothing more."""
     rec = runs[-1]
     copy, d = Path(rec["cwd"]), p.runs / rec["run_id"]
-    if not copy.is_dir() or not (repo := worktree_repo(copy)):
-        raise Cannot("the copy it worked in is not there any more")
-    top, copy = _top(repo), _top(copy)
+    repo, copy = worktree_repo(copy), _top(copy) if copy.is_dir() else None
+    if not repo or not copy and not taken(p, rec):
+        raise Cannot(COPY_GONE)
+    top = _top(repo)
     with _alone(p, top, f"taking what {rec['run_id']} made", copy):
         state = taken(p, rec)
-        if "to" not in state and not state.get("in"):
+        if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
+            if not copy:
+                raise Cannot(COPY_GONE)
             here = [r for r in runs if r.get("mode") == "write" and r.get("cwd") and Path(r["cwd"]).resolve().is_relative_to(copy)]
             for r in here[:-1]:                            # an earlier round's files were cut off on their way: those first
                 if "to" in (cut := taken(p, r)):

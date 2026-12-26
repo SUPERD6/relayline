@@ -3,4 +3,5 @@
   (`joined`, `joined_note`). In the same line or the one next to it nothing is touched, as before. The page and `ccx api` do the same with what was
   accepted from a copy.
 - A job that was accepted on the page, changed again and accepted once more can be undone there: all its rounds go, or none, and "bring back"
-  brings all of them in again. Only when git merged the earlier rounds into the project does the page say that it cannot.
+  brings all of them in again. When git merged the earlier rounds into the project,
+  the page says that it cannot; when ccx was killed while a later round came in, that has to be finished first (press accept again).
