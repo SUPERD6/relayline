@@ -904,7 +904,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
                     "Install Git Bash or rewrite --check for cmd.exe")
-    stdout, stderr = "", ""
+    stdout, stderr, cut = "", "", False
     stopped = None
     login_hint = ""
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
@@ -935,6 +935,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             hint, login_hint = childenv.check_hint(withheld, stdout + stderr, None if unread else cfg, code == 0)
             tail = printed_end(stdout + stderr, tail_chars)
+            cut = len(tail) == tail_chars < len(stdout + stderr)
             if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
                 tail = f"{hint}\n{tail}"
                 stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
@@ -963,7 +964,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
-           "seconds": round(awake.now() + awake.slept(), 1), "tail": tail}
+           "seconds": round(awake.now() + awake.slept(), 1), "tail": tail, **({"tail_cut": True} if cut else {})}
     if slept := awake.slept():             # part of `seconds`
         out["slept"] = slept
     if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
@@ -1587,7 +1588,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
 
 def _but_own(state: dict | None) -> dict | None:
     """A tree_state without ccx's own folder: what ccx writes down for itself is no change of the project."""
-    return state and {**state, "untracked": [n for n in state.get("untracked") or [] if not unquoted(n).startswith(".ccx/")]}
+    return state and {**state, "untracked": [n for n in state.get("untracked") or [] if "/.ccx/" not in "/" + n.lstrip('"')]}
 
 
 def _written_since(snap: dict) -> bool:
