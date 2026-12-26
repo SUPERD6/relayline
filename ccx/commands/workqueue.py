@@ -878,6 +878,14 @@ def _fixed(p, rec: dict) -> dict | None:
         return None                              # only how often it climbed there is not counted then
 
 
+def _first_run(p, it: dict) -> str | None:
+    """Of a piece whose last run was the round after a review: the one that did the work."""
+    try:
+        return ledger.load_run(p, it["run"]).get("review_of") if it.get("run") else None
+    except (OSError, ValueError):
+        return None
+
+
 def _one(*a, **k) -> dict:
     with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
         return _one_held(held, *a, **k)
@@ -961,7 +969,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         from .delegation import Doing, done_before
         name = same_task.key_of({**it, "mode": m["mode"], "mode_source": m["source"]}, root)
         last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
-        if last and any(x.get("run") == last[0] and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
+        if last and any(last[0] in (x.get("run"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
             last = None                    # another piece of this list, in the same words: it is meant
         before = done_before(p, last)
         try:

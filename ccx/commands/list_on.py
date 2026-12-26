@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import autonomy, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
+from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
 from ..childenv import INBOX
 from ..config import load_config, paths
 from ..queueruns import runner
@@ -57,12 +57,15 @@ def news(root: Path, **more: str) -> bool:
     return False
 
 
-def allowed(root: Path) -> bool:
-    """The person lets AIs change files in that project: does its list, which may have stopped for that, go on by itself?"""
+def allowed(folder: Path) -> bool:
+    """The person lets AIs change files in that project: does a list in it, which may have stopped for that, go on by itself?"""
+    on = []
     with contextlib.suppress(Exception):
-        if listwake.begun(paths(), root):
-            nod.look_again(root)
-    return news(root)
+        for root in listwake.all_begun(paths()):
+            if folder in (firstchange.project(root), *root.parents):
+                nod.look_again(root)
+                on.append(news(root))
+    return any(on)
 
 
 def afterwards(root: Path) -> bool:

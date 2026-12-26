@@ -78,8 +78,8 @@ class AnAnswer(_TheList):
             self.assertEqual((self.status(one), self.asked("one")), ("todo", 0))
             wq.set_meta(self.work, "nod", lambda q: {**q["meta"]["nod"], "wait": {**q["meta"]["nod"]["wait"], "until": None}})
             self.assertEqual(nod.due(self.p, self.work, load_config(self.p))["next"], "no")
-            said = self.ccx("held", str(self.work), "--kind", "first", "--ok")[1]
-        self.assertEqual((said["next"], self.status(one), self.asked("one")), ("nothing to do: the list goes on by itself", "unverified", 1), said)
+            said = self.ccx("held", str(self.work.parent), "--kind", "first", "--ok")[1]        # one yes for all below it
+        self.assertEqual((said["next"], self.status(one), self.asked("one")), ("send the job again; what is on a list goes on by itself", "unverified", 1), said)
 
     def test_a_new_yes_after_a_stop_is_no_start(self):
         def anew(one):

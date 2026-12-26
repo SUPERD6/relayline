@@ -64,7 +64,7 @@ def _may_change(a, folders: list[str]) -> int:
             yes.append(folder)
             on += [folder] if allowed(Path(folder)) else []
     _out({"may_change": [holds.plain(x) for x in yes], "not_agreed": [holds.plain(x) for x in asked if x not in yes],
-          "next": "nothing to do: the list goes on by itself" if on and on == yes else "send the job again" if yes else "nothing changed"})
+          "next": "send the job again" + ("; what is on a list goes on by itself" if on else "") if yes else "nothing changed"})
     return 0 if len(yes) == len(asked) else 2
 
 

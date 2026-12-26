@@ -114,7 +114,7 @@ with a note of what was tried, up to `defaults.queue_failure_limit` times (3), a
 running. Each start of an AI counts, also that of a stronger model inside one run. One stopped by a limit or a login
 does not (one that failed before it in the same run does), nor one whose model is not to be had when another one then took over in the same run, and the round that answers a review belongs to the try it corrects. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and once you answered (on the page or with `ccx q decide`) it goes on in the same conversation; no stronger model is asked to finish it instead.
-Work that goes on never goes back to a weaker model than the one it had climbed to.
+Work that goes on in its conversation, and the last try, never fall back to a weaker model than the one it had climbed to.
 A list that you started and that came to its end by itself, because all that is left waits for an answer or for a review that comes
 later (`review.late`), or that may not change files here until you say so (`ccx held FOLDER --kind first --ok`), starts `ccx q run` itself when that is there, with the `--max-usd`, `--max` and `--lanes` you started it with.
 Not one that you stopped, ran with `--once`, or whose window was closed, nor where a piece is or may be billed per token.
