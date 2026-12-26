@@ -27,6 +27,7 @@ from .pipeline_lock import _Lock
 from .printed import file_name
 from .review_task import name_edit_of_run, rules_edited, rules_of_run
 from .rungs import split_rung
+from .wholejob import its_own
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
 MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}      # by the kind, not configurable
@@ -1225,6 +1226,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
+        elif v["verdict"] == "pass" and its_own(build):
+            build["pipeline"]["passed"] = True            # for whoever goes on from it: what it was sent to fix is fixed
+            _save_record(p, build)
         save()
         return v
 

@@ -1349,32 +1349,40 @@ def _settled(run: dict) -> bool:
     return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 
-def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:
+def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
+    """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
+    try:
+        job = [] if side else sorted(jobcost.runs(p, prev)[0].values(), key=jobcost.when, reverse=True)
+        runs = wholejob.work_so_far(p, record, prev, job)
+        record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
+    except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
+        record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+    else:
+        if not side:
+            wholejob.note_before(p, record, runs, snap, run_snapshot)
+
+
+def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | None:
     """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
     that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing."""
     from .timeouts import changed_by, left_as_found, left_by, told
-    top, left, run, seen = str(snap["repo"]), [], prev, set()
+    top, left = str(snap["repo"]), []
     joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
-    while run and run.get("run_id") not in seen and not (run.get("mode") == "write" and _settled(run)):
-        seen.add(run["run_id"])
+    for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
+        if run.get("mode") == "write" and _settled(run):
+            break
         if run.get("mode") == "write":
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
                 if not joined:
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
-        before = None if run.get("continued") else run.get("resumed_from")
-        try:
-            older = ledger.load_run(p, before) if before else None
-        except (OSError, ValueError):
-            older = None
-        if older is None and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
+        if i == len(runs) - 1 and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
-        run = older
     return told(left)
 
 
@@ -1397,6 +1405,13 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
 
 def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
+    seen = set()
+    while rec.get("went_on") and rec.get("resumed_from") and rec["run_id"] not in seen:     # it began with ccx's words, in its
+        seen.add(rec["run_id"])                                                             # brief.md when in a new session
+        try:
+            rec = ledger.load_run(p, rec["resumed_from"])
+        except (OSError, ValueError):
+            break
     task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
     return task + since_then(p, rec, report=False, fixes=False)
 
@@ -2030,11 +2045,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
             if prev and not cont:
-                try:
-                    record["files_before"] = _left_by_the_ones_before(p, wholejob.went_on_from(p, record, prev), snap) or {}
-                except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
-                    record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
-                wholejob.note_before(p, record, None if req.side_message else prev, snap, run_snapshot)
+                _note_the_ones_before(p, record, prev, snap, req.side_message)
                 try:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too

@@ -586,7 +586,7 @@ class Facts:
 
     def _joined(self, rec: dict, later: dict) -> bool:
         """Did the review of the later round have what this one changed?"""
-        return notin.undo_group(self.p.runs / rec["run_id"]) == notin.undo_group(self.p.runs / later["run_id"])
+        return notin.begins(self.p.runs / rec["run_id"]) == notin.begins(self.p.runs / later["run_id"])
 
     def findings(self) -> list[dict] | None:
         """Problems the reviews and the last check found; None when nobody looked. `yes` only when a later review passed."""

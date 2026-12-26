@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, assessment, coverage, handoff_store, needsyou, review_task, ui, wholejob
+from ccx import apijobs, assessment, coverage, delegate, handoff_store, needsyou, review_task, ui, wholejob
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
 
@@ -32,9 +32,9 @@ class Whole(Writes):
         r = self.ccx(*args, env={"FAKE_WRITE": write, "FAKE_REVIEW": review})
         return json.loads(r.stdout[r.stdout.index("{"):r.stdout.rindex("}") + 1])
 
-    def work_with_problems(self, *more, review="issues,issues"):
+    def work_with_problems(self, *more, review="issues,issues", write="a.py=x = 1"):
         return self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, *more,
-                           "make x in a.py", write="a.py=x = 1", review=review)
+                           "make x in a.py", write=write, review=review)
 
     def ask_about(self, rid):
         got = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "read", "--review", "off", "--new", "--after", rid, "what did you change?")
@@ -200,19 +200,52 @@ class TestEditedInBetween(Whole):
         self.assertNotIn("files_before", got)
         self.assertEqual((got["headline"], got["ok"], got["assessment"]["review"]), ("DONE", True, "passed"))
 
+    def test_gone_on_with_twice_by_the_first_name(self):
+        """The second time ccx is told the first id again: what was done in between is there all the same."""
+        for how, said in (({"review": "issues,issues"}, "issues"), ({}, "part"), ({"review": "pass"}, "passed")):
+            with self.subTest(said):
+                n = {"issues": "i", "part": "h", "passed": "p"}[said]
+                first = self.work_with_problems(review="pass", write=f"{n}.py=x = 1")["run_id"]
+                self.run_it("resume", first, "--review", "on" if how else "off", "and more", write=f"{n}2.py=y = 1", **how)
+                got = self.run_it("resume", first, "--review", "on", "and z", write=f"{n}3.py=z = 1", review="pass")
+                self.assertEqual((got["assessment"]["review"], "open_issues" in got), (said, said == "issues"))
+
+    def test_the_first_ones_undo_leaves_what_came_after_a_question(self):
+        self.no_fix_rounds()
+        first = self.work_with_problems(review="pass")["run_id"]
+        last = self.after_a_question(first, "b.py=y = 1", "issues")
+        self.ccx("undo", first, "--apply")
+        self.assertEqual([(self.work / n).exists() for n in ("a.py", "b.py")], [False, True])
+        asked = self.ask_about(last)
+        self.assertEqual((asked["headline"], asked["ok"]), ("REVIEW_ISSUES", False))
+
     def test_a_question_in_between_breaks_no_chain(self):
-        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
-            f.write("[review]\nfix_rounds = 0\n")
+        self.no_fix_rounds()
         first = self.work_with_problems(review="issues")["run_id"]
-        asked = self.ask_about(first)["run_id"]
-        got = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, "--new", "--after", asked, "start at 2", write="a.py=x = 2", review="issues,issues")
-        last = got["run_id"]
-        self.assertEqual({f["fixed"] for f in self.ask("job", id=self.ask("look")["jobs"][0]["id"])["findings"]}, {"no", "unknown"})
+        last = self.after_a_question(first, "a.py=x = 2", "issues")
+        self.assertEqual(self.fixed(), {"no", "unknown"})
         self.ccx("undo", last, "--apply")
         self.assertFalse((self.work / "a.py").exists())
         got = self.run_it("resume", last, "another way", write="b.py=y = 1", review="pass")
         self.assertNotIn("open_issues", got)
         self.assertEqual(got["headline"], "DONE")
+
+    def test_a_question_in_between_and_then_a_pass(self):
+        self.no_fix_rounds()
+        self.after_a_question(self.work_with_problems(review="issues")["run_id"], "a.py=x = 2", "pass")
+        self.assertEqual(self.fixed(), {"yes"})
+
+    def no_fix_rounds(self):
+        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
+            f.write("[review]\nfix_rounds = 0\n")
+
+    def after_a_question(self, rid, write, review):
+        asked = self.ask_about(rid)["run_id"]
+        return self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, "--new", "--after", asked,
+                           "start at 2", write=write, review=review)["run_id"]
+
+    def fixed(self):
+        return {f["fixed"] for f in self.ask("job", id=self.ask("look")["jobs"][0]["id"])["findings"]}
 
     def test_a_check_alone_was_no_review_of_the_first_part(self):
         """The first part was DONE by a real check, with no review; the second has one. Nor does it count a part later."""
@@ -356,7 +389,7 @@ def test_a_check_of_its_own_and_a_review_of_one_part():
 
 def test_a_damaged_record_before_it_fails_no_run():
     record = {"run_id": "r2"}
-    wholejob.note_before(P, record, {**_rec(), "run_id": None, "review": BAD}, {}, None)
+    wholejob.note_before(P, record, [{**_rec(), "run_id": None, "review": BAD}], {}, None)
     assert record["files_before_error"]
     assert assessment.review_status({**_rec("r2", review=PASS), **record}) != "passed"
 
@@ -367,7 +400,7 @@ def test_a_run_without_a_snapshot_breaks_the_chain_only_if_it_worked(tmp_path, m
     record = {"run_id": "r3"}
     with mock.patch.object(wholejob.ledger, "load_run", side_effect=lambda p, rid: records[rid]), \
             mock.patch.object(wholejob, "last_that_ran", side_effect=lambda p, r: r):
-        wholejob.note_before(mock.Mock(runs=tmp_path), record, records["r2"], {"chain_from": "r1"}, None)
+        wholejob.note_before(mock.Mock(runs=tmp_path), record, wholejob.work_so_far(None, record, records["r2"], []), {"chain_from": "r1"}, None)
     assert record["open_before"]["joined"] is joined
 
 
@@ -383,13 +416,13 @@ def test_what_is_called_fixed(tmp_path, later, fixed):
 
 def test_a_message_answered_in_the_session_is_no_part_of_the_work(tmp_path):
     record = {"run_id": "r2"}
-    wholejob.note_before(None, record, None, {}, None)
-    assert record == {"run_id": "r2"}
+    delegate._note_the_ones_before(None, record, _rec("r1", review=BAD, mode="read"), {"repo": "."}, True)
+    assert record == {"run_id": "r2", "files_before": {}}
 
 
 @pytest.mark.parametrize("stage, open_", [({"stage": "build (fix)", "run": "r2"}, False), ({"stage": "build (fix)", "run": "r1"}, True)])
 def test_the_fix_of_a_pipeline_is_reviewed_by_its_next_stage(tmp_path, stage, open_):
     """The second: somebody went on by hand from such a run, whose record has the pipeline's name."""
     p, record = mock.Mock(runs=tmp_path), {"run_id": "r2", "pipeline": {"id": "w-1", **stage}}
-    wholejob.note_before(p, record, _rec("r1", review=BAD), {"chain_from": "r1"}, lambda *_: {})
+    wholejob.note_before(p, record, [_rec("r1", review=BAD)], {"chain_from": "r1"}, lambda *_: {})
     assert ("open_before" in record) is open_

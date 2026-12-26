@@ -1369,13 +1369,15 @@ class TestTheReceiptOfOneThatDied(Case):
         carried, _ = self.goes_on(died)
         self.edit()
         resumed = self.resumed(died["run_id"])
-        for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
+        for out in carried, resumed:                        # both worked here: until both are accepted, the other one is named
             self.assertIn("files_before", out)
             self.assertEqual(self.ccx("verify", out["run_id"], "--ok", "1").returncode, 0)
-            again = self.resumed(out["run_id"], "--review", "on", FAKE_WRITE=more)
-            self.assertNotIn("files_before", again)
-            self.edit(f"{out['run_id']}.md")
-            self.assertNotIn("files_before", self.resumed(out["run_id"]))
+        for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
+            for args, env in (("--review", "on"), {"FAKE_WRITE": more}), ((), {}):
+                again = self.resumed(out["run_id"], *args, **env)
+                self.assertNotIn("files_before", again)
+                self.assertEqual(self.ccx("verify", again["run_id"], "--ok", "1").returncode, 0)
+                self.edit(f"{again['run_id']}.md")
 
     def test_a_message_answered_in_between_does_not_hide_it(self):
         self.repo()
@@ -1580,7 +1582,7 @@ class TestTheReceiptOfOneThatDied(Case):
         self.edit()
         # resumed in write mode: a read run is gone on with in read mode, unless its record says otherwise
         got = delegate._left_by_the_ones_before(
-            Paths(self.hub), json.loads(file.read_text(encoding="utf-8")), {"repo": str(self.cwd)})
+            Paths(self.hub), [json.loads(file.read_text(encoding="utf-8")), ledger.load_run(Paths(self.hub), died["run_id"])], {"repo": str(self.cwd)})
         self.assertEqual(got["files"], ["b.py"])
 
     def test_a_record_that_cannot_be_written_at_the_start_does_not_end_it(self):
