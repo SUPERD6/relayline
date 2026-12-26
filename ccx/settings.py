@@ -370,7 +370,8 @@ SETTINGS = {
                           "read/write boundary, acceptance command and receipt format; the rest goes in the run's "
                           "guidance.md, named in one line (default false; not lead.slim_context, which is the lead's own context)"),
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
-                                 "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
+                                 "many minutes, as a timeout marked stalled; once all of it is over for certain, another "
+                                 "agent of defaults.crash_fallback goes on (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
     "run.offline_stop": (_bool, "true | false: experimental: when an attempt lost its connection and ccx can reach no AI "
                                 "tool's service, stop and keep the work instead of trying another tool, which would fail "

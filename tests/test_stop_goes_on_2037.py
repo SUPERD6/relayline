@@ -151,7 +151,7 @@ def test_a_wait_that_is_broken_off_kills_at_once(work):
 def test_a_second_ctrl_c_while_it_looks_ends_it_all_the_same(work, monkeypatch):
     def broken_off(*_):
         raise KeyboardInterrupt
-    monkeypatch.setattr(runners, "under", broken_off)
+    monkeypatch.setattr(runners, "look_under", broken_off)
     started = []
     with pytest.raises(KeyboardInterrupt):
         go(work, "leaves", "end", on_start=started.append, on_line=broken_off)
