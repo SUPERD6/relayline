@@ -767,8 +767,11 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
         return [], True
     mark, before, told = f"CCX_PARENT_RUN={run_id}".encode(), before or {}, {(n, at) for n, _, at in told if at}
 
+    all_: dict[int, Program] = {}
+
     def look():
-        for pid, x in _programs().items():
+        all_.update(_programs())
+        for pid, x in list(all_.items()):
             if pid == os.getpid() or group and x.group == group:
                 continue
             mine, ccx = before.get(pid) == x.start or (pid, x.started) in told, False
@@ -779,11 +782,17 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
                 yield pid, x, ccx
 
     def once():
+        all_.clear()
         got, whole = _looked(look)
         ours, groups = {n for n, _, ccx in got if ccx}, {x.group for _, x, ccx in got if ccx}
-        for _ in got if ours else ():                   # and whatever is below
-            ours |= {n for n, x, _ in got if x.parent in ours}
-        return sorted(((n, x.name, x.started) for n, x, _ in got if n not in ours and x.group not in groups),
+
+        def below(pid: int) -> bool:
+            seen: set[int] = set()
+            while pid in all_ and pid not in seen and pid not in ours:
+                seen.add(pid)
+                pid = all_[pid].parent
+            return pid in ours
+        return sorted(((n, x.name, x.started) for n, x, _ in got if x.group not in groups and not (ours and below(n))),
                       key=lambda f: (f[2], f[0])), whole
     late = time.monotonic() + wait
     while (left := once())[0] and time.monotonic() < late:
