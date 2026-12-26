@@ -30,10 +30,10 @@ from pathlib import Path
 if sys.version_info >= (3, 11):
     import tomllib
 
-from . import bashname, memory, waitlist
+from . import bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
-from .agents import bin_argv, find_bin
+from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
 from .semantic_cli import direct_argv
 
@@ -65,17 +65,20 @@ def _backup(path: Path) -> None:
 def _write(path: Path, text: str) -> None:
     """Write a tool's file in the line endings it already has (a new file gets LF). Text mode would turn a
     user's LF config.toml into CRLF on Windows (seen live, J12 2026-10-24)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     crlf = path.exists() and b"\r\n" in path.read_bytes()
-    _backup(path)
     text = text.replace("\r\n", "\n")
+    _write_bytes(path, (text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _backup(path)
     if path.is_symlink():                    # keep a linked config a link: replace what it points at
         path = path.resolve()
     # a temp file next to it, then os.replace: an interrupted write leaves the old file whole, not half of a new one
     tmp = path.with_name(f".{path.name}.ccx-tmp-{os.getpid()}")
     try:
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text.replace("\n", "\r\n") if crlf else text)
+        tmp.write_bytes(data)
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
@@ -414,17 +417,19 @@ CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "User
 
 def drop_claude_hooks(data: dict, *, include_relay: bool = True) -> list[str]:
     """Take ccx's own hooks out of a Claude settings.json dict; -> the events that changed."""
-    from .relay import sync_hook
+    from .relay import sync_hook, without
     changed = ["StopFailure"] if include_relay and sync_hook(data, False, "") else []
     for event, is_mine in CLAUDE_HOOKS.items():
         groups = (data.get("hooks") or {}).get(event, [])
-        keep = [g for g in groups if not any(is_mine(h.get("command", "")) for h in g.get("hooks", []))]
-        if len(keep) != len(groups):
+        if not isinstance(groups, list):
+            continue
+        keep = without(groups, is_mine)
+        if keep != groups:
             data["hooks"][event] = keep
             if not keep:
                 del data["hooks"][event]
             changed.append(event)
-    if changed and not data["hooks"]:
+    if changed and data.get("hooks") == {}:
         del data["hooks"]
     return changed
 
@@ -677,7 +682,8 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                     continue  # a real, different skill with the same name: never overwrite
                 plan.warnings.append(f"{dst} links elsewhere; left unchanged")
                 continue
-            plan.do(f"link skill {name}: {dst} -> {src}", lambda s=src, d=dst: _link(s, d))
+            plan.do(f"link skill {name}: {dst} -> {src}",
+                    lambda s=src, d=dst: (_link(s, d), synced.note(p, "links", str(d), value=str(s))))
 
 
 # ------------------------------------------------------------ MCP
@@ -754,6 +760,12 @@ def _claude_has(name: str) -> bool:
     return r.returncode == 0
 
 
+def _add_mcp(p: Paths, tool: str, name: str, argv: list[str], label: str) -> None:
+    _run_mcp(argv, label)
+    if (server := get(tool).mcp_servers().get(name)) is not None:      # as the tool wrote it down
+        synced.note(p, "mcp", tool, name, value=synced.mark(server))
+
+
 def sync_mcp(p: Paths, plan: Plan) -> None:
     reg = load_registry(p)
     ct = codex_home() / "config.toml"
@@ -767,7 +779,7 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                 for k, v in (s.get("env") or {}).items():
                     argv += ["--env", f"{k}={v}"]
                 argv += ["--", s["command"], *s.get("args", [])]
-                plan.do(f"codex mcp add {name}", lambda a=argv, n=name: _run_mcp(a, f"codex mcp add {n}"))
+                plan.do(f"codex mcp add {name}", lambda a=argv, n=name: _add_mcp(p, "codex", n, a, f"codex mcp add {n}"))
             else:
                 plan.warnings.append(f"codex CLI not found; MCP '{name}' not added to Codex")
         if "claude" in targets:
@@ -780,7 +792,7 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                    "env": s.get("env", {})}
             argv = [*bin_argv("claude"), "mcp", "add-json", "-s", "user", name, json.dumps(cfg)]
             plan.do(f"claude mcp add-json -s user {name}",
-                    lambda a=argv, n=name: _run_mcp(a, f"claude mcp add-json -s user {n}"))
+                    lambda a=argv, n=name: _add_mcp(p, "claude", n, a, f"claude mcp add-json -s user {n}"))
 
 
 def run_external_sync(p: Paths, plan: Plan) -> None:
@@ -820,11 +832,99 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
+def _take_back_links(p: Paths, plan: Plan, made: dict, bridge: Path, gone: set) -> None:
+    """The skill links that lead to ccx's bundled skills or to a hub skill just removed, and those a sync noted. One that
+    leads somewhere else by now stays, and so does one nobody noted (made by an older ccx, or by the person)."""
+    def remove(link, noted):
+        try:
+            _unlink(link)
+        except OSError as e:
+            plan.warnings.append(f"{link} could not be removed: {e}")
+            return
+        if noted:
+            synced.note(p, "links", str(link), value=None)
+
+    homes = [claude_home() / "skills", codex_home() / "skills"]
+    unknown = []
+    for link in sorted({*(Path(x) for x in made), *(x for d in homes if d.is_dir() for x in d.iterdir())}):
+        if not _is_link(link):
+            continue
+        to, noted = _target(link), made.get(str(link))
+        if _norm(to.parent) == _norm(bridge) or _norm(to) in gone or noted and _norm(to) == _norm(Path(noted)):
+            plan.do(f"remove skill link {link}", lambda link=link, noted=noted: remove(link, noted))
+        elif noted:
+            plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
+        elif _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+            unknown.append(str(link))
+    if unknown and not p.layout.get("external_sync"):
+        plan.warnings.append("ccx has no record of who made these links to skills of the hub or of the other tool; left "
+                             "there: " + ", ".join(unknown))
+
+
+def _comments_above(config: Path, name: str) -> tuple[str, str]:
+    """(the text before them, the comment lines right above this server's table) in Codex's config.toml. `codex mcp remove`
+    takes them along (codex-cli 0.180.0), and they are the person's: the table may have come below the end of their file."""
+    try:
+        text = config.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "", ""
+    m = re.search(r"((?:^[ \t]*#.*\n|^[ \t]*\n)*)^\[mcp_servers\.(?:" + re.escape(name) + "|" + re.escape(json.dumps(name)) + r")\]",
+                  text, re.M)
+    return (text[:m.start()], m[1].rstrip("\n")) if m else ("", "")
+
+
+def _comments_back(config: Path, above: tuple[str, str]) -> None:
+    before, comments = above
+    if not comments.strip():
+        return
+    text = config.read_text(encoding="utf-8")
+    rest = text[len(before):]
+    if text.startswith(before) and not rest.lstrip("\n").startswith(comments.lstrip("\n")):
+        _write(config, before + comments + "\n" + rest)
+
+
+def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
+    """The MCP servers a sync added, through each tool's own command, where they are as they were added."""
+    def remove(tool, name, label):
+        above = _comments_above(codex_home() / "config.toml", name)
+        try:
+            _run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
+            why = "it is still there" if name in tool.mcp_servers() else ""
+        except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
+            why = str(e)
+        _comments_back(codex_home() / "config.toml", above)
+        if why:
+            plan.warnings.append(f"MCP server {name} was not removed from {tool.name}: {why}. To remove it: {label}")
+        else:
+            synced.note(p, "mcp", tool.name, name, value="")        # known, and gone
+
+    try:
+        registry = load_registry(p)["servers"]
+    except (OSError, ValueError):
+        registry = {}
+    unknown = []
+    for tool in (a for a in all_adapters() if a.mcp_servers and a.mcp_remove):
+        for name, server in tool.mcp_servers().items():
+            label = f"{tool.name} {' '.join(tool.mcp_remove)} {name}"
+            noted = made.get(tool.name, {}).get(name)
+            if noted and noted == synced.mark(server):
+                plan.do(label, lambda t=tool, n=name, x=label: remove(t, n, x))
+            elif noted:
+                plan.warnings.append(f"MCP server {name} in {tool.name} was changed since ccx added it; left there. To remove it: {label}")
+            elif name in registry and not any(name in x for x in made.values()):
+                unknown.append(f"{name} ({tool.name})")
+    if unknown and not p.layout.get("external_sync"):
+        plan.warnings.append("ccx has no record of who added these MCP servers; left there: " + ", ".join(unknown))
+
+
 def uninstall(p: Paths, apply: bool) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
-    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone."""
+    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone. What it cannot tell from
+    the person's own stays and is named (synced.py)."""
     plan = Plan(apply=apply)
-    sj = claude_home() / "settings.json"
+    sj, ct = claude_home() / "settings.json", codex_home() / "config.toml"
+    files = {sj, ct, _agy_hooks_file(), *(f for _agent, f in memory_targets(include_located=True))}
+    found = {f: f.read_bytes() for f in files if f.is_file()}
     if sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
@@ -833,7 +933,6 @@ def uninstall(p: Paths, apply: bool) -> Plan:
         if data is not None and (changed := drop_claude_hooks(data)):
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}", lambda: _write(sj, text))
-    ct = codex_home() / "config.toml"
     if ct.exists():
         old = ct.read_text(encoding="utf-8")
         pat = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
@@ -870,14 +969,18 @@ def uninstall(p: Paths, apply: bool) -> Plan:
                 else:
                     gone.add(_norm(link))
                     plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
-    for d in (claude_home() / "skills", codex_home() / "skills"):
-        if not d.is_dir():
-            continue
-        for link in d.iterdir():
-            # only links straight to ccx's bundled skills, or to a hub skill removed above; links that a
-            # hub sync made to the hub's own (restored) folders stay
-            if _is_link(link) and (_norm(_target(link).parent) == _norm(bridge) or _norm(_target(link)) in gone):
-                plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
+    made, why = synced.record(p)
+    if why:
+        plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
+                             "is not known, so those stay")
+    _take_back_links(p, plan, made["links"], bridge, gone)
+    _take_back_mcp(p, plan, made["mcp"])
+    for f, was in found.items() if apply else ():
+        try:
+            if f.is_file() and f.read_bytes() != was and (old := synced.before(f)) is not None:
+                _write_bytes(f, old)        # nothing in it but what was there before ccx: its own layout again
+        except OSError as e:
+            plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
     bashname.remove(p, plan)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))

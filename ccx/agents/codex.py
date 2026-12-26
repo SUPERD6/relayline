@@ -553,10 +553,19 @@ def ask_models(argv: list[str], env: dict) -> dict[str, bool]:
     return out
 
 
+def mcp_servers() -> dict:
+    try:
+        got = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8")).get("mcp_servers")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
     login_argv=("login", "status"), home=codex_home,
+    mcp_servers=mcp_servers, mcp_remove=("mcp", "remove"),      # ends with 0 for a name it does not have (0.180.0)
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "
                   "sub-agents, the parent thread)",
     context="ccx.context_share:CODEX",
