@@ -30,8 +30,6 @@ from __future__ import annotations
 
 import html
 import random
-import shutil
-import subprocess
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -41,7 +39,6 @@ from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
 from .jsonfile import atomic_json
 from .readscope import once
-from .runners import git_exe
 from .rungs import model_of
 
 STREAMS = [("claude", "lead"), ("claude", "sub"), ("codex", "lead"), ("codex", "sub"), ("gemini", "sub"),
@@ -879,25 +876,3 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
         if key in s:
             result[key] = s[key]
     return result
-
-
-def publish(p: Paths, report_dir: Path) -> dict:
-    """Copy the dashboard into the user's private usage repo (report.publish_dir) and commit + push.
-    Only numbers, run ids and labels are published — never prompts or file contents."""
-    cfg = load_config(p)
-    target = (cfg.get("report") or {}).get("publish_dir") or ""
-    if not target:
-        raise ValueError("set the target first: ccx config set report.publish_dir <local clone of your private repo>")
-    repo = Path(target).expanduser()
-    if not (repo / ".git").exists():
-        raise ValueError(f"{repo} is not a git clone")
-    dest = repo / "usage"
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in ("index.html", "summary.json"):
-        shutil.copy2(report_dir / name, dest / name)
-    git = lambda *a: subprocess.run([git_exe(repo), *a], cwd=repo, capture_output=True, text=True,  # noqa: E731
-                                    encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    git("add", "usage/index.html", "usage/summary.json")
-    c = git("commit", "-m", f"usage report {time.strftime('%Y-%m-%d %H:%M')}")
-    pushed = git("push").returncode == 0 if c.returncode == 0 else False
-    return {"published": str(dest), "committed": c.returncode == 0, "pushed": pushed}
