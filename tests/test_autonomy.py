@@ -647,6 +647,8 @@ def work_repo(tmp_path):
     repo = tmp_path / "proj"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "work")
+    git(repo, "config", "maintenance.auto", "false")     # left running after a commit it makes and removes files in .git while
+    git(repo, "config", "gc.auto", "0")                  # a test reads the whole folder (git 2.56, #2032)
     (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "init")
