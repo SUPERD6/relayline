@@ -14,7 +14,7 @@ pytestmark = pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium
 HOLD = """(() => {
   const real = window.fetch;
   window.held = [];
-  window.fetch = (path, o) => !/^\\/api\\/(act|say)\\//.test(path) ? real(path, o) : new Promise(done => held.push({path, body: JSON.parse(o.body),
+  window.fetch = (path, o) => window.down ? Promise.reject(new TypeError('no network')) : !/^\\/api\\/(act|say)\\//.test(path) ? real(path, o) : new Promise(done => held.push({path, body: JSON.parse(o.body),
     ok: d => done(new Response(JSON.stringify(d), {status: 200})), no: e => done(new Response(JSON.stringify({error: e}), {status: 400}))}));
   window.press = q => document.querySelector(q).click();
   window.write = (q, text) => { const el = document.querySelector(q); el.value = text; el.dispatchEvent(new Event('input', {bubbles: true})); };
@@ -90,6 +90,39 @@ def test_what_was_confirmed_ends_without_closing_the_next_box(page, ok):
     assert "about-C" in b.evaluate("text('[data-actbox$=\"|demo-r-ok\"]')")
 
 
+def confirmed(page):
+    """The second of the two is on its way. -> browser"""
+    b = two(page)
+    b.evaluate("held[1].ok({cmd: 'ccx about-B', nonce: 'B'}); true")
+    b.wait_for(f"{BOX}.includes('about-B')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 3")
+    return b
+
+
+def test_what_ran_is_not_called_failed_because_the_page_could_not_be_read_again(page):
+    b = confirmed(page)
+    b.evaluate("window.down = true; held[2].ok({ok: true, cmd: 'ccx about-B'}); true")
+    b.wait_for("text('#main').includes('ccx about-B')")
+    assert "Didn't work" not in b.evaluate("text('#main')")
+
+
+def test_a_failure_is_said_when_another_piece_is_on_the_screen(page):
+    b = confirmed(page)
+    b.evaluate("press('.piece[data-sel=\"demo-r-ok\"]'); held[2].no('B went wrong'); true")
+    b.wait_for("text('#main').includes('B went wrong')")
+
+
+def test_an_answer_that_nobody_waits_for_leaves_the_caret_alone(page):
+    b = two(page)
+    b.evaluate("held[1].ok({cmd: 'ccx about-B', nonce: 'B'}); true")
+    b.wait_for(f"{BOX}.includes('about-B')")
+    still = "(async () => { window.box = document.querySelector('[data-do=act-run]'); await new Promise(r => setTimeout(r, 400)); return box.isConnected; })()"
+    b.wait_for(still)                                      # the page has drawn all it had to fetch
+    b.evaluate("held[0].ok({cmd: 'x', nonce: 'A'}); new Promise(r => setTimeout(r, 100))")
+    assert b.evaluate("box.isConnected")
+
+
 def reply(page):
     """A reply on its way. -> browser"""
     b, data = page
@@ -124,13 +157,44 @@ def test_a_reply_that_was_sent_is_gone_from_the_box(page):
     assert b.evaluate("document.querySelector('#saytext').value") == ""
 
 
-def test_the_next_reply_waits_for_its_own_yes(page):
-    """Pressed while the first is on its way: the first's end does not take its box away, nor does the first's answer fill it."""
+def test_the_next_reply_waits_until_the_first_has_ended(page):
     b = reply(page)
     b.evaluate("write('#saytext', 'the second'); press('[data-do=say-prep]'); true")
-    b.wait_for("held.length === 3")
     b.evaluate(SENT)
+    assert b.evaluate("held.length") == 2
+    b.evaluate("press('[data-do=say-prep]'); true")
+    b.wait_for("held.length === 3 && held[2].body.text === 'the second'")
     b.evaluate("held[2].ok({nonce: 'two', to: 'claude', reply_to: 1, thread: 'x', cmd: 'ccx reply'}); true")
     b.wait_for("text('#saybox').includes('the second')")
+
+
+def test_a_reply_that_did_not_get_there_is_still_shown(page):
+    b = reply(page)
+    b.evaluate("write('#saytext', 'the second'); held[1].no('the board is locked'); true")
+    b.wait_for("text('#saybox').includes('the board is locked') && text('#saybox').includes('the first')")
+    b.evaluate("write('#saytext', 'the second, longer'); true")
+    assert "the first" in b.evaluate("text('#saybox')") and b.evaluate("document.querySelector('#saytext').value") == "the second, longer"
+
+
+def test_a_reply_that_did_not_get_there_is_said_on_another_page(page):
+    b = reply(page)
+    b.evaluate("location.hash = '#/all'; true")
+    b.wait_for("!document.querySelector('#saytext')")
+    b.evaluate("held[1].no('the board is locked'); true")
+    b.wait_for("text('#main').includes('the board is locked')")
+
+
+def test_a_reply_that_begins_with_an_empty_line_leaves_the_box_too(page):
+    """A textarea drops the first line break of what it is drawn with."""
+    b = reply(page)
+    b.evaluate("held[1].no('again'); true")
+    b.wait_for("text('#saybox').includes('again')")
+    b.evaluate("write('#saytext', '\\nthe third'); document.querySelector('[data-do=lang]').click(); true")
+    b.evaluate("press('[data-do=say-prep]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("held[2].ok({nonce: 'three', to: 'claude', reply_to: 1, thread: 'x', cmd: 'ccx reply'}); true")
+    b.wait_for("!!document.querySelector('[data-do=say-run]')")
     b.evaluate("press('[data-do=say-run]'); true")
-    b.wait_for("held.length === 4 && held[3].body.nonce === 'two'")
+    b.wait_for("held.length === 4")
+    b.evaluate(SENT.replace("held[1]", "held[3]"))
+    assert b.evaluate("document.querySelector('#saytext').value") == ""

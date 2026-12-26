@@ -601,27 +601,30 @@
       Object.assign(a, {stage: r.demo ? "demo" : "confirm", cmd: r.cmd, nonce: r.nonce, spends: r.spends, undo: r.undo || null,
         blank: "transcript" in r && !r.transcript});      /* U7: a handoff with no conversation file: a blank template */
     } catch (e) { Object.assign(a, {stage: "err", msg: e.message}); }
-    paintAct();
+    if (ACT === a) paintAct();
   }
   async function runAct() {
     if (!ACT || ACT.stage !== "confirm") return;
     const a = ACT; a.stage = "busy"; paintAct();
-    try {
-      const r = await post("/api/act/run", {nonce: a.nonce});
-      /* a background job that starts no agent (q accept): no run appears on the chart; its answer is in its log */
-      const html = r.started && !a.spends ? t("act_started_bg", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), l: r.log || ""})
-        : r.started ? t("act_started", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
-        : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
-        : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
-      if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
-      FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
-      await refresh();
-      if (r.ok && !a.spends) moveOn(where(a.key).piece);
-      render();
-    } catch (e) {
-      Object.assign(a, {stage: "err", msg: e.message});
-      if (ACT === a) paintAct(); else { FLASH = {at: Date.now(), ok: false, html: t("act_failed", {e: e.message || ""})}; render(); }
+    let r;
+    try { r = await post("/api/act/run", {nonce: a.nonce}); }
+    catch (e) {
+      const seen = ACT === a && [...document.querySelectorAll("[data-actbox]")].some(n => n.dataset.actbox === a.key);
+      if (seen) { Object.assign(a, {stage: "err", msg: e.message}); paintAct(); return; }
+      if (ACT === a) ACT = null;                                /* its box is not on the screen (any more): said at the top */
+      FLASH = {at: Date.now(), ok: false, html: t(a.label) + " — " + t("act_failed", {e: e.message || ""})}; render();
+      return;
     }
+    /* a background job that starts no agent (q accept): no run appears on the chart; its answer is in its log */
+    const html = r.started && !a.spends ? t("act_started_bg", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), l: r.log || ""})
+      : r.started ? t("act_started", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
+      : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
+      : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
+    if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
+    FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
+    try { await refresh(); } catch (e) { /* it ran all the same; the next poll shows it */ }
+    if (r.ok && !a.spends) moveOn(where(a.key).piece);
+    render();
   }
   /* the pieces of the list on screen that wait for the person, in the order the page lists them */
   function waitingIn(list) { return (list || []).filter(p => p.act).sort((a, b) => (a.act.kind === "review") - (b.act.kind === "review")); }
@@ -747,7 +750,7 @@
     if (!SAY || SAY.key !== key) return "";
     const cancel = `<button class="btn" data-do="say-cancel">${t("act_cancel")}</button>`;
     if (SAY.stage === "busy") return `<div class="k">${t("act_busy")}</div>`;
-    if (SAY.stage === "err") return `<div class="k"><span class="warn">${t("act_failed", {e: SAY.msg || ""})}</span></div><div class="acts">${cancel}</div>`;
+    if (SAY.stage === "err") return `<div class="k"><span class="warn">${t("act_failed", {e: SAY.msg || ""})}</span></div>${SAY.lost ? `<pre class="says btext mono">${esc(SAY.text)}</pre>` : ""}<div class="acts">${cancel}</div>`;
     return `<div class="k">${t("conv_will", {to: toName(SAY.to), thread: SAY.thread, id: SAY.id})}</div><pre class="says btext mono">${esc(SAY.text)}</pre>`
       + `<p class="cost">${t("conv_not_run")} <code class="mono">${esc(SAY.cmd || "")}</code></p>`
       + `<div class="acts"><button class="btn primary" data-do="say-run">${t("conv_send")}</button>${cancel}</div>`;
@@ -801,9 +804,9 @@
     const h = sayBox(ta.dataset.saykey); box.innerHTML = h; box.hidden = !h;
   }
   async function prepSay() {
-    const ta = $("saytext"); if (!ta || !CONV || SNAP) return;
+    const ta = $("saytext"); if (!ta || !CONV || SNAP || (SAY && SAY.stage === "busy" && SAY.sent)) return;      /* one at a time */
     const key = ta.dataset.saykey, cut = key.indexOf("|"), pid = key.slice(0, cut), thread = key.slice(cut + 1);
-    const x = CONV.threads.find(z => z.key === thread), text = ta.value;
+    const x = CONV.threads.find(z => z.key === thread), text = DRAFT[key] = ta.value;
     const s = SAY = {key, stage: "busy", text}; paintSay();
     try {
       const r = await post("/api/say/prepare", {project: pid, thread, reply_to: x ? x.reply.id : null, text});
@@ -813,11 +816,11 @@
   }
   async function runSay() {
     if (!SAY || SAY.stage !== "confirm") return;
-    const s = SAY; s.stage = "busy"; paintSay();
+    const s = SAY; s.stage = "busy"; s.sent = true; paintSay();
     try {
       const r = await post("/api/say/run", {nonce: s.nonce});
       FLASH = {at: Date.now(), ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
-      if (SAY === s) SAY = null;
+      SAY = null;
       if (DRAFT[s.key] === s.text) {                           /* what was written while it was on its way is the next one */
         delete DRAFT[s.key];
         const ta = $("saytext"); if (ta && ta.dataset.saykey === s.key) ta.value = "";
@@ -825,7 +828,11 @@
       try { await refresh(); } catch (e) { /* the next poll */ }
       const rt = route().r; if (rt[0] === "conv") { try { await loadConv(rt[1]); } catch (e) { /* the next poll */ } }
       render();
-    } catch (e) { Object.assign(s, {stage: "err", msg: e.message}); paintSay(); }
+    } catch (e) {                                              /* the box has the next text already: this one is shown, not lost */
+      Object.assign(s, {stage: "err", msg: e.message, lost: DRAFT[s.key] !== s.text});
+      const ta = $("saytext");
+      if (ta && ta.dataset.saykey === s.key) paintSay(); else { FLASH = {at: Date.now(), ok: false, html: t("conv_reply") + " " + t("act_failed", {e: e.message || ""})}; render(); }
+    }
   }
 
   /* ---------- B1: measured results and where tokens go (/api/tokens, /api/leadcost: read only, capped) ----------
@@ -1599,7 +1606,7 @@
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
       DRAFT[key] = e.target.value;
       const n = $("saycount"); if (n) n.textContent = t("conv_chars", {n: e.target.value.length, m: max});
-      if (SAY && SAY.key === key && SAY.stage !== "busy" && SAY.text !== e.target.value) { SAY = null; paintSay(); }
+      if (SAY && SAY.key === key && SAY.stage !== "busy" && !SAY.lost && SAY.text !== e.target.value) { SAY = null; paintSay(); }
     }
   });
   document.addEventListener("toggle", (e) => {

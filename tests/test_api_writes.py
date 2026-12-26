@@ -149,16 +149,49 @@ class TestStop(Writes):
             jid = self.begin()
             self.ask("stop", job=jid, request_id="1")
             self.ended(jid)
-        left = {"run_id": jid, "stopped": False, "status": "stop_unknown", "state": "interrupted", "hint": "ps -p 7",
-                "left_running": {"sub_agent_ended": True, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
-        away = {**left, "run_id": "no-job-of-this-list"}
-        with mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": [left, away]}):
-            got = self.ask("stop", all=True, request_id="2")
-        self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid, "no-job-of-this-list"]))
-        self.assertIn("bash (7)", got["failed"][0]["why"])
-        self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
-        with mock.patch.object(stop, "stop_for_cli", lambda p, rid, wait: {**left, "run_id": rid}):       # the answer got lost
-            self.assertEqual(self.ask("stop", all=True, request_id="2"), got)
+        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        left = self.left(jid, kid.pid)
+        for n, rows in enumerate(([left, {**left, "run_id": "not-listed"}], [{**left, "left_running": {"pid": kid.pid}, "why": "Not sure."}])):
+            with self.subTest(n), mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": rows}):
+                got = self.ask("stop", all=True, request_id=f"all{n}")
+                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid, "not-listed"][:len(rows)]))
+                self.assertIn("Not sure." if n else f"bash ({kid.pid})", got["failed"][0]["why"])
+                self.assertEqual(got["failed"][0]["yourself"], "look")
+                self.assertEqual(self.ask("stop", all=True, request_id=f"all{n}"), got)                # its answer got lost
+        kid.kill()
+        kid.wait()
+        self.assertEqual(self.ask("stop", all=True, request_id="all0"), {"stopped": [], "stopping": [], "failed": []})
+
+    @staticmethod
+    def left(rid, pid):
+        """What `stop` says of a run whose AI has ended and left this program."""
+        return {"run_id": rid, "stopped": False, "status": "stop_unknown", "state": "stopped", "hint": "look",
+                "left_running": {"sub_agent_ended": True, "others": [{"pid": pid, "name": "bash", "started": ""}]}}
+
+    def test_a_job_at_work_that_left_something_is_told_so_each_time(self):
+        """Also when the answer is asked for once more, or when it was an earlier round that left it."""
+        real, kid = stop.stop_all, subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        with writes(**HANGS):
+            jid = self.begin()
+            self.ask("stop", job=jid, request_id="1")
+            self.ended(jid)
+            row = self.ask("job", id=jid)["job"]
+            self.ask("go_on", job=jid, seen=row["rev"], request_id="more")
+            last = self.api.free[0].reads._now("en")["facts"][jid].rec["run_id"]
+            self.assertNotEqual(last, jid)
+        for which in ([jid], [jid, last]):
+            def some_left(p, wait):
+                got = real(p, wait)
+                rows = [x for x in (*got["stopped"], *got["stop_unknown"]) if x["run_id"] not in which]
+                return {"stopped": [x for x in rows if x["stopped"]], "stop_unknown": [*(x for x in rows if not x["stopped"]), *(self.left(r, kid.pid) for r in which)]}
+            with self.subTest(which), mock.patch.object(stop, "stop_all", some_left):
+                got = self.ask("stop", all=True, request_id=f"a{len(which)}")
+                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]), got)
+                self.assertEqual(got["failed"][0]["why"].count(str(kid.pid)), 1)
+                self.ended(jid)
+                self.assertEqual(self.ask("stop", all=True, request_id=f"a{len(which)}"), got)
 
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
