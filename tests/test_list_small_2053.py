@@ -132,18 +132,25 @@ class TestTurns(ListEnv):
 @pytest.mark.skipif(os.name == "nt", reason="there the Job Object ends all of it")
 class TestWhatATryThatWasEndedLeftRunning(ListEnv):
     """An AI met its time limit; a command it had begun in a session of its own still writes in its folder."""
-    LATE = 25
-
-    def begin(self, *others, yes=True, late=LATE):
+    def begin(self, *others, yes=True):
         (self.hub / "ccx" / "tiers.toml").write_text(
-            "[defaults]\nauto_escalate = false\ncapacity_fallback = false\ncrash_fallback = []\ntimeout_sec = 5\n", encoding="utf-8")
+            "[defaults]\nauto_escalate = false\ncapacity_fallback = false\ncrash_fallback = []\ntimeout_sec = 10\n", encoding="utf-8")
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(slow=[wrote(write={"half.py": "1\n"}, apart=[late, "late.py"], hang=120), wrote(write={"whole.py": "1\n"})],
+        self.answers(slow=[wrote(write={"half.py": "1\n"}, apart=[str(self.go), "late.py"], hang=120), wrote(write={"whole.py": "1\n"})],
                      **{w: [wrote(write={f"{w}.py": "1\n"})] for w in others})
         ids = [self.writes(w) for w in ("slow", *others)]
         if yes:
             self.q("nod")
         return ids
+
+    @property
+    def go(self):
+        """Once this file is there, what was left behind writes and ends."""
+        return self.work.parent / "go"
+
+    def tearDown(self):
+        self.go.write_text("", encoding="utf-8")
+        super().tearDown()
 
     def waits(self, slow, out):
         self.assertEqual((len(self.asked("slow")), self.item(slow)["status"]), (1, "todo"), out)
@@ -152,6 +159,7 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
         self.assertIn("`ccx q run` goes on once it has ended", said[-1])
 
     def ends(self, folder=None):
+        self.go.write_text("", encoding="utf-8")
         self.assertTrue(wait_for((Path(folder or self.work) / "late.py").exists, 60))
         time.sleep(1)
 
@@ -163,9 +171,7 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
                     self.setUp()
                 slow, other = self.begin("other")
                 (self.work / "mine.py").write_text("1\n", encoding="utf-8")             # so no copies: they share the folder
-                began = time.monotonic()
                 out = self.run_list(0, "--max", "1", *lanes)
-                self.assertLess(time.monotonic() - began, self.LATE)
                 self.waits(slow, out)
                 self.assertEqual((self.state(other), self.asked("other")), (["todo"], []))
                 self.assertFalse((self.work / "late.py").exists())
@@ -178,9 +184,13 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
 
     def test_in_its_own_copy_only_itself_waits(self):
         slow, other = self.begin("other")
-        out = self.run_list()
-        self.waits(slow, out)
+        self.answers(**json.loads(self.plan_file.read_text(encoding="utf-8").replace('"<', '"').replace('>"', '"')), reads=[DONE])
+        self.waits(slow, self.run_list())
         self.assertEqual(self.state(other), ["done"])
+        reads = self.add("reads", "--check", SUITE)                            # a check, but nobody writes where it looks
+        self.q("nod")
+        self.waits(slow, self.run_list())
+        self.assertEqual(self.state(reads), ["done"])
         self.ends(ledger.load_run(paths(), self.item(slow)["run"])["cwd"])
         self.run_list()
         self.assertEqual(self.state(slow), ["done"])
@@ -193,9 +203,22 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
         self.run_list()
         self.assertEqual(self.state(slow), ["done"])
 
+    def test_nor_after_a_stronger_model_had_answered(self):
+        """The first attempt of the run came to nothing without an answer and left a program, the second said that it failed."""
+        self.as_shipped()
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(slow=[wrote(write={"half.py": "1\n"}, apart=[str(self.go), "late.py"], vanish=True),
+                           {"status": "failed", "summary": "no luck"}, {"status": "failed", "summary": "no luck"}, wrote(write={"a.py": "1\n"})])
+        slow = self.writes("slow")
+        self.q("nod")
+        out = self.run_list()
+        self.assertEqual(len({r["prompt"] for r in self.asked("slow")}), len(self.asked("slow")))
+        self.assertIn("goes on once it has ended", json.dumps(out))
+        self.assertEqual(self.state(slow), ["todo"])
+
     def test_a_server_left_by_one_that_had_answered_holds_nobody_up(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(fails=[{"status": "failed", "summary": "no luck", "apart": [self.LATE, "late.py"]}, wrote(write={"a.py": "1\n"})])
+        self.answers(fails=[{"status": "failed", "summary": "no luck", "apart": [str(self.go), "late.py"]}, wrote(write={"a.py": "1\n"})])
         i = self.writes("fails")
         self.q("nod")
         self.run_list()
@@ -391,8 +414,8 @@ def test_a_key_in_code_on_one_line_and_in_narrow_lines():
 
 
 def test_a_long_text_takes_no_time():
-    began = time.perf_counter()
+    began, key = time.perf_counter(), "\n" + lines_of(48, 64)[0] + "\n"
     for x in ("a " * 100_000, "A1 " * 60_000, "\\n" * 100_000, ("a" * 15 + "\n") * 10_000, "/a" * 100_000, "1234567890123456 " * 12_000,
-              "wordy 1234567890123456 " * 9_000, "\nA1" * 60_000, ("A1" * 20 + "\n") * 5_000):
+              "wordy 1234567890123456 " * 9_000, (HEAD.format("") + " ") * 8_000, key + "wordy 1234567890123456 " * 9_000, key + "- " * 100_000 + "a", "\nA1" * 60_000, ("A1" * 20 + "\n") * 5_000):
         without_keys(HEAD.format("") + x)
     assert time.perf_counter() - began < 20

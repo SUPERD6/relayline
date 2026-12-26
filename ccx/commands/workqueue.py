@@ -1323,18 +1323,29 @@ def _at_work(p, rec: dict) -> str | None:
 
 
 def _cut_short(rec: dict | None) -> bool:
-    """Was it ended before its AI had answered? What the AI had begun may still write then. What one that answered left is meant
-    to stay (a server), and a limit holds nobody up (takeover_run.note_left)."""
-    return bool(rec) and not rec.get("result") and not _held_up(rec)
+    """Was it, or one of its attempts, ended before the AI had answered? What the AI had begun may still write then. What one that
+    answered left is meant to stay (a server), and a limit or a missing login holds nobody up (takeover_run.note_left)."""
+    return bool(rec) and (not rec.get("result") and rec.get("kind") not in PRESSURE_KINDS
+                          or any(x.get("kind") in ("timeout", "error") for x in ledger.attempts_of(rec)))
+
+
+def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
+    if _writer(it) and row.get("status") != "done" and _cut_short(rec):
+        st["left"][it["id"]] = rec
 
 
 def _left_inside(p, st: dict, root: Path) -> list[str]:
     """The pieces with something at work in the project folder that no `q run` waits for: their AI, where the `q run` that
     started it is gone, or a program of a run that was cut short. st["busy"]: those in a copy of their own too, and what it is."""
-    st["busy"] = {i: busy for i, rec in st["left"].items() if (busy := _at_work(p, rec) or _cut_short(rec) and still_at_work(
-        rec["run_id"], told=cliparts.left_of(ledger.attempts_of(rec)))[0])}
-    st["left"] = {i: st["left"][i] for i in st["busy"]}
-    return [i for i, rec in st["left"].items() if not _copy_of(rec, root)]
+    busy = {}
+    looked = list(st["left"].items())                      # with --lanes another piece may be noted meanwhile
+    for i, rec in looked:
+        if at := _at_work(p, rec) or _cut_short(rec) and still_at_work(rec["run_id"], told=cliparts.left_of(ledger.attempts_of(rec)))[0]:
+            busy[i] = at
+        else:
+            st["left"].pop(i, None)
+    st["busy"] = busy
+    return [i for i, rec in looked if i in busy and not _copy_of(rec, root)]
 
 
 def _must_share(root: Path, st: dict) -> bool:
@@ -1536,8 +1547,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
             if got.get("stop"):
                 hit.setdefault("stop", got["stop"])
-            if _writer(it) and _cut_short(got.get("rec")):
-                st["left"][it["id"]] = got["rec"]
+            _note_left(st, it, got.get("rec"), res)
             if limit := _limited(standing, it, got.get("rec")):
                 hit.setdefault("stop", limit)
             if got.get("again"):
@@ -1607,7 +1617,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         if it["id"] in st["left"] or standing and (
                                 _in_the_way(it, there + new, root, st) or line and it.get("check") and not _writer(it)):
                             waits.append(it["id"])
-                            line = line or _writer(it)
+                            line = line or _writer(it) and it["id"] not in st["left"]
                             if a.once:
                                 later.add(it["id"])
                             continue                    # its turn comes when the one that writes there now has ended
@@ -1664,8 +1674,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 stop = stop or got.get("stop")
                 if got.get("again"):
                     started.discard(it["id"])
-                if _writer(it) and _cut_short(got.get("rec")):
-                    st["left"][it["id"]] = got["rec"]
+                _note_left(st, it, got.get("rec"), done[-1])
                 limit = _limited(standing, it, got.get("rec"))
                 stop = stop or limit
             wq.close_parents(root)
