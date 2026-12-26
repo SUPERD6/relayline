@@ -316,6 +316,9 @@ class Sample:
         plan = {"id": "plan-" + secrets.token_urlsafe(9), "project": project, "title": wish["task"][:80], "until": now + PLAN_TTL_S}
         who, reviewer, why_review = self._who(wish, project)
         plan |= who
+        if same := next((j for j in reversed(self.jobs) if (j["asked"], j["project"], j["mode"]) == (wish["task"], project["id"], plan["mode"])
+                         and j["state"] not in ("failed", "stopped", "interrupted") and j["taken"] != "no" and not j["undone"]), None):
+            plan |= {"same_as": same["id"], "notes": ["same_running" if same["state"] == "running" else "same_done", *plan["notes"]]}
         self.plans = {k: p for k, p in self.plans.items() if p["plan"]["until"] > now}
         while len(self.plans) >= 20:
             del self.plans[next(iter(self.plans))]

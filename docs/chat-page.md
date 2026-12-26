@@ -27,6 +27,12 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
+- **The same words again:** when a job was asked for in the very same words in that project within a day, the plan says so, and offers to look at that one
+  or to do it once more. One that failed, was stopped, turned down or undone does not count: that is to be done again.
+- **A reload loses nothing you wrote:** the text in the box, what you picked, a half-written answer and files that were already added are there again,
+  in the same tab, as long as this `ccx ui` runs. They are kept by the browser for that tab only; where a key was refused, nothing is kept until
+  that text was sent or the box emptied. A file that was still on its way has to be
+  added again, and the page names it.
 - **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
   task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
   looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
@@ -51,7 +57,8 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   decide) shows what to do yourself.
 - **Stop** one piece, one project or everything. *Stop and say something* stops it and asks what should be different; there, and in *Ask for
   changes*, another AI can be picked to go on. A sentence cannot reach an AI while it works: it has to be stopped first.
-- English and Chinese, light and dark, and phone width.
+- English and Chinese, light and dark, and phone width. Where the Chinese page has no sentence of its own for something that went wrong, it shows the English one and
+  calls it that.
 
 A text that looks like it holds a key or a password is refused before a job is made of it, until you take it
 out or say that it is none. Only the usual shapes are known: a password that looks like a word is not noticed.

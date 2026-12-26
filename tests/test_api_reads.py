@@ -414,6 +414,14 @@ class TestReads(AdapterEnv):
             need, = self.ask("look")["needs"]
         self.assertEqual(need["yourself"], f"If you agree, type in a terminal: `{line}` Then, or if you already did, have codex send the same job again: that starts it.")
 
+    def test_the_title_of_an_issue_is_not_called_the_words_of_ccx(self):
+        row = {"title": "Which colour?", "do": "answer in the issue x", "cmd": None, "look_at": None, "of": None, "url": None, "who": None, "at": 1.0, "path": None, "root": None, "test": False}
+        with mock.patch.object(apiread.waiting, "asks", return_value=([
+                {**row, "kind": "issue", "id": "o/r#1", "why": "Fix the footer", "need": "issue"},
+                {**row, "kind": "held", "id": "h", "why": "its settings changed", "need": "held_unwritten", "look_at": "x"}], 0)):
+            why = [n["why"] for n in self.ask("look", lang="zh")["needs"]]
+        self.assertEqual(sorted(why), ["Fix the footer", "ccx 的原话（英文）：its settings changed"])
+
     def test_a_stop_for_git_settings_is_told_once_with_its_job(self):
         config = self.work / ".git" / "config"
         self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "x",
