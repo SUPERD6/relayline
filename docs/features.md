@@ -1619,11 +1619,12 @@ all of the day's money counts as taken and nothing billed per token begins (a da
 A cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). 
-Not held while it works, only counted when it ends, so that one attempt can pass the cap: an agent that reports its usage only at its end
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`).
+Not held while it works, so that one attempt can pass the cap: an agent that reports its usage only at its end
 (Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
-usage in a form ccx does not know, and one that works on after its ccx is gone. The next run is held to what it came to. Not counted at
-all: what is spent with that key outside ccx.
+usage in a form ccx does not know, and one that works on after its ccx is gone. What it reports at its end counts for the next run;
+when it reports nothing its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
+spent with that key outside ccx, or by a ccx with another hub (on another computer, say).
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A

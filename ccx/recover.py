@@ -128,7 +128,8 @@ def stream_floor(cli: str, stdout: str) -> dict:
 
 def home_of(cli: str, env: dict, cwd: Path | None = None) -> Path | None:
     """The folder a CLI started with `env` keeps its sessions in, where that names one; None: the usual one."""
-    home = env.get({"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(cli, ""))
+    from .agents import NAMES, get
+    home = env.get(get(cli).home_env) if cli in NAMES else None
     return (cwd or Path()) / Path(home).expanduser() if home else None
 
 

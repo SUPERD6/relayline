@@ -6,7 +6,8 @@
 - **Codex on an account billed per token is read while it works in two more cases:** a one-off question (`ccx ask`), whose session file is now
   kept for that, and a provider with a `CODEX_HOME` of its own.
 - **A review that was dropped because the check failed counts toward `--max-usd` and `--max-tokens` within its run too**, and is in the cost on
-  the receipt, in the queue's budgets and on the page (Refs #1886).
+  the receipt, in the queue's budgets, on the page and the board (Refs #1886); one whose
+  cost is not known is said to be unknown.
 - **An agent that reports its usage only at its end says so when it starts, also when only a day's cap holds it** (`daily_usd` in the note of
   `max_usd_late`). The manual names what is not held while it works.
 - `[pay_per_token] <agent> = false`, or anything else that is no table, is refused with what to write.

@@ -139,6 +139,11 @@ def said(hit: dict) -> str:
             f"{amount(hit, 'cap', '.4f')} ({day.get('setting') or 'daily_usd'} = {day['daily_usd']:g})")
 
 
+def go_on(hit: dict) -> str:
+    """What going on after such a stop does, for a sentence."""
+    return "takes a new part of today's money once that record can be read" if hit["day"].get("unreadable") else GO_ON
+
+
 GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd, or run.paid_daily_usd, in your ccx/settings.toml or, where it is not there, tiers.toml)"
 
 

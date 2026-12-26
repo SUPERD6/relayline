@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import socket
 import time
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 from . import ledger, livecap, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
-from .config import MODULES, daily_cap, unknown_run_usd, warn_once
+from .config import MODULES, billing_table, daily_cap, unknown_run_usd, warn_once
 from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
 from .runners import ccx_alive
 
@@ -30,7 +31,7 @@ def _marks(cfg: dict, agent: str) -> set[str]:
     with and the address that is sent to; without either, its vendor."""
     from . import agents
     pv = (cfg.get("providers") or {}).get(agent)
-    own = pv if pv is not None else (cfg.get("pay_per_token") or {}).get(agent) or {}
+    own = billing_table(cfg, agent) or {}
     if own.get("account"):
         return {f"account {own['account']}"}
     if pv is None:
@@ -150,14 +151,7 @@ def _count(p, cfg: dict, names: list[str], total: bool, mine: dict | None) -> tu
             continue
         rec, why = ledger.look_record(f)
         if rec is None and why != ledger.MISSING:
-            try:
-                today = seen_last(f.parent) >= midnight
-            except OSError:                       # its folder is closed to this user
-                try:                              # a record is replaced whole, which its folder shows
-                    today = f.parent.stat().st_mtime >= midnight
-                except OSError:
-                    today = True
-            if today:
+            if _alive_since(f.parent, midnight):
                 dark.append(rid)
             else:
                 warn_once(f"{ledger.cannot_read(rid)}: it was last at work before today, so it is not counted")
@@ -182,6 +176,18 @@ def _count(p, cfg: dict, names: list[str], total: bool, mine: dict | None) -> tu
         if holds:
             held[rid] = _holds(cfg, rec)
     return spent, held, unknown, dead, dark
+
+
+def _alive_since(folder, midnight: float) -> bool:
+    """Has a run whose record cannot be read shown a sign of life since then? True when nobody can tell."""
+    for files in ((folder / "beat", folder / "run.json"), (folder,)):       # closed to this user: a record is replaced whole, which its folder shows
+        seen = []
+        for f in files:
+            with suppress(OSError):
+                seen.append(f.stat().st_mtime)
+        if seen:
+            return max(seen) >= midnight
+    return True
 
 
 def _least(p, cfg: dict, held_to: list[tuple], agent: str, mine: dict | None) -> tuple[float, str, list, tuple, float, list[str]]:

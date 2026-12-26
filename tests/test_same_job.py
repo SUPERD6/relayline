@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
 from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.mcp_jobs import Jobs  # noqa: E402
@@ -356,6 +356,16 @@ class TestCap(Job):
         self.assertEqual(receipt._tokens(dropped)["tokens"] - receipt._tokens(self.rec(one))["tokens"], 16)
         for of in (workqueue._item_cost, ui._usd, Jobs._usd):                        # a queue's budgets, the page, a tool's answer
             self.assertAlmostEqual(of(dropped) - of(self.rec(one)), 0.5, msg=of)
+        self.assertIn("$1.6000", board.post_run(self.p.hub / "board.jsonl", {"run_id": "r-x", "attempts": [{"ae_usd": 1.0, "usage": {"input": 1}}],
+                                                "review": {"usd": 0.1}, "review_dropped": {"usd": 0.5}}, "finished")["text"])
+
+    def test_a_dropped_review_of_unknown_cost_is_said(self):
+        done = mock.Mock(is_alive=lambda: False)
+        rec = {"run_id": "r", "attempts": [], "review_dropped": {"usd": 0.1, "tokens": 5, "usd_unknown": 1, "by": "codex:x"}}
+        delegate._finish_review({"thread": done, "cancel": mock.Mock(), "run_id": "r",
+                                 "shadow": {"review": {"usd": 0, "usd_unknown": 1, "used_unknown": 1}}}, rec, self.p, keep=False)
+        self.assertEqual(rec["review_dropped"], {"usd": 0.1, "tokens": 5, "usd_unknown": 2, "used_unknown": 1, "by": "codex:x"})
+        self.assertEqual(receipt._unknown(rec), 2)
 
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",

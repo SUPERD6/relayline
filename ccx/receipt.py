@@ -13,7 +13,7 @@ from .cliparts import left_of
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
-from .metering import cost_words, own_usd
+from .metering import cost_words, of_reviews, own_usd
 from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before
@@ -96,7 +96,7 @@ def _unknown(record: dict) -> int:
     (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
     the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
     return (sum(1 for a in ledger.attempts_of(record) if learn.cost_unknown(a))
-            + int((record.get("review") or {}).get("usd_unknown") or 0))
+            + int(of_reviews(record, "usd_unknown")))
 
 
 def _unread(record: dict) -> int:
@@ -518,7 +518,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
         on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
-        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
                         f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                         "run; check the work yourself, or go on with "
                         f"`{on} {livecap.flag(m)} "
@@ -528,7 +528,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
                            {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
-        n = (before.get("unknown_attempts") or 0) + unread + int((record.get("review") or {}).get("used_unknown") or 0)
+        n = (before.get("unknown_attempts") or 0) + unread + int(of_reviews(record, "used_unknown"))
         if n and not record.get("pipeline"):      # #1769: the tokens above are then a part, and the cap holds for that
             out["cap_used"]["unknown_attempts"] = n
     unpriced = unpriced_cap(record)

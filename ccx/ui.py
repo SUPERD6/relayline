@@ -92,7 +92,7 @@ from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
-from .metering import is_finite_num, cost_unknown, own_usd
+from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -193,7 +193,7 @@ def _usd(rec: dict) -> float:
 def _usd_unknown(recs) -> dict:
     """Beside a `usd` of these records: how many of them have a cost that is not (all) known, when there are any. The
     page then says "+ unknown", or "unknown" for a $0 (#1564)."""
-    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or (r.get("review") or {}).get("usd_unknown"))
+    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or of_reviews(r, "usd_unknown"))
     return {"usd_unknown": n} if n else {}
 
 

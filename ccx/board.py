@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
-from .metering import cost_unknown, cost_words
+from .metering import attempts_of, cost_unknown, cost_words, of_reviews, own_usd
 from .jsonfile import atomic_json, atomic_text
 
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
@@ -313,10 +313,7 @@ def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
         frm = str(record.get("caller") or "user")
         frm = frm if vendor_of(frm) in (*VENDORS, "user") else "user"
         brief = str(record.get("label") or (record.get("result") or {}).get("summary") or rid).splitlines()[0][:200]
-        usd = sum(float(a.get("ae_usd") or 0) for a in record.get("attempts") or [])
-        review = record.get("review") or {}
-        cost = cost_words(usd + float(review.get("usd") or 0),
-                          sum(map(cost_unknown, record.get("attempts") or [])) + int(review.get("usd_unknown") or 0))
+        cost = cost_words(own_usd(record), sum(map(cost_unknown, attempts_of(record))) + int(of_reviews(record, "usd_unknown")))
         status = record.get("kind") or ("ok" if record.get("ok") else (record.get("result") or {}).get("status") or "finished")
         text = (f"{frm} → {record.get('to')}: {brief}" if phase == "started" else
                 f"Completed: {status}, {cost} → /runs/{rid}")

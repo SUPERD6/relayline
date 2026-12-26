@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, metering, needsyou, recover, snapshots  # noqa: E402
+from ccx import daymoney, ledger, livecap, metering, needsyou, recover, snapshots  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -157,11 +157,13 @@ class TestNoLimitWritten(Day):
     def test_what_is_no_table_is_refused_in_words(self):
         f = self.hub / "ccx" / "tiers.toml"
         f.parent.mkdir(parents=True, exist_ok=True)
-        for who in ("dsh", "codex"):
-            f.write_text(f"[pay_per_token]\n{who} = false\n", encoding="utf-8")
-            r = self.ccx(*self.argv(who))
-            self.assertIn(f"[pay_per_token] {who} = False is not a table", r.stdout + r.stderr)
-            self.assertNotIn("Traceback", r.stderr + self.ccx("agents").stderr)
+        for table, who, value, asked in (("pay_per_token", "dsh", "false", "dsh"), ("pay_per_token", "codex", "false", "codex"),
+                                         ("pay_per_token", "dsh", "1.0", "deepseek"), ("providers", "glm", "true", "deepseek")):
+            with self.subTest(who=who, value=value, asked=asked):
+                f.write_text(f"[{table}]\n{who} = {value}\n", encoding="utf-8")
+                for r in (self.ccx(*self.argv(asked)), *([self.ccx("agents")] if who != "codex" else [])):
+                    self.assertIn(f"[{table}] {who} = {value.capitalize()} is not a table", r.stdout + r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_one_that_reports_only_at_its_end_says_so(self):
@@ -390,7 +392,11 @@ class TestHeld(Day):
             self.assertEqual((no["cap"], no["spent"]), (no["day"]["daily_usd"], round(no["day"]["daily_usd"], 4)))
             self.assertEqual(self.left("claude"), (None, ""))
             self.assertEqual(no["day"]["unreadable"], [rid])
-            with mock.patch("ccx.recover.seen_last", side_effect=PermissionError):        # its folder is closed: the folder's own time tells
+            closed = lambda x, *a, _stat=Path.stat, **k: (_ for _ in ()).throw(PermissionError()) if x.parent == f.parent else _stat(x, *a, **k)
+            hit = {**no, "stopped_before": "attempt"}
+            self.assertNotIn("raise", livecap.go_on(hit))                            # nor is that said later
+            self.assertEqual(needsyou._used_up(hit), ["w_day_unreadable", {"runs": rid}])
+            with mock.patch.object(Path, "stat", closed):                            # its folder is closed: the folder's own time tells
                 self.assertEqual(self.left("dsh")[0], 0)
                 was = f.parent.stat().st_mtime
                 os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)

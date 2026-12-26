@@ -45,6 +45,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from .metering import of_reviews
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
@@ -329,9 +330,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
-    if rv.get("usd") or rv.get("used"):              # what it cost all the same
+    unknown = {k: (was.get(k) or 0) + int(rv[k]) for k in ("usd_unknown", "used_unknown") if rv.get(k)}
+    if rv.get("usd") or rv.get("used") or unknown:   # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
                                     "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0),
+                                    **{k: v for k, v in was.items() if k in ("usd_unknown", "used_unknown")}, **unknown,
                                     **({"by": by} if (by := rv.get("by") or was.get("by")) else {})}
 
 
@@ -1572,7 +1575,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                    chain_unknown=req.chain_unknown + _unknown(record),
                    chain_unread=(req.chain_unread + _unread(record)
-                                 + int((record.get("review") or {}).get("used_unknown") or 0)),
+                                 + int(of_reviews(record, "used_unknown"))),
                    git_config_before=git_config, walk_setup=walk_setup)
 
 
