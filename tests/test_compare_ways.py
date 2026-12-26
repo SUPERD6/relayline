@@ -46,14 +46,14 @@ def test_on_windows_only_what_began_after_its_parent_is_the_runs(monkeypatch):
     table = {10: (1, "ccx"), 20: (10, "agent"), 30: (20, "shell"), 31: (30, "tool"), 5: (20, "services"), 6: (5, "svchost"),
              7: (20, "not readable"), 8: (7, "below that"), 1: (0, "pytest"), 2: (1, "other")}
     began = {10: 100, 20: 110, 30: 110, 31: 130, 5: 3, 6: 120, 8: 140, 1: 50, 2: 105}
-    monkeypatch.setattr(compare_ways.os, "name", "nt")
-    monkeypatch.setattr(compare_ways.runners, "_win_table", lambda: table)
-    monkeypatch.setattr(compare_ways.runners, "_win_start_int", began.get)
-    monkeypatch.setattr(compare_ways.runners, "proc_start", lambda p: f"nt:{began.get(p)}")
-    got = compare_ways.family(10)
-    began.pop(10)                                             # gone before it could be asked: nothing is known to be below it
-    alone = compare_ways.family(10)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(compare_ways.os, "name", "nt")
+        m.setattr(compare_ways.runners, "_win_table", lambda: table)
+        m.setattr(compare_ways.runners, "_win_start_int", began.get)
+        m.setattr(compare_ways.runners, "proc_start", lambda p: f"nt:{began.get(p)}")
+        got = compare_ways.family(10)
+        began.pop(10)                                         # gone before it could be asked: nothing is known to be below it
+        alone = compare_ways.family(10)
     assert got == {10: "nt:100", 20: "nt:110", 30: "nt:110", 31: "nt:130"} and alone == {10: "nt:None"}
 
 
