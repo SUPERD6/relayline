@@ -142,14 +142,14 @@ def test_files_in_conflict_are_named_readably(tmp_path, name, says, theirs):
     assert again["conflicts"] == [name] and "CONFLICT" in again["error"] and again["merged"] is False, again
 
 
-def test_a_file_in_the_way_is_told_in_gits_words(tmp_path):
+def test_a_file_in_the_way_is_named(tmp_path):
     repo, run_id = repo_with_run(tmp_path, lines=0)
     wt = Path(record_of(run_id)["cwd"])
     (wt / "new.txt").write_text("theirs\n", encoding="utf-8")
     edit_record(run_id, checked_tree=full_tree(wt))
     (repo / "new.txt").write_text("not tracked\n", encoding="utf-8")
     out = automerge.merge(paths(), run_id, L2, apply=True)
-    assert out["merged"] is False and "would be overwritten by merge" in out["why_not"][0], out
+    assert out["merged"] is False and "new.txt: there in the project folder and not in git" in out["why_not"][0], out
     assert (repo / "new.txt").read_text(encoding="utf-8") == "not tracked\n"
 
 

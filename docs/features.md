@@ -614,7 +614,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
-     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
+     Any unconfirmed stop gives exit 2. Follow each `hint`. On Linux and macOS a run that had already been stopped or cut
+     off is under `stop_unknown` too while a program it started still runs on this computer (`left_running.others`, with
+     the limits given there), each time you ask (#2078). So is one that may write and went on with another agent after a limit, for what
+     the first had left running. A server that a run left when it ended by itself is not. `note` says when ccx could not
+     look at all programs. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
      their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
      Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
@@ -1604,7 +1608,9 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
+`daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
@@ -1964,7 +1970,13 @@ other agent with its own reason. The rules:
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
-  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that was still
+  at work when its time was up (`defaults.timeout_sec`) is not left: the job may just be too long, and it stops there and says so.
+- **One that is stuck without output is replaced** when you set `run.stall_minutes` (0 = off as shipped): ccx ends it, and when it is certain that
+  nothing of it is at work any more another agent goes on, between those `defaults.crash_fallback` names, as after a sudden stop
+  (`stuck without output` in the first line). Not certain: a program it started still runs, or ccx could not look at everything
+  (`tree_job`). Then the job stops there and `takeover.not_switched` says why. What ccx cannot know is under
+  [stall detection](timeouts.md#stall-detection-experimental-off-by-default). Tried with fake CLIs only.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -2006,7 +2018,7 @@ other agent with its own reason. The rules:
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).
 - **What the first one left running.** Before another agent goes on, ccx gives programs the first one started up to 5 seconds
-  to end. After a sudden stop nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
+  to end. After a sudden stop, or one that was stuck, nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
   stop or with a model at capacity the job goes on all the same, as a server left running must not hold it up: the next
   agent is told which programs still run and to look at them before it edits, and they are in `left_running` of the
   first one's attempt and in the receipt's `needs_lead`, also after a fix round; when a later agent then stops suddenly, they
@@ -2019,7 +2031,7 @@ other agent with its own reason. The rules:
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop, and one that was stuck, go by
 `defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
@@ -2369,6 +2381,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
   undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
   verdict and queue before retrying.
+  Something in the project folder that is not in git, ignored or not, is never written over: when the piece brings a file of that name, the
+  accept is refused, names it and touches nothing; move yours away and ask again. Do not make one
+  while the merge runs: between that look and git's writing there is a moment.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

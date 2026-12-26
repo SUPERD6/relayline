@@ -1,15 +1,36 @@
-# 实验性小活开关
+# 小活由你正在用的 AI 自己做
 
 [English](small-tasks.md)
 
-两个新开关默认均为 false。保留全部命令、选项、现有 JSON 含义及退出码。
+出厂设置下，小活不派给别家，由正在和你说话的那个 AI 自己做：最多改一个源文件的活，`ccx route` 和 `ccx propose` 会回答
+`do-it-yourself`（`routing.small_self`，默认开；`ccx config set routing.small_self off` 关掉）。原因：小题经主导派给最便宜的型号，
+30 题做对 12 题，主导自己做对 25 题，每次成功的花费是自己做的 3.1 倍（[pg1](research/2026-10-31-polyglot-pg1.zh.md)）。
+同样的题由脚本直接派、没有主导也没人检查，做对 9 题，每次成功的花费是自己做的 0.57 倍。
+「一个文件」这个界线本身没有和别的数比过。
+
+- **点名谁做就给谁**，不论大小：「让 Codex 做」，或者你自己敲 `ccx run --to codex`。你要求分工时拆出来的块（`ccx q run`）
+  也照派。你点名的那一件，AI 会带上 `--force`，因为 AI 自己往外派的很小的活，ccx 会退回。带 `--project` 或 `--autonomy`
+  又没带 `--force` 的，以及走 [MCP 工具](mcp-jobs.zh.md)的，很小的活也会被退回。
+- **每一档都是这一条规则。** `save`、`cheapest` 两档（`policy.picked`）以前连小活也派，`balanced` 以前会派简报很长的单文件活；
+  现在只有关掉这个开关，或者碰上下面几种情况才派。
+- 这几种情况不用这条规则，照旧选人派活：你的 AI 自己额度快用完、对话已经很长、需要只有 ccx 才给得了的东西（撤回快照、
+  worktree、另一家）、要的是只读（`--mode read`）、估计要 45 分钟以上、不知道要改几个文件（任务里只提到一份文档，比如一份方案，
+  不算知道）。回答里的 `small_self.why`
+  写明是哪一种（不知道大小时没有这一项）。
+
+这是给 AI 的建议，不是锁：AI 不先问就直接 `ccx run` 时，只有很小的活会被退回。想让一个文件的活也退回，
+用下面的 `routing.small_self_run`（你选了档位时它不拦）。
+
+## 两个实验性开关
+
+两个都默认 false。保留全部命令、选项、现有 JSON 含义及退出码。
 
 | 配置 | 开启后的行为 |
 | --- | --- |
 | `routing.small_self_run` | `ccx run` 启动或转后台前复用 `routing.small_self` 判断。已知主导（不是 ccx 子智能体、user 或 unknown）收到 `state="small_self"`、`delegated=false`、自己做的提示及 `--force` 提示。沿用路由拒绝的退出码 0，表示未派出。 |
 | `routing.strict_escalate` | 在 `ccx/plan.py` 中，无 check 的写任务、命中严格接口规则的 brief 跳过最低 T1 档（也识别 Codex gpt-6-luna low）。较强起点不变；`--no-escalate` 仍执行这一起点下限，它不是失败重试。 |
 
-文件数来自 `--files` 或 brief 中已存在的文件路径；`routing.small_self_by=cost` 时复用现有实验性成本估算。
+文件数来自 `--files` 或 brief 中已存在的文件路径（只提到文档不算）；`routing.small_self_by=cost` 时复用现有实验性成本估算。
 大小未知就继续派。保留已选档位、长上下文、额度紧张等例外；`--worktree` 也继续派。读任务跳过小活拦截。
 `--force` 绕过小活拦截，不绕过独立的升档护栏。`routing.small_self` 仍然只影响建议。
 
