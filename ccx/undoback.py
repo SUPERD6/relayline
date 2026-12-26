@@ -458,17 +458,17 @@ class Steps:
         for n, was in self.was.items() if self.git_wrote else ():
             f = repo / n
             try:
-                if (swap.print_of(f) or None) == was:
+                if (now := swap.print_of(f) or None) == was:
                     continue
                 if os.path.lexists(f) and not self._gits(n):
                     left.append(n)
                 elif was is None:
-                    swap.remove(repo, f)
+                    swap.remove(repo, f, now)
                 elif swap.print_of(copies / n) == was:
-                    swap.place(copies / n, f)
+                    swap.place(copies / n, f, now)
                 else:
                     left.append(n)
-            except OSError:
+            except (OSError, swap.Saved):
                 left.append(n)
         if self.loose and self.loose.done:
             left += swap.put_back(repo, self.loose.moves)

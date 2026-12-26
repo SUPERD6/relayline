@@ -4,6 +4,7 @@ run's start says how the files were (`ends.json` in its folder), its end which o
 `ccx undo` puts them back by that, whatever git's settings are by then."""
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import subprocess
@@ -12,10 +13,9 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import keptgit
+from . import keptgit, swap
 from .jsonfile import read_json
 from .keyfiles import is_key
-from .logfile import replace
 from .osproc import git_exe
 from .runners import real_objects
 from .untracked import blocked_parents, undo_path
@@ -332,7 +332,7 @@ def _one(then: _Then, rel: str, text: bytes, texts: dict, done: list[str]) -> bo
     if was is None or _lf(now) != _lf(text):        # the last: somebody wrote it meanwhile
         return False
     if now != was:
-        _write(f, was, st)
+        _write(f, was, st, now)
         done.append(rel)
     return f.read_bytes() == was
 
@@ -351,15 +351,17 @@ def _look_again(repo: Path, names: list[str], ids: dict[str, bytes]) -> None:
         _git(repo, "update-index", "-z", "--index-info", data=b"".join(rows))
 
 
-def _write(f: Path, data: bytes, was: os.stat_result) -> None:
+def _write(f: Path, data: bytes, was: os.stat_result, now: bytes) -> None:
+    """`now`: what is in it, as `was` says it was when that was read."""
     fd, tmp = tempfile.mkstemp(prefix=".ccx-", dir=f.parent)
     try:
         with os.fdopen(fd, "wb") as h:
             h.write(data)
         os.chmod(tmp, stat.S_IMODE(was.st_mode))
-        if (now := os.lstat(f)).st_mtime_ns != was.st_mtime_ns or now.st_size != was.st_size:
-            raise OSError("somebody wrote it meanwhile")
-        replace(Path(tmp), f)
+        try:
+            swap.switch(Path(tmp), f, hashlib.sha256(now).hexdigest() + ("+x" if os.name != "nt" and was.st_mode & 0o100 else ""))
+        except swap.Saved as exc:
+            raise OSError("somebody wrote it meanwhile") from exc
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp)

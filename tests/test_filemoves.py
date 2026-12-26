@@ -95,11 +95,11 @@ def breaks(at, exc, again=False):
     """`_place` that fails at the n-th file (again: and at each one after it)."""
     real, count = swap.place, []
 
-    def place(src, target):
+    def place(src, target, was):
         count.append(1)
         if len(count) == at or again and len(count) > at:
             raise exc
-        real(src, target)
+        real(src, target, was)
     return mock.patch.object(swap, "place", place)
 
 
@@ -146,12 +146,12 @@ sys.path.insert(0, sys.argv[1])
 from ccx import filemoves, swap
 from ccx.config import Paths
 real, count = swap.place, []
-def place(src, target):
+def place(src, target, was):
     count.append(1)
     if len(count) == 4:
         os.kill(os.getpid(), signal.SIGTERM)
         os._exit(9)
-    real(src, target)
+    real(src, target, was)
 swap.place = place
 filemoves.take(Paths(Path(sys.argv[2])), json.loads(sys.argv[3]))
 """
@@ -255,13 +255,13 @@ def saves(x, name, at, fails=False):
     """While the files come in, the person saves one of them just before the n-th is placed (fails: which then goes wrong)."""
     real, count = swap.place, []
 
-    def place(src, target):
+    def place(src, target, was):
         count.append(1)
         if len(count) == at:
             (x.work / name).write_text("SAVED\n", encoding="utf-8")
             if fails:
                 raise OSError(28, "No space left on device")
-        real(src, target)
+        real(src, target, was)
     return mock.patch.object(swap, "place", place)
 
 
@@ -279,7 +279,7 @@ def test_what_is_saved_meanwhile_stays(tmp_path):
 def test_a_kill_leaves_nothing_of_its_own(tmp_path):
     x = Copy(tmp_path, several)
     before = x.files()
-    code = KILLED.replace("swap.place, []", "swap.replace, []").replace("swap.place = place", "swap.replace = place")
+    code = KILLED.replace("swap.place, []", "swap.put, []").replace("swap.place = place", "swap.put = place").replace("target, was)", "target)")
     subprocess.run([sys.executable, "-c", code, str(Path(filemoves.__file__).parents[1]), str(x.p.hub), json.dumps(x.runs)], capture_output=True)
     assert any(n.startswith(".ccx-") for n in x.files())
     x.move(False)

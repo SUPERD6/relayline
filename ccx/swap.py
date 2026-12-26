@@ -61,9 +61,10 @@ def copy_file(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst, follow_symlinks=False)
 
 
-def remove(top: Path, f: Path) -> None:
-    """The file, and the folders that are empty without it, as git does."""
-    f.unlink(missing_ok=True)
+def remove(top: Path, f: Path, was: str | None) -> None:
+    """The file, which is `was`, and the folders that are empty without it, as git does."""
+    if was:
+        switch(None, f, was)
     for folder in f.parents:
         if folder == top:
             break
@@ -77,7 +78,70 @@ def beside(target: Path) -> Path:
     return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
 
 
-def place(src: Path, target: Path) -> None:
+def aside(target: Path) -> Path:
+    return target.with_name(beside(target).name + "-was")
+
+
+def put(new: Path, target: Path) -> None:
+    """Give the file `new` this name. FileExistsError when there is something of that name; nothing is written over."""
+    if os.name != "nt":                                    # there a rename does that by itself
+        try:
+            os.link(new, target, follow_symlinks=False)
+            return os.unlink(new)
+        except FileExistsError:
+            raise
+        except (OSError, NotImplementedError):             # no second name for a file on this disk
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, "there is a file of that name", str(target)) from None
+    os.rename(new, target)
+
+
+class Saved(Cannot):
+    """Somebody saved this file at the very moment it was to be changed; it is as they have it."""
+
+
+def switch(new: Path | None, target: Path, was: str | None) -> None:
+    """The file `new` (None: nothing) in the place of `target`, which is `was`. What is there is moved away first and looked at
+    then: whatever an editor saved up to that moment is seen, and goes back. One that writes in the file it has open writes in
+    the one that was moved, so that is looked at once more."""
+    old, to = aside(target), print_of(new) if new else None
+    try:
+        if was is None:
+            return put(new, target)
+        replace(target, old)
+        if print_of(old) == was:
+            if new:
+                put(new, target)
+            if print_of(old) == was:
+                return _gone(old)
+        raise Saved("changed since: " + target.name)
+    except BaseException as exc:
+        with no_stop():
+            if not os.path.lexists(old):
+                pass
+            elif not os.path.lexists(target):
+                put(old, target)
+            elif print_of(old) == was:                     # there is a copy of that, and somebody's new file where it was
+                _gone(old)
+            elif print_of(target) == to:
+                replace(old, target)
+        if isinstance(exc, (FileExistsError, FileNotFoundError)):
+            raise Saved("changed since: " + target.name) from exc
+        raise
+
+
+def _gone(old: Path) -> None:
+    try:
+        old.unlink()
+    except OSError:
+        with contextlib.suppress(OSError):                 # in use, on Windows: the next call takes it away
+            if not old.is_symlink():                       # it does not delete one that is only for reading
+                old.chmod(stat.S_IWRITE)
+                old.unlink()
+
+
+def place(src: Path, target: Path, was: str | None) -> None:
+    """A copy of `src` in the place of `target`, which is `was`."""
     if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `swap` looked
         for folder, _, _ in os.walk(target, topdown=False):
             os.rmdir(folder)
@@ -86,7 +150,7 @@ def place(src: Path, target: Path) -> None:
         copy_file(src, new)
         if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
             raise OSError(errno.EIO, "what was written is not what was kept")
-        replace(new, target)
+        switch(new, target, was)
     finally:
         with contextlib.suppress(OSError):
             new.unlink()
@@ -106,6 +170,14 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                                                 for at, folders, files in os.walk(top / name)
                                                 for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
     gone = {n for n, _, _, to, _ in moves if to is None}
+    for name, was, _, to, _ in moves:                      # one that was killed between two steps left this
+        if os.path.lexists(old := aside(top / name)):
+            if not os.path.lexists(top / name):
+                put(old, top / name)
+            elif print_of(old) in (was, to):
+                _gone(old)
+            else:
+                raise Cannot(f"{old} holds what was saved in {name} as an earlier call was stopped: move it away first")
     now = {n: print_of(top / n) or None for n, *_ in moves}
     linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
     if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
@@ -123,10 +195,12 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                 raise Cannot("changed since: " + name)
             begun.append(name)
             if to:
-                place(new, top / name)
+                place(new, top / name, now[name])
             else:
-                remove(top, top / name)
+                remove(top, top / name, now[name])
     except BaseException as exc:
+        if isinstance(exc, Saved):
+            begun.remove(name)
         with no_stop():
             left = put_back(top, [m for m in todo if m[0] in begun])
         if left:
@@ -147,7 +221,7 @@ def put_back(top: Path, moves: list[tuple]) -> list[str]:
             if there != to:
                 left.append(name)
             else:
-                place(old, top / name) if was else remove(top, top / name)
-        except OSError:
+                place(old, top / name, there) if was else remove(top, top / name, there)
+        except (OSError, Saved):
             left.append(name)
     return left
