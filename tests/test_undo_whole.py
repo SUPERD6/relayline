@@ -161,13 +161,16 @@ s.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x',
 open('a.txt', 'w').write('two\\n')"""
 
 
+OURS = ("a.txt", "new.py")
+
+
 def repo_stays(proj, run):  # noqa: F811
     """The rest is undone, and the repository `sub` is as it was, and named."""
     was, entries = everything_of(proj), proj.git("ls-files", "-s", "sub")
     code, out = undo(proj, run, "--apply")
     note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
     assert (code, out["applied"], note["as_before"], [n.rstrip("/") for n in note["left_ignored"]]) == (2, True, False, ["sub"]), out
-    assert {n: x for n, x in everything_of(proj).items() if n != "a.txt"} == {n: x for n, x in was.items() if n != "a.txt"}
+    assert {n: x for n, x in everything_of(proj).items() if n not in OURS} == {n: x for n, x in was.items() if n not in OURS}
     assert (proj.work / "a.txt").read_text() == "one\n" and proj.git("ls-files", "-s", "sub") == entries
 
 
@@ -182,6 +185,35 @@ def test_a_repository_the_run_made_is_never_moved(proj, by, then):  # noqa: F811
     if "work" in then:
         (proj.work / "sub" / "mine").write_text("mine", encoding="utf-8")
     repo_stays(proj, run)
+
+
+def without_end(proj, run, *keys):
+    note = proj.runs / run / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    for k in keys:
+        snap.pop(k)
+    note.write_text(json.dumps(snap), encoding="utf-8")
+
+
+@pytest.mark.parametrize("then", ["", "out"])
+@pytest.mark.parametrize("keys", [["end_index"], ["end_index", "end_ts", "end_stamps"], ["after"]])
+def test_a_repository_whose_end_is_not_on_record_is_never_moved(proj, then, keys):  # noqa: F811
+    """A run of an older ccx, and one that was killed."""
+    proj.put({"sub/x.txt": b"mine\n"})
+    run = write(proj, REPO + "\ns.run(['git','add','sub'], check=True)")
+    without_end(proj, run, *keys)
+    if then:
+        proj.git("reset", "-q")
+    repo_stays(proj, run)
+
+
+def test_a_repository_the_run_only_added_that_git_ignores_since_is_named(proj):  # noqa: F811
+    run = write(proj, REPO.replace("a.txt", "new.py") + "\ns.run(['git','add','sub'], check=True)")
+    proj.git("reset", "-q")
+    (proj.work / ".git/info").mkdir(exist_ok=True)
+    (proj.work / ".git/info/exclude").write_text("sub/\n", encoding="utf-8")
+    repo_stays(proj, run)
+    assert not (proj.work / "new.py").exists()
 
 
 @pytest.mark.parametrize("name", ["sub/x.txt", "sub/deep/x.csv"])

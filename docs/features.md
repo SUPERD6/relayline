@@ -2484,7 +2484,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   changed since or there is nothing to undo, not after another refusal or with `--grant` (`ccx verify RUN --ok 0` records it then).
 - Two kinds of files are named and do not stop the rest, for they would make the undo impossible for good: those ccx has no copy of
   (`cannot_undo`: one that looks like it holds a key, one over 20 MB) and those git was told not to look at (`hidden_from_git`). Exit code 2 as well.
-  So is a git repository inside the project, also one that the run made (`left_ignored`): git does not say what is in it, so undo never moves it.
+  So is a git repository inside the project, also one that the run made (`left_ignored`): git does not say what is in it, so undo never moves it. One that surely came after
+  the run is only listed (`left_alone`).
 - `ccx undo` works in the copy the run worked in (`--worktree`), and says so (`only_its_copy`). Once ccx put the work into the
   project (`ccx q accept` or `ccx autonomy merge`, by itself or along with a later run of the same copy), `ccx undo RUN --apply`
   takes it out of the project instead: one new commit on the branch it was put into takes back all that this merge brought,
