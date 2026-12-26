@@ -324,7 +324,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 if nothing_left:
                     return {"not_started": nothing_left, "error": nothing_left}
                 rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode=permission,
-                                        cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
+                                        cwd=tree, own_folder=True, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         pinned=bool(req.reviewer), private=record.get("shared_notes") == "left out",
                                         share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)

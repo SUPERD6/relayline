@@ -1011,7 +1011,7 @@ def check_left(req: Request, p: Paths, cfg: dict, *, spends_yes: bool = False) -
             if spends_yes:
                 raise
         if spends_yes:
-            firstchange.free(req.cwd, req.mode)
+            firstchange.free(req.cwd, req.mode, req.own_folder)
 
 
 def note_paid(p: Paths, cfg: dict, record: dict) -> None:
@@ -1760,7 +1760,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not told:
         jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
-    firstchange.free(req.cwd, req.mode)    # held until a person has looked (#1656), or agreed that AIs change this project
+    firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
     _use_yes(req, p, cfg, prev, not_held, on_from)

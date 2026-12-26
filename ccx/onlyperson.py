@@ -135,7 +135,7 @@ def _lifts(a) -> bool:
 def _over(a) -> bool:
     """Is a cap typed for this job (0: none) above the one the job has, or for a new one above the usual one?"""
     typed = {k: v for k in ("max_usd", "max_tokens") if isinstance(v := getattr(a, k, None), (int, float))}
-    if not typed:
+    if not typed or getattr(a, "dry_run", False):
         return False
     from . import ledger
     from .config import load_config, paths
@@ -167,7 +167,7 @@ def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, 
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
 
-def _who() -> str:
+def who_types() -> str:
     """Who typed this: CCX_LEAD can say that an AI did, not that none did (as in lead.a_person)."""
     from .lead import lead_identity
     who = lead_identity()
@@ -222,7 +222,7 @@ def raised_cap(p, line: str, amounts: str) -> None:
     before = personcheck.handed_on(p, [CAP_BG], os.getcwd(), CAP_BG)
     if not before or before.get("amounts") != amounts:
         ask_cap(line, amounts)
-    if (who := _who()) != "user":
+    if (who := who_types()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
 
@@ -242,7 +242,7 @@ def through(a, argv: list[str], run) -> int:
     except NoAnswer:                                        # from where the job would have started (`ask_cap`)
         from .config import paths
         with contextlib.suppress(OSError):
-            _keep(paths(), _request(a, argv, "cap"), "", _who())
+            _keep(paths(), _request(a, argv, "cap"), "", who_types())
         raise
 
 
@@ -290,7 +290,7 @@ def _through(a, argv: list[str], run) -> int:
         if answer not in ("off", "ok"):
             if answer != "no" and p:                        # they were not there: it waits for them
                 with contextlib.suppress(OSError):
-                    _keep(p, row, "", _who())
+                    _keep(p, row, "", who_types())
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
                                   "they did not" if answer == "no" else "they could not be asked, or nobody answered")
@@ -303,7 +303,7 @@ def _through(a, argv: list[str], run) -> int:
         # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
         a.person_agreed = answer == "ok" and not (again or {}).get("by_itself")
         a.agreed_later = later                              # the window said so
-    who = _who() if tell and not again else "user"
+    who = who_types() if tell and not again else "user"
     # now: it may be stopped by force. Not into a hub that is not there yet: `ccx init --hub X` may be about to make another
     begun = _note(p, row, who, None) if who != "user" and p and p.state.is_dir() else ""
     code = None
@@ -329,7 +329,7 @@ def _through(a, argv: list[str], run) -> int:
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
-    if (who := _who()) != "user":
+    if (who := who_types()) != "user":
         _note(paths(), {"what": "cap", "short": line}, who, ok)
 
 

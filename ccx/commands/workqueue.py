@@ -194,7 +194,7 @@ def _start(a, root: Path) -> int:
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
     if (lead.a_person() or personcheck.asks() and not os.environ.get("CCX_WENT_ON")) and any(
-            x["status"] == "todo" and x.get("mode") != "read" for x in wq.load(root)["items"].values()):
+            x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
         try:                                  # else the first piece that changes files stops there, and those that only read go on
             onlyperson.first_change(root)
         except holds.Held as e:

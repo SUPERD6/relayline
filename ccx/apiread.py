@@ -169,12 +169,13 @@ class Seen:
 
 class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
-    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less."""
+    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less. `opened_by`: the AI that
+    opened the person's page, "" when none did."""
 
-    def __init__(self, kind: str, name: str | None = None, project: Path | None = None):
+    def __init__(self, kind: str, name: str | None = None, project: Path | None = None, opened_by: str = ""):
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
-        self.kind, self.name = kind, name
+        self.kind, self.name, self.opened_by = kind, name, opened_by
         self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:

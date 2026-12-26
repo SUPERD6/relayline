@@ -32,7 +32,7 @@ window whether it is you:
   without its beginning, none when the command names it). A command that does not fit is refused. With `--all-ready` it
   shows that word, not the pieces: a piece that gets ready while the window is open lands too.
 - **On the dashboard,** in desktop agent mode, for the protected buttons [below](#dashboard-experimental). In the ordinary mode
-  its buttons do not ask, except one that raises a queue's limit: that is a command as above.
+  its buttons do not ask, except one that raises a queue's limit, which is a command as above, and starting the [first change of a project](threat-model.md#what-only-you-decide).
 
 No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
 nothing is done (exit 2, `refused: person check`). A settings file that is UTF-8 but not valid TOML does not count as that when it does

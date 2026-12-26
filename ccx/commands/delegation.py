@@ -21,7 +21,7 @@ from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, 
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
-from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
                         require_installed, require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
@@ -770,8 +770,9 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         if mode == "write":
             onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
         if cap:
-            jobcost.look(p, before, caps(a, cfg), ask=True)
-    except (holds.Held, ValueError) as e:
+            depth_guard(cfg, p)              # refused in any case: nobody is asked for that
+            jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
+    except (holds.Held, PermissionError, ValueError) as e:
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="tell the person; after their yes run it again")
         raise
 

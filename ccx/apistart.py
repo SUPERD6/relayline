@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from statistics import quantiles
 
-from . import firstchange, handoff_store, holds, lead, learn, pipeline, projects, review_tests, viewdata
+from . import firstchange, handoff_store, holds, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
@@ -286,7 +286,8 @@ class Plans:
         # also where it only says first what it means to do: it goes on from there
         new = (mode == "write" or first and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write") and firstchange.needed(root)
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
-        for name, applies in (("first_change", new), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
+        yes = caller.kind == "person" and (not caller.opened_by or personcheck.asks())
+        for name, applies in (("first_change" if yes else "first_typed", new), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
             if applies:
@@ -372,6 +373,9 @@ class Plans:
                 if shown.get("first"):                     # what they started said so: that is the yes
                     if said := firstchange.window(root):
                         raise Refused("cannot", say("api_no_window", self.p, lang=lang, why=said))
+                    if said is None and caller.opened_by:
+                        firstchange.stop(root)
+                        raise Refused("cannot", say("api_first_typed", self.p, lang=lang, cmd=firstchange.line(firstchange.project(root))))
                     firstchange.settle(root)
                 elif args["mode"] == "write":
                     raise Refused("changed", say("api_plan_old", self.p, lang=lang))

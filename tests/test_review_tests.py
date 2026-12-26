@@ -9,7 +9,7 @@ import tarfile
 from unittest import mock
 
 from test_ccx import Env, ROOT
-from ccx import review, review_tests
+from ccx import firstchange, review, review_tests
 from ccx.config import Paths, load_config
 from ccx.delegate import Request
 
@@ -59,6 +59,13 @@ class TestTestReview(Env):
         self.assertFalse((self.work / "checks").exists())
         ledger = Paths(self.hub).ledger.read_text(encoding="utf-8")
         self.assertNotIn("self.assertEqual", ledger)
+
+    def test_the_folder_it_makes_for_itself_is_no_new_project(self):
+        self.env.pop("PYTHONPATH", None)             # without conftest's yes for every folder (tests/agreed/)
+        firstchange.agree(self.work, hub=Path(self.hub))
+        out, rec, code = self.go()
+        self.assertEqual((code, out["review"]["verdict"]), (0, "pass"), out)
+        self.assertEqual(json.loads(self.ccx("held").stdout)["held"], [])
 
     def test_key_files_stay_out_of_the_reviewers_folder_and_are_named(self):
         for name in ("prod.pem", "conf/credentials.json", ".env", "tests/b.pem", "gone.pem"):

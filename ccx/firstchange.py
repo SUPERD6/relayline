@@ -5,11 +5,13 @@ yes: in the Windows Hello window where it is switched on, else at a terminal (`c
 starting a plan on their page that says so. `--approved` and the project's level are no such yes.
 
 Projects in use before ccx asked count as agreed: those where a run that could write is in the ledger when ccx looks for the
-first time. A project is a repository with its worktrees; outside git, a folder with what is below it."""
+first time. A project is a repository with its worktrees; outside git, a folder with what is below it, but of the home folder, a
+drive or the folder for temporary files only that folder itself."""
 from __future__ import annotations
 
 import hashlib
 import sys
+import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -52,6 +54,14 @@ def agree(cwd: Path | str, how: str = "asked", hub: Path | None = None) -> None:
         atomic_json(_file(name, hub), {"folder": str(top), "how": how, "at": time.time()})
 
 
+def _there(cwd: str) -> bool:
+    """Of a folder that is gone, what is above it may be another project. One that cannot be looked at keeps no other from counting."""
+    try:
+        return Path(worktree_repo(cwd) or cwd).is_dir() and bool(_names(project(cwd)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _count_earlier() -> None:
     """Once, before anything is asked: a project that AIs changed before is no new one."""
     if (since := _yes() / SINCE).is_file():
@@ -61,10 +71,24 @@ def _count_earlier() -> None:
     with suppress(OSError):         # cannot be read, or not be written: then those are asked about, too
         found = {r["cwd"] for r in ledger.rows(paths()) if not r.get("type") and r.get("mode") == "write" and isinstance(r.get("cwd"), str)}
         for cwd in found:
-            with suppress(ValueError, RuntimeError):
-                if Path(worktree_repo(cwd) or cwd).is_dir():         # of one that is gone, what is above it may be another
-                    agree(cwd, "in use before ccx asked")
+            if _there(cwd):
+                agree(cwd, "in use before ccx asked")
         atomic_json(since, {"at": time.time(), "projects": len(found)})
+
+
+def _wide(folder: Path) -> bool:
+    """Too much lies below it for one yes to cover: the home folder, the one for temporary files, and what they are in."""
+    try:
+        ends = [Path.home().resolve(), Path(tempfile.gettempdir()).resolve()]
+    except (OSError, RuntimeError):
+        ends = []
+    return folder.parent == folder or any(folder == x or folder in x.parents for x in ends)
+
+
+def below(cwd: Path | str) -> bool:
+    """Does a yes for this folder count for the folders below it, too?"""
+    top = project(cwd)
+    return len(_names(top)) == 1 and not _wide(top)
 
 
 def needed(cwd: Path | str) -> bool:
@@ -72,7 +96,7 @@ def needed(cwd: Path | str) -> bool:
     _count_earlier()
     top = project(cwd)
     names = _names(top)
-    return not any(_file(x).is_file() for x in (names if len(names) > 1 else (top, *top.parents)))
+    return not any(_file(x).is_file() for x in (names if len(names) > 1 else (top, *(x for x in top.parents if not _wide(x)))))
 
 
 def about(why: str) -> bool:
@@ -86,7 +110,8 @@ def stop(cwd: Path | str) -> str:
     why = "ccx has not let an AI change files in this project before"
     with suppress(OSError):
         holds.hold(KIND, top, look_at=top, names=[], why=why)
-    return (f"held: {why} ({holds.plain(str(top))}), so the person is asked, once for this project; nobody else can say yes. "
+    wide = " and the folders below it" if below(top) else ""
+    return (f"held: {why} ({holds.plain(str(top))}{wide}), so the person is asked, once for this project; nobody else can say yes. "
             f"If they agree, they type `{line(top)}` in a terminal")
 
 
@@ -94,11 +119,11 @@ def line(top: Path | str) -> str:
     return f'ccx held "{holds.plain(str(top))}" --kind {KIND} --ok'
 
 
-def free(cwd: Path | str, mode: str) -> None:
-    """May a job in this mode start there? Raises holds.Held, with what to tell the person: also where they have to look at the
+def free(cwd: Path | str, mode: str, own: bool = False) -> None:
+    """May a job in this mode start there? `own`: ccx made the folder for this run (Request.own_folder). Raises holds.Held, with what to tell the person: also where they have to look at the
     repository's git settings first (#1656)."""
     holds.free(cwd, "git")
-    if mode == "write" and needed(cwd):
+    if mode == "write" and not own and needed(cwd):
         raise holds.Held(stop(cwd))
 
 
@@ -112,16 +137,15 @@ def window(cwd: Path | str) -> str | None:
 
 def yes_typed(cwd: Path | str) -> bool:
     from .lang import say
-    print(say("first_confirm", folder=holds.plain(str(project(cwd)))), end="", file=sys.stderr, flush=True)
+    print(say("first_confirm_below" if below(cwd) else "first_confirm", folder=holds.plain(str(project(cwd)))), end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
 def settle(cwd: Path | str) -> None:
     """The person agreed: remember it, and what waited for it is over."""
     agree(cwd)
-    top = str(project(cwd))
-    for h in holds.holds(KIND):
-        if h["kind"] == KIND and h["cwd"] == top:
+    for h in holds.holds(KIND):         # also what waited for a folder below it, or for a copy of it
+        if h["kind"] == KIND and h["cwd"] and not needed(h["cwd"]):
             with suppress(ValueError):
                 holds.let_go(h)
 

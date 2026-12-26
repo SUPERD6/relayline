@@ -13,9 +13,11 @@ from .common import _out
 
 
 def _interface(p, inside: str | None, here=None):
+    from .. import onlyperson
     from ..api import Api, Caller
     # a page that a sub-agent opened is that sub-agent, not the person
-    return Api(p, here=here).at(Caller("ai", "subagent", Path.cwd()) if inside else Caller("person"))
+    who = onlyperson.who_types()
+    return Api(p, here=here).at(Caller("ai", "subagent", Path.cwd()) if inside else Caller("person", opened_by="" if who == "user" else who))
 
 
 def _opened_in(folder: str | None) -> Path | None:

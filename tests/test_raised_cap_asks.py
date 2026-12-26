@@ -93,7 +93,13 @@ def test_a_look_asks_only_where_it_is_the_last_one(root, window):
     assert window[0] == []
     jobcost.look(paths(), prev, caps, ask=True)
     jobcost.look(paths(), None, caps, ask=True)
-    assert window[0] == ["resume r1 --max-usd 9", "run --max-usd 9"]
+    jobcost.look(paths(), prev, caps, ask=True, after=True)
+    assert window[0] == ["resume r1 --max-usd 9", "run --max-usd 9", "run --after r1 --max-usd 9"]
+
+
+@pytest.mark.parametrize("argv", [("run", "--dry-run", "--max-usd", "90", "x"), ("way", "--dry-run", "--max-usd", "90", "x")])
+def test_a_look_at_what_would_run_raises_nothing(root, argv):
+    assert not onlyperson.asked(cli.parse(list(argv)))
 
 
 @pytest.mark.parametrize("usd, asked", [(9, 0), (90, 1)])

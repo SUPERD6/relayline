@@ -250,10 +250,10 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
-def look(p, prev: dict | None, caps: dict, *, ask: bool = False) -> None:
+def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
     """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
-    the last look before it starts, so the person is asked about a raised cap here, where they are."""
-    take_over(p, Request(to="", brief="", **caps), prev, ask=ask)
+    the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
+    take_over(p, Request(to="", brief="", handover=after, **caps), prev, ask=ask)
 
 
 def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:

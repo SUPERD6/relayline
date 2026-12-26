@@ -48,6 +48,7 @@
     "quota_out": {"en": "the one you want has none left", "zh": "你要的那家没额度了"},
     "signed_out": {"en": "nobody is signed in, on this computer, to the one that would do it", "zh": "要干活的那家在这台电脑上没登录"},
     "first_change": {"en": "no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project", "zh": "这个项目还没让 AI 改过；你点开工就是同意，以后这个项目不再问"},
+    "first_typed": {"en": "no AI has changed files in this project before, and starting it from here does not show that it is you who agrees: it waits until you have typed the line that `start` answers", "zh": "这个项目还没让 AI 改过，从这里开工分不清是不是你本人同意：要先在终端输入开工时给你的那一行"},
     "no_undo": {"en": "it cannot be taken back afterwards", "zh": "做完撤不回"},
     "cost_unknown": {"en": "its cost cannot be told", "zh": "说不准要花多少"},
     "not_split": {"en": "you asked to divide it: ccx cannot do that yet, one AI does all of it", "zh": "你要拆开做：ccx 还不会拆，由一家全做"},

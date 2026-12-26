@@ -1,5 +1,6 @@
 """Before an AI changes files in a project for the first time the person is asked, once (ccx/firstchange.py), whichever way the
 job starts. Fake AIs and a fake Windows Hello; the other tests take that yes for given (conftest.py, tests/agreed/)."""
+import contextlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import pytest
 
 from ccx import cli, delegate, firstchange, holds, ledger, onlyperson, personcheck, queue, waiting
 from ccx.api import Caller
+from ccx.commands import ui
 from ccx.config import Paths, paths
 from ccx.delegate import Request
 from test_adapters import FAKES, AdapterEnv
@@ -95,6 +97,47 @@ def test_projects_in_use_before_are_not_asked_about_and_only_looked_for_once(roo
     assert [firstchange.needed(x) for x in (used, read, late, root)] == [False, True, True, True]
     ran(late, "write")
     assert firstchange.needed(late)
+
+
+def test_a_folder_nobody_may_look_into_keeps_no_other_from_counting(root, monkeypatch):
+    p, used = paths(), [repo(root / x) for x in ("one", "shut", "two")]
+    p.ledger.parent.mkdir(parents=True, exist_ok=True)
+    p.ledger.write_text("".join(json.dumps({"run_id": x.name, "ts": "2026-12-01T00:00:00", "cwd": str(x), "mode": "write", "ok": True}) + "\n"
+                                for x in used), encoding="utf-8")
+    look = Path.is_dir
+
+    def is_dir(self, **k):
+        if self.name == "shut":
+            raise PermissionError(13, "Access is denied", str(self))
+        return look(self, **k)
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert not firstchange.needed(used[0]) and not firstchange.needed(used[2])
+    assert (firstchange._yes() / firstchange.SINCE).is_file()
+
+
+def test_a_yes_for_the_home_folder_is_for_that_folder_alone(root, monkeypatch):
+    home, work = root / "home", root / "home" / "work"
+    (work / "deep").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    firstchange.agree(home)
+    assert not firstchange.needed(home) and firstchange.needed(work) and not firstchange.below(home)
+    firstchange.agree(root)                                 # what the home folder is in
+    assert firstchange.needed(work)
+    assert "and the folders below it" in firstchange.stop(work) and "folders below" not in firstchange.stop(home)
+    firstchange.settle(work)
+    assert not firstchange.needed(work / "deep")
+    assert not firstchange.below(repo(root / "one"))
+
+
+def test_a_yes_takes_what_waited_for_the_same_project_off_the_list(root, tmp_path):
+    one, other = repo(root / "one"), repo(root / "other")
+    git(one, "worktree", "add", "-q", str(tmp_path / "copy"))
+    (root / "notes" / "deep").mkdir(parents=True)
+    for x in (one, tmp_path / "copy", other, root / "notes" / "deep"):
+        firstchange.stop(x)
+    firstchange.settle(tmp_path / "copy")
+    firstchange.settle(root / "notes")
+    assert [h["cwd"] for h in holds.holds("first")] == [str(other)]
 
 
 # -- at the bottom, whatever led there
@@ -240,6 +283,21 @@ class TestCommands(AdapterEnv):
         self.assertRegex(r.stdout + r.stderr, "--kind first --ok")
         self.assertEqual(self.calls(), [])
 
+    def test_a_list_that_only_reads_asks_nobody_who_sits_there(self):
+        """Its mode comes from its words, as when it runs."""
+        self.assertEqual(self.ccx("q", "add", "explain what a.py does", "--to", "codex").returncode, 0)
+        with mock.patch.object(onlyperson, "first_change", side_effect=AssertionError("asked")), \
+                mock.patch("ccx.lead.a_person", return_value=True), mock.patch.dict(os.environ, self.env), \
+                mock.patch("ccx.commands.workqueue.run", side_effect=ValueError("far enough")), contextlib.chdir(self.work):
+            cli.main(["q", "run", "--once"])
+
+    def test_one_that_was_agreed_goes_on_by_itself(self):
+        self.agreed()
+        self.assertEqual(self.ccx("q", "add", "add a line", "--to", "codex", "--mode", "write").returncode, 0)
+        r = self.ccx("q", "run", env={"CCX_WENT_ON": "1"})
+        self.assertNotRegex(r.stdout + r.stderr, "--kind first")
+        self.assertEqual(len(self.calls()), 1, r.stdout + r.stderr)
+
     def test_a_way_of_working_together(self):
         self.refused("way", "--preset", "code", "--yes", "--from", "claude", "add a line to it")
 
@@ -298,9 +356,31 @@ class TestOnThePage(Calls):
                 else:
                     self.ended(self.ask("start", plan=plan["id"], request_id="one-start-4")["done"]["job"]["id"])
 
+    def test_a_page_that_an_ai_opened_is_no_yes(self):
+        page = Caller("person", opened_by="claude")
+        plan = self.plan(page)
+        self.assertIn("first_typed", plan["notes"])
+        self.assertNotIn("first_change", plan["notes"])
+        said = self.no("cannot", "start", page, plan=plan["id"], request_id="one-start-6")
+        self.assertIn(firstchange.line(Path(self.work).resolve()), said)
+        self.assertEqual((self.runs(), len(holds.holds("first"))), ([], 1))
+        with mock.patch.object(personcheck, "_on", return_value=True), mock.patch.object(personcheck, "check", return_value=("ok", "")):
+            plan = self.plan(page)                          # the window shows that it is them, whoever opened the page
+            self.assertIn("first_change", plan["notes"])
+            self.ended(self.ask("start", page, plan=plan["id"], request_id="one-start-7")["done"]["job"]["id"])
+
+    def test_who_opened_the_page_is_known(self):
+        for env, who in (({}, ""), ({"CLAUDECODE": "1"}, "claude"), ({"CCX_LEAD": "codex"}, "codex"), ({"CCX_LEAD": "user", "CLAUDECODE": "1"}, "claude")):
+            with mock.patch.dict(os.environ):
+                for k in [k for k in os.environ if k.startswith(("CLAUDE", "CODEX", "CCX_LEAD"))]:
+                    del os.environ[k]
+                os.environ.update(env)
+                self.assertEqual(ui._interface(self.p, None).caller.opened_by, who)
+
     def test_from_the_command_line_it_waits(self):
         line = Caller("line")
         plan = self.plan(line)
+        self.assertIn("first_typed", plan["notes"])
         self.assertRegex(json.dumps(self.api.call("start", {"plan": plan["id"], "request_id": "one-start-5"}, line)), "kind first --ok|terminal|终端")
         self.assertEqual(self.runs(), [])
         self.assertTrue(firstchange.needed(self.work))
