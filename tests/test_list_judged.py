@@ -77,11 +77,27 @@ class TestAQuestionIsForThePerson(ListEnv):
         self.assertIn("Which currency", json.dumps(out))
 
 
+    def test_nor_in_the_fix_of_what_a_review_found(self):
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "on"\n', encoding="utf-8")
+        self.env.update(FAKE_REVIEW="issues,pass", FAKE_REVIEW_BY="codex")
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(asks=[wrote(write={"a.py": "1\n"}), ASKS, wrote("in euro", write={"a.py": "2\n"})])
+        i = self.writes("asks")
+        self.q("nod")
+        out = self.run_list()
+        self.assertIn("held", out)
+        self.assertEqual(out["held"][i]["question"], "Which currency do the prices have?")
+        self.assertEqual(len(self.asked("asks")), 2)
+
+
 class TestOneFolder(ListEnv):
-    def three(self, *args):
+    def three(self, *args, runs=1, git=True):
         """`a` changes the project folder; `b` and `c` go on from it. `c` writes its test first, so the whole suite is red
         for a while."""
-        self.project(**{"conftest.py": ""})
+        if git:
+            self.project(**{"conftest.py": ""})
+        else:
+            (self.work / "conftest.py").write_text("", encoding="utf-8")
         self.answers(
             a=[wrote(write={"base.py": "K = 1\n", "test_base.py": "from base import K\n\n\ndef test():\n    assert K == 1\n"})],
             b=[wrote(hang=1, then={"b.py": "from base import K\n", "test_b.py": "from b import K\n\n\ndef test():\n    assert K == 1\n"})],
@@ -90,7 +106,8 @@ class TestOneFolder(ListEnv):
         a = self.writes("a")
         ids = [a, *(self.writes(w, "--dep", a) for w in "bc")]
         self.q("nod")
-        out = self.run_list(0, *args)
+        for _ in range(runs):
+            out = self.run_list(0, *args)
         self.assertEqual(self.state(*ids), ["done"] * 3, out)
         self.assertEqual([len(self.asked(w)) for w in "abc"], [1, 1, 1])
         self.assertNotIn("shared_folder", out)
@@ -100,6 +117,28 @@ class TestOneFolder(ListEnv):
 
     def test_the_same_in_lanes(self):
         self.three("--lanes", "2")
+
+    def test_the_same_with_once(self):
+        self.three("--once", runs=2)
+
+    def test_the_same_outside_git(self):
+        self.three(git=False)
+
+    def beside_a_check(self, *args):
+        """A piece that only reads has the whole suite as its check, and that is red while the other one writes."""
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(c=[wrote(write={"test_c.py": "from c import L\n"}, hang=6, then={"c.py": "L = 1\n"})], r=[DONE])
+        ids = [self.writes("c"), self.add("r", "--check", SUITE)]
+        self.q("nod")
+        self.run_list(0, *args)
+        self.assertEqual(self.state(*ids), ["done"] * 2)
+        self.assertEqual(len(self.asked("r")), 1)
+
+    def test_nobody_writes_beside_a_check(self):
+        self.beside_a_check()
+
+    def test_nor_in_lanes(self):
+        self.beside_a_check("--lanes", "2")
 
     def test_a_clean_project_still_gives_each_its_own_copy(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
@@ -114,9 +153,10 @@ class TestOneFolder(ListEnv):
 class TestStillAtWork(ListEnv):
     """`ccx q run` is gone (its window was closed), the AI it started is not."""
 
-    def cut_off(self, *more, command="run", yes=True):
-        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(slow=[wrote(write={"half.py": "1\n"}, hang=45), wrote(write={"whole.py": "1\n"})],
+    def cut_off(self, yes=True, ignored=""):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n",
+                        ".gitignore": f"__pycache__/\nplan.json\n{ignored}\n"})
+        self.answers(slow=[wrote(write={"half.py": "1\n"}, hang=120), wrote(write={"whole.py": "1\n"})],
                      other=[wrote(write={"other.py": "1\n"})])
         slow = self.writes("slow")
         if yes:
@@ -149,15 +189,34 @@ class TestStillAtWork(ListEnv):
         self.q("nod")
         began = time.monotonic()
         out = self.run_list()
-        self.assertLess(time.monotonic() - began, 40)
+        self.assertLess(time.monotonic() - began, 110)
         self.assertEqual(self.state(slow, other), ["doing", "todo"])
         self.assertEqual((len(self.asked("slow")), self.asked("other")), (1, []))
         said = next(r for r in out["results"] if r["id"] == slow)["skipped"]
         self.assertIn(f"ccx stop {rec['run_id']}", said)
         self.assertIn("ccx q resume", said)
         self.assertEqual((out["list"]["next"], out["list"]["why"]), ("at", "held up"))
+        self.assertIn(slow, next(r for r in out["results"] if r["id"] == other)["skipped"])
         self.goes_on_later(slow, rec, "run")
         self.assertEqual(self.item(other)["status"], "done")
+
+    def test_in_a_clean_project_the_other_one_gets_its_own_copy(self):
+        for lanes in ((), ("--lanes", "2")):
+            with self.subTest(lanes):
+                slow, rec = self.cut_off(ignored="half.py") if not lanes else (slow, rec)
+                other = self.writes("other")
+                self.q("nod")
+                self.run_list(0, *lanes)
+                self.assertEqual(self.state(slow, other), ["doing", "done"])
+                self.assertTrue(self.item(other)["worktree"])
+
+    def test_a_start_that_does_not_take_it_up_names_it(self):
+        """`ccx q run` without a yes: as ever pieces share a folder that is not clean, and the answer says with whom."""
+        slow, rec = self.cut_off(yes=False)
+        other = self.writes("other")
+        out = self.run_list()
+        self.assertEqual(self.state(slow, other), ["doing", "done"])
+        self.assertEqual(sorted(out["shared_folder"]["ids"]), sorted([slow, other]))
 
     def test_the_same_in_lanes(self):
         slow, rec = self.cut_off()
@@ -175,7 +234,7 @@ class TestStillAtWork(ListEnv):
 
     def test_gone_on_with_by_hand_is_no_failed_try(self):
         """The conversation of a piece that waits is taken by somebody's own `ccx resume`."""
-        self.answers(asks=[ASKS, wrote(hang=30), DONE])
+        self.answers(asks=[ASKS, wrote(hang=120), DONE])
         i = self.add("asks")
         self.q("nod")
         out = self.run_list()
@@ -232,13 +291,22 @@ class TestALimitIsNoTry(ListEnv):
         self.assertNotIn("may still be in the folder", told)
         self.assertEqual([b["branch"] for b in self.item(ids[0])["left_branches"]], [old["branch"]])
 
+    def test_one_at_its_limit_does_not_keep_the_others_waiting(self):
+        self.nobody_else()
+        self.answers(a=[{"quota": 3600}], b=[DONE])
+        a = self.add("a")
+        self.run_list(2, "--max", "1")
+        b = self.add("b")
+        self.run_list(2, "--max", "1")
+        self.assertEqual(self.state(a, b), ["todo", "done"])
+
     def test_the_last_failure_names_the_command_that_tries_again(self):
         self.answers(bad=[{"status": "failed", "summary": "no"}])
         i = self.add("bad")
         for _ in range(3):
             out = self.run_list()
         self.assertEqual(self.item(i)["status"], "failed")
-        self.assertIn(f"ccx q run --retry {i} --force --reason", out["results"][0]["retry"])
+        self.assertIn(f"ccx q run --retry {i} --force --reason", out["results"][0]["try_again"])
 
 
 class TestSevenPiecesAsShipped(ListEnv):
@@ -328,6 +396,28 @@ def test_output_cut_off_in_a_line_is_still_the_same_error():
     one, two = (nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": t[-800:]}})
                 for t in (long, long.replace("0.01s", "0.013s")))
     assert one["same"] == two["same"]
+
+
+def test_one_long_line_that_says_it_all():
+    """pytest with CI=1 does not shorten its last lines, so nothing else may be left of the output."""
+    one, two = (nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": (
+        f"FAILED t.py::test_a - ValueError: {w * 200}\n1 failed in 0.01s\n")[-800:]}}) for w in ("price ", "disk "))
+    assert one["same"] != two["same"]
+    assert "price price" in one["why"] and "disk disk" in two["why"]
+
+
+def test_errors_that_end_alike():
+    one, two = (nod._try({}, {"kind": "check_failed", "check": {"passed": False, "tail": f"{x}\n" + "then the same\n" * 30}})
+                for x in ("cannot open the price list", "no such column: price"))
+    assert one["why"] == two["why"] and one["same"] != two["same"]
+
+
+def test_what_is_no_summary_is_kept():
+    for said in ("tests failed: expected 4 rows, got 5", "Time 3 is not a valid hour", "note: file not found: 3"):
+        assert not nod.SUMMARY.fullmatch(said)
+    for said in ("Tests:       1 failed, 1 total", "Time:        0.512 s", "Test Files  1 failed (1)", "   Start at  12:00:01",
+                 "   Duration  300ms (transform 20ms)", "=== short test summary info ===", "2 failed, 1 passed in 0.31s"):
+        assert nod.SUMMARY.fullmatch(said), said
 
 
 def test_a_check_that_ends_with_nothing_but_a_summary():

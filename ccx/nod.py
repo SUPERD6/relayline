@@ -28,12 +28,16 @@ from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
 from .verdicts import PARTIAL
 
-# what a test program ends with whatever went wrong: how many, how long, that something did (unittest, go, cargo, node, jest, vitest)
-SUMMARY = re.compile(r"""(?ix) \s* (?: \W* | ran\ \d+\ tests?\b.* | failed\ \([\w=,\ ]+\) | (?:fail|failures:|failing\ tests:) | fail\t.*
-    | compiling\ \S+\ v\d.* | finished\ .*\btarget.* | running\ (?:\d+\ tests?|unittests\ .*|\S*tests\S*\ .*) | test\ result:.* | note:.* | for\ more\ information.* | warning:\ (?:build\ failed|.*generated\ \d+\ warning).*
-    | error:\ (?:test\ failed|could\ not\ compile).* | \#\ (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b.* | \d+\.\.\d+
-    | (?:tests|test\ suites|test\ files|snapshots|time|start\ at|duration)\b:?\s.*\d.* | ran\ all\ test\ suites.*
-    | (?:at\ )?[\w.<>$\ ]*\(\S+:\d+:\d+\) | \S+\.go:\d+\ \+0x.* | testing\.\S+\(.*\) | created\ by\ .*) \s*""")      # call stacks
+# what a test program ends with whatever went wrong: how many, how long, that something did (pytest, unittest, go, cargo, node, jest,
+# vitest), and the lines of a call stack
+SUMMARY = re.compile(r"""(?ix) \s* (?: [\W_]* | =+\ .*\ =+ | \d+\ (?:passed|failed|errors?|skipped)\b.*\ in\ [\d.]+s.* | ran\ \d+\ tests?\b.*
+    | failed\ \([\w=,\ ]+\) | (?:fail|failures:|failing\ tests:) | fail\t.* | compiling\ \S+\ v\d.* | finished\ .*\btarget.*
+    | running\ (?:\d+\ tests?|unittests\ .*|\S*tests\S*\ .*) | test\ result:.* | note:\ run\ with\ .*backtrace.* | for\ more\ information.*
+    | warning:\ (?:build\ failed|.*generated\ \d+\ warning).* | error:\ (?:test\ failed|could\ not\ compile).*
+    | \#\ (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\ [\d.]+ | \d+\.\.\d+
+    | (?:tests|test\ suites|test\ files|snapshots):?\s+\d+\ (?:passed|failed|skipped|total).* | time:\s+[\d.]+\ m?s.* | ran\ all\ test\ suites.*
+    | start\ at\s+\d+:\d.* | duration\s+[\d.]+m?s\b.*
+    | (?:at\ )?[\w.<>$\ ]*\(\S+:\d+:\d+\) | \S+\.go:\d+\ \+0x.* | testing\.\S+\(.*\) | created\ by\ .*) \s*""")
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
@@ -213,12 +217,12 @@ def _of_check(check: dict) -> str:
 
 
 def _end(said: str, most: int = 250) -> str:
-    """The last lines of a check's output that say what went wrong, as many as there is room for."""
+    """The last lines of a check's output that say what went wrong, as many as there is room for; of a longer one its start."""
     lines = [x.strip() for x in said.splitlines() if x.strip()]
     lines, out = [x for x in lines if not SUMMARY.fullmatch(x)] or lines[-2:], []
-    while lines and (not out or len(lines[-1]) + 3 <= most):
-        most -= len(lines[-1]) + 3
-        out.insert(0, lines.pop())
+    while lines and most > 40:
+        out.insert(0, lines[-1] if len(lines[-1]) <= most else lines[-1][:most] + "…")
+        most -= len(lines.pop()) + 3
     return " | ".join(out)
 
 
@@ -247,8 +251,10 @@ def _same(text: str) -> str:
 def _try(it: dict, rec: dict, error: str | None = None) -> dict:
     said = same = _reason(rec, error)
     if said.startswith(NOT_PASSED):                 # all of what is left of its output: the last lines alone may be the same
-        first, _, more = _of_check(rec.get("check") or {}).partition("\n")             # for different errors
-        same = more if len(first) + len(more) >= CUT and more.strip() else f"{first}\n{more}"      # cut off in a line that differs in length
+        same = _of_check(rec.get("check") or {})                                        # for different errors
+        more = same.partition("\n")[2] if len(same) >= CUT else ""        # its first line may begin at another place each time
+        if any(not SUMMARY.fullmatch(x) for x in more.splitlines()):      # unless it is all that says anything
+            same = more
     return {"at": time.time(), "run": rec.get("run_id"), "to": rec.get("to"),
             "why": one_line(said, 300),
             "same": hashlib.sha256(f"{rec.get('kind')} {_same(same)}".encode("utf-8", "replace")).hexdigest()[:16]}

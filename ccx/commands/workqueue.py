@@ -791,7 +791,7 @@ def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False) -> dic
             return {"retry": f"again now (failure {fields['failures']} of {wq.failure_limit(cfg)})"}
         return {"retry": f"next q run (failure {fields['failures']} of {wq.failure_limit(cfg)})"}
     if fields["status"] == "failed":
-        return {"retry": f"given up: `ccx q run --retry {piece} --force --reason \"<what changed>\"` tries it once more"}
+        return {"try_again": f"given up: `ccx q run --retry {piece} --force --reason \"<what changed>\"` tries it once more"}
     return {}
 
 
@@ -1276,6 +1276,19 @@ def _writes_here(it: dict) -> bool:
     return _writer(it) and not (it.get("resume") and it.get("worktree"))
 
 
+def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
+    """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
+    unless the new one gets a copy of its own; and nobody writes beside a check of what the folder holds."""
+    writers = any(map(_writes_here, there))
+    if _writes_here(it):
+        return any(o.get("check") and not _writer(o) for o in there) or writers and _must_share(root, st)
+    return writers and bool(it.get("check")) and not _writer(it)
+
+
+def _still_there(st: dict) -> str:
+    return f"the AI of {', '.join(st['left'])} is still at work in the project folder although its `ccx q run` has ended"
+
+
 def _at_work(p, rec: dict) -> str | None:
     """Who is still at work on this run, in words: its `q run` is gone, the AI it started need not be."""
     try:
@@ -1291,9 +1304,12 @@ def _left_inside(p, st: dict) -> list[str]:
 
 
 def _must_share(root: Path, st: dict) -> bool:
+    """Asked once a round (st["clean"]): a writer that begins meanwhile must not change the answer half-way."""
     if st["git"] is None:
         st["git"] = _in_git(root)
-    return not st["git"] or not _clean(root)
+    if st["git"] and st["clean"] is None:
+        st["clean"] = _clean(root)
+    return not st["git"] or not st["clean"]
 
 
 def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, waiting: int = 0) -> dict[str, bool]:
@@ -1356,7 +1372,9 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates."""
     batch = getattr(a, "approved_batch", None)
     if getattr(a, "retry", None) is None:
-        return [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
+        # those that met a limit last: at the front they could take every place, `q run` after `q run`
+        return sorted((it for it in wq.ready(q, gate) if not batch or batch.allows(it)),
+                      key=lambda it: it.get("resume") == "limit" or bool(it.get("run") and not it.get("failures") and not it.get("resume")))
     i = wq.norm_id(a.retry, q["items"])
     it = q["items"].get(i)
     if batch and it and not batch.allows(it):
@@ -1385,7 +1403,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     of one round get worktrees (_place). A run that hit quota/auth: the lanes start nothing new (their next items
     stay todo), then it stops (`stopped: backpressure`)."""
     gate = bool(getattr(a, "gate", False))
-    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}}
+    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "clean": None}
     started: set[str] = set()
     refused: set[str] = set()                   # not started in this round: too dear for what was left of the budget
     hit: dict = {}
@@ -1423,15 +1441,15 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         more: set[str] = set()             # under a yes to the whole list: came to nothing, and is tried again
         if held:
             resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
-        inside = _left_inside(p, st)
+        st["clean"], inside = None, _left_inside(p, st)
         tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st)
 
         def step(it, warm):
-            if not standing or not _writes_here(it) or tree.get(it["id"]):
+            if not standing or tree.get(it["id"]) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
             if inside:
                 resources.release(p, claims.get(it["id"]))
-                return {"id": it["id"], "skipped": f"the AI of {', '.join(inside)} is still at work in the project folder"}, None
+                return {"id": it["id"], "skipped": _still_there(st)}, None
             with turn:
                 return in_turn(it, warm)
 
@@ -1494,12 +1512,12 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     flight; a writer starting beside other writers gets its own worktree (_place). A run any of whose attempts
     hit quota/auth: nothing new starts, the runs in flight finish, then it stops (`stopped: backpressure`)."""
     gate = bool(getattr(a, "gate", False))
-    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}}
+    st = {"git": None, "shared": shared if shared is not None else [], "left": left or {}, "clean": None}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     later: set[str] = set()             # --once: its pieces that wait for room in the budget
     turns: set[str] = set()             # #1571: writers the budget held back while another one works in its own worktree
     stop: dict | None = None
-    first = True
+    first, waits = True, []              # waits: held back by what is at work in the project folder
     approved = getattr(a, "approved_batch", None)
     standing = approved if isinstance(approved, nod.Nod) else None
     st["turns"] = bool(standing)
@@ -1521,8 +1539,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
                     ready = _ready(a, q, gate)
-                    inside = _left_inside(p, st)
-                    busy = inside or any(_writes_here(x[0]) and not x[2] for x in live.values())
+                    st["clean"], inside, waits = None, _left_inside(p, st), []
+                    there = [q["items"][i] for i in inside if i in q["items"]] + [x[0] for x in live.values() if not x[2]]
                     for it in ready:
                         if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
                             break
@@ -1532,7 +1550,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
-                        if standing and _writes_here(it) and (busy or any(map(_writes_here, new))) and _must_share(root, st):
+                        if standing and _in_the_way(it, there + new, root, st):
+                            waits.append(it["id"])
                             if a.once:
                                 later.add(it["id"])
                             continue                    # its turn comes when the one that writes there now has ended
@@ -1570,6 +1589,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     if report.pause():
                         continue
                     report.give_up(held)
+                done += [{"id": i, "skipped": _still_there(st)} for i in waits if st["left"]]
                 return stop or standing and standing.stop() or (_too_dear(holds, approved) if short else None)
             # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
             # seconds, not only when one of ours ends
@@ -1886,7 +1906,6 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     from ..snapshots import sweep
     sweep(p)                # runs whose ccx was killed (with the whole `q run`): interrupted, their spend in the ledger
     done: list[dict] = []
-    left: dict[str, dict] = {}         # {piece: the run whose AI is still at work in the project folder}
     batch = getattr(a, "approved_batch", None)
     if a.q_cmd == "resume" or getattr(a, "nod", None):
         # in progress when the machine stopped: continue the same session where there is one, else start again
@@ -1943,8 +1962,6 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
-                    if _writer(it) and worktree_repo(str(last.get("cwd") or root)) is None:
-                        left[it["id"]] = last
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 run_id = last["run_id"] if last.get("session_id") else it.get("run")
@@ -1955,6 +1972,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     progress |= nod.cut(getattr(a, "nod", None), it, cfg)
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
                     batch.recovered(it, progress)
+    left = {it["id"]: rec for it in wq.load(root)["items"].values() if it["status"] == "doing" and _writer(it)
+            and (rec := _run_record(p, it.get("live"))) and worktree_repo(str(rec.get("cwd") or root)) is None}     # see _left_inside
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True

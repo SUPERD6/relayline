@@ -1520,7 +1520,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    allow_subagents=req.allow_subagents, subagents=req.subagents,
                    budget_usd=req.budget_usd, mcp=req.mcp,
                    step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
-                   queue_run=req.queue_run,
+                   queue_run=req.queue_run, asks_person=req.asks_person,
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
                    merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
