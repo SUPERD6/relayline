@@ -15,7 +15,7 @@ import pytest
 from _own_procs import end_own, is_own
 from ccx import ledger, nod, queue as wq
 from ccx.config import load_config, paths
-from ccx.runners import pid_alive
+from ccx.runners import pid_alive, unreaped
 from test_ccx import ROOT
 from test_nod import DONE, NodEnv
 from test_stop import wait_for
@@ -42,7 +42,7 @@ class ListEnv(NodEnv):
         recs = [r for d in paths().runs.glob("*") if (r := ledger.look_record(d / "run.json")[0]) and r.get("pid")]
         for rec in recs:
             end_own(rec["pid"], rec.get("pid_start"))
-        wait_for(lambda: not any(pid_alive(r["pid"]) and is_own(r["pid"], r.get("pid_start")) for r in recs), 30)
+        wait_for(lambda: not any(pid_alive(r["pid"]) and not unreaped(r["pid"]) and is_own(r["pid"], r.get("pid_start")) for r in recs), 30)
         super().tearDown()
 
     def as_shipped(self):
@@ -221,8 +221,8 @@ class TestOneFolder(ListEnv):
 
     def test_checks_do_not_wait_for_each_other(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(r=[wrote("read", write={}, hang=6)])
-        ids = [self.add(f"r{n}", "--check", SUITE) for n in range(2)]
+        self.answers(r0=[wrote("read", write={}, hang=6)], r1=[wrote("read", write={}, hang=6)])
+        ids = [self.add(w, "--check", SUITE) for w in ("r0", "r1")]
         self.q("nod")
         self.run_list(0, "--lanes", "2")
         self.assertTrue(self.together(*ids))
