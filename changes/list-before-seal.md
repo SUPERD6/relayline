@@ -11,7 +11,8 @@
 - The parts of a split piece use one spending cap together, also when it is the usual one (`[run] max_usd`), which
   each part had for itself until now. `ccx q run --max-usd N` is then one cap for all the parts of one piece. A part
   that others wait for may use what there is, and what it does not use is there for the next; `ccx q run --retry ID
-  --max-usd N` still gives one part its own.
+  --max-usd N` still gives one part its own. What you typed for the list holds for the parts that are still open until
+  you type something else (`0`: no limit).
 - On Windows and macOS, `A.py` and `a.py` count as one file when pieces of a list say what they change.
 - `ccx way` whose last run did not pass its check ends as failed, with exit code 1 and how to go on; it said done.
 - `ccx way --preset`: a docs stage that had done half of its work goes on after its files were put back, instead of
