@@ -2325,6 +2325,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
   `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
+  The first one comes in as it ended: `not_with_it` names the later run whose work stays out until its own piece is accepted.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
   check needs git 2.38 or newer (`merge-tree --write-tree`). Accepting a `--base head` piece

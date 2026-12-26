@@ -1341,6 +1341,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   文件就留在外面；确实该进项目的，手动合并。
   只看文件名：写在普通文件里的密钥认不出来。一块活没提交成时，`not_committed` 说明原因。
   共用一个 worktree 的两块（warm lanes）在同一条分支上：先 accept 前一块再 accept 后一块，或一条命令一起。
+  前一块只收它自己结束时的样子；`not_with_it` 写着后来那次运行的编号，那次的改动等它自己那一块被 accept 才进来。
   合并出来的结果要和 git 事先算出的一样；`branch.<名>.mergeOptions` 或合并钩子让它变了样，就撤回，这时那一行用
   `project_moved` 说明原因，虽然项目本身没动。这项核对需要 git 2.38 或更新版本（`merge-tree --write-tree`）。
   把 `--base head` 的一块验收进更早的分支时，会把它起点之前的提交一起带进去，和直接 `git merge` 一样。
