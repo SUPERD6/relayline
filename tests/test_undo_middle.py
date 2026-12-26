@@ -394,14 +394,8 @@ def test_the_page_does_not_guess_at_both_line_ends(tmp_path):
     assert x.files() == now
 
 
-@pytest.mark.parametrize("other", [False, True])
-def test_a_second_round_that_was_cut_off_on_its_way_in_goes_out_with_the_first(tmp_path, monkeypatch, other):
-    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b"), (d / "d.txt").write_text("d")))
-    before = x.files()
-    x.take()
-    if other:                                              # so that what is moved is a text of its own
-        person(x.work, "a.txt", 25, b"mine\n")
-    x.round(lambda d: (edits(12, b"two\n")(d), (d / "b.txt").unlink(), (d / "c.txt").write_text("c")))
+def killed(monkeypatch, do):
+    """It dies when the files are in place and that is to be written down."""
     real = filemoves.atomic_json
 
     def note(f, what, **more):
@@ -410,34 +404,45 @@ def test_a_second_round_that_was_cut_off_on_its_way_in_goes_out_with_the_first(t
         real(f, what, **more)
     with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
         m.setattr(filemoves, "atomic_json", note)
-        x.take()
+        do()
+
+
+def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    before = x.files()
+    x.take()
+    person(x.work, "a.txt", 4, b"right below\n")
+    x.round(lambda d: (edits(12, b"two\n")(d), (d / "b.txt").unlink(), (d / "c.txt").write_text("c")))
+    killed(monkeypatch, x.take)
     (x.work / "c.txt").unlink()                            # as if it had not come so far
-    if other:
-        person(x.work, "a.txt", 28, b"mine\n")
-    older = filemoves.in_project(x.p, x.runs[:-1])
-    assert [r["run_id"] for r in older] == [x.runs[0]["run_id"]]
-    filemoves.also_changed(x.p, x.runs[-1], older)
-    assert filemoves.taken(x.p, x.runs[-1])["to"] is True
-    filemoves.move_taken(x.p, x.runs[-1], False, older)
-    assert [(s["in"], "to" in s) for s in (filemoves.taken(x.p, r) for r in x.runs)] == [(False, False)] * 2
-    mine = before["a.txt"].replace(b"line 25\n", b"mine\n").replace(b"line 28\n", b"mine\n") if other else before["a.txt"]
-    assert "left" not in filemoves.taken(x.p, x.runs[-1]) and x.files() == {**before, "a.txt": mine}
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    with pytest.raises(swap.Cannot, match="cut off"):
+        filemoves.move_taken(x.p, x.runs[-1], False, filemoves.in_project(x.p, x.runs[:-1]))
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+    x.take()
+    person(x.work, "a.txt", 4, b"line 4\n")
+    assert x.all_out() == 3 and x.files() == before
+
+
+def test_turned_round_and_killed_again_it_goes_where_it_was_sent_last(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\n")
+    killed(monkeypatch, lambda: x.move(False))
+    person(x.work, "a.txt", 28, b"mine\n")                # so that nothing of others' is moved with it any more
+    killed(monkeypatch, lambda: x.move(True))
+    assert (x.work / "b.txt").exists()
+    x.move(False)
+    said = filemoves.taken(x.p, x.runs[-1])
+    assert (said["in"], said["left"], (x.work / "b.txt").exists()) == (False, ["a.txt"], False)
 
 
 def test_what_stayed_is_still_known_after_a_second_kill(tmp_path, monkeypatch):
     x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
     x.take()
     person(x.work, "a.txt", 25, b"mine\n")
-    real = filemoves.atomic_json
-
-    def note(f, what, **more):
-        if f.name == filemoves.TAKEN and "to" not in what:
-            raise KeyboardInterrupt
-        real(f, what, **more)
     for i in range(2):
-        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
-            m.setattr(filemoves, "atomic_json", note)
-            x.move(False)
+        killed(monkeypatch, lambda: x.move(False))
         person(x.work, "a.txt", 28, b"mine\n")
     x.move(False)
     said = filemoves.taken(x.p, x.runs[-1])
@@ -478,7 +483,8 @@ def test_git_merged_the_first_round(tmp_path):
     (b"a\nB\nc\nd\n", b"a\nB\nc\nD\r\n", b"a\r\nb\r\nc\r\nd\r\n", None),                     # both did, not the same
     (b"a\r\nB\r\nc\r\nd\r\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                 # it gave all of them one, that had both
     (b"a\r\nb\r\nc\r\nd\r\n", b"a\r\nb\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                 # and did nothing else
-    (b"a\nB\nc\r\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", b"a\r\nb\r\nc\r\nD\r\n"),  # somebody else did
+    (b"a\nB\nc\r\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                   # somebody else did
+    (b"a\r\nB\r\nc\nd\r\n", b"a\r\nB\r\nD\r\n", b"a\nb\nc\nd\n", None),                        # it gave most of them other ends
     (b"a\r\nB\nc\nd\n", b"a\r\nB\nc\nD\n", b"a\r\nb\nc\nd\n", b"a\r\nb\nc\nD\n"),
     (b"a\nB\n", b"a\nb\n", b"a\nb\n", b"a\nb\n"),                                        # out already
     (b"a\0B\n", b"a\0B\nc\n", b"a\0b\n", None)])

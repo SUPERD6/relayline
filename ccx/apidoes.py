@@ -482,7 +482,8 @@ class Does:
         f = self._seen(a, caller)
         self._over(f, a)
         shown = self._undo_shown(f, a)
-        names = [*shown["restore"], *shown["move_aside"]] if not f.copy else filemoves.names_in(self.p, f.came_in or [f.work])
+        names = [*shown["restore"], *shown["move_aside"]] if not f.copy else filemoves.names_in(self.p, [
+            *(f.came_in or [f.work]), *({"run_id": r} for r in f.copy.get("rounds") or [] if f.cut_off)])
         n = len(names)
         text = self._say("undo_last" if f.stays else "undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
         if rules := touchy(names):
@@ -502,6 +503,8 @@ class Does:
             raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
+        if f.half_in:
+            raise Refused("cannot", self._say("half_in", a))
         if not f.can_undo:
             twice = f.came_in is None                                  # what git merged the first time is under it
             raise Refused("cannot", self._say("undo_twice" if twice else "no_undo", a))
