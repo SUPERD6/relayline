@@ -752,8 +752,8 @@
    "stage": "trial",
    "kind": "write",
    "who": "anyone",
-   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
-   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
+   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
+   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。开工时说好的，整件活都算数：不用谁、指定谁审、用什么检查。现在另说的优先；在 to 里点名让谁接着做，它就又参加了。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
    "confirm": ["person"],
    "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
    "in": {

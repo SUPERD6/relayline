@@ -108,7 +108,24 @@ class Plans:
         self.reads, self.p, self.checks, self.starts = reads, reads.p, dict(checks or {}), {}
 
     def _db(self):
-        return self.reads.seen._db("plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)")
+        return self.reads.seen._db("plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)",
+                                   "wished (caller TEXT, request TEXT, wish TEXT, PRIMARY KEY(caller, request))")
+
+    # ---- what was said of a whole job: who takes no part, who reviews, what checks it ----
+
+    def hold(self, caller: Caller, request: str, wish: dict) -> None:
+        """Noted before the job begins, under the request that begins it: a crash in between loses none of it."""
+        kept_ = {k: wish[k] for k in ("not_these", "reviewer", "no_review", "check") if wish.get(k)}
+        with closing(self._db()) as db:
+            db.execute("INSERT OR REPLACE INTO wished VALUES (?,?,?)", (place(caller), request, json.dumps(kept_)))
+
+    def held(self, jobs: Starts, runs: list[str]) -> dict:
+        """What holds for the job of these runs, oldest first: what the last of them that was asked for here began with."""
+        with closing(self._db()) as db:
+            for row in filter(None, (jobs._row("jobs", "run_id=?", r) for r in reversed(runs))):
+                if found := db.execute("SELECT wish FROM wished WHERE caller=? AND request=?", (row["sender"], row["request_id"])).fetchone():
+                    return json.loads(found[0])
+        return {}
 
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
@@ -317,8 +334,39 @@ class Plans:
         priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
         return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 
-    def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict, git: bool) -> tuple[dict | None, str]:
-        """Who would review, and why, as ccx/review.py picks. Puts into `a` what keeps those out who take no part."""
+    def goes_on(self, args: dict, a: dict, held: dict, who: str, wrote: set[str], root: Path) -> dict:
+        """Puts into `args`, with which `who` goes on with a job, what was `held` of the job and is not said anew in `a`. Returns
+        what holds from now on. wrote: who changed files in it so far."""
+        lang, writes = a.get("lang"), args["mode"] == "write"
+        wish = {**held, **{k: a[k] for k in ("reviewer", "check") if a.get(k)}}
+        if a.get("reviewer"):
+            wish.pop("no_review", None)
+        if a.get("to"):                                    # named now, it takes part after all
+            wish["not_these"] = [x for x in wish.get("not_these") or [] if x != who]
+        barred = wish.get("not_these") or []
+        if any(x in barred for x in (who, (wish.get("reviewer") or {}).get("agent"))):
+            raise Refused("cannot", say("api_takes_no_part", self.p, lang=lang, who=", ".join(barred)))
+        if writes and wish.get("check") and not args.get("check"):
+            if wish["check"] not in self.checks:
+                raise Refused("cannot", say("api_no_check", self.p, lang=lang))
+            args["check"] = wish["check"]
+        flags = args.setdefault("flags", [])
+        if barred:
+            flags.append("--no-fallback")
+        if not writes:
+            return wish
+        if wish.get("no_review"):
+            flags += [] if "--review" in flags else ["--review", "off"]
+        elif wish.get("reviewer") and (a.get("reviewer") or wish["reviewer"]["agent"] != who):       # it does not judge its own work
+            args["reviewer"] = self.reviewer(wish["reviewer"], lang)
+        elif barred:
+            self.reads.rd._timed.pop("cfg", None)
+            self._reviewer(args, {"to": who}, {}, barred, self.reads.rd.cfg(), in_git(root), tuple(sorted(wrote - {who})))
+        return wish
+
+    def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict, git: bool, wrote: tuple[str, ...] = ()) -> tuple[dict | None, str]:
+        """Who would review, and why, as ccx/review.py picks. Puts into `a` what keeps those out who take no part. wrote: who
+        else has a part in the work."""
         if a["mode"] == "read":
             return None, "read"
         if wish.get("no_review"):
@@ -330,15 +378,17 @@ class Plans:
         when = review_tests.trigger(cfg.get("review") or {})
         if when == "off":
             return None, "told_not_to"
-        cands = with_room_first(self.p, cfg, at_full_effort(self.p, cfg, reviewers(cfg, out["to"], find_bin, self.p)))[0]
+        cands = with_room_first(self.p, cfg, at_full_effort(self.p, cfg, reviewers(cfg, out["to"], find_bin, self.p, coauthors=wrote)))[0]
         others = [c for c in cands if c[0] not in barred]
         if not others:
             same = [] if cands else [c for c in same_vendor_reviewers(cfg, out["to"], find_bin, p=self.p) if c[0] not in barred]
-            if cands:                                      # only one who is to take no part could
+            if barred and same:
+                a["reviewer"] = ":".join(same[0])
+            elif barred:                                   # only one who is to take no part could, now or when it is done
                 a["flags"] += ["--review", "off"]
             return (worker(":".join(same[0])), "same_company") if same else (None, "none_free")
         who = worker(":".join(others[0]))
-        if others[0] != cands[0] or len(others) < len(cands):
+        if barred:                                         # who is free, signed in or first is another when the work is done
             a["reviewer"] = ":".join(others[0])            # named, it reviews every change
             out["reviewer"] = a["reviewer"]
             return who, "always"
@@ -366,6 +416,7 @@ class Plans:
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
             if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg(), in_git(root))) != shown["review"]:       # switched off, or it is another now
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
+            self.hold(caller, request(a), wish)
         return self.begin(jobs, args | {"request_id": request(a)}, still)
 
     @staticmethod

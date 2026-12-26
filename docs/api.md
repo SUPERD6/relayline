@@ -110,7 +110,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 | [`text`](#text) | asks | anyone | trial | A long text of a job, a part at a time |
 | [`plan`](#plan) | asks | anyone | trial | From what you want to what would happen. Nothing starts |
 | [`start`](#start) | does | anyone | trial | Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need` |
-| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
+| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
 | [`stop`](#stop) | does | anyone | trial | Stop a job, a project's jobs, or all; those that wait for another job too, and lists (`ccx q`) with their project. What was stopped does not go on by itself later either. Never asks for a check of the person. Every job meant is in exactly one of the three lists |
 | [`accept`](#accept) | does | anyone | trial | Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved |
 | [`undo`](#undo) | does | only you | trial | Take a job's changes back. They are kept aside first; `back` brings them back |
@@ -285,7 +285,7 @@ It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_bui
 
 ### go_on
 
-Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
+Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
 
 you send:
 
