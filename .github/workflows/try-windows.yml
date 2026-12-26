@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install pytest pytest-xdist
-      - run: python -m pytest -q -n 4 tests/test_report_publish.py tests/test_sync_mcp_keys.py tests/test_words_hidden.py tests/test_words_shown_masked.py tests/test_backup.py tests/test_mcp_jobs.py tests/test_onlyperson.py tests/test_context_share.py
+      - run: python -m pytest -q -n 4 tests/test_report_publish.py tests/test_sync_mcp_keys.py tests/test_words_hidden.py tests/test_words_shown_masked.py tests/test_backup.py tests/test_same_named_folders.py tests/test_projects_real_path_1578.py tests/test_projects.py tests/test_check_lines.py tests/test_context_share.py tests/test_transcript.py
