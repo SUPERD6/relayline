@@ -124,7 +124,8 @@ ccx run --to codex --brief-file task.md
 
 - `ccx stop <run>` stops a running delegation and its whole process tree, including an acceptance check that is
   running (recorded as no verdict, not as a failure; a review is not interrupted); `ccx resume <run>` continues it
-  later (when the record has the agent's session).
+  later (when the record has the agent's session). On Linux and macOS a command the agent put in a session of its own
+  can outlive this: ccx then names it, does not end it, and does not say stopped.
 - `ccx stop --all` pauses new dispatch in the current hub before stopping delegations and queues. Check
   `stop_unknown` for unconfirmed exits. The pause survives restarts until a person confirms `ccx stop --lift`.
   Stopping a parent also stops its child runs. To stop a whole queue run, use `runner.run_id` from

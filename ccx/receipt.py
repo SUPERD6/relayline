@@ -363,6 +363,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
+    if left := [x for a in ledger.attempts_of(record) for x in a.get("left_running") or []]:
+        # it was stopped, and these were out of reach (runners.still_at_work)
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+            "programs it started were still running after it was stopped, ccx does not end them: "
+            + ", ".join(f"{x.get('pid')} ({x.get('name') or '?'})" for x in left[:3]) + (" ..." if left[3:] else "")
+            + ". Look at them first: they may still change files")
     if record.get("agent_not_proven"):
         out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):

@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, whochanged
+from ccx import adopt, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, stop, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -123,6 +123,21 @@ class TestStop(Writes):
         self.assertEqual(self.ask("job", id=jid)["job"]["lane"], "doing")
         self.ask("stop", job=jid, request_id="3")
         self.ended(jid)
+
+    def test_what_goes_on_after_a_stop_is_told(self):
+        """#2037: the AI has ended, but not a command that it had put in a session of its own."""
+        real = stop.stop_for_cli
+
+        def some_go_on(*a):
+            return {**real(*a), "status": "stop_unknown", "stopped": False,
+                    "left_running": {"ended": False, "others": [{"pid": 7, "name": "bash", "started": ""}]}}
+        with writes(**HANGS):
+            jid = self.begin()
+        with mock.patch.object(stop, "stop_for_cli", some_go_on):
+            got = self.ask("stop", job=jid, request_id="1")
+        self.assertEqual((got["stopped"], got["stopping"]), ([], []))
+        self.assertIn("bash (7)", got["failed"][0]["why"])
+        self.assertEqual(self.ended(jid)["state"], "stopped")
 
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""

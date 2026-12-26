@@ -634,6 +634,18 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
 
+     On Linux and macOS a sub-agent is asked to end first (`SIGTERM` to its process group), however ccx stops it; what is
+     still in that group after 3 seconds is killed. That gives its CLI the chance to end commands it runs in sessions of
+     their own, which no signal to the group reaches (#2037). Then ccx looks for up to 2 seconds for programs this run
+     started that still run: those with this run's `CCX_PARENT_RUN` in the environment they were started with, and those
+     that ran under the sub-agent when it was stopped. ccx names them and never ends them, since a server may be meant
+     to stay. `ccx stop` then answers `status: stop_unknown` (exit 2) with the numbers and names in
+     `left_running.others`, also when you stop the same run again later or a run that had ended by itself. After a time
+     limit, a cap or a stop they are in `left_running` of that attempt in the run record, and the receipt's `needs_lead`
+     says so. `ccx resume` does not wait for them. Not found: a program that was given another environment and whose
+     parent had already ended, one of another user, and all of them where `/proc` is not readable as ccx's own. Tried
+     with stand-in agents only; how the real CLIs act on `SIGTERM` has not been measured.
+
      On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
      it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
      whose parent has already exited, and ccx waits up to 5 seconds until they are gone, so that nothing keeps the

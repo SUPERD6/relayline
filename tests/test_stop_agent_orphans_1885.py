@@ -123,9 +123,10 @@ def test_ctrl_c_while_it_is_still_starting_ends_it(work, windows_job):  # noqa: 
     def begun(pid):
         started.append(pid)
         raise KeyboardInterrupt
-    with mock.patch.object(runners, "kill_tree", side_effect=kill_tree) as kill, pytest.raises(KeyboardInterrupt):
+    with mock.patch.object(runners, "end_tree", side_effect=runners.end_tree) as end, pytest.raises(KeyboardInterrupt):
         go(work, "nopipe", "hang", on_start=begun)
-    kill.assert_called_once_with(started[0])
+    end.assert_called_once_with(started[0], mock.ANY)
+    assert not pid_alive(started[0])
 
 
 def test_what_it_left_on_purpose_outlives_a_normal_end(work, windows_job):  # noqa: F811
