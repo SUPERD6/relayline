@@ -471,6 +471,9 @@ def test_the_words_around_a_key_stay_as_they_were():
             assert line.count(w) - after_a_key.count(w) <= now.count(w) <= line.count(w), (words, line, now)
     assert fewer > 1000
     assert " ./run.sh " in repofiles.shown_command(("srv", "--use-token", "--password=a b", "./run.sh", "--api-key=c d"), 200)
+    twice = ("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh")
+    assert repofiles.shown_command(twice, 200) == repofiles.shown(" ".join(twice), 200)
+    assert repofiles.shown_command(("s", *["--key='a b'"] * 3, "./b.sh")) == "s " + "--key=[redacted] " * 3 + "./b.sh"
 
 
 def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):
