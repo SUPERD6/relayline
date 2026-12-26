@@ -159,6 +159,10 @@ class TestStop(Writes):
                 self.assertIn("Not sure." if n else f"bash ({kid.pid})", got["failed"][0]["why"])
                 self.assertEqual(got["failed"][0]["yourself"], "look")
                 self.assertEqual(self.ask("stop", all=True, request_id=f"all{n}"), got)                # its answer got lost
+                if n:                                                      # words there are in English only are marked so, once
+                    for _ in range(2):
+                        zh = self.ask("stop", all=True, request_id="zh", lang="zh")
+                        self.assertEqual([x["why"].count("ccx 的原话（英文）") for x in zh["failed"]], [1])
         kid.kill()
         kid.wait()
         self.assertEqual(self.ask("stop", all=True, request_id="all0"), {"stopped": [], "stopping": [], "failed": []})
