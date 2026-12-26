@@ -17,8 +17,9 @@ import json
 import math
 import os
 import re
+import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -415,6 +416,23 @@ def windows(readings: list[dict]) -> dict:
             last[r["window"]] = r
     return {win: {**w, "at": last[win]["ts"], "minutes": last[win].get("window_minutes")}
             for win, w in pace(readings).items()}
+
+
+AVOID_ABOVE = 0.8
+_no_share: set[str] = set()         # said once each
+
+
+def avoid_above(cfg: dict) -> float:
+    """The setting of that name. What is no share from 0 to 1 (80 for 80 %, written by hand) would never be reached: the
+    default counts then, and ccx says so."""
+    raw = (cfg.get("quota") or {}).get("avoid_above", AVOID_ABOVE)
+    with suppress(TypeError, ValueError):
+        if type(raw) is not bool and 0 <= float(raw) <= 1:
+            return float(raw)
+    if repr(raw) not in _no_share:
+        _no_share.add(repr(raw))
+        print(f"ccx: quota.avoid_above = {raw!r} is no share from 0 to 1; ccx goes by {AVOID_ABOVE}", file=sys.stderr, flush=True)
+    return AVOID_ABOVE
 
 
 def is_tight(w: dict, limit: float) -> bool:

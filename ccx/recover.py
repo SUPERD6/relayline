@@ -110,11 +110,11 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
     return spent if spent is not None else growth, total
 
 
-def unread(cli: str, sid: str | None, since: float) -> bool:
+def unread(cli: str, sid: str | None, since: float, home: Path | None = None) -> bool:
     """Has this conversation itself (not its sub-agents) used something since then that its file records in a form ccx
     does not know (#1564)? By the reader `partial_usage` has. False for a tool whose reader does not tell."""
     lost: list = []
-    _partial(cli, sid, "", None, since, None, lost=lost)
+    _partial(cli, sid, "", None, since, None, home, lost=lost)
     return bool(lost)
 
 
@@ -124,6 +124,13 @@ def stream_floor(cli: str, stdout: str) -> dict:
     stream has no usage before the end, or nothing there."""
     from . import sessions
     return sessions.stream_floor(cli, stdout)
+
+
+def home_of(cli: str, env: dict, cwd: Path | None = None) -> Path | None:
+    """The folder a CLI started with `env` keeps its sessions in, where that names one; None: the usual one."""
+    from .agents import NAMES, get
+    home = env.get(get(cli).home_env) if cli in NAMES else None
+    return (cwd or Path()) / Path(home).expanduser() if home else None
 
 
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
@@ -138,7 +145,7 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
     if cli == "codex" and sid:
         from .agents.codex import _checked_total
         start = _checked_total(before)
-        spent, reading = _codex_attempt(sid, since, before=before, lost=lost)
+        spent, reading = _codex_attempt(sid, since, home, before=before, lost=lost)
         total = _checked_total(reading, start)
         if spent and any(spent.values()):
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
@@ -152,7 +159,7 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
                   short: list | None = None) -> tuple[dict, dict | None]:
     """What an attempt that ended without its final usage line spent: (usage, Codex's running total to remember
     for the session, or None); empty usage: nothing could be read back, so what it spent is unknown. Claude: its
-    transcript's rows since the attempt began (`since`; `home`: its config folder), never the stream (#818). Codex: its per-request records since the attempt began (`since`); older Codex without them:
+    transcript's rows since the attempt began (`since`), never the stream (#818); `home`: its config folder, of either. Codex: its per-request records since the attempt began (`since`); older Codex without them:
     the growth of its running total over `before`, the total already counted for the session."""
     return _partial(cli, sid, stdout, cwd, since, before, home, short=short)[:2]
 
@@ -504,6 +511,7 @@ def held_by_me(run_dir: Path) -> bool:
     return bool(held) and held[1].get("pid") == os.getpid() and held[1].get("host") == socket.gethostname()
 
 
+BROKE_OFF = "its ccx process ended before the run finished (closed window, crash or kill); "
 STUCK_NOTE = ("closing this run failed at least {n} times after its ccx process ended (its run.json may have a field of "
               "an unexpected shape); ccx no longer retries it, and the record stays `running`. To let ccx try once more: "
               "fix that field in {dir}/run.json, delete {dir}/final.lock.{n}, then run `ccx show` or `ccx stats`")
@@ -570,7 +578,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
                     (f"the disk was full when it ended ({diskroom.FULL}): what the sub-agent answered could not be written "
                      "down, its files are where it left them; " if diskroom.marked(d) else
-                     "its ccx process ended before the run finished (closed window, crash or kill); ")
+                     BROKE_OFF)
                     + (left_note(left, d.name) if left else f"continue with `ccx resume {d.name}`"),
                     "sweep", attempt_kind="killed"):
             out.append(d.name)

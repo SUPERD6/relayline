@@ -353,6 +353,8 @@ def _changed(p, rid: str, cwd: Path, since: float) -> str | None:
         snap = json.loads((p.runs / rid / "undo.json").read_text(encoding="utf-8"))
         left, repo = snap["after"], Path(snap["repo"])
         now = tree_state(cwd)
+        if (was := snap.get("end_branch")) is not None and was != (ref := git(cwd, "symbolic-ref", "-q", "HEAD").stdout.strip()):
+            return f"branch {ref.removeprefix('refs/heads/')} is checked out" if ref else "another commit is checked out, on no branch,"
         if left and now:
             as_left = [{k: s.get(k) for k in ("head", "tree")} | {"new": {unquoted(n): t.get(unquoted(n)) for n in s["untracked"]
                                                                           if not unquoted(n).startswith(".ccx/")}}

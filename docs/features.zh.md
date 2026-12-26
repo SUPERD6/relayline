@@ -324,7 +324,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 1. Claude（主）按 5 项给任务打分（改 2 个文件、单模块、目标清楚、风险低、有现成写法），写一段不到 200 字的简报，只写目标、要看的文件、怎样算完成。
 2. 执行 `ccx run --from claude --files 2 --coupling one --clarity goal "…"`。ccx 调用 task-routing 技能，算出每个“智能体:模型:强度”的成功率和每次成功的花费，挑出 `codex:gpt-6.1-sol:medium`。如果算下来自己做更划算、或者应该先拆开，就直接告诉主导，不派。`ccx run --dry-run …` 只看选档、什么都不跑（不起子智能体、不写账本、不抽 A/B 样本）：列出会试的各档、`planned_first_rung`（路由选的首档）、`first_rung`（实际从哪档开跑）和 `rung_why`——厂商、模型、强度各一句理由，只取这次选档真正用到的信号（你用 `--to` / `--model` / `--effort` / `--tier` / `--provider` 指定的、角色表、task-routing 的难度、学到的通过率和候选、分级表或关键词、额度）；开跑前首档被改动时另有 `changes`（`strict_escalate` 下限、便宜档先试、本账号没有的模型、每日预算）。不能和 `--bg` 一起用。和只显示路由选择的 `ccx route` 不同，它会走一遍真实运行开跑前的各步（strict 下限、便宜档先试、模型替换、provider 密钥、预算），所以 `first_rung` 就是现在开跑会从哪档开始。它不探测额度（用已保存的读数），但可能像 `ccx route` 一样更新本地的登录检查缓存。开了 A/B 自己做抽样（`ab_self_rate`）或 H11 trial 时，真实运行可能被抽成“自己做”；dry-run 显示的是不抽样时的选择。真实运行在账本里记同样的 `planned_first_rung` 和 `rung_why`，再加 `actual_first_rung`：第一个真正接手任务的档。因容量、额度或模型不可用被停下、由 ccx 换成别的档的尝试不算，所以这类切换或开跑前首档被改动后两者不同（没有任何档接手时为 `null`）；某档做失败后升档，两者仍相同，升档过程看 `escalated`。运行记录和 `ccx show --full` 三项都有；平时的回答只在两者不同时写出这两档，`rung_why` 只留 `changes`。在终端里看的人还会多一行 `Rung: …`。这些都不改任何默认，也不改选档本身。
 3. ccx 在后台调用 `codex exec -m gpt-6.1-sol -c model_reasoning_effort="medium" …`。会话 ID 一出现就存盘。Codex 自己读文件、改代码、跑测试，这部分 token 花的是 Codex 账号的额度。
-4. Codex 必须按 JSON schema 回报：`status / summary / files_changed / verification / …`。check 通过、审查通过或没跑、没有要主导看的东西（没有 hint、open question、next_step、审查 note、L2 合并或项目答复、弱的或覆盖未知的 check 等）时，主导只拿到一行 JSON（summary、改动文件、diffstat、check、recap；`"view": "line"`；`--worktree` 运行还带一个精简的 `commit_state`：状态、`next` 里的提交命令、前 5 个未提交文件和总数，recap 末尾加 "N files uncommitted, see commit_state.next"），而不是之后每轮都要重读的完整结果；要看完整结果用 `ccx show <run_id>`，`ccx config set output.lead full` 恢复成每次给完整结果。完整结果里不打空的字段、只是重复别处的字段和选型号的理由（#1852）；检查没过或没跑、没审过、git 里有没收尾的事、各种提示都照样写。`ccx show <run_id> --full` 打印整份记录，什么都不省；`output.lead full` 也什么都不省。Claude 只读这一小段，再自己看一眼 `git diff`，确认测试真的跑过，然后 `ccx verify <run_id> --ok 1`。check 通过时会写明它是在什么上通过的：`check passed (covers: tests/test_x.py)` 列出 pytest / unittest 命令点到的测试文件（目录会展开；别的命令写"not known"），用了过滤或节点 id 只跑其中一部分时加 `(only -k …)`；子智能体改过其中某个文件或它们上层的 `conftest.py` 时标 `basis changed`（检查依据被改动），只往里加了测试时写"tests added by the sub-agent in …"，新写的测试文件写"written by the sub-agent"或"only tests the sub-agent wrote"。结果、recap 那一行、`ccx show` 和账本里都有。check 跑到的测试文件全是子智能体这次新写或改过的，就不算普通 ok：kind 记 `ok_self_checked`（退出码仍是 0；`check.basis` 和 `needs_lead` 写"未经独立验证"，`ccx ui` 请人确认，不会被自动判对）。`[escalate] on_self_checked` 决定还做什么：`review`（默认）交给审查、对照任务原文核对，`rung` 先升一档重做，`off` 只打标记。只读运行如果什么都没答（summary 为空），不算 ok：kind 记 `no_answer`，并提示换更强的档位再问一次。
+4. Codex 必须按 JSON schema 回报：`status / summary / files_changed / verification / …`。check 通过、审查通过或没跑、没有要主导看的东西（没有 hint、open question、next_step、审查 note、L2 合并或项目答复、弱的或覆盖未知的 check 等）时，主导只拿到一行 JSON（summary、改动文件、diffstat、check、recap；`"view": "line"`；`--worktree` 运行还带一个精简的 `commit_state`：状态、`next` 里的提交命令、前 5 个未提交文件和总数，recap 末尾加 "N files uncommitted, see commit_state.next"），而不是之后每轮都要重读的完整结果；要看完整结果用 `ccx show <run_id>`，`ccx config set output.lead full` 恢复成每次给完整结果。完整结果里不打空的字段、只是重复别处的字段和选型号的理由（#1852）；检查没过或没跑、没审过、git 里有没收尾的事、各种提示都照样写。`ccx show <run_id> --full` 打印整份记录，什么都不省；`output.lead full` 也什么都不省。Claude 只读这一小段，再自己看一眼 `git diff`，确认测试真的跑过，然后 `ccx verify <run_id> --ok 1`。check 通过时会写明它是在什么上通过的：`check passed (covers: tests/test_x.py)` 列出 pytest / unittest 命令点到的测试文件（目录会展开；别的命令写"not known"），用了过滤或节点 id 只跑其中一部分时加 `(only -k …)`，`--ignore` 略过的写 `(without …)`，`conftest.py` 里有 `collect_ignore` 时写 `(a list in … may leave some out)`；子智能体改过其中某个文件或它们上层的 `conftest.py` 时标 `basis changed`（检查依据被改动），只往里加了测试时写"tests added by the sub-agent in …"，新写的测试文件写"written by the sub-agent"或"only tests the sub-agent wrote"。结果、recap 那一行、`ccx show` 和账本里都有。check 跑到的测试文件全是子智能体这次新写或改过的，就不算普通 ok：kind 记 `ok_self_checked`（退出码仍是 0；`check.basis` 和 `needs_lead` 写"未经独立验证"，`ccx ui` 请人确认，不会被自动判对）。`[escalate] on_self_checked` 决定还做什么：`review`（默认）交给审查、对照任务原文核对，`rung` 先升一档重做，`off` 只打标记。只读运行如果什么都没答（summary 为空），不算 ok：kind 记 `no_answer`，并提示换更强的档位再问一次。
    收据的 `agent` / `model` / `effort` 表示最终执行者（紧凑输出的 `model` 仍为 `model/effort`），原始选择另存
    `requested_agent` / `requested_model`。最后去的那家或型号和一开始派给的不一样时，紧跟在 `headline` 后面的 `who_changed`（终端里是 `Result:` 那一行）
    写明派给了谁、去了谁那里、为什么，例如 `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`。配额改派后的一行结果及 recap 加上 `reassigned claude→codex (quota)`，
@@ -377,7 +377,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 
 **停止整个 hub 的派活（#1353，实验性，只用假 CLI 测过）**
 
-`ccx stop --all` 先暂停这个 hub 的新派活，再停止正在跑的委派和队列（Linux 和 macOS 上，互不相干的最多 8 个一起停）。JSON 按 `stopped` 和 `stop_unknown` 分组列出每项证据。有一项没确认就退出 2，按对应的 `hint` 检查。`unreachable` 列出要手动停的四类工作。应用里的智能体线程和定时任务去对应应用停，ccx 没启动的会话去原来的终端或应用停，之前通过 `ccx relay continue <packet> --launch` 启动的智能体去运行它的终端停。
+`ccx stop --all` 先暂停这个 hub 的新派活，再停止正在跑的委派和队列（Linux 和 macOS 上，互不相干的最多 8 个一起停）。JSON 按 `stopped` 和 `stop_unknown` 分组列出每项证据。有一项没确认就退出 2，按对应的 `hint` 检查。在 Linux 和 macOS 上，早先已经被停掉或中途断掉的运行，只要它启动的程序还在这台电脑上跑，每次再问也都会列在 `stop_unknown` 里（`left_running.others`，查不到的情形见下文，#2078）；会改文件的运行到了限额换另一家接着做的，前一家留下的程序也一样。运行自己正常结束时留下的服务不列。没能看全所有程序时，`note` 会说。`unreachable` 列出要手动停的四类工作。应用里的智能体线程和定时任务去对应应用停，ccx 没启动的会话去原来的终端或应用停，之前通过 `ccx relay continue <packet> --launch` 启动的智能体去运行它的终端停。
 
 即使重启或有任务没确认停下，暂停仍然有效。续跑、队列、批量任务、接力启动、`ccx send` 和看板即时推送都不能再派活。`ccx say --now` 仍会把消息写入看板一次，返回 `now.paused: true` 和退出码 0，无需重发。仍可用 `ccx show`、`ccx q ls`、`ccx ui` 和 `ccx stop`。如果由子智能体执行 `--all`，为让它能返回结果，它自己和上级任务会保留在 `stop_unknown` 里。主会话要在这条委派链之外再运行一次 `ccx stop --all`。
 
@@ -885,7 +885,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1，你自己加的那家没写也是）。写在 `[providers.*]` 里的都按付费算，用登录账号的、用你自己服务器的也一样：型号要有价格（`prices."<型号>"`，免费的写 0），想多花就写 `daily_usd`。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。每个上限（`daily_usd` 和 `paid_daily_usd`）都留出四分之一给正在发的那次请求，因为它花多少要等它结束才知道：上限 2 美元，花到 1.5 就停下，也不再开新的。一次请求自己就超过这四分之一，或几件活同时都在发最后一次，还是可能超。问这类智能体一句（`ccx ask` 等一次性的）也会留下会话文件，ccx 要从那里读途中花了多少；`sessions.archive` 照常收走它。今天干过活的某次运行，记录一时读不到（被锁住或坏了），当天的钱就按占满算，按量付费的一件也不开工（坏了的到午夜为止），提示里会说是哪一次。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。下面几种途中停不住，所以那一次可能超过上限：只在结束时才报用量的（Gemini CLI、没写 `usage_log` 的模块，开工时会说明）；会话文件找不到、打不开，或里面的用量是 ccx 不认识的写法；ccx 没了而它还在干的。它结束时报了多少，就算多少；什么都没报、或它的 ccx 已经没了的，按它占的整份算，超出那份的部分不知道是多少，也没算进去。完全算不到的：在 ccx 外面用同一把密钥花的钱，以及另一个 hub 的 ccx（比如另一台电脑上的）花的钱。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1090,7 +1090,7 @@ Claude 报告的 `cost_usd`、token 用量及 API 等价估算 `ae_usd` 只写�
 [quota]
 auto_refresh_min = 60  # 0 或 false 关闭自动刷新；显式 --refresh 仍可用
 probe_timeout = 15    # 每家探针超时秒数
-avoid_above = 0.8
+avoid_above = 0.8     # 0 到 1 的比例
 routing = "on"        # "off" 关闭新增的配额排序
 ```
 
@@ -1134,7 +1134,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 
 `off` / `on`：你看过开关。两边不一致时按严的算：你说 `on` 就算开着；ccx 读到开着，你说 `off` 也不算。`ok`：一直可以接着花真钱。写日期：到那天结束为止可以；
 拒绝派活时给的就是这种写法，日期填重置那天。这个同意只由你来给：ccx 派出去的 AI 打这条命令，不会生效，会留着等你看（[威胁模型](threat-model.zh.md)）。正在做的活不会在过线时掐断：
-结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。升级到另一家更强的型号时，轮到它了会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
+结束时过了线，回执里的 `paid_overflow` 会写明；额度已经用完的，还会写明可能花了真钱。一次运行里每再起一个 AI（换一家，或同一家再来一次、升一档），轮到它了都会再看一次：会接着花真钱的就跳过（回执里的 `passed_over`），后面没有别家就停在这里。只用假命令行试过。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。点名（`--to`，MCP 派活工具里是 `to`）只是说谁先做，不是不许别家接手：
@@ -1148,7 +1148,11 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   打开了 `run.go_on`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
 - **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
   `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
-  超时的不换家：它可能还在写文件，活停在它那里并说清楚。
+  到了时间上限（`defaults.timeout_sec`）还在干活的不换家：可能只是活太长。活停在它那里并说清楚。
+- **卡住没动静的，换一家。** 前提是你设了 `run.stall_minutes`（出厂是 0 = 关）。ccx 先把卡住的那家停掉，确认它的程序都停干净了，再让另一家接着做；
+  谁能接看 `defaults.crash_fallback`，和突然断掉一样（第一行写 `stuck without output`）。确认不了就不换：它启动的程序还在跑，或 ccx 没能全部看一遍
+  （`tree_job`）。这时活停在那里，`takeover.not_switched` 写明原因。ccx 看不出来的情形见
+  [卡住检测](timeouts.zh.md#卡住检测实验性默认关)。只用假 CLI 试过。
 - **接手的不能比你点名的型号弱。** 接手那家的型号按 task-routing 的能力值不能更低，思考强度也不能更低：`opus` / `xhigh` 换成
   `gpt-6-astra` / `xhigh`，不会因为任务只有一句话就换成便宜型号。能力值里没有的那家（Antigravity），看你在 tiers.toml 里给它填了哪一档：
   填在哪一档，就算它够格接那一档的活。点名的型号算在它自家型号不比它弱的最低那一档（同一个型号填在好几档时，算最高的那档）；填在 T4，T4 管得到的都能接。那一档没填时，理由里会写明要加哪一行。没有够格的，或者说不清点名的型号有多强，就不换。比的是额度用完时正在干活的那个型号，
@@ -1170,14 +1174,14 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
   派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
   给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。
-- **前一家留下还在跑的程序。** 换家之前，ccx 最多等 5 秒，让前一家启动的程序自己结束。突然断掉的，只要还有一个在跑就不换，
+- **前一家留下还在跑的程序。** 换家之前，ccx 最多等 5 秒，让前一家启动的程序自己结束。突然断掉或卡住的，只要还有一个在跑就不换，
   `takeover.not_switched` 会点名。额度用完或型号满载的照样换，免得留着一个服务就卡住整件活：接手的一家会被告知哪些程序还在跑、动手改之前先看清它是什么；
   前一家那次尝试的 `left_running` 和回执的 `needs_lead` 里也有，返修之后也还在；后来接手的那家再突然断掉时，这些已经点过名的不再拦着换家。ccx 一个都不结束，所以突然断掉以后，为下一次留着的助手程序（比如构建守护进程）会让活停在那里，等人来看。Linux 和 macOS 上，另起会话的程序靠环境里带的这次运行的编号来认
   （macOS 不让看它自带程序的环境）；Windows 上只认得出最后一次尝试里父进程链没断的。不看的情形：`blocked` 或 `failed` 后升档升到另一家，以及只读的活因额度或满载换家（#2064；只用假 CLI 试过）。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 
-鉴权、超时等错误不算额度用完；突然断掉看上面的 `defaults.crash_fallback`。每次运行只在 `run.json` 保存 `quota_at_start`；
+鉴权、超时等错误不算额度用完；突然断掉和卡住看上面的 `defaults.crash_fallback`。每次运行只在 `run.json` 保存 `quota_at_start`；
 读取快照不增加账本行、不修改已有运行，也不写 Codex 读数缓存。route/run 在单次调用内复用读数，结束即清除；
 探针会替换刚刷新的那家读数。探针不是派活，不创建运行目录或账本行，也不计入账本的
 attempts/requests 统计。`ccx doctor` 多一行只读配额摘要。
@@ -1372,6 +1376,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   其他命令没能拿到锁时，会提示对应运行的判定没有写入。请核对现状后重试。后台检查会跳过正在写入的运行。
   如果保存判定失败，ccx 会在解锁前核对记录。记录没变时会尝试撤回本次合并。若可能只写了一部分，
   会保留合并以便恢复。请先核对分支、判定和队列再重试。
+  项目目录里没进 git 的东西，不管有没有被忽略，都不会被盖掉：这一块带来同名文件时，收下会被拒绝，点名是哪个，什么也不动；把你那份移走再收一次就行。合并正在跑的那一刻别新建同名文件：查完到 git 写之间有一小段空当。
   `ccx q accept` 在项目目录里合并，再在那里跑联合验收，所以跑完之前别动项目。期间有人把项目切到别的分支，或在同一个分支上
   提交了东西：检查通过也不算验收，从确认过的那个分支上撤回这次合并（不动别的分支；本来就在分支里的提交留着），这一批停下；该行多出 `project_moved`
   （发生了什么）和 `warning`（怎么办）。只是改了文件或 `git add` 了的：仍算验收，这一批停下，和以前一样。`rolled_back`
@@ -1481,7 +1486,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - 密钥文件已经 `git add` 但没提交时，它就在撤回要用的那份内容里。这时 ccx 不长期留那一份：回执会写明，撤回和以前一样大约两周内有效。
 - 文件超过 5 万个，或 git 没有的内容超过 2 GB 时，不存整个文件夹，回执会写，撤回照旧。副本没存成的，回执也会写，活照干。
 - **文件里写过什么，副本里就留着什么。** 把项目连 `.git` 文件夹一起打包、同步或复制（从本机路径 `git clone` 也算），旧内容会跟着走，从没提交过的文件也一样；推送不会。
-  写在普通文件里的密钥认不出来，会照样存进副本。像密钥的文件不进副本，也不进 ccx 做的提交，但它的内容可能还留在 `.git` 里那些没人引用的
+  写在普通文件里的密钥认不出来，会照样存进副本。git 里已经有的文件，不管叫什么名字，也照样进副本、进 ccx 做的提交。
+  像密钥的新文件两边都不进，但它的内容可能还留在 `.git` 里那些没人引用的
   对象中，等 git 自己清理（`git gc`，一般约两周后）才没有：ccx 要知道一次运行改了什么，得让 git 把整个文件夹收一遍。
   要把整个文件夹交给别人时，别带 `.git`，或从你推送的地方重新 clone 一份。
 - ccx 从不删副本，总共超过 500 MB 时提醒你一次。想让 git 清掉：在 `git rev-parse --git-path objects/pack` 说的文件夹里，删掉内容以

@@ -63,7 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import preflight as PF  # noqa: E402
 import r2  # noqa: E402
 import shared_context_ab as SC  # noqa: E402
-from common import HIDDEN, ROOT, append_jsonl, archive_hub, completion_cost_summary, make_repo, read_jsonl, score  # noqa: E402
+from common import HIDDEN, ROOT, append_jsonl, archive_hub, completion_cost_summary, make_repo, may_change, read_jsonl, score  # noqa: E402
 from tasks_r2 import COMPOUND, PIECES, TRAPS2, piece_brief  # noqa: E402
 
 from ccx import ledger  # noqa: E402
@@ -299,6 +299,7 @@ def ccx_argv(*args: str) -> list[str]:
 def m4_unit(u: dict, a, iso: PF.Unit, env: dict, job: PF.Job) -> dict:
     mat, pieces = m4_material(u["task"])
     make_repo(mat, iso.repo)
+    may_change(iso.repo, iso.hub)
     pf = iso.work / f"{iso.key}.plan.json"           # outside the checkout: it stays clean, so worktrees are made
     pf.write_text(json.dumps(m4_plan(pieces, iso.repo, MODEL["m4"]), indent=1), encoding="utf-8")
     argv = ccx_argv("batch", str(pf), "--from", "user", *(["--merge"] if u["arm"] == "merge" else []))
@@ -334,6 +335,7 @@ def m4_unit(u: dict, a, iso: PF.Unit, env: dict, job: PF.Job) -> dict:
 def m3_unit(u: dict, a, iso: PF.Unit, env: dict, job: PF.Job) -> dict:
     task = M3_TASKS[u["task"]]
     make_repo(task, iso.repo)
+    may_change(iso.repo, iso.hub)
     m, e = MODEL["m3"]
     argv = ccx_argv("run", "--mode", "write", "--new", "--no-ab", "--force", "--label", u["label"], "--to", "codex",
                     "--model", m, "--effort", e, "--review", "off", "--no-escalate", "--no-fallback", "--parallel",
@@ -368,6 +370,7 @@ def m3_unit(u: dict, a, iso: PF.Unit, env: dict, job: PF.Job) -> dict:
 def m5_unit(u: dict, a, iso: PF.Unit, env: dict, job: PF.Job) -> dict:
     task = M5_TASKS[u["task"]]
     make_repo(task, iso.repo)
+    may_change(iso.repo, iso.hub)
     sid = f"b3m5-{iso.key}".replace(".", "-")
     f = iso.claude_dir / "projects" / "lead" / f"{sid}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)

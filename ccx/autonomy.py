@@ -597,7 +597,7 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str, seen: dict |
     return why
 
 
-def _assessed(said: dict, told: set[str]) -> list[str]:
+def assessed(said: dict, told: set[str]) -> list[str]:
     """#1134: what assessment.assess says against an automatic merge, for each of its keys the record's own fields
     have not refused already (`told`: "check", "review", "delivery"); [] for a run that ended finished and done
     with its check and review passed. The stricter reading wins, with one exception kept as before: a check that
@@ -797,7 +797,7 @@ def _by_hand(repo: Path, branch: str, wt: Path) -> str:
 def _failed(m: dict) -> str:
     """Why `merge_branch` could not merge: the files in conflict by name (`shown`) with the kinds git gives
     (`content`, `modify/delete`, as far as the end of its output that is kept has them), else git's own words as they
-    are, e.g. when an untracked file of the project would be overwritten: free text, not one of ccx's commands."""
+    are: free text, not one of ccx's commands."""
     if not m["conflicts"]:
         return m["error"]
     kinds = list(dict.fromkeys(re.findall(r"^CONFLICT \(([a-z/ -]+)\)", m["error"], re.M)))
@@ -1153,11 +1153,26 @@ def committed_matches(wt: Path, sha: str, checked: str, out: list[str] | None = 
     return staging.same_but(wt, checked, tree, out or [])
 
 
+def in_way(there: list[str] | None) -> str:
+    """Why nothing was written: these files of the person would be lost, or (None) nobody can tell whether any would."""
+    if there is None:
+        return "git cannot tell which files this would write, so nothing was touched (git 说不出这次会写哪些文件，所以什么都没动)"
+    more = f" and {len(there) - 5} more" if len(there) > 5 else ""
+    return (f"{', '.join(map(shown, there[:5]))}{more}: there in the project folder and not in git, and this work brings a file of that name; "
+            "nothing was touched. Move or rename yours first, then ask again (项目里有同名的文件，没进 git，合并会把它盖掉，所以什么都没动；"
+            "先把你那份移走或改名，再来一次)")
+
+
 def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref: str | None = None) -> dict:
     """`git merge --no-ff branch` into what repo has checked out; on failure the merge is aborted, so the
     project is as it was. `ref` (a commit sha) merges that commit instead of whatever the branch is at by then, the
-    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error}"""
+    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error, in_way: [files] when something that
+    git does not have lies where the merge would write, or that cannot be told: then git was not started}"""
+    from . import inway
     _, prev = _git(repo, "rev-parse", "HEAD")
+    there = inway.by_merge(repo, ref or branch)
+    if there is None or there:
+        return {"merged": False, "prev": prev, "head": prev, "conflicts": [], "in_way": there or [], "error": in_way(there)}
     rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)
     if rc != 0:
         from .workspace import _git_z

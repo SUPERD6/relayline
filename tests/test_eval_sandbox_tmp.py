@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "eval"))
 import preflight as PF
 import codex_tmp as CT
+from common import may_change
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE = ROOT / "tests" / "fakes" / "fake_codex.py"
@@ -77,6 +78,7 @@ def test_eval_tmp_reaches_first_exec_and_resume_outside_checkout(tmp_path, monke
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
     u = PF.Unit(key="one", work=repo.parent, repo=repo, hub=tmp_path / "hub", codex_workspace_tmp=True)
     env = PF.prepare(u)
+    may_change(repo, u.hub)
     log = tmp_path / "calls.jsonl"
     env.update({"FAKE_TMP_ROOT": "cwd", "FAKE_LOG": str(log),
                 "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1", "CCX_AB_RATE": "0", "PYTHONIOENCODING": "utf-8",

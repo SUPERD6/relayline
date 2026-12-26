@@ -400,7 +400,7 @@ ADAPTER = Adapter(
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
-    live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
+    live_cost=True, usage_live="session", home_env="CLAUDE_CONFIG_DIR", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS, model_limit=model_limit, stand_in="ccx.agents.standin_claude:TOOL",
     paid_where="claude.ai, Settings > Usage",

@@ -463,6 +463,7 @@ class Client:
         self.heard_at, self.ask_at, self.spent = time.monotonic(), SILENT_S, False
 
     def idle(self) -> None:
+        self.tell_used()
         self.slowed()
         silent = time.monotonic() - self.heard_at
         if not self.opts["quota"] or self.running or silent < self.ask_at:
@@ -518,14 +519,18 @@ class Client:
             return
         self.agent.send({"id": msg["id"], "error": {"code": -32601, "message": f"ccx does not offer {method}"}})
 
-    # --- what the agent reports ---------------------------------------------------------------------------------
-    def update(self, u: dict) -> None:
-        kind = u.get("sessionUpdate")
-        if self.log and self.busy and time.monotonic() - self.logged_at >= ALIVE_EVERY_S:      # for --max-usd (ccx/livecap.py)
+    def tell_used(self) -> None:
+        """What its log says it used, for --max-usd (ccx/livecap.py): also while it is silent, as one is whose helpers work."""
+        if self.log and self.busy and time.monotonic() - self.logged_at >= ALIVE_EVERY_S:
             self.logged_at = time.monotonic()
             if (now := self.used()) != self.last_told:
                 self.last_told = now
                 emit("usage", **now)
+
+    # --- what the agent reports ---------------------------------------------------------------------------------
+    def update(self, u: dict) -> None:
+        kind = u.get("sessionUpdate")
+        self.tell_used()
         if kind == "config_option_update":
             if isinstance(u.get("configOptions"), list):
                 self.options = [o for o in u["configOptions"] if isinstance(o, dict)]

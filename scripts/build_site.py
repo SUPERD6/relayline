@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
 MADE = ".built-by-ccx.json"
+sys.path.insert(0, str(ROOT))
+from ccx import firstchange  # noqa: E402
 
 # (from, to, extra args, fake status, verdict) — a small, varied week of work
 SAMPLE = [
@@ -58,9 +60,12 @@ def sample_dashboard(out: Path) -> None:
                 raise SystemExit(f"ccx {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
 
         ccx("init")
+        firstchange.agree(t / "work", "made by this script", t / "hub")
         for i, (frm, to, extra, status, verdict) in enumerate(SAMPLE):
             out_run = ccx("run", "--from", frm, "--to", to, "--new", *extra, f"sample task {i + 1}", status=status)
-            if verdict is not None and out_run.get("run_id"):
+            if not out_run.get("run_id"):
+                raise SystemExit(f"sample task {i + 1} did not start:\n{json.dumps(out_run, indent=1)}")
+            if verdict is not None:
                 ccx("verify", out_run["run_id"], "--ok", str(verdict))
         out.parent.mkdir(parents=True, exist_ok=True)
         r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "report", "--no-lead", "--out", str(out)],

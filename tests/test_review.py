@@ -785,6 +785,18 @@ class TestReviewRun(Env):
         self.assertNotIn("rereview", out["review"])
         self.assertFalse(list(Paths(self.hub).runs.glob("*/end.json")))
 
+    def test_a_folder_given_through_a_link_holds_in_the_fix_round(self):
+        link = self.work.parent / "link"
+        try:
+            link.symlink_to(self.work, target_is_directory=True)
+        except OSError:
+            self.skipTest("no links here")
+        (self.work / "sub").mkdir()
+        self.go("--review", "on", "--cwd", str(link / "sub"), review_seq="issues,pass", env_extra={
+            "FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n;{self.work / 'new.py'}=made = 1\n",
+            "FAKE_FILES_CHANGED": f"{link / 'a.py'};{link / 'new.py'}"})
+        self.assertEqual(["+made = 1" in c["prompt"] for c in self.reviews()], [True, True])
+
     def test_fix_rereview_focus_shows_the_fix_and_keeps_undo(self):
         from ccx.config import Paths
         runs = Paths(self.hub).runs
