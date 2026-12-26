@@ -408,3 +408,18 @@ def test_reused_replacement_number_does_not_revive_an_archived_target(notes):
         f.write('{"seq": 2, "text": "different"}\n{"seq": 3, "text": "alpha"}\n')
     memory.add(notes, "gamma", by="claude", supersedes=1)
     assert "alpha" in [e["text"] for e in memory.live_entries(notes)]
+
+
+def test_an_older_copy_of_a_note_in_force_is_not_offered_for_cleanup(notes):
+    """`ccx mem stale` says to replace what is listed, and replacing one copy ends them all, the fresh one too.
+    `compact` is what folds the copies into one line."""
+    today = memory.time.strftime("%Y-%m-%dT%H:%M:%S")
+    with memory.open_append(memory._journal(notes)) as f:
+        for seq, ts, text in ((1, "2026-01-01T00:00:00", "same words"), (2, "2026-01-01T00:00:00", "nobody uses me"),
+                              (3, today, "same words")):
+            f.write(json.dumps({"seq": seq, "ts": ts, "by": "claude", "topic": "general", "text": text}) + "\n")
+    assert [e["seq"] for e in memory.unused(notes)] == [2]
+    assert [e["seq"] for e in memory.stale(notes)] == [2]
+    memory.compact(notes)
+    assert notes.memory_index.read_text(encoding="utf-8").count("- same words\n") == 1
+    assert memory.entries(notes) == []
