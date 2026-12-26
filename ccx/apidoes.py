@@ -22,6 +22,7 @@ from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
 from .runroot import in_folder
+from .wholejob import only_looked
 
 GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
 YES_FOR = 600                # seconds a yes can be given after it was asked for
@@ -156,8 +157,10 @@ class Does:
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
-            # no words: what broke off is taken up as it was, a question too. With words, or after its answer: the work goes on
-            as_was = rec if not a.get("say") and "work_run" not in rec else f.work
+            # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
+            # broke off, it is the work that goes on
+            last = f.job.last
+            as_was = last if not only_looked(last) and (f.asks() or not a.get("say")) else f.work
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])

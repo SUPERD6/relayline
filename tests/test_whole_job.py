@@ -142,15 +142,33 @@ class TestAQuestionAfterTheReview(Whole):
         self.assertEqual((self.work / "a.py").read_text(), "x = 2")
 
     def test_a_question_that_broke_off_goes_on_as_a_question(self):
-        """One press, no words: nobody asked for a change. With words it is a correction, as after any question."""
+        """One press, or the answer to what it asks: nobody asked for a change. Other words are a correction, as after any question."""
         first = self.work_with_problems(review="pass")["run_id"]
-        with mock.patch.dict(self.env, {"FAKE_STATUS": "quota"}):
-            self.assertFalse(self.ask_about(first)["ok"])
+        for i, (how, words, mode) in enumerate((("quota", {}, "read"), ("blocked", {}, "read"), ("quota", {"say": "start at 2"}, "write"))):
+            with self.subTest(how, **words):
+                with mock.patch.dict(self.env, {"FAKE_STATUS": how}):
+                    self.assertFalse(self.ask_about(first)["ok"])
+                look = self.ask("look")
+                page, = look["jobs"]
+                with mock.patch.dict(os.environ, {"FAKE_STATUS": "done"}):
+                    if how == "blocked":
+                        need, = [n for n in look["needs"] if n["in_words"]]
+                        self.ask("answer", need=need["id"], say="a.py", request_id=str(i))
+                    else:
+                        self.ask("go_on", job=page["id"], seen=page["rev"], request_id=str(i), **words)
+                    self.ended(page["id"])
+                first = max(map(self.rec, self.rounds()), key=lambda r: r["ts"])
+                self.assertEqual(first["mode"], mode)
+                first = first["run_id"]
+
+    def test_after_the_answer_the_work_goes_on_also_when_it_was_taken_back(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        self.ccx("undo", first, "--apply")
+        self.ask_about(first)
         page, = self.ask("look")["jobs"]
-        with mock.patch.dict(os.environ, {"FAKE_STATUS": "done"}):
-            self.ask("go_on", job=page["id"], seen=page["rev"], request_id="1")
-            self.ended(page["id"])
-        self.assertEqual(max(map(self.rec, self.rounds()), key=lambda r: r["ts"])["mode"], "read")
+        self.ask("go_on", job=page["id"], seen=page["rev"], request_id="1")
+        self.ended(page["id"])
+        self.assertEqual(max(map(self.rec, self.rounds()), key=lambda r: r["ts"])["mode"], "write")
 
     def test_the_cards_ask_once(self):
         first = self.work_with_problems()["run_id"]
