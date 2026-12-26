@@ -132,6 +132,12 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
                         "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
+        elif r["waits_for"] and r["run_id"] not in gone_on:
+            text, words = (("stopped and waits for an answer", '"YOUR ANSWER"') if r["waits_for"] == "answer" else
+                           ("stopped at a limit (quota, login or budget) and nobody went on with it", ""))
+            out.append({"kind": "run", "id": r["run_id"], "text": text,
+                        "next": f"ccx show {r['run_id']}; then ccx resume {r['run_id']} {words}".rstrip()
+                                + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue
         needs.append(r["cwd"])

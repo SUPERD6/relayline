@@ -296,6 +296,39 @@ def test_a_cut_off_run_keeps_what_it_needs_until_someone_says_it_is_over(proj, h
     assert out["mode"] == "applied" and out["worktrees_cleared"] == 1 and not talk.exists()
 
 
+@pytest.mark.parametrize("why, text", [
+    ({"kind": "ok", "ok": True, "result": {"status": "blocked", "open_questions": ["blue or red?"]}}, "waits for an answer"),
+    ({"kind": "quota"}, "limit"), ({"kind": "capacity"}, "limit"), ({"kind": "max_usd"}, "limit"),
+    ({"kind": "error", "auth_problem": True}, "limit")], ids=["asks", "quota", "full", "budget", "login"])
+def test_a_run_that_waits_keeps_its_worktree_until_someone_goes_on_or_settles_it(proj, why, text):
+    root, p = proj
+    wt = worktree(root, "r-1")
+    d = record(p, wt, "r-1", **{"state": "finished", "ok": False, "mode": "write", **why})
+
+    def kept():
+        r = cli(p, "project", "prune", "--cwd", str(root))
+        return [w["reason"] for w in json.loads(r.stdout)["worktrees"]["kept"]]
+    said, = closing.preview(root, p)["unfinished"]
+    assert (said["kind"], said["id"]) == ("run", "r-1") and text in said["text"] and "ccx resume r-1" in said["next"]
+    assert kept() == ["unfinished"]
+    out = closing.close(root, p, anyway=True)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists()
+    went = record(p, wt, "r-2", state="finished", ok=True, kind="ok", resumed_from="r-1")
+    assert kept() == [] and closing.preview(root, p)["unfinished"] == []
+    shutil.rmtree(went)
+    assert kept() == ["unfinished"]
+    assert cli(p, "verify", "r-1", "--dismiss").returncode == 0         # as it says
+    assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists() and d.exists()
+
+
+def test_what_only_ccx_waited_for_keeps_nothing(proj):
+    """A reviewer without quota: another one did it. A piece of a queue: the queue says what becomes of it."""
+    root, p = proj
+    record(p, root, "r-1", state="finished", kind="quota", label="review:r-0")
+    record(p, root, "r-2", state="finished", kind="quota", label="q:q1")
+    assert closing.preview(root, p)["unfinished"] == []
+
+
 def no_review_yet(p, cwd, rid: str, **more):
     """A finished run whose review waits until another company can work again (`review.late`)."""
     d = record(p, cwd, rid, state="finished", ok=True, kind="ok", review={"verdict": "not-run", "owed": True}, **more)
@@ -390,7 +423,7 @@ def test_problems_are_not_settled_by_a_run_that_went_on(proj, later):
     d, wt, _ = waiting(proj, verdict={"ok": True, "ts": 1})
     change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="accepted")
     record(p, wt, "r-2", state="finished", resumed_from="r-1", **later)
-    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["r-1"]
+    assert "r-1" in [u["id"] for u in closing.preview(root, p)["unfinished"]]
     kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
     assert [w["reason"] for w in kept] == ["unfinished"]
 

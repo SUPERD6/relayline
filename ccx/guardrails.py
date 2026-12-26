@@ -396,7 +396,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, review, by_hand, judged}
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, review, by_hand, judged}
     (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
@@ -460,7 +460,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         at_work = _at_work(p, rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(rec),
-                     "settled": bool(rec.get("verdict") or rec.get("dismissed")),
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec),
                      "review": review, "by_hand": owed.left_to_you(rec) if review else "",
                      "judged": bool(review and (v := rec.get("verdict")) and isinstance(v, dict) and not v.get("soft"))})
         total_runs += 1
@@ -1017,7 +1017,7 @@ class RunAt(NamedTuple):
     run_id: str
     cwd: Path
     piece: str          # of a queue; "": it was for none
-    open: bool          # at work, cut off and nobody went on with it or set it aside, or with its review unsettled
+    open: bool          # at work; cut off or waiting (waits_for) and nobody went on with it or set it aside; its review unsettled
     waits: bool         # it could change files, and nobody said yes to it, set it aside or took it over
     wrong: bool         # judged wrong
 
@@ -1034,6 +1034,19 @@ def _went_on_from(rec: dict) -> str | None:
     return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec)) else None
 
 
+def waits_for(rec: dict) -> str:
+    """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
+    without one), "quota" (or a login, or a higher limit); "" for nothing. Not a review or another run of ccx's own, and
+    not a piece of a queue: the queue says what becomes of that."""
+    if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or _is_answer(rec)
+            or str(rec.get("label") or "").startswith((*ledger.OWN_LABELS, "q:"))):
+        return ""
+    said = rec.get("result")
+    if isinstance(said, dict) and said.get("status") == "blocked":
+        return "answer"
+    return "quota" if rec.get("auth_problem") or rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") else ""
+
+
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
     seen, gone_on, taken_over, looks = [], set(), set(), {}
@@ -1043,7 +1056,7 @@ def runs_places(p: Paths) -> list[RunAt]:
             cwd = workspace.canonical(Path(rec["cwd"]))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
-        cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
+        cut_off = waits_for(rec) or rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
         review = owed.unsettled(p, rec)
         label = str(rec.get("label") or "")
         said = assessment.assess(rec)["decision"]
