@@ -2,6 +2,7 @@
 file that git does not track is put back like any other. Real git, the real command line, fake sub-agents."""
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -12,7 +13,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui, undoback, viewdata, viewreader, workspace  # noqa: E402
+from ccx import filemoves, ui, undoback, untracked, viewdata, viewreader, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.untracked import MARKS_MAX  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
@@ -212,25 +213,41 @@ def test_a_folder_where_a_file_was_is_said_before_anybody_agrees(proj, name):  #
     assert code == 2 and "are folders now" in out["refused"] and everything_of(proj) == was
 
 
-def test_what_has_no_copy_stays_on_the_record(proj):  # noqa: F811
-    """The rest goes; and whoever asks later is told that it was not all."""
+@pytest.mark.parametrize("ignored", [False, True])
+@pytest.mark.parametrize("by", ["run", "me"])
+def test_what_has_no_copy_stays_on_the_record(proj, by, ignored):  # noqa: F811
+    """The rest goes; and whoever asks later is told that it was not all. Who changed it, ccx does not know for sure."""
+    if ignored:
+        proj.commit({".gitignore": ".env\n"})
     proj.put({".env": SECRET})
-    run = write(proj, "open('.env','a').write('more'); open('a.txt','w').write('A')")
+    run = write(proj, "open('a.txt','w').write('A')" + ("; open('.env','a').write('more')" if by == "run" else ""))
+    if by == "me":
+        (proj.work / ".env").write_bytes(SECRET + b"more")
     code, out = undo(proj, run, "--apply")
     note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
     assert code == 2 and out["applied"] is True and note["not_restored"] == [".env"] and note["as_before"] is False
+    said = viewdata.undo_state(viewreader.Reader(Paths(proj.hub)), {"run_id": run, "mode": "write", "state": "done"})[1]
+    assert said["undo_left"]["not_restored"] == [".env"] and "as_before" not in said
 
 
-def test_what_was_written_later_and_has_no_copy_is_named_and_does_not_make_it_half_an_undo(proj):  # noqa: F811
-    proj.put({".env": SECRET})
-    run = write(proj, "open('a.txt','w').write('A')")
-    (proj.work / ".env").write_text(SECRET.decode() + "more", encoding="utf-8")
+@pytest.mark.parametrize("what", ["number", "size"])
+def test_an_older_file_of_yours_put_over_a_new_one_of_the_run_is_seen(proj, monkeypatch, what):  # noqa: F811
+    """Also when the run's file was too big to be read at its end, or came after those that are."""
+    run = write(proj, "open('y.py','w').write('y'); open('z.py','w').write('its own')")
+    note = proj.runs / run / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    monkeypatch.setattr("ccx.untracked.MARKS_MAX" if what == "number" else "ccx.untracked.MARK_HASH_TOTAL", 1)
+    left = untracked.blobs(proj.work, snap["after"]["untracked"])
+    assert list(left) == ["y.py"]
+    snap |= {"end_blobs": left, "end_stamps": undoback.stamps(proj.work, snap["after"]["untracked"], left)}
+    note.write_text(json.dumps(snap), encoding="utf-8")
+    old = proj.work.parent / "z.py"
+    old.write_text("mine", encoding="utf-8")
+    os.utime(old, (1_600_000_000, 1_600_000_000))
+    shutil.copy2(old, proj.work / "z.py")
+    was = everything_of(proj)
     code, out = undo(proj, run, "--apply")
-    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
-    assert code == 2 and out["applied"] is True and note["no_copy"] == [".env"] and not note.get("not_restored")
-    rec = {"run_id": run, "mode": "write", "state": "done"}
-    said = viewdata.undo_state(viewreader.Reader(Paths(proj.hub)), rec)[1]
-    assert said["undo_no_copy"] == [".env"] and "as_before" not in said and "undo_left" not in said
+    assert code == 2 and "z.py" in str(out["changed_since"]) and everything_of(proj) == was
 
 
 def test_only_the_spelling_of_its_name_was_changed(proj):  # noqa: F811

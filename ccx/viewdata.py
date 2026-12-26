@@ -153,7 +153,6 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
-    `undo_no_copy`: files that are not as before and never had a copy: named, though all that ccx could take back is back;
     `undo_unsure`: files that are back, but maybe with other line ends; `as_before`: nothing is left and every file was compared;
     `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
     if rec.get("state") == "running" or rec.get("mode") != "write":
@@ -178,9 +177,9 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
             left[f"{k}_n"] = len(v)
     if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
         left["group"] = True
-    named = {word: [n.encode("utf-8", "replace").decode("utf-8") for n in done[k] if isinstance(n, str)][:UNDO_LIST_MAX]
-             for k, word in (("not_compared", "undo_unsure"), ("no_copy", "undo_no_copy")) if isinstance(done.get(k), list)}
-    return False, {"undone": float(ts), **({"undo_left": left} if left else {}), **{k: v for k, v in named.items() if v},
+    unsure = done.get("not_compared")
+    unsure = [n.encode("utf-8", "replace").decode("utf-8") for n in unsure if isinstance(n, str)][:UNDO_LIST_MAX] if isinstance(unsure, list) else []
+    return False, {"undone": float(ts), **({"undo_left": left} if left else {}), **({"undo_unsure": unsure} if unsure else {}),
                    **({"as_before": True} if done.get("as_before") is True and not left else {})}
 
 

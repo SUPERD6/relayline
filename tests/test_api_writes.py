@@ -979,7 +979,7 @@ class TestNoGit(Calls):
         (self.work / "big.bin").write_bytes(b"1" * (keptgit.BIG_BYTES + 1))              # never copied, and changed since
         ask = self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]
         done = self.ask("confirm", token=ask["confirm"]["token"])["done"]
-        self.assertEqual((done["did"], (self.work / "a.py").read_text(), done["job"]["undone"]), (True, "x = 0\n", True))
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "undone" in done["job"]), (True, "x = 0\n", False))      # it may be the job's
         self.assertIn("big.bin", ask["confirm"]["say"])
         self.assertIn("big.bin", done["say"])
         self.assertNotIn("as_before", done["job"])
