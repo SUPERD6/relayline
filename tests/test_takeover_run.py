@@ -38,7 +38,7 @@ if work:
     if os.environ.get("CRASH_CHILD") and not os.path.exists(os.environ["CRASH_CHILD"]):       # what the first one leaves running
         import subprocess
         q = subprocess.DEVNULL
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=q, stdout=q, stderr=q,
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=q, stdout=q, stderr=q,
                                  start_new_session="CRASH_SESSION" in os.environ)
         Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
     if n in {crash_on!r}:
@@ -209,14 +209,16 @@ class TestRun(AdapterEnv):
 
     def leaving(self, own_session, **env):
         """A write job whose first agent, Codex, leaves a program running: (the answer, the record, that program's number)."""
+        started = {}
         f = self.tmp2 / f"child{len(list(self.tmp2.glob('child*')))}"
 
         def end():
             for pid in noted(f):
-                end_own(pid, proc_start(pid))
+                end_own(pid, started.get(pid))
                 wait_for(lambda: not pid_alive(pid), 30)             # Windows deletes no folder that a program is in
         self.addCleanup(end)
         r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(f), **({"CRASH_SESSION": "1"} if own_session else {}), **env})
+        started.update({pid: proc_start(pid) for pid in noted(f)})
         out = json.loads(r.stdout)
         return out, self.rec(out["run_id"]), int(f.read_text())
 
@@ -245,10 +247,31 @@ class TestRun(AdapterEnv):
                 self.assertRegex(prompt, rf"Still running, started by the one before you: .*\({pid}\)")
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
 
+    def test_one_that_the_job_went_on_beside_keeps_nobody_from_going_on_later(self):
+        self.antigravity_model()
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        out, rec, pid = self.leaving(os.name != "nt", FAKE_STATUS_CODEX="quota")
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex", "claude", "antigravity"], rec.get("takeover"))
+        self.assertTrue(pid_alive(pid))
+        self.assertEqual([[x["pid"] for x in a.get("left_running", [])] for a in rec["attempts"]], [[pid], [], []])
+
+    def test_the_receipt_of_a_fix_round_names_it_too(self):
+        from ccx import delegate, wholejob
+        from ccx.receipt import left_behind
+        p = Paths(self.tmp2 / "other")
+        (p.runs / "r2").mkdir(parents=True)
+        row = {"left_running": [{"pid": 4242, "name": "node", "started": "2026-12-26T00:00:00Z"}]}
+        fix = delegate.link_fix(p, {"run_id": "r1", "review": {"verdict": "issues"}, "attempts": [{"agent": "codex", **row}, {"agent": "claude"}]},
+                                {"run_id": "r2", "attempts": [{"agent": "claude"}]})
+        self.assertEqual(left_behind(fix), ["4242 (node)"])
+        self.assertEqual(wholejob.left_in(fix), [row])                      # for a question about it
+
     def test_what_ends_in_time_is_not_named(self):
         with mock.patch("ccx.runners.left_others", side_effect=[[(4242, "node", "")], []]), \
                 mock.patch("ccx.runners.still_at_work", return_value=([], True)):
-            takeover_run.note_left(rec := {"attempts": [{"agent": "codex"}]}, (1, None, "r"))
+            takeover_run.note_left(rec := {"attempts": [{"agent": "codex"}]}, (1, None, rec))
         self.assertNotIn("left_running", rec["attempts"][0])
 
     def run_here(self, codex="crash", **patches):

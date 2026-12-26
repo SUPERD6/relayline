@@ -1579,6 +1579,8 @@ def link_fix(p: Paths, record: dict, fix: dict) -> dict:
     """Write on the fix round `fix` which run it belongs to and what the two cost together."""
     run_id = record["run_id"]
     fix["review_of"], fix["first_review"] = run_id, record["review"]
+    if left := [*wholejob.left_in(record), *(fix.get("work_left") or [])]:
+        fix["work_left"] = left
     try:                               # the lead sees what the whole chain cost, not only its last run
         fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
                                                              or [fix["run_id"]])])
@@ -2136,7 +2138,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
-    ended = (None, None, run_id)         # the last agent's process: (pid, its start, its run)
+    ended = (None, None, record)         # the last agent's process: (pid, its start, its run)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
     words_before: list[str] = []         # the last words of those that had this job, for the one that goes on
@@ -2574,7 +2576,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
-        ended = (record.get("pid"), record.get("pid_start"), run_id)        # for what it may have left running (takeover_run)
+        ended = (record.get("pid"), record.get("pid_start"), record)        # for what it may have left running (takeover_run)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
