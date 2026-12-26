@@ -1666,10 +1666,10 @@ class TestTheReceiptOfOneThatDied(Case):
     @unittest.skipIf(os.name == "nt", "Windows: ccx ends what is left with the job it runs in")
     def test_what_it_left_at_work_is_seen(self):
         self.then = ("import subprocess; "
-                     "subprocess.Popen(['sleep', '15'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
-        # it is started twice (a cheap model, then a dearer one), and both of what it left still run; a Mac shows only the last
+                     "subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+        # it is started twice (a cheap model, then a dearer one), and both of what it left still run; a Mac may show only the last
         both = "" if sys.platform.startswith("linux") else "?"
-        self.assertRegex(self.died()["hint"], rf"once sleep \(\d+\)(, sleep \(\d+\)){both} has ended \(it still ran\)")
+        self.assertRegex(self.died()["hint"], rf"once sleep \((\d+)\)(, sleep \((?!\1\))\d+\)){both} has ended \(it still ran\)")
 
     def test_a_fault_in_the_hint_loses_no_result(self):
         from ccx import takeover_run
