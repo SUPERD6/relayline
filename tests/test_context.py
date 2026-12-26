@@ -12,11 +12,11 @@ from ccx.sync import sync_all, uninstall  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
-def transcript(path: Path, turns: int, cached: int) -> Path:
+def transcript(path: Path, turns: int, cached: int, model: str = "claude-opus-5-5") -> Path:
     lines = [{"type": "user", "message": {"content": "hi"}}]
     for i in range(turns):
         lines.append({"type": "assistant", "sessionId": "s1", "timestamp": "2026-10-24T10:00:00Z",
-                      "message": {"id": f"m{i}", "model": "claude-opus-5-5",
+                      "message": {"id": f"m{i}", "model": model,
                                   "usage": {"input_tokens": 10, "cache_creation_input_tokens": 500,
                                             "cache_read_input_tokens": cached, "output_tokens": 200}}})
     lines.append({"type": "assistant", "isSidechain": True, "message": {"id": "side", "usage": {"input_tokens": 9}}})
@@ -43,6 +43,26 @@ class TestHint(Env):
                 shown.append(n)
         self.assertEqual(shown, [30, 50, 90, 170, 330])
         self.assertEqual(context.hint(p, "codex", hook), "")                  # no per-turn hook for Codex yet
+
+    def test_the_price_of_a_long_request_and_of_a_model_without_one(self):
+        """Haiku 5.5 takes five times the price for a request over 100k; no known price is not $0."""
+        import time
+        from unittest import mock
+        from ccx import usage
+        p = Paths(self.hub)
+        hook = {"session_id": "s1", "transcript_path": str(self.work / "t.jsonl")}
+        transcript(self.work / "t.jsonl", 30, 200_000, "claude-haiku-5-5")
+        self.assertIn("≈ $0.010 a turn", context.hint(p, "claude", hook))            # 200k cached: not $0.002
+        transcript(self.work / "t.jsonl", 60, 200_000, "claude-unheard-of-9")
+        text = context.hint(p, "claude", hook)
+        self.assertIn("what a turn costs is not known, 60 turns", text)
+        self.assertNotIn("$", text)
+        e = {"agent": "claude", "role": "lead", "ts": time.time(), "usage": usage.usage_dict(cached=200_000)}
+        rows = [{**e, "session": "a", "model": "claude-haiku-5-5"}, {**e, "session": "a", "model": "claude-haiku-5-5"},
+                {**e, "session": "b", "model": "claude-unheard-of-9"}]
+        with mock.patch.object(usage, "lead_events", return_value=(rows, [])):
+            got = {s["session"]: (s["usd_per_turn"], s["usd_total"]) for s in context.sessions(p)}
+        self.assertEqual(got, {"a": (0.01, 0.02), "b": (None, None)})
 
     def test_a_machine_turn_gets_no_hint_and_does_not_count(self):
         from ccx.board import MARK
