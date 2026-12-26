@@ -1214,7 +1214,7 @@ def _maybe_there_before(repo: Path, staged: list[str], before: set[str], at_star
     whether it was there cannot be told). In doubt a file stays: also when git cannot say what it ignores.
     #1222: `at_start(paths)` says which of them the .gitignore files of the start ignored (see _ignored_at_start),
     when the run changed one: they stay too."""
-    folded = {_folded(b.rstrip("/")) for b in before} | {_folded(b[:i]) for b in before for i, c in enumerate(b) if c == "/"}       # a folder made a repository
+    folded = {_folded(b.rstrip("/")) for b in before}
     out = [x for x in staged if _folded(x) in folded or x == ".ccx" or x.startswith(".ccx/")]
     rest = [x for x in staged if x not in out]
     if rest:
@@ -2571,7 +2571,7 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     gone = {n for n in restore if n in (changed or ()) and kind[n] == "gone"
             and (keptgit.active() or any(isinstance(s.get("wrote"), dict) and s["wrote"].get(n) != [] for s in seen))}
     if gone:                                     # a repository inside: what the run left there is in no list
-        gone -= {row.partition("\t")[2] for row in _git_z(repo, "ls-tree", "--full-tree", base, "--", *sorted(gone))[1] if row.startswith("160000 ")}
+        gone -= {row.partition("\t")[2] for row in _git_z(repo, "ls-tree", "-r", "--full-tree", base)[1] if row.startswith("160000 ")}
     tracked = [n for n in restore if n in gone or kind[n] in ("file", "other") and (n in (changed or ()) or n in new)]
     ran: set[str] = set()
     for e in ends:
@@ -2589,10 +2589,15 @@ def _made(repo: Path, base: str, of_group: list[dict], there: set[str]) -> tuple
     for s in of_group:
         end = s.get("after") if isinstance(s.get("after"), dict) else {}
         loose |= _names_of(end.get("untracked")) or set()
-        for tree in filter(None, (end.get("tree"), s.get("end_index"))):         # the first has no repository that was only added
-            rc, names = _git_z(repo, "diff", "--no-renames", "--diff-filter=A", "--name-only", base, str(tree))
-            staged |= {*names, *(end.get("big") or ())} if rc == 0 else set()
+        rc, names = _git_z(repo, "diff", "--no-renames", "--diff-filter=A", "--name-only", base, str(end["tree"])) if end.get("tree") else (1, [])
+        staged |= {*names, *(end.get("big") or ())} if rc == 0 else set()
     return loose - there, staged - there
+
+
+def _repos_in(repo: Path, trees: list) -> set[str]:
+    """The repositories of their own that are entries of these trees."""
+    return {name for t in trees if t for said, _, name in (row.partition("\t") for row in _git_z(repo, "ls-tree", "-r", "--full-tree", str(t))[1])
+            if said.startswith("160000 ")}
 
 
 def _unseen(repo: Path, base: str, names: set[str], shown: set[str], closed: tuple[str, ...]) -> list[str]:
@@ -2729,7 +2734,7 @@ def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -
 
 def ignored_left(names: list[str]) -> str:
     return ("left as they are, because they may have been there before the run, or be somebody's work since: git ignores them, or did when "
-            f"the run started, or they are in a folder that became a repository of its own: {_names(names)}")
+            f"the run started, or that could not be told, or they are repositories of their own, which undo never moves: {_names(names)}")
 
 
 def _same_as_left(repo: Path, names: list[str], ends: list[dict]) -> set[str]:
@@ -3286,7 +3291,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     for x in uncertain.intersection(restore):
         if kind[x] != "dir":
             kind[x] = "unknown"
-    late_tracked, late_new, told, carried, unseen, repos = [], [], "", [], [], set()
+    late_tracked, late_new, told, carried, unseen = [], [], "", [], []
     if not git_failed:
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files, kind,
                                                            {*pairs.values(), *staged_pairs.values()},
@@ -3312,17 +3317,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         unseen = _unseen(repo, base, {*ran_loose, *ran_staged}, {n.rstrip("/") for n in (*untracked, *changed, *before_untracked)}, closed)
         if declared is not None:
             unseen = restrict(unseen, declared)
-        # a repository of its own is `sub/` to git, and `sub` once it is in the index
+        # A repository inside this one (`sub/` to git, and `sub` once it is in the index) is never moved: git says nothing of what
+        # is in it, which may be from before the run or somebody's work since. One that was there when the run ended is named
+        at_end = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked | _repos_in(repo, [s.get("end_index") for s in of_group])
         repos = {n for n in restore if ends is not None and n in added and kind[n] == "dir" and _index_gitlink(repo, n)}
-        ran_repos = {n for n in repos if n in ran_staged or f"{n}/" in ran_loose}
-        late_tracked += sorted(repos - ran_repos)
-        # a folder with files from before the run that was made a repository: git lists only its name, so it stays
-        unseen += [n for n in new_files if n.endswith("/") and any(b.startswith(n) for b in before_untracked)]
+        late_tracked += sorted(n for n in repos if n not in at_end and f"{n}/" not in at_end)
+        repos = {n for n in repos if n not in late_tracked and f"{n}/" not in before_untracked}
+        restore = [n for n in restore if n not in repos]
+        unseen += [*repos, *(n for n in new_files if n.endswith("/") and (n not in late_new or n[:-1] in at_end))]
         late_new = [n for n in late_new if n not in unseen]
-        out_again = {n for n in late_new if n.endswith("/") and n[:-1] in ran_staged}
-        late_new = [n for n in late_new if n not in out_again]
-        mixed = sorted({*mixed, *(n for n in ran_repos if f"{n}/" not in before_untracked and undoback.written_since(repo, [f"{n}/"], last)),
-                        *undoback.written_since(repo, sorted(out_again), last)})
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
@@ -3338,7 +3341,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     left_ends = sorted(set(flips) - set(ours))
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
-    if mixed := [n for n in mixed if kind.get(n) != "dir" or n in repos]:
+    if mixed := [n for n in mixed if kind.get(n) != "dir"]:
         later = _later_runs(p, run_id, snap, repo, broken, sorted({*left, *mixed, *other_names}), set(joined))
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left]

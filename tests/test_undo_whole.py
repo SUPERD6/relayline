@@ -102,18 +102,6 @@ def test_what_was_written_in_it_after_it_was_taken_out_of_the_index_stays(proj, 
     refused(proj, run, "new.py")
 
 
-def test_a_repository_the_run_made_with_an_older_ccx_and_your_commits_in_it_stays(proj):  # noqa: F811
-    run = write(proj, "import subprocess as s\ns.run(['git','init','-q','sub']); open('sub/x','w').write('x'); open('a.txt','w').write('two\\n')")
-    note = proj.runs / run / "undo.json"
-    snap = json.loads(note.read_text(encoding="utf-8"))
-    for k in ("end_ts", "end_stamps"):
-        snap.pop(k)
-    note.write_text(json.dumps(snap), encoding="utf-8")
-    time.sleep(0.05)
-    (proj.work / "sub" / "mine").write_text("mine", encoding="utf-8")
-    refused(proj, run, "sub/")
-
-
 LOG = "open('build.log','w').write('log\\n'); open('a.txt','w').write('two\\n')"
 
 
@@ -173,36 +161,72 @@ s.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x',
 open('a.txt', 'w').write('two\\n')"""
 
 
-@pytest.mark.parametrize("by", ["run", "me"])
+def repo_stays(proj, run):  # noqa: F811
+    """The rest is undone, and the repository `sub` is as it was, and named."""
+    was, entries = everything_of(proj), proj.git("ls-files", "-s", "sub")
+    code, out = undo(proj, run, "--apply")
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert (code, out["applied"], note["as_before"], [n.rstrip("/") for n in note["left_ignored"]]) == (2, True, False, ["sub"]), out
+    assert {n: x for n, x in everything_of(proj).items() if n != "a.txt"} == {n: x for n, x in was.items() if n != "a.txt"}
+    assert (proj.work / "a.txt").read_text() == "one\n" and proj.git("ls-files", "-s", "sub") == entries
+
+
+@pytest.mark.parametrize("by", ["run", "me", ""])
 @pytest.mark.parametrize("then", ["", "out", "work", "out work"])
-def test_a_repository_the_run_made_that_was_given_to_git(proj, by, then):  # noqa: F811
-    before = everything_of(proj)
+def test_a_repository_the_run_made_is_never_moved(proj, by, then):  # noqa: F811
     run = write(proj, REPO + ("\ns.run(['git','add','sub'], check=True)" if by == "run" else ""))
     if by == "me":
         proj.git("add", "sub")
     if "out" in then:
         proj.git("reset", "-q")
     if "work" in then:
-        time.sleep(0.05)
         (proj.work / "sub" / "mine").write_text("mine", encoding="utf-8")
-        code, out = undo(proj, run, "--apply")
-        assert code == 2 and out["applied"] is False and (proj.work / "a.txt").read_text() == "two\n" and (proj.work / "sub" / "mine").exists()
-        assert [n.rstrip("/") for n in out["changed_since"]] == ["sub"]
-    else:
-        undone(proj, run, before)
+    repo_stays(proj, run)
 
 
+@pytest.mark.parametrize("name", ["sub/x.txt", "sub/deep/x.csv"])
 @pytest.mark.parametrize("then", ["", "add", "add out"])
-def test_a_folder_of_yours_that_the_run_made_a_repository_stays(proj, then):  # noqa: F811
-    proj.put({"sub/x.txt": b"mine\n"})
-    do = REPO.replace("'commit', '-qm'", "'commit', '-qam'") + ("\ns.run(['git','add','sub'], check=True)" if then else "")
-    run = write(proj, do)
+def test_a_folder_of_yours_that_the_run_made_a_repository_stays(proj, then, name):  # noqa: F811
+    proj.commit({".gitignore": "*.csv\n"})                                  # which git lists nowhere, before the run and after
+    proj.put({name: b"mine\n"})
+    run = write(proj, REPO + ("\ns.run(['git','add','sub'], check=True)" if then else ""))
     if "out" in then:
         proj.git("reset", "-q")
+    repo_stays(proj, run)
+
+
+@pytest.mark.parametrize("does", ["open('a.txt','w').write('two\\n')", "open('a.txt','w').write('two\\n'); open('new.py','w').write('x')"])
+def test_a_repository_that_you_gave_to_git_before_the_run_stays(proj, does):  # noqa: F811
+    proj.git("init", "-q", "sub")
+    proj.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty", cwd=proj.work / "sub")
+    proj.put({"sub/x": b"mine\n"})
+    proj.git("add", "sub")
+    run = write(proj, does)
+    was = proj.git("ls-files", "-s", "sub")
+    assert was and undo(proj, run, "--apply")[1]["applied"] is True
+    assert (proj.work / "sub/x").read_bytes() == b"mine\n" and proj.git("ls-files", "-s", "sub") == was and not (proj.work / "new.py").exists()
+
+
+def test_a_repository_from_before_the_run_that_you_gave_to_git_after_it_stays_so(proj):  # noqa: F811
+    proj.git("init", "-q", "own")
+    proj.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty", cwd=proj.work / "own")
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    proj.git("add", "own")
+    was = proj.git("ls-files", "-s", "own")
     code, out = undo(proj, run, "--apply")
-    assert code == 2 and out["applied"] is True and (proj.work / "sub/x.txt").read_bytes() == b"mine\n" and (proj.work / "a.txt").read_text() == "one\n"
-    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
-    assert [n.rstrip("/") for n in note.get("left_ignored") or note["left_untracked"]] == ["sub"] and note["as_before"] is False
+    assert (code, out["applied"], out["left_alone"]) == (0, True, ["own"]) and was and proj.git("ls-files", "-s", "own") == was
+
+
+@pytest.mark.parametrize("given", [False, True])
+def test_a_folder_that_you_made_a_repository_after_the_run_is_yours(proj, given):  # noqa: F811
+    proj.put({"notes/x.txt": b"mine\n"})
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    proj.git("init", "-q", "notes")
+    proj.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty", cwd=proj.work / "notes")
+    if given:
+        proj.git("add", "notes")
+    code, out = undo(proj, run, "--apply")
+    assert (code, out["applied"], [n.rstrip("/") for n in out["left_alone"]]) == (0, True, ["notes"]) and (proj.work / "notes/x.txt").exists()
 
 
 def test_a_repository_of_yours_that_you_gave_to_git_after_the_run_stays(proj):  # noqa: F811
@@ -627,7 +651,7 @@ def test_a_file_in_the_index_where_a_folder_was(proj):
     assert proj.git("ls-files", "-s") == entries and not (proj.work / "d").exists()
 
 
-# ---- runs that are undone together, and repositories inside ----
+# ---- runs that are undone together ----
 
 @pytest.mark.parametrize("then", ["open('app.py','w').write('2\\n')", "import os; os.remove('app.py')"])
 def test_a_later_round_at_a_file_that_the_first_one_made(proj, then):
@@ -638,21 +662,3 @@ def test_a_later_round_at_a_file_that_the_first_one_made(proj, then):
     code, out = undo(proj, rec["run_id"], "--apply")
     assert (code, out["applied"], out.get("also_undone")) == (0, True, [two["run_id"]]), out
     assert not (proj.work / "app.py").exists() and (proj.work / "tool.cache").exists()
-
-
-@pytest.mark.parametrize("later", ["edit", "commit", "look"])
-def test_a_repository_that_the_run_made_and_somebody_worked_in(proj, later):
-    rec, r = proj.run_it("import subprocess, os; subprocess.run(['git', 'init', '-q', 'sub'], check=True); open('sub/x.py','w').write('1\\n'); "
-                         "open('a.txt','w').write('2\\n')", *RUN)
-    assert rec["ok"], r.stdout + r.stderr
-    time.sleep(1.1)
-    if later == "edit":
-        (proj.work / "sub/x.py").write_text("mine\n")
-    elif later == "commit":
-        proj.git("-C", "sub", "add", "x.py")
-        proj.git("-C", "sub", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "mine")
-    else:
-        proj.git("-C", "sub", "status")
-    if later != "look":
-        return refused(proj, rec["run_id"], "sub/")
-    assert undo(proj, rec["run_id"], "--apply")[0] == 0 and not (proj.work / "sub").exists()

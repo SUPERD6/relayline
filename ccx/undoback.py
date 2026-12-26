@@ -52,9 +52,7 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     now = blobs(repo, [n for n in names if any(n in b for b, _ in was)])
     out = []
     for n in names:
-        if n.endswith("/"):                         # a repository of its own: git has only its name
-            if ended := [ts for _, ts in was if isinstance(ts, (int, float))]:
-                out += [n] if _written_inside(far(repo) / n, max(ended)) else []
+        if n.endswith("/"):                         # a repository of its own, which undo never moves
             continue
         known = [b[n] for b, _ in was if n in b]
         if known:
@@ -70,24 +68,6 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
         except OSError:
             continue
     return out
-
-
-def _written_inside(folder: Path, ts: float) -> bool:
-    """Is there a file in it that was written, put there or committed after that moment? True when that cannot be told."""
-    def bad(e: OSError):
-        raise e
-    try:
-        for top, dirs, files in os.walk(folder, onerror=bad):
-            if ".git" in dirs:                      # `git status` alone writes in there
-                dirs.remove(".git")
-                files += [x for x in (os.path.join(".git", "logs", "HEAD"),) if os.path.lexists(os.path.join(top, x))]
-            for x in files:
-                st = os.lstat(os.path.join(top, x))
-                if max(st.st_mtime, st.st_ctime) > ts:
-                    return True
-    except OSError:
-        return True
-    return False
 
 
 # ---- files that were there before the run, which git does not track ----
