@@ -153,8 +153,11 @@ def came_in(root: Path, sha: str, tip: str) -> tuple[str | None, str]:
 def out_again(root: Path, base: str, work: str, tip: str) -> tuple[bool | None, set[str]]:
     """(is all that came in between these two commits out of `tip` again, None: git cannot tell; its files that are not there as
     they were before it)."""
-    files = names(root, "diff-tree", "-r", "--name-only", base, work) & names(root, "diff-tree", "-r", "--name-only", base, tip)
-    if not files and _apart(root, base, work) is not None:
+    brought, now = ({x.split("\t", 1)[1]: x.split()[3] for x in names(root, "diff-tree", "-r", "--no-renames", "--no-abbrev", base, at)}
+                    for at in (work, tip))                                      # {file: the id of its text, zeros when it is gone}
+    texts = {x for x in brought.values() if x.strip("0")}
+    files = {*brought} & {*now} | {n for n, x in now.items() if x in texts}     # by its text too: it may have another name by now
+    if not files and None not in (_apart(root, base, work), _apart(root, base, tip)):
         return True, files
     tree = merge_tree(root, tip, base, f"--merge-base={work}")          # would taking it out change nothing?
     return _is_tree(root, tree, tip) if tree else None, files

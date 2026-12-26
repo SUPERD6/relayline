@@ -303,6 +303,16 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
         self.assertIn("unfinished_cleared", out)
 
+    def test_given_another_name_by_hand_it_is_still_there(self):
+        _, q2, _ = self.killed(files={"a.txt": "what nobody checked\n"})
+        git(self.work, "mv", "a.txt", "c.txt")
+        git(self.work, "commit", "-qm", "by hand")
+        out = self.accept(q2, "--check", PASS, code=2)
+        self.assertIn("c.txt", out["unfinished"]["why"])
+        git(self.work, "rm", "-q", "c.txt")
+        git(self.work, "commit", "-qm", "by hand")
+        self.assertIn("unfinished_cleared", self.accept(q2, "--check", PASS))
+
     def test_a_part_taken_out_can_be_put_back_and_checked(self):
         q1, q2, prev = self.killed(files={"a.txt": "a\n", "a2.txt": "a2\n"})
         (self.work / "a.txt").unlink()

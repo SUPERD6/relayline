@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import snapshots, ui  # noqa: E402
+from ccx import snapshots, ui, workspace  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 from test_undo_staged_896 import git, index, read, status, trash, write  # noqa: E402
@@ -240,6 +240,35 @@ def test_rules_that_git_does_not_track_are_those_of_the_start_too(env, how):
     assert how == "no copy" or dry["move_aside"] == ["new.txt"]
     undo(p, RID, apply=True)
     assert read(repo / "shop.db") == "orders\n" and (how == "no copy" or not (repo / "new.txt").exists())
+
+
+@pytest.mark.parametrize("how", ["itself", "a folder of its own", "by exclude", "gone", "a new one", "not told"])
+def test_rules_in_a_file_that_is_ignored_itself(env, how, monkeypatch):
+    """git names such a .gitignore in none of its lists."""
+    repo, p, run_dir = env
+    rules = repo / (".venv/.gitignore" if how == "a folder of its own" else ".gitignore")
+    said, kept = {"itself": ".gitignore\nshop.db\n", "a folder of its own": "*\n", "by exclude": "shop.db\n"}.get(how, ".gitignore\nshop.db\n"), rules.parent / "shop.db"
+    if how in ("by exclude", "a new one"):
+        write(repo / ".git/info/exclude", "/.gitignore\nsub/.gitignore\n" + ("shop.db\n" if how == "a new one" else ""))
+    if how != "a new one":
+        write(rules, said)
+    write(kept, "orders\n")
+    if how == "not told":
+        monkeypatch.setattr(workspace, "_unlisted_rules", lambda repo: None)
+    start(repo, run_dir)
+    monkeypatch.undo()
+    if how == "gone":
+        rules.unlink()
+    elif how == "a new one":
+        write(rules, "!shop.db\n")
+    else:
+        write(rules, ".gitignore\n")
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, ["new.txt"])
+    dry = undo(p, RID)
+    name = kept.relative_to(repo).as_posix()
+    assert name in dry["left_ignored"] and name not in dry["move_aside"], dry
+    assert how == "not told" or dry["move_aside"] == ["new.txt"]
 
 
 def test_a_gitignore_is_known_by_its_name_whatever_the_case_the_disk_folds():

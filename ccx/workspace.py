@@ -1150,24 +1150,31 @@ def _is_ignore_file(name: str) -> bool:
     return name.rstrip("/").rsplit("/", 1)[-1].casefold() == ".gitignore"       # git reads it so on a case-folding disk
 
 
-def _own_rules(repo: Path) -> str:
-    """The lines of `.git/info/exclude` that say something."""
-    rc, said = _git(repo, "rev-parse", "--git-path", "info/exclude")
+def _rules_in(repo: Path, name: str) -> str:
+    """The lines that say something in this .gitignore, or in `.git/info/exclude` (""); "" when there are none."""
+    rc, at = (0, name) if name else _git(repo, "rev-parse", "--git-path", "info/exclude")
     try:
-        lines = (repo / said).read_text(encoding="utf-8", errors="surrogateescape").splitlines() if rc == 0 and said else []
+        text = (repo / at).read_bytes().decode("utf-8", "surrogateescape") if rc == 0 and at else ""
     except OSError:
         return ""
-    return "".join(x + "\n" for x in lines if x.strip() and not x.startswith("#"))
+    return "".join(x + "\n" for x in text.split("\n") if x.strip() and not x.startswith("#"))
 
 
-def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str], edited: dict, own: str | None) -> set[str]:
+def _unlisted_rules(repo: Path) -> dict[str, str] | None:
+    """{file: its rules} of what tells git to ignore files and is in no list of git's: `.git/info/exclude` ("") and each .gitignore that
+    is ignored itself (`.venv/.gitignore` holds `*`), but in no folder that is ignored as a whole. None: git cannot tell."""
+    rc, there = _git_z(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--", ":(glob,icase)**/.gitignore")
+    return {n: x for n in ("", *(n for n in there if _is_ignore_file(n) and not n.endswith("/"))) if (x := _rules_in(repo, n))} if rc == 0 else None
+
+
+def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str], edited: dict, own: dict | None) -> set[str]:
     """#1222: of these paths, those the .gitignore files of the run's start ignored. An ignored file is not in the
     snapshot's list of untracked files, so whether it was there before the run is told by the rules of the start; the
     rules of now are wrong once the run changed a .gitignore (it dropped the line that ignored `secret.env`, and the
     file looked like the run's new one). The start's files: the tracked ones as `base` holds them (it is the working
     tree of the start), the untracked ones (`before`) as they are now or, where the run changed one, as its copy of the start
     has it (`edited`, as undoback.touched says it, None: which text it had is not known; without a copy nothing can be told), and
-    `.git/info/exclude` as it was (`own`; None: an older ccx did not note it, as it is now). They are put into a throwaway repository (no template, none of the
+    those that git does not list (`own`, see _unlisted_rules; None: ccx could not note them). They are put into a throwaway repository (no template, none of the
     environment's GIT_DIR and the like), and git's own `check-ignore` judges the names there (it needs no file to be
     there). Every path when that cannot be done: in doubt a file stays. The user's own git configuration (global
     excludes file) is read as it is now, and so is a `core.excludesFile` set in the repository's config: a run does
@@ -1175,7 +1182,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str],
     import tempfile
     everything = set(paths)
     rc, tracked = _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)
-    if rc != 0:
+    if rc != 0 or own is None:
         return everything
     rules = [n for n in tracked if _is_ignore_file(n)]
     rules_there = {n for n in before if _is_ignore_file(n) and not n.endswith("/")}
@@ -1203,7 +1210,10 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str],
                 return everything
             (work / n).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(text, work / n)
-        (work / ".git" / "info" / "exclude").write_text(_own_rules(repo) if own is None else own, encoding="utf-8", errors="surrogateescape", newline="")
+        for n, text in {"": _rules_in(repo, ""), **own}.items():                # an older ccx did not note them
+            at = work / (n or ".git/info/exclude")
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_bytes(text.encode("utf-8", "surrogateescape"))
         r = subprocess.run([git_exe(work), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
                            env=clean)
@@ -1305,8 +1315,8 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     if marks:
         from .check_programs import programs_in         # #774
         snap["programs"] = programs_in(cwd)
-        if own := _own_rules(Path(top)):
-            snap["exclude"] = own
+        if (own := _unlisted_rules(Path(top))) != {}:
+            snap["rules"] = own
     if marks and untracked:
         snap["untracked_marks"], snap["taken"] = untracked_marks(Path(top), untracked), time.time()
         if held := _key_blobs(Path(top), untracked):
@@ -3421,8 +3431,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # looks new now. Judged by the rules of the start (also for what the run put into the index, below); one such
     # file is left where it is, and said
     # (a tracked one edited or deleted, a new one the run made, an untracked one of the start that was edited or is gone now)
-    own_then = (snaps.get(began_in) or snap).get("exclude")
-    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *all_new, *rules_then]) or own_then is not None and own_then != _own_rules(repo)
+    own_then = (snaps.get(began_in) or snap).get("rules", {})
+    rules_changed = (any(_is_ignore_file(x) for x in [*changed, *all_new, *rules_then])
+                     or own_then is None or own_then != _unlisted_rules(repo)
                      or any(_is_ignore_file(n) and not n.endswith("/") and not os.path.lexists(repo / n)
                             for n in before_untracked))
 

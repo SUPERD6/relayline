@@ -286,6 +286,14 @@ class TestBatchMerge(AdapterEnv):
         self.assertEqual(r.returncode, 2)
         self.assertIn("lanes", json.dumps(out))
 
+    def test_a_folder_that_two_pieces_declared(self):
+        """In a record of before they were asked to say which: written `src/` by one and `src` by the other."""
+        rec = {"run_id": "r", "pieces": [{"id": "p0", "paths": ["src/"]}, {"id": "p1", "paths": ["src"]}, {"id": "p2", "paths": ["a"]}]}
+        for x in ("p0", "p1"):
+            with self.assertRaisesRegex(ValueError, "undo the whole run"):
+                merge.piece_files(rec, x)
+        self.assertEqual(merge.piece_files(rec, "p2"), ["a"])
+
     def test_a_folder_of_one_piece_with_a_file_of_another_in_it(self):
         """`src/` is p0's, `src/b.txt` is p1's: the closest one that was declared has it, in the undo and in the results."""
         (self.work / "src").mkdir()
