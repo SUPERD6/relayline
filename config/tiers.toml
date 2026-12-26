@@ -75,10 +75,10 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
 capacity_fallback = true  # Skip models at capacity; at most two switches of its own, then another vendor / 容量不足时换模型，自家最多换两次，再换别家
-# The agent's program ended without a result: another vendor goes on, each once a job. Names = only between those (the ones it was
+# The agent's program ended without a result, or ccx ended it for giving no output (run.stall_minutes): another vendor goes on, each once a job. Names = only between those (the ones it was
 # tried with for real), true = every agent, false = none. After a quota stop those named are asked as well as Claude and
 # Codex. Antigravity goes on only once a model for it stands below, at the job's tier or above.
-# 突然断掉时换一家接着做，一件活每家只轮一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
+# 突然断掉、或卡住没动静被停掉（run.stall_minutes）时换一家接着做，一件活每家只轮一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
 # Claude、Codex，也问写了名字的。Antigravity 要先在下面填上型号（和这件活同一档或更高），才接得了。
 crash_fallback = ["claude", "antigravity"]
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
@@ -162,6 +162,7 @@ knob = [0.34, 0.67]       # 0..1 旋钮：低于第一个 = save，低于第二�
 hard_words = ["state machine", "state-machine", "resume", "kill", "restart", "crash", "race",
               "状态机", "续跑", "恢复", "中断", "杀掉"]
 
+# 下面 save、cheapest 两档写着小活也派：只在 [routing] small_self 关掉时，或那条规则的例外里才算数
 [policy.save]             # 全交 ccx2；拿不准也交
 small = "ccx2"
 medium = "ccx2"
@@ -194,19 +195,19 @@ hard = "direct"
 # 总开关（P0-9）：auto = 照常路由和派活；off = ccx 不派新活，ccx route / ccx propose 一律"自己做"，ccx run / batch / q run /
 # q resume / way 不带 --force 就拒绝；只当跨厂商审查和对话用：ccx ask、ccx discuss、ccx run --mode read、mem、board，
 # 以及已开始运行的 ccx resume 照常。
-# 小活自己做（P0-6，默认关，等留出集一轮实测再开）：开了以后 ccx route / ccx propose 在"自己做比派活的固定开销便宜"时
-# 建议 do it yourself，不再提议派；ccx run 照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
+# 小活自己做（P0-6，默认开；docs/small-tasks.zh.md）：ccx route / ccx propose 对小活建议 do it yourself，不再提议派，选了
+# save、cheapest 档也一样；点名要派的（ccx run）照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
 # 否则 self_requests_base + self_requests_per_file × 文件数）×（主导会话当前长度，读不到用 self_ctx_default + 读进的文件）
 # × 缓存读价 + 读进的文件写缓存 + 少量输出，低于 small_self_overhead_usd（主导写 brief + 等 + 验收，pg1 账本中位数 $0.035，
 # 按主导模型价格缩放，再加会话更长时那约 3 次请求多读的部分）就自己做；files：--files <= small_self_files。
-# 选了档位（policy.picked）、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
+# 估计要 policy.bands.large_minutes 以上、--mode read、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
 # 时不生效。依据：pg1 派活花费 82% 在主导侧；hc1 / pg1 self 账本校准（一个文件 3–4 次请求、每次约 25k token）。
 [routing]
 mode = "auto"             # ccx config set routing.mode off
 default = "auto"          # experimental / 实验性: auto | self_first; not measured / 未实测; docs/self-first.md
 require_ready = true      # prefer installed + login evidence; false restores ordering / 优先已安装且有登录证据
 auto_paid = false         # true: --to auto may also pick an agent billed per token / 自动选时也可以选按量付费的（出厂只在点名时用）
-small_self = false        # ccx config set routing.small_self on
+small_self = true         # ccx config set routing.small_self off
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
 self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家
@@ -489,7 +490,9 @@ paid_daily_usd = 0
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
 max_tokens = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
-# 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
+# Once it is certain that all of it is over, another agent that crash_fallback names goes on.
+# 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；确认它全停干净了，
+# 由 crash_fallback 里的另一家接着做；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
 stall_minutes = 0
 # Experimental: an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool.
@@ -739,7 +742,7 @@ daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最�
 # 模型来源（provider）：同一个 CLI 换一个 API，当作一个单独的智能体（自己的档位、价格和学习）。
 # 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）。出厂只在点名、或写进 [review] 时用；ccx config set routing.auto_paid true 之后自动选模型时也可以选它：它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
 # 值以 $ 开头的从你的环境变量读取，ccx 不保存任何密钥；没设这个变量的 provider 不参与任何选择（ccx agents 里 ready = false）。
-# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下）。密钥的变量名或地址相同的算一个账号，合起来封顶
+# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下；没写就是 1.0）。密钥的变量名或地址相同的算一个账号，合起来封顶
 # （deepseek、deepseek-codex、dsh）；要另外指定就写 account = "名字"。没单独写 --max-usd 的活，一件最多用当天剩下的一半。
 # 模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
 # 价格写在 priors 的 [model_prices]，或这里的 prices."<模型>" = { input = .., cached = .., output = .. }（美元 / 百万 token）。

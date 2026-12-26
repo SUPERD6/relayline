@@ -34,6 +34,15 @@ def of_task(cfg: dict, text: str) -> str:
     return v if v in LANGS else "zh" if re.search("[\u4e00-\u9fff]", text or "") else "en"
 
 
+class Keyed(Exception):
+    """A refusal in plain English, for a terminal or an AI. `key` and `words`: the same for a person, as `say("api_" + key)` has
+    it (ccx/apijobs.py `told`)."""
+
+    def __init__(self, text: object = "", key: str | None = None, **words):
+        super().__init__(text)
+        self.key, self.words = key, words
+
+
 def say(key: str, p=None, lang: str | None = None, **params) -> str:
     """One line from the table in the configured language; {name} placeholders filled from params."""
     t = table()

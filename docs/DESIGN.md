@@ -33,11 +33,12 @@ mechanism; the content stays on their own machine.
      - quota or rate limit: another vendor's agent goes on, never on a weaker model than the one named for it (or standing in for that one), a resume included.
        Each has one turn, whatever stopped the one before (its quota, its program, its model at capacity), the fix round included (a resume does not leave its first agent for a model at capacity); when all
        have had theirs or none can, `quota_no_switch` says how each ended and why nobody goes on. `went_through` names them in order;
-     - logged out, said so by its CLI in its own error (`login_refused`; a word about logins in its log is not enough): passed over by the same rules; `needs_login` tells the person whom to log in. A time-out moves nothing;
+     - logged out, said so by its CLI in its own error (`login_refused`; a word about logins in its log is not enough): passed over by the same rules; `needs_login` tells the person whom to log in. A time limit that ran out moves nothing;
      - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on from the files as they are (`takeover` in the result), picked among those that can take work now
-       (`ccx/available.py`). Not while something it started still runs (after a limit it goes on, and is told what does). In a fix round a tool of the vendor that reviewed the job
+       (`ccx/available.py`). The same for one that ccx ended because it gave no output (`run.stall_minutes`), once it is certain that all of
+       it is over (`takeover_run.not_over`). Not while something it started still runs (after a limit it goes on, and is told what does). In a fix round a tool of the vendor that reviewed the job
        comes last; when it does go on, `review_void` says that its review counts no more, and so when the review does not say who did it.
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
        last words; 4000 characters at most), also after a quota stop with the setting off;
@@ -82,7 +83,7 @@ mechanism; the content stays on their own machine.
      registered through each tool's own CLI.
    - Every change is a dry run first and is backed up. `ccx uninstall` removes only what ccx added.
    - An existing shared setup is plugged in (external mode) rather than duplicated.
-7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`):
+7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`, `ccx/publish.py`):
    - Tokens are normalized to 4 buckets (fresh, cache write, cache read, output) and priced into API-equivalent USD.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
    - Savings come two ways: a per-run estimate with a CI, and measured A/B samples (off by default).

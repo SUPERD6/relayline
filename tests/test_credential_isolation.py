@@ -624,10 +624,11 @@ def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
 
 # ---- #910: a provider with no env table is a provider all the same
 
+PRICE = "prices.some-model = { input = 1.0, cached = 1.0, output = 1.0 }\n"          # no daily cap can be kept without
 ONLY_ARGS = {
-    "codex": ('[providers.mine]\nagent = "codex"\nargs = ["-c", \'model_provider="mine"\', '
+    "codex": (f'[providers.mine]\n{PRICE}agent = "codex"\nargs = ["-c", \'model_provider="mine"\', '
               '"-c", \'model_providers.mine.env_key="MYCORP_SECRET"\']\n'),
-    "claude": '[providers.mine]\nargs = ["--settings", "mine.json"]\n',
+    "claude": f'[providers.mine]\n{PRICE}args = ["--settings", "mine.json"]\n',
 }
 
 
@@ -755,8 +756,8 @@ def test_the_line_names_the_variable_that_comes_before_the_sign_in(tmp_path):
 
 
 def test_the_sign_in_line_is_said_once_and_stays_in_the_record(box):
-    add_user_config(box, f"[providers.mine]\nagent = \"codex\"\nargs = {json.dumps([*OWN, *SIGN_IN])}\n")
-    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "m", "--mode", "read", "--no-escalate",
+    add_user_config(box, f"[providers.mine]\n{PRICE}agent = \"codex\"\nargs = {json.dumps([*OWN, *SIGN_IN])}\n")
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read", "--no-escalate",
                 "--no-fallback", "x")
     assert r.returncode == 0, r.stdout + r.stderr
     said = record(box, json.loads(r.stdout)["run_id"])["provider_login"]
@@ -785,7 +786,7 @@ def test_env_pass_for_a_provider_with_no_env_table(box):
 
 def test_an_env_table_gives_a_login_the_args_name_back(box):
     """The way to keep `env_key="OPENAI_API_KEY"` working for such a provider: name it in its own env table."""
-    add_user_config(box, '[providers.mine]\nagent = "codex"\nenv = { OPENAI_API_KEY = "$OPENAI_API_KEY" }\n'
+    add_user_config(box, f'[providers.mine]\n{PRICE}agent = "codex"\n' 'env = { OPENAI_API_KEY = "$OPENAI_API_KEY" }\n'
                          'args = ["-c", \'model_provider="mine"\', "-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
                 "--no-escalate", "--no-fallback", "x", env=CALLER)
@@ -799,8 +800,8 @@ def test_a_listed_key_named_only_in_the_codex_config_is_withheld_without_an_env_
     person's Codex config.toml; the name has to be in its env table (a provider key also passes with env_pass)."""
     codex_config(box.home_codex, "".join(f'[model_providers.{who}]\nenv_key = "{name}"\n' for who, name in
                                          (("one", "ZAI_API_KEY"), ("two", "OPENAI_API_KEY"), ("three", "MYCORP_SECRET"))))
-    add_user_config(box, """[providers.mine]
-agent = "codex"
+    add_user_config(box, f"""[providers.mine]
+{PRICE}agent = "codex"
 args = ["-c", 'model_provider="one"']
 """)
     if passed:

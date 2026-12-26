@@ -14,6 +14,7 @@ import uuid
 
 from .config import codex_write_reach, load_config, paths, relay_enabled
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
+from .check_shell import refuse_unless_every_line_runs
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
 from .agents.codex import reach_args, reach_note
@@ -106,6 +107,7 @@ def make_check(cmd: str, source: str) -> dict:
         raise ValueError(f"unknown check source {source!r}")
     if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > CHECK_MAX_CHARS or "\x00" in cmd:
         raise ValueError(f"--check must be a non-empty command of at most {CHECK_MAX_CHARS} characters")
+    refuse_unless_every_line_runs(cmd)
     return {"cmd": cmd, "source": source, "sha256": hashlib.sha256(cmd.encode("utf-8")).hexdigest()}
 
 
