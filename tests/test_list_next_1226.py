@@ -5,13 +5,14 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from unittest import mock
 
 from test_list_judged import SUITE, ListEnv, wrote
 from test_same_job import CHECKPOINT
 from test_same_task_1588 import Busy
 
-from ccx import cli, folderhold, ledger, nod, queue as wq, queueruns, same_task
+from ccx import cli, delegate, folderhold, ledger, nod, plan as plan_mod, queue as wq, queueruns, same_task
 from ccx.commands import delegation
 from ccx.config import load_config, paths
 
@@ -58,6 +59,19 @@ class TestEachStartIsATry(ListEnv):
         self.ccx("q", "run", *KEEP)
         models = [(a["model"], a["effort"]) for d in sorted(paths().runs.iterdir()) for a in ledger.load_run(paths(), d.name)["attempts"]]
         self.assertEqual((len(models), len(set(models)), self.item(i)["status"]), (3, 3, "failed"), models)
+
+    def test_what_a_run_and_the_round_after_its_review_may_still_start(self):
+        """Both together no more than there are tries left; and it never goes back to a weaker model."""
+        req = delegate.Request(brief="b", to="claude", check=None, escalate=2)
+        rec = {"run_id": "r", "review": {"issues": ["x"]}, "attempts": [{"rung": "claude:a:low"}, {"rung": "claude:a:low"}, {"rung": "claude:b:low"}]}
+        self.assertEqual([delegate.fix_request(replace(req, escalate=n), rec).escalate for n in (2, 1, True, False, None)], [1, 0, True, False, None])
+        yes, cfg = object(), {"defaults": {"max_escalations": 2, "queue_failure_limit": 3}}
+        kw = {"to": "claude", "model": "a", "effort": "low", "route": {"rung": "claude:a:low", "ladder": ["claude:b:low", "claude:c:high"]}}
+        self.assertEqual(nod.last_start(yes, {}, kw, cfg), {**kw, "escalate": 2})
+        now = nod.last_start(yes, {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
+        self.assertEqual((now["model"], now["route"]["ladder"], now["escalate"]), ("b", ["claude:c:high"], 1))
+        plan = plan_mod._plan(delegate.Request(brief="b", **now), paths(), load_config(paths()), 1)
+        self.assertEqual([x["rung"] for x in plan], ["claude:b:low", "claude:c:high"])
 
     def test_what_is_no_try_and_what_belongs_to_one(self):
         yes, it, cfg = object(), {"id": "q1", "failures": 0}, load_config(paths())
@@ -238,6 +252,25 @@ class TestWritersTakeTurns(ListEnv):
                 mock.patch.object(delegation.merge, "groups", lambda pairs, cfg: [[0, 1], [2, 3]]), mock.patch.object(delegation, "_out"):
             delegation.cmd_batch(cli.build_parser().parse_args(["batch", str(f), *KEEP, "--merge"]))
         self.assertEqual((len(seen), max(seen)), (4, 1))
+
+    def test_one_that_waited_does_not_start_once_there_is_no_network(self):
+        self.project(**{"a.py": "x = 1\n"})
+        (self.work / "wip.txt").write_text("not committed", encoding="utf-8")
+        f = self.hub / "plan.json"
+        f.write_text(json.dumps({"tasks": [{"id": w, "to": "claude", "minutes": 60, "mode": "write", "review": "off", "brief": f"write {w}",
+                                            "cwd": str(self.work)} for w in ("one", "two")]}), encoding="utf-8")
+        for more, end in ((("--lanes", "2"), {"kind": "env"}), ((), {"offline": True}), (("--merge",), {"offline": True})):
+            asked = []
+
+            def does(r, p):
+                asked.append(r.label)
+                time.sleep(0.3)
+                return {"run_id": r.run_id, "to": r.to, "tier": "T1", "cwd": str(self.work), "attempts": [], "ok": False, **end}
+            with mock.patch.object(delegation, "run", does), mock.patch.object(delegation, "_out") as out, \
+                    mock.patch.object(delegation.merge, "groups", lambda pairs, cfg: [[0], [1]]):
+                delegation.cmd_batch(cli.build_parser().parse_args(["batch", str(f), *KEEP, *more]))
+            rows = out.call_args[0][0]["results"]
+            self.assertEqual((len(asked), sum("nothing new was started" in r.get("skipped", "") for r in rows)), (1, 1), (more, rows))
 
     def test_at_once_with_a_copy_each(self):
         self.project(**{"a.py": "x = 1\n"})

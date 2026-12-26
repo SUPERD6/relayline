@@ -1939,6 +1939,16 @@ def cmd_batch(a) -> int:
         return git and tidy
     from .. import folderhold, same_task
     turns, names, before, mine = folderhold.Turns(), {}, {}, set()
+    no_net: list[str] = []                       # a run that met a computer without a network: nothing more is started
+    env_hit: list[str] = []                      # in lanes: a piece whose sub-agent could not start a process on this machine
+
+    def halted(r) -> dict | None:
+        """Every later piece meets the same wall: start none (as `ccx q run`)."""
+        if env_hit:
+            return {"label": r.label, "ok": False, "skipped": f"environment problem in run {env_hit[0]}: "
+                    "nothing new was started; tell the person, and after their fix run these pieces again"}
+        return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
+                "was started; run these pieces again once it is back"} if no_net else None
 
     def given(rs: list, do) -> tuple:
         """(what `do(these requests, the id for their run)` gives, {id of a request: Doing}): without those whose task somebody
@@ -1946,6 +1956,8 @@ def cmd_batch(a) -> int:
         with ExitStack() as held:
             if any(r.mode == "write" and not r.worktree for r in rs):
                 held.enter_context(turns.of(rs[0].cwd))
+                if halted(rs[0]):                # while they waited
+                    return None, {id(r): NotNow(halted(r)) for r in rs}
             rid, free, doing = ledger.new_run_id(p), [], {}
             mine.add(rid)
             try:
@@ -2037,13 +2049,8 @@ def cmd_batch(a) -> int:
     if why:
         _out({"error": why})
         return 2
-    no_net: list[str] = []                       # a run that met a computer without a network: nothing more is started
-
-    def not_started(r) -> dict:
-        return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
-                "was started; run these pieces again once it is back"}
     if use_merge:
-        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started, given, run_as)
+        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, halted, given, run_as)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
         lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
@@ -2052,13 +2059,11 @@ def cmd_batch(a) -> int:
                 r.worktree = lane[0].worktree
 
         bad: list[bool] = []                     # exit code as before compact's ok also said no to blocked/failed
-        env_hit: list[str] = []                  # a piece whose sub-agent could not start a process on this machine
 
         def step(r, warm):
-            if env_hit:                          # every later piece meets the same wall: start none (as `ccx q run`)
+            if wall := halted(r):
                 bad.append(True)
-                return {"label": r.label, "ok": False, "skipped": f"environment problem in run {env_hit[0]}: "
-                        "nothing new was started; tell the person, and after their fix run these pieces again"}, None
+                return wall, None
             own = {}
             try:
                 if warm and ledger.load_run(p, warm).get("to") != (r.provider or r.to):
@@ -2066,7 +2071,7 @@ def cmd_batch(a) -> int:
                 if warm:
                     r.resume_run, r.continued = warm, True
                 rec = alone(r)
-            except Doing as e:
+            except NotNow as e:
                 bad.append(True)
                 return {"label": r.label, **e.row}, None
             except Exception as e:  # noqa: BLE001 — one piece's error must not stop its lane
@@ -2081,11 +2086,11 @@ def cmd_batch(a) -> int:
         return 0 if not any(bad) and not absent else 2
 
     def one(r) -> dict:
-        if no_net:
-            return not_started(r)
+        if wall := halted(r):
+            return wall
         try:
             return alone(r)
-        except Doing as e:
+        except NotNow as e:
             return {"label": r.label, **e.row}
         except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
             # no copy, no budget or quota left for it: the others' receipts are still given
@@ -2108,14 +2113,21 @@ def _said(extra: dict) -> dict:
     return {k: v for k, v in extra.items() if v}
 
 
-class Doing(Exception):
-    """The same task is being done already (same_task.Going); `row`: what to say of it."""
+class NotNow(Exception):
+    """A task of a batch was not given out; `row`: what to say of it."""
+
+    def __init__(self, row: dict):
+        self.row = row
+        super().__init__(row["skipped"])
+
+
+class Doing(NotNow):
+    """The same task is being done already (same_task.Going)."""
 
     def __init__(self, e):
-        self.row = {"ok": False, "skipped": f"{e}; it was not given out a second time: `" +
+        super().__init__({"ok": False, "skipped": f"{e}; it was not given out a second time: `" +
                     (f"ccx show {e.run_id} --wait`" if e.run_id else "ccx now` lists it"),
-                    **({"same_task": e.run_id} if e.run_id else {})}
-        super().__init__(self.row["skipped"])
+                    **({"same_task": e.run_id} if e.run_id else {})})
 
 
 def _absent(skipped: list[dict]) -> bool:
@@ -2130,7 +2142,7 @@ def _why(e: Exception) -> str:
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
-                  no_net: list[str], not_started, given, run_as) -> int:
+                  no_net: list[str], halted, given, run_as) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
     per piece, in plan order; `merged` lists the merged runs."""
     groups = merge.groups(list(zip(reqs, tasks)), cfg)
@@ -2147,8 +2159,8 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
         return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
 
     def job(idx: list[int]) -> list[tuple[int, dict, bool]]:
-        if no_net:
-            return [(i, not_started(reqs[i]), False) for i in idx]
+        if halted(reqs[idx[0]]):
+            return [(i, halted(reqs[i]), False) for i in idx]
         try:
             rows, doing = given([reqs[i] for i in idx], lambda rs, rid: together([i for i in idx if reqs[i] in rs], rid))
             return [*(rows or []), *((i, {"label": reqs[i].label, **doing[id(reqs[i])].row}, False) for i in idx if id(reqs[i]) in doing)]
