@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
-from ..assessment import assess, late_problems, review_of, review_status
+from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
@@ -559,6 +559,12 @@ def _cap_hit(hit: dict) -> dict:
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
+def _still_open(rec: dict) -> dict:
+    """What a review found in the work before this run and nobody has settled, for the answer about a piece."""
+    left = open_issues(rec)
+    return {"open_issues": {k: left.get(k) for k in ("run", "by", "issues")}} if left else {}
+
+
 def _look_first(it: dict, rec: dict) -> dict:
     """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
     out: dict = {}
@@ -758,15 +764,13 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
-def _tree_fields(rec: dict) -> tuple[dict, str | None]:
+def _tree_fields(rec: dict, root: Path) -> tuple[dict, str | None]:
     """Fields for a finished run's item: where its work sits. In a ccx worktree its work is not in the project
     folder: one commit there, and whatever waits on it waits for the lead to merge that branch and accept the item
     (`ccx q done <id> --ok 1`; queue.accepted). In the project folder the fields are cleared, so a worktree or a
     verdict left from an earlier run of the item does not stick."""
-    cwd = str(rec.get("cwd") or "")
-    if worktree_repo(cwd) is None:
+    if not (cwd := _copy_of(rec, root).get("worktree")):
         return {"worktree": None, "branch": None, "verdict": None}, None
-    cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
     if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
@@ -989,7 +993,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.
             back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
-                    "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
+                    "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6), **_copy_of(rec, root),
                     **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
@@ -1005,7 +1009,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
-        where, sha = _tree_fields(rec)
+        where, sha = _tree_fields(rec, root)
         fields.update(where)
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
@@ -1034,7 +1038,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
-               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again)}
+               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
         if got is not None:
@@ -1285,6 +1289,11 @@ def _copy_of(rec: dict, root: Path) -> dict:
     return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
 
 
+def _copy_gone(it: dict) -> bool:
+    """Somebody deleted the copy that this piece, or run, worked in."""
+    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"])
+
+
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
     unless the new one gets a copy of its own; and no writer starts beside a piece that reads and is checked, or the reverse."""
@@ -1383,10 +1392,14 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
 
 
 def _ready(a, q: dict, gate: bool) -> list[dict]:
-    """A manual override applies to one item in memory only, still subject to normal gates."""
+    """A manual override applies to one item in memory only, still subject to normal gates. So does this: a piece whose copy
+    is gone has no conversation to go on with, it begins again."""
     batch = getattr(a, "approved_batch", None)
+
+    def anew(it):
+        return {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
     if getattr(a, "retry", None) is None:
-        ready = [it for it in wq.ready(q, gate) if not batch or batch.allows(it)]
+        ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
         # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
         return ready if batch or nod.standing(q) else sorted(ready, key=lambda it: it.get("resume") == "limit" or bool(
             it.get("run") and not it.get("failures") and not it.get("resume")))
@@ -1395,7 +1408,7 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     if batch and it and not batch.allows(it):
         return []
     _check_retry(q, i, gate)
-    return [{**it, "_retry_reason": (a.reason or "named by the person after a stop").strip()}]
+    return [{**anew(it), "_retry_reason": (a.reason or "named by the person after a stop").strip()}]
 
 
 def _queue_stop(a) -> dict | None:
@@ -1558,7 +1571,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
                     ready = _ready(a, q, gate)
-                    st["clean"], inside, waits = None, _left_inside(p, st), []
+                    st["clean"], inside, waits, line = None, _left_inside(p, st), [], False
                     there = [q["items"][i] for i in inside if i in q["items"]] + [x[0] for x in live.values() if not x[2]]
                     for it in ready:
                         if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
@@ -1569,8 +1582,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
-                        if standing and _in_the_way(it, there + new, root, st):
+                        # line: one that writes waits already. Checks that come after it do not go first, or it never gets a turn
+                        if standing and (_in_the_way(it, there + new, root, st) or line and it.get("check") and not _writer(it)):
                             waits.append(it["id"])
+                            line = line or _writer(it)
                             if a.once:
                                 later.add(it["id"])
                             continue                    # its turn comes when the one that writes there now has ended
@@ -1948,13 +1963,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
-                if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
+                copy = _copy_of(last, root)                # nobody had written it down yet
+                if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
                             no_result(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
-                    where, sha = _tree_fields(last)
+                    where, sha = _tree_fields(last, root)
                     status, why = _settle(last, stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
@@ -1968,7 +1984,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
                            "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(last),
-                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last)}
+                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(last)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
                     if fields.get("why"):
@@ -1979,7 +1995,6 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                    **lanes.commit_said(last))
                     done.append(row)
                     continue
-                copy = _copy_of(last, root)                # nobody had written it down yet
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
                     if copy:                # what `ccx q done` then says is not in the project yet
                         _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)

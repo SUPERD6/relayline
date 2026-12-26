@@ -1555,7 +1555,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     if after:
         state = tree_state(cwd)
         edited = _written_since(inherited)
-        same = after == state and not edited
+        same = _but_own(after) == _but_own(state) and not edited
     else:
         now = undo_snapshot(cwd, marks=False)
         same = bool(inherited.get("head")) and bool(now) and inherited.get("head") == now.get("head")
@@ -1583,6 +1583,11 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
+
+
+def _but_own(state: dict | None) -> dict | None:
+    """A tree_state without ccx's own folder: what ccx writes down for itself is no change of the project."""
+    return state and {**state, "untracked": [n for n in state.get("untracked") or [] if not unquoted(n).startswith(".ccx/")]}
 
 
 def _written_since(snap: dict) -> bool:

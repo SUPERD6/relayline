@@ -5,6 +5,7 @@ import json
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from ccx import queue as wq
 from test_queue_pipeline import QEnv
@@ -133,7 +134,7 @@ class TestAcceptance(unittest.TestCase):
 
     def test_a_rerun_in_the_project_clears_the_old_worktree(self):
         from ccx.commands.workqueue import _tree_fields
-        fields, sha = _tree_fields({"cwd": "/p/proj", "mode": "write"})
+        fields, sha = _tree_fields({"cwd": "/p/proj", "mode": "write"}, Path("/p/proj"))
         self.assertEqual(fields, {"worktree": None, "branch": None, "verdict": None})
         self.assertIsNone(sha)
 
