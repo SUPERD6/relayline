@@ -167,7 +167,7 @@ def test_what_waits_is_listed_with_its_line_and_gone_after_three_days(root, monk
 
 # -- at a terminal
 
-@pytest.mark.parametrize("word, yes", [("y\n", True), ("yes\n", True), ("n\n", False), ("\n", False), ("", False)])
+@pytest.mark.parametrize("word, yes", [("y\n", True), ("yes\n", True), ("n\n", False), ("\n", False), ("\n", False)])
 def test_whoever_sits_at_the_terminal_is_asked_once(root, sits, capsys, word, yes):
     sits(word)
     if yes:
@@ -214,6 +214,15 @@ def test_from_inside_a_job_no_window_opens(root, monkeypatch):
     with pytest.raises(holds.Held, match=LINE):
         onlyperson.first_change(root)
     assert seen == [] and firstchange.needed(root)
+
+
+def test_where_no_answer_can_be_read_it_waits_with_the_line(root, sits):
+    """NUL on Windows says that it is a terminal."""
+    sits("")
+    with pytest.raises(holds.Held, match="--kind first --ok"):
+        onlyperson.first_change(root)
+    assert firstchange.needed(root) and len(holds.holds("first")) == 1
+    assert cli.main(["held", str(root), "--kind", "first", "--ok"]) == 2 and firstchange.needed(root)
 
 
 # -- `ccx held`
