@@ -225,7 +225,7 @@ def test_restoring_a_staged_only_file_keeps_its_author(checkout, tmp_path, monke
 def test_resume_without_start_head_keeps_the_committer(checkout, tmp_path, monkeypatch):
     p = paths()
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-    provider = ('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "{}"\n'
+    provider = ('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nprices.sample = {{ input = 1, cached = 1, output = 1 }}\nvendor = "{}"\n'
                 'args = ["-c", "model_provider=builder"]\n')
     p.user_tiers.write_text(provider.format("anthropic"), encoding="utf-8")
     base = git(checkout, "rev-parse", "HEAD")
@@ -300,7 +300,7 @@ def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, mon
     base = git(checkout, "rev-parse", "HEAD")
     p = paths()
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-    p.user_tiers.write_text('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "openai"\n'
+    p.user_tiers.write_text('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nprices.sample = { input = 1, cached = 1, output = 1 }\nvendor = "openai"\n'
                             'args = ["-c", "model_provider=builder"]\n'
                             '[tiers.T2.builder]\nmodel = "sample"\neffort = "medium"\n',      # so how strong it is, is known
                             encoding="utf-8")
@@ -517,7 +517,7 @@ def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, 
 def test_resumed_provider_keeps_the_vendor_at_each_attempt(checkout, monkeypatch, second_writes):
     p = paths()
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-    provider = ('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "{}"\n'
+    provider = ('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nprices.sample = {{ input = 1, cached = 1, output = 1 }}\nvendor = "{}"\n'
                 'args = ["-c", "model_provider=builder"]\n')
     p.user_tiers.write_text(provider.format("anthropic"), encoding="utf-8")
     monkeypatch.setenv("FAKE_WRITE_CODEX", "part.py=y = 1\n")

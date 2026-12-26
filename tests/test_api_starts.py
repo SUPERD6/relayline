@@ -391,7 +391,7 @@ class TestStart(Calls):
         with mock.patch("ccx.apistart.VALID", -5):
             self.no("changed", "start", plan=plan["id"], request_id="2")
         real = __import__("ccx.apistart", fromlist=["Starts"]).Starts.dry
-        with mock.patch("ccx.apistart.Starts.dry", lambda s, a: real(s, a) | {"first_rung": "claude:opus:high"}):
+        with mock.patch("ccx.apistart.Starts.dry", lambda s, a, *_: real(s, a) | {"first_rung": "claude:opus:high"}):
             self.assertIn("claude", self.no("changed", "start", plan=plan["id"], request_id="3"))
         self.assertEqual(self.runs(), [])
 
