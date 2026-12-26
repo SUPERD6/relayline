@@ -23,7 +23,7 @@ from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .modes import infer_mode
 from .pickable import auto_agents
 from .plan import reasons_text
-from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, with_room_first
+from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, weak_left, with_room_first
 from .transcript import COMMAND_SECRETS, redact
 
 VALID = 900                  # seconds a plan can be started
@@ -128,6 +128,9 @@ class Plans:
         project = caller.scope(picked if picked in rows else a.get("project"), lang)
         if project and project not in rows:
             raise Refused("not_found", say("api_no_project", self.p, lang=lang))
+        if not project and self.reads.look_for(task, rows):
+            everything = self.reads._now(lang)
+            rows = {x["id"]: x for x in everything["projects"]}
         project = project or self._which(task, a.get("open"), rows)
         if not project:                                    # first, so that every later answer goes back with it
             return {"wish": wish, "ask": self._ask_project(task, rows, lang)}
@@ -218,8 +221,8 @@ class Plans:
                  for i, j in projects._said_at(str(name), text)]
         said = {pid for i, j, pid in spots                 # "shop" inside "old shop" is not said on its own
                 if not any(x <= i and j <= y and y - x > j - i for x, y, _ in spots)}
-        if said:
-            return said.pop() if len(said) == 1 else None
+        if said:                                           # a folder without any mark of a project may be a plain word of the task
+            return said.pop() if len(said) == 1 and not said & self.reads.guessed else None
         if open_ in rows:
             return open_
         if len(rows) == 1:
@@ -228,6 +231,8 @@ class Plans:
         return next((pid for pid, e in catalog.items() if guess and e.get("name") == guess and pid in rows), None)
 
     def _ask_project(self, text: str, rows: dict, lang) -> dict:
+        if not rows:                                       # how to add one: nothing here can
+            return {**self._need("project", "no_project", [], lang), "yourself": say("api_do_project", self.p, lang=lang)}
         said = [pid for pid, x in rows.items() if projects._said_at(x["name"], text)]
         first = [*said, *(pid for pid in rows if pid not in said)][:ASKED]
         return self._need("project", "project", [{"key": pid, "say": rows[pid]["name"]} for pid in first], lang)
@@ -283,7 +288,7 @@ class Plans:
             "id": "plan-" + uuid.uuid4().hex[:10], "project": project,
             "title": line(next((x for x in wish["task"].splitlines() if x.strip()), ""), 80), "mode": mode, "by": by, "why": why,
             "why_say": line(reasons_text(out.get("rung_why") or {}), 400) if said_in != "zh" else None, "reviewer": reviewer, "why_review": why_review,
-            **costs, "can_undo": undo, "notes": notes, "until": round(now + VALID)})
+            "check": a.get("check"), **costs, "can_undo": undo, "notes": notes, "until": round(now + VALID)})
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
@@ -328,7 +333,8 @@ class Plans:
             a["reviewer"] = ":".join(others[0])            # named, it reviews every change
             out["reviewer"] = a["reviewer"]
             return who, "always"
-        return who, "always" if when == "on" else "if_big"
+        # ccx/review.py: without a check that proves something, a small change is reviewed too, up to so many a day
+        return who, "always" if when == "on" else "no_check" if not a.get("check") and weak_left(self.p, cfg.get("review") or {}) else "if_big"
 
     # ---- start ----
 

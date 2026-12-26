@@ -488,15 +488,16 @@ class Facts:
         return said + (self.say("step_seen", what=seen) if seen else "")
 
     def ended_at(self) -> int | None:
-        if self.running or self.state in NOT_BEGUN:
-            return None
-        known = [when(_dict(self.rec.get("review")).get("ended_at")), worked_until(self.rec)]
+        return None if self.running or self.state in NOT_BEGUN else self._round_ended(self.rec)
+
+    def _round_ended(self, rec: dict) -> int | None:
+        known = [when(_dict(rec.get("review")).get("ended_at")), worked_until(rec)]
         # the last AI has no start in the record when it was closed for a ccx that died: those before it do not tell the end
-        if not any(known) or not when((ledger.attempts_of(self.rec) or [{}])[-1].get("started_at")):
+        if not any(known) or not when((ledger.attempts_of(rec) or [{}])[-1].get("started_at")):
             marks = []                                     # who wrote its end claimed that first; a ccx that died was found later, its beat had stopped
-            for name in ("final.lock", *(() if self.rec.get("kind") == "user_stopped" else ("beat",))):          # a stop ended it, whenever it last beat
+            for name in ("final.lock", *(() if rec.get("kind") == "user_stopped" else ("beat",))):          # a stop ended it, whenever it last beat
                 with contextlib.suppress(OSError):
-                    marks.append(when((self.p.runs / self.rec["run_id"] / name).stat().st_mtime))
+                    marks.append(when((self.p.runs / rec["run_id"] / name).stat().st_mtime))
             known.append(min((t for t in marks if t), default=None))
         return max((t for t in known if t), default=None)
 
@@ -572,7 +573,8 @@ class Facts:
         if rec.get("review_mode") == "off":
             return "told_not_to"
         if self.review in ("passed", "issues"):
-            return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else None
+            return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else \
+                "no_check" if self.check == "missing" else None
         return {"not_independent": None if review_status(rec) == "mutual" else "same_company", "skipped": "small"}.get(self.review)
 
     def findings(self) -> list[dict] | None:
@@ -617,7 +619,7 @@ class Facts:
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):
-                add("stopped", self.who("stop", self.ended_at()) if rec.get("kind") == "user_stopped" else "ccx", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
+                add("stopped", self.who("stop", self._round_ended(rec)) if rec.get("kind") == "user_stopped" else "ccx", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
                                         "ev_broke_off" if rec.get("kind") == "interrupted" else "ev_cap"))
         by_git = self.say("ev_by_git", run=self.by_git) if self.by_git and not self.can_undo else None
         if self.verdict:

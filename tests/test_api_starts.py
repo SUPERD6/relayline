@@ -7,8 +7,9 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import apiread, apispec, apistart, config, ledger, modules, projects, quota
+from ccx import apiread, apispec, apistart, config, ledger, modules, projects, quota, viewdata
 from ccx.api import Caller
+from ccx.commands.ui import _opened_in
 from ccx.config import Paths
 from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
@@ -101,10 +102,23 @@ class TestPlan(Calls):
 
     def test_nobody_named(self):
         plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
-        self.assertEqual(plan["why_review"], "if_big")
+        self.assertEqual((plan["why_review"], "check" in plan), ("no_check", False))
         self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
         read = self.ask("plan", wish={"task": "what does list.py do?"})["plan"]
         self.assertEqual((read["mode"], read["why"], read["why_review"], "reviewer" in read), ("read", "read", "read", False))
+
+    def test_what_checks_it_is_said_as_it_is(self):
+        """Without a check ccx tests nothing, and has a small change reviewed too, up to so many a day."""
+        wish = {"task": "fix the pager in list.py"}
+        plan = self.ask("plan", wish={**wish, "check": "fine"})["plan"]
+        self.assertEqual((plan["check"], plan["why_review"]), ("fine", "if_big"))
+        ledger.append_event(self.p, {"type": "weak_review", "ts": time.time()})
+        self.settings("[review]\nweak_daily = 2\n")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_review"], "no_check")
+        self.settings("[review]\nweak_daily = 1\n")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_review"], "if_big")
+        self.settings("[review]\nweak = false\n")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_review"], "if_big")
 
     def settings(self, text=""):
         self.p.user_tiers.write_text(text, encoding="utf-8")
@@ -252,6 +266,67 @@ class TestPlan(Calls):
         self.assertEqual((got["project"], got["plan"]["can_undo"]), (pid, "no"))            # it is no git repository
         self.assertIn("no_undo", got["plan"]["notes"])
         self.no("not_found", "plan", wish={"task": "fix the pager"}, project="p-000000")
+
+    def folder(self, *names, mark="AGENTS.md"):
+        d = Path(self.tmp.name).joinpath(*names)
+        d.mkdir(parents=True)
+        if mark:
+            (d / mark).write_text("x", encoding="utf-8")
+        return d
+
+    def test_a_project_no_scan_has_seen_is_not_passed_over_for_the_open_one(self):
+        beside = self.folder(self.work.parent.relative_to(self.tmp.name), "newproj")
+        got = self.ask("plan", wish={"task": "把 newproj 的首页标题改成 hello"}, open=self.pid)
+        self.assertEqual((got.get("project"), Path(got["plan"]["project"]["folder"]).name), (viewdata.project_key(beside.resolve()), "newproj"))
+        self.assertIn(got["project"], [x["id"] for x in self.ask("look")["projects"]])           # from now on it can be picked
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager"}, open=self.pid)["project"], self.pid)
+        # both are named, or a folder that only may be one: asked, with the folder first
+        self.known(self.folder("shop"), "Harbour")
+        self.assertIn("ask", self.ask("plan", wish={"task": "copy the pager of newproj to Harbour"}, open=self.pid))
+        roots = self.folder("roots", mark=None)
+        self.folder("roots", "bakery", mark=None)
+        self.folder("elsewhere", "pantry", mark=None)
+        self.p.user_tiers.write_text(f"[projects]\nroots = [{json.dumps(str(roots))}]\n", encoding="utf-8")
+        self.api = Api(self.p)
+        for _ in range(2):
+            got = self.ask("plan", wish={"task": "change the title of bakery"}, open=self.pid)
+            self.assertEqual(got["ask"]["options"][0]["say"], "bakery")
+        got = self.ask("plan", wish=got["wish"], picked=got["ask"]["options"][0]["key"], open=self.pid)
+        self.assertEqual(got["plan"]["project"]["name"], "bakery")
+        for word in ("pantry", "tests", "nowhere"):         # not under a root and no mark; never a project's name; not there
+            self.assertEqual(self.ask("plan", wish={"task": f"change the title of {word}"}, open=self.pid)["project"], self.pid)
+
+    def test_a_folder_that_was_left_out_or_is_a_worktree_is_no_new_project(self):
+        secret = self.folder("roots", "secret")
+        subprocess.run(["git", "worktree", "add", "-q", str(self.work.parent / "side")], cwd=self.work, check=True, capture_output=True)
+        self.p.user_tiers.write_text(f"[projects]\nroots = [{json.dumps(str(secret.parent))}]\nexclude = [{json.dumps(str(secret))}]\n", encoding="utf-8")
+        self.api = Api(self.p)
+        for word in ("secret", "side"):
+            self.assertEqual(self.ask("plan", wish={"task": f"change the title of {word}"}, open=self.pid)["project"], self.pid)
+
+    def test_no_project_at_all(self):
+        projects.save(self.p, {"projects": []})
+        self.api = Api(self.p)
+        for lang in ("en", "zh"):
+            ask = self.ask("plan", wish={"task": "change the title"}, lang=lang)["ask"]
+            self.assertEqual(ask["options"], [])
+            self.assertIn("`ccx ui --chat --project ", ask["yourself"])
+        # the folder the page was opened in is one, and the work goes there
+        self.api = Api(self.p, here=self.work)
+        row, = self.ask("look")["projects"]
+        self.assertEqual((row["id"], row["here"], row["git"]), (self.pid, True, True))
+        self.assertEqual(self.ask("plan", wish={"task": "change the title"})["project"], self.pid)
+
+    def test_where_the_page_was_opened(self):
+        plain, home = self.folder("plain", mark=None), self.folder("home", mark=".git")
+        inside = self.work / "deep"
+        inside.mkdir()
+
+        def opened(at, said=None):
+            with mock.patch("ccx.commands.ui.Path.cwd", return_value=at), mock.patch("pathlib.Path.home", return_value=home):
+                return _opened_in(said)
+        self.assertEqual([opened(self.work), opened(inside), opened(plain), opened(home)], [self.work.resolve(), self.work.resolve(), None, None])
+        self.assertEqual(opened(home, str(plain)), plain.resolve())          # --project says it is one
 
     def test_a_key_is_not_kept(self):
         key = "sk-ant-" + "a1B2" * 12

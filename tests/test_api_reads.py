@@ -492,6 +492,28 @@ class TestReads(AdapterEnv):
         full = self.ask("job", {"id": rid})
         self.assertEqual((full["job"]["ended_at"], [(s["what"], s["who"]) for s in full["steps"]]), (round(began + 41), [("stopped", "page")]))
 
+    def test_two_versions_of_ccx_do_not_tell_each_other_of_changes_for_ever(self):
+        """#2029: an older page that is still open makes the same rows in another way."""
+        both = [apiread.Seen(self.p), apiread.Seen(self.p)]
+        both[1].form = "older"
+
+        def note(n, value, since=None):
+            return both[n].note([("jobs", {"a": ("p", [n, value]), "b": ("p", [n, 0])}, True)], since)
+        upto = [note(n, 1)[1] for n in (0, 1)]
+        for _ in range(3):
+            for n in (0, 1):
+                self.assertEqual(note(n, 1, upto[n])[1:], (upto[n], []))
+                self.assertEqual(both[n].upto(), upto[n])
+        for n in (0, 1):                                   # a change is told to each of them once
+            _, now, news = note(n, 2, upto[n])
+            self.assertEqual(([k for _, k, _ in news], note(n, 2, now)[2]), (["a"], []))
+        self.assertIsNone(note(1, 2, upto[0])[2])          # where the other stood says nothing here: all of it again
+        for form in "vwxyz":                               # those of long ago go
+            both[1].form = form
+            note(1, 2)
+        with contextlib.closing(both[0]._db()) as db:
+            self.assertEqual({x for x, in db.execute("SELECT form FROM noted")}, set("wxyz"))
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]
