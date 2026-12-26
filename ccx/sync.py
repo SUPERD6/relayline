@@ -755,7 +755,7 @@ def _keep_apart(s: dict, targets) -> str:
     if backup.key_in_command(s["command"], args):
         return "its command seems to hold a key or a password"
     words = " ".join(str(x) for x in (s["command"], *args)).lower()         # Windows finds a file in capitals too
-    if ("mcp_handoff" in words or "--actor" in words and "--room" in words) and (
+    if ("mcp_handoff" in words or re.search(r"(?<![\w-])--actor(?![\w-])", words) and re.search(r"(?<![\w-])--(?:room|folder)(?![\w-])", words)) and (
             targets not in BOTH if isinstance(targets, str) else len(targets) > 1):
         return "a connection to ccx is made for one tool, under its name and with its rights"
     return ""

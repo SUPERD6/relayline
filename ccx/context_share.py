@@ -366,7 +366,7 @@ class Places(dict):
 def _dsh_here(f: Path, root: Path, places: dict) -> bool:
     """dsh's folder name leaves out what is no letter or digit, so two projects can share one: the session's first line
     says where it was opened. To read that starts a program, so `places` keeps the answer, or, when it does not say (it
-    then counts as this project's), when the file was last written."""
+    is not taken then), when the file was last written."""
     key, at = str(f), f.stat().st_mtime
     if not isinstance(places.get(key), bool) and places.get(key) != at:
         try:
@@ -374,7 +374,7 @@ def _dsh_here(f: Path, root: Path, places: dict) -> bool:
         except (ValueError, AttributeError):
             cwd = None
         places[key] = not elsewhere(cwd, root) if isinstance(cwd, str) else at
-    return places[key] is not False
+    return places[key] is True
 
 
 def _find_dsh(root: Path, exclude: set[str], session: str | None = None, since_mtime: float | None = None,
@@ -769,10 +769,10 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
             continue
         subs = _sub_sessions(p) if subs is None else subs
         seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
-        places = Places(seen.get("places"), lambda known, a=agent, was=seen: save(a, {**was, "places": known}))
+        places = Places(seen.get("opened"), lambda known, a=agent, was=seen: save(a, {**was, "opened": known}))
         f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, places=places)   # an older file is dropped just below anyway
-        kept = {"places": dict(places)} if places else {}
-        if places != seen.get("places", {}):
+        kept = {"opened": dict(places)} if places else {}
+        if places != seen.get("opened", {}):
             cur[agent] = seen = {**seen, **kept}
         if f is None or now - f.stat().st_mtime > RECENT_SEC:
             continue

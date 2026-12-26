@@ -883,7 +883,7 @@ measured one (measured totals so far were about even, docs/measured.md).</p></di
 def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool = True,
           include_evals: bool = False) -> dict:
     numbers = (out := out or p.state / "report" / "index.html").parent / "summary.json"
-    if out.name.casefold().rstrip(" .") == numbers.name or out.resolve() == numbers.resolve():        # as Windows takes a name
+    if out.name.casefold().rstrip(" .") == numbers.name:                  # as Windows takes a name
         raise ValueError(f"--out {out}: the numbers of the report go into summary.json beside the page; give the page another name")
     s = summarize(p, {**collect(p, days, include_lead, compressed=True), "include_evals": include_evals},
                   compressed=True)          # #904: `ccx report` also reads compressed Codex sessions

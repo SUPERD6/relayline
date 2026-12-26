@@ -45,7 +45,7 @@ _PASS = r"pass|passw(?:or)?d|passphrase|pwd|secret"
 _KEY = "token|credentials?|authorization|cookie"
 _NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|{_KEY}|{_PASS})\d*(?![A-Za-z])"
                     rf"|(?:(?<!mon)(?<!hot)(?<!tur)(?<!don)key|{_KEY}|(?<!by)(?<!com)(?:{_PASS}))[_-]?\d*$", re.I)
-_ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
+_ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env(?:[_-]var)?)$", re.I)       # `credential_dirs`, `KEY_FILE`
 _PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?<!by)(?<!com)(?:{_PASS})\d*$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
 # "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "%APPDATA%\\x.json": where the key is, not the key
