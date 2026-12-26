@@ -413,7 +413,7 @@ def starts(folder, program, words):
     ("srv", ["--key", "hunter2x and more9z"]), ("srv", ["--key=hunter2x and more9z"]), ("srv", ["--api-key", " hunter2x more9z"]),
     ("srv", ["--token", "a;hunter2x more9z"]), ("srv", ["--token", "hunter2x;more9z"]), ("srv", ["--key", 'say "hunter2x" more9z']),
     ("srv", ["--token", "a" * 100, "--key", "hunter2x more9z"]), ("srv", ["--sql", "a\nb", "--key", "hunter2x more9z"]), ("srv", ["--credentials=hunter2x more9z"]),
-    ("srv", ["-H", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header=Authorization: Digest hunter2x b more9z"]),
+    ("srv", ["--pass", "hunter2x more9z"]), ("curl", ["-H", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header", "Authorization: Digest a hunter2x more9z"]), ("srv", ["--header=Authorization: Digest hunter2x b more9z"]),
     ("srv", ["--header", " 'Authorization: Digest hunter2x more9z'"]), ("srv", ["--header", "X-Api-Key: hunter2x more9z"]),
     ("curl", ["-u", "me:hunter2x more9z"]), ("curl", ["--user=me:hunter2x more9z"]), ("curl", ["-U", "me:hunter2x more9z"]), ("sshpass", ["-p", "hunter2x and more9z"]),
     ("docker", ["login", "-p", "hunter2x more9z"])])
@@ -435,7 +435,10 @@ def test_a_key_with_spaces_among_the_words_of_a_command(tmp_path, program, words
     ("node", ["-p", "token=1; run('rm -rf b')"]), ("docker", ["run", "--rm", "node", "-e", "token=1; run('rm -rf b')"]),
     ("watch", ["-p", "API_TOKEN=x ./deploy.sh"]), ("sshpass", ["-p", "x", "node", "-p", "token=1; run('rm -rf b')"]),
     ("sudo", ["-H", "TOKEN=x ./deploy.sh"]), ("pip", ["install", "--user", "pkg @ git+https://host.example/x"]),
-    ("srv", ["--note", "A=[redacted] b c"])])
+    ("srv", ["--note", "A=[redacted] b c"]), ("restic", ["--password-command", "./tools/get.sh --all", "snapshots"]),
+    ("restic", ["--password-command=./tools/get.sh --all"]), ("srv", ["--token-file", "/my dir/x"]), ("sudo", ["--askpass", "./my tools/run.sh"]),
+    ("bash", ["-cpass", "true; rm -rf b"]), ("bash", ["-c", "-pass", "true; rm -rf b"]), ("bash", ["-c", "-H", "token: ; rm -rf b"]),
+    ("srv", ["--no-token", "rm -rf b"])])
 def test_what_a_command_starts_stays_to_be_seen(tmp_path, program, words):
     for said in starts(tmp_path, program, words):
         assert said == repofiles.shown(" ".join([program, *words]), 200) and said.split()[-1] == words[-1].split()[-1]
@@ -452,10 +455,12 @@ def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
     assert repofiles.commands(tmp_path / ".mcp.json") == ["srv --key [redacted]"] * 2
 
 
-def test_a_command_of_very_many_words_is_read_quickly(tmp_path):
-    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "srv", "args": ["-H", "Token: b", "--key", "a b"] * 100_000}}}))
+def test_a_very_long_command_is_read_quickly(tmp_path):
     began = time.monotonic()
-    repofiles.commands(tmp_path / ".mcp.json")
+    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 100_000), ("s" * 3_000_000, ["a b"] * 300_000),
+                           ("srv", ["--header=" * 100_000 + "a b"])):
+        put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": program, "args": words}}}))
+        assert len(repofiles.commands(tmp_path / ".mcp.json")) == 1
     assert time.monotonic() - began < 20
 
 

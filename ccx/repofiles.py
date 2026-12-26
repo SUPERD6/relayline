@@ -24,7 +24,7 @@ import tomllib
 import unicodedata
 from collections import deque
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -49,8 +49,11 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
-_OPTION, _APART = re.compile(r"--?\w[\w-]{0,60}"), re.compile(r"""[\s"',;|&]""")
-_HEADER, _USER = re.compile(r"""[\s"']{0,9}([\w-]{1,60}:)"""), re.compile(r"[^\s:]{1,200}:")
+_APART = re.compile(r"""[\s"',;|&]""")
+# an option whose value is a key: not `--token-file`, nor `--password-command`, whose value is a program
+_KEY_OPTION = re.compile(r"--(?!no-)[\w-]{0,40}(?:pass(?:word|wd|phrase)|(?<!ask)pass|secret|token|key|credentials?|authorization)", re.I)
+_KEY_HEADER = re.compile(r"""[\s"']{0,9}(?:[\w-]{0,40}(?:token|key|secret|password|credentials?)|(?:proxy-)?authorization):""", re.I)
+_USER = re.compile(r"[^\s:]{1,200}:")
 _LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
 
 
@@ -190,37 +193,33 @@ def _plain(key) -> str:
     return re.sub(r"[_\-\s]", "", str(key)).lower()
 
 
-@lru_cache(256)
-def _of_a_key(name: str) -> bool:
-    """Whether `shown` takes what comes after it for a key: `--token`, `--api-key=`, `Authorization:`."""
-    return any(redact(line, *COMMAND_SECRETS) != line for line in (f" {name} x", f" {name}=x"))
-
-
-def _stays(before: str, w: str, words: list[str]) -> int | None:
-    """How much of the word `w`, a value with spaces or the like in it, is not the key it holds; None: ccx sees no key by where
-    it stands. Only what cannot be something to run counts: the rest is for a person to see."""
-    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
-    if _OPTION.fullmatch(before) and (_of_a_key(before) or before == "-p" and (
-            program == "sshpass" and words[1] == before and words[2] is w or program in ("docker", "podman") and words[1] == "login")):
-        return 0
+def _stays(before: str, w: str, program: str) -> int | None:
+    """How many characters of the word `w`, which has spaces or the like in it, come before the key it holds; None: by where it
+    stands it is none. Only what cannot be something to run counts: the rest is for a person to see."""
     option, given, value = w.partition("=")
-    if given and _OPTION.fullmatch(option):
-        if _of_a_key(option):
-            return len(option) + 1
-        rest = _stays(option, value, words) if option in ("--header", "--user", "--proxy-user") else None
-        return None if rest is None else len(option) + 1 + rest
-    if before in ("-H", "--header") and (m := _HEADER.match(w)) and _of_a_key(m[1]):
-        return m.end()
-    m = _USER.match(w) if program == "curl" and before in ("-u", "--user", "-U", "--proxy-user") else None
-    return m and m.end()
+    if given and _KEY_OPTION.fullmatch(option):
+        return len(option) + 1
+    if given and option in ("--header", "--user", "--proxy-user"):
+        before, w = option, value
+        begins = len(option) + 1
+    else:
+        begins = 0
+    if _KEY_OPTION.fullmatch(before):
+        return begins
+    m = (_KEY_HEADER.match(w) if before == "--header" or before == "-H" and program == "curl" else
+         _USER.match(w) if program == "curl" and before in ("-u", "--user", "-U", "--proxy-user") else None)
+    return begins + m.end() if m else None
 
 
 def _keyless(words: list[str]) -> list[str]:
     """The words of a command that a settings file lists one by one. Here it is known where a value ends that has spaces, quotes
     or the like in it, and `shown` would take its first part only."""
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""
+    password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
+    at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
     out = []
-    for before, w in zip(["", *words], words):
-        n = _stays(before, w, words) if _APART.search(w) else None
+    for i, (before, w) in enumerate(zip(["", *words], words)):
+        n = None if not _APART.search(w) else 0 if i == at else _stays(before, w, program)
         out.append(w if n is None else f'"{w[:n]}[redacted]"' if n else "[redacted]")
     return out
 
