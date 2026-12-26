@@ -206,8 +206,9 @@ def readable(es: list[dict]) -> list[dict]:
 
 
 def _last_seq(p: Paths) -> int:
-    es = entries(p)
-    return max([snapshot_seq(p)] + [e["seq"] for e in es])
+    """The archive counts too: a snapshot rewritten by hand, or an older one from git, has lost its number, and a
+    number handed out twice would let what replaced the old note end the new one."""
+    return max([snapshot_seq(p)] + [e["seq"] for e in entries(p) + archived_entries(p)])
 
 
 def load_cursors(p: Paths) -> dict:
@@ -288,7 +289,7 @@ def _superseded(es: list[dict]) -> set[int]:
             continue
         if type(old := e.get("supersedes")) is int:
             if isinstance(extra := e.get("also_supersedes"), list):
-                gone.update(n for n in extra if type(n) is int and n not in shared)
+                gone.update(n for n in extra if type(n) is int and n < e["seq"] and n not in shared)
             elif old in words and old not in gone and old not in shared:
                 gone.update(n for n in copies.pop(words[old], ()) if n not in shared)
             gone.add(old)

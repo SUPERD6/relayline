@@ -321,18 +321,45 @@ def test_legacy_replacement_of_two_archived_copies_is_visible_before_compact(mon
     assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer beta"]
 
 
-def test_numbers_that_start_again_do_not_end_the_new_notes(notes):
-    """The snapshot's notes section was rewritten by hand: numbering starts again, the archive has the old numbers."""
+def lose_the_notes_section(p):
+    p.memory_index.write_text("# my own context\n", encoding="utf-8")
+
+
+def test_numbers_that_started_again_do_not_end_the_new_notes(notes):
+    """As an older ccx left it: the notes section was rewritten by hand and the numbers began at 1 again."""
     memory.add(notes, "old one", by="claude")
     memory.add(notes, "old two", by="claude", supersedes=1)
     memory.compact(notes)
-    notes.memory_index.write_text("# my own context\n", encoding="utf-8")
-    for text, old in (("keep me", None), ("drop me", None), ("new two", 2)):
-        memory.add(notes, text, by="claude", supersedes=old)
+    lose_the_notes_section(notes)
+    with memory.open_append(memory._journal(notes)) as f:
+        for e in ({"seq": 1, "text": "keep me"}, {"seq": 2, "text": "drop me"},
+                  {"seq": 3, "text": "new two", "supersedes": 2}):
+            f.write(json.dumps({"by": "claude", "topic": "general", **e}) + "\n")
     assert [e["text"] for e in memory.live_entries(notes)] == ["keep me", "new two"]
     memory.compact(notes)
     text = notes.memory_index.read_text(encoding="utf-8")
     assert "keep me" in text and "new two" in text and "drop me" not in text
+
+
+def test_a_lost_notes_section_does_not_start_the_numbers_again(notes):
+    for text in ("a", "b", "beta"):
+        memory.add(notes, text, by="claude")
+    memory.delta(notes, "codex")
+    memory.compact(notes)
+    lose_the_notes_section(notes)
+    first = memory.add(notes, "beta", by="claude")["seq"]
+    assert first == 4
+    second = memory.add(notes, "gamma", by="claude", supersedes=first)["seq"]
+    memory.add(notes, "important", by="claude")
+    assert [e["text"] for e in memory.delta(notes, "codex")] == ["gamma", "important"]
+    memory.compact(notes)
+    lose_the_notes_section(notes)                            # and once more, with a replacement in between
+    again = memory.add(notes, "delta", by="claude", supersedes=second)["seq"]
+    back = memory.add(notes, "gamma", by="claude", supersedes=again)["seq"]
+    memory.add(notes, "final", by="claude", supersedes=back)
+    memory.compact(notes)
+    text = notes.memory_index.read_text(encoding="utf-8")
+    assert "- final" in text and "- gamma" not in text and "- delta" not in text
 
 
 def test_a_shared_number_does_not_end_an_unrelated_note():
