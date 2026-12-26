@@ -471,9 +471,22 @@ def test_the_words_around_a_key_stay_as_they_were():
             assert line.count(w) - after_a_key.count(w) <= now.count(w) <= line.count(w), (words, line, now)
     assert fewer > 1000
     assert " ./run.sh " in repofiles.shown_command(("srv", "--use-token", "--password=a b", "./run.sh", "--api-key=c d"), 200)
-    twice = ("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh")
-    assert repofiles.shown_command(twice, 200) == repofiles.shown(" ".join(twice), 200)
-    assert repofiles.shown_command(("s", *["--key='a b'"] * 3, "./b.sh")) == "s " + "--key=[redacted] " * 3 + "./b.sh"
+
+
+@pytest.mark.parametrize("words", [
+    ("srv", "--credentials", "a b", "--root", "/srv/data/projects", "node", "./x.sh"), ("podman", "login", "-p", "a b", "y" * 30, "./x.sh"),
+    ("srv", "--header", "X-Auth-Key: a b", "y" * 20, "./x.sh"), ("s", *["--key='a b'"] * 3, "./b.sh")])
+def test_no_word_is_cut_off_for_what_stands_for_a_key(words):
+    assert len(repofiles.shown(" ".join(words), 999)) <= 60 and repofiles.shown_command(words).endswith(words[-1])
+
+
+@pytest.mark.parametrize("words, said", [
+    (("srv", "--key", "a b", "node", "--key", "c"), "srv --key [redacted] node --key [redacted]"),
+    (("srv", "--key", "my server", "node", "server"), "srv --key [redacted] node server"),
+    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p", "./b.sh"), None),
+    (("srv", "--key", "./b.sh mysql -p", "mysql", "node", "-p\u200b", "./b.\u200bsh"), None)])
+def test_a_word_that_is_also_in_a_key(words, said):
+    assert repofiles.shown_command(words, 200) == (said or repofiles.shown(" ".join(words), 200))
 
 
 def test_a_line_and_a_list_with_the_same_words_are_two(tmp_path):

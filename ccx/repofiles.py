@@ -458,10 +458,13 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 
 # --- the question before a start ------------------------------------------------------------------------------------
 
+def _flat(text: str) -> str:
+    return " ".join("".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", text)
+                            if c.isspace() or not unicodedata.category(c).startswith("C")).split())
+
+
 def _clean(text: str) -> str:
-    flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
-                   if c.isspace() or not unicodedata.category(c).startswith("C"))
-    return redact(" ".join(flat.split()), *COMMAND_SECRETS)
+    return redact(_flat(redact(text)), *COMMAND_SECRETS)
 
 
 def _cut(text: str, most: int) -> str:
@@ -476,35 +479,35 @@ def shown(text: str, most: int = 60) -> str:
 
 def shown_command(words: tuple[str, ...], most: int = 60) -> str:
     """As `shown`, for one of `in_words`. Between the words it is known where a value ends that has spaces, quotes or the
-    like in it: the whole of a key goes, and the other words are shown as they are in one line; where they would not be,
-    all is shown as one line. The first word may be a whole line, and a word that a shell would read as more than one
-    command is read as part of one, too."""
+    like in it: the whole of a key goes. Where another word would be shown differently for that, the text is that of
+    `shown`; and it may be longer than `most` by what stands for the keys, so that no word is cut off for them. The first
+    word may be a whole line, and a word that a shell would read as more than one command is read as part of one, too."""
     program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
     password_at = {("sshpass", "-p"): 2, ("docker", "login", "-p"): 3, ("podman", "login", "-p"): 3}
     at = next((n for way, n in password_at.items() if (program, *words[1:n]) == way), None)
-    line, taken, option, value = [], [], [], []
+    line, taken, value = [], [], []
     for i, (before, w) in enumerate(zip(("", *words), words)):
         n = None if not i or not _APART.search(w) or _MORE_TO_RUN.search(w) else 0 if i == at else _stays(before, w, program)
         if n is None:
             line.append(w.replace(_HERE, "?"))
             continue
         if not n:                                                 # with its option
-            option.append(line.pop())
+            value.append(line.pop())
         line.append(("--x" if w.startswith("-") or not n else "") + f"{_HERE}{len(taken)}{_HERE}")       # an option where one was
         taken.append(f"{_clean(w[:n])}[redacted]" if n else f"{_clean(before)} [redacted]")
-        value += w.split()
+        value.append(w)
     plain = _clean(" ".join(words))
-    if not taken:
+    if not 0 < len(taken) < 10:                                   # with more the text would be too long
         return _cut(plain, most)
     said, left = _clean(" ".join(line)), iter(taken)
-    stay = {x for w in line for x in w.split()}
-    gone = Counter(option + [x for x in value if x not in stay])
+    stay, of_keys = Counter(_flat(" ".join(line)).split()), set(_flat(" ".join(value)).split())
 
     def seen(text: str) -> Counter:
         return Counter(x for x in text.split() if "[redacted]" not in x and _HERE not in x)
-    if said.count(_HERE) != 2 * len(taken) or seen(plain) - seen(said) - gone or seen(said) - seen(plain):
-        return _cut(plain, most)                                  # nothing else may look different for it
-    return _cut(re.sub(f"(?:--x)?{_HERE}\\d+{_HERE}", lambda _: next(left), said), most)
+    was, now = seen(plain), seen(said)
+    if said.count(_HERE) != 2 * len(taken) or now - was or any(now[x] < stay[x] or x not in of_keys for x in was - now):
+        return _cut(plain, most)
+    return _cut(re.sub(f"(?:--x)?{_HERE}\\d+{_HERE}", lambda _: next(left), said), most + sum(len(t) + 1 for t in taken))
 
 
 def _said(i: Item) -> str:
