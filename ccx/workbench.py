@@ -159,6 +159,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
+    own = rec
     rec = (earlier or wholejob.Earlier(rd.p, load=rd.json_file))(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
@@ -210,6 +211,8 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
         apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
     status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
+    if status == "asks" and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own):
+        status = "history"                     # the work it asked about was judged since: that dropped the question
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:

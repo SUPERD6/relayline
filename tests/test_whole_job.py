@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review_task, ui, wholejob
+from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review_task, ui, wholejob, workbench
 from ccx.config import Paths
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
@@ -212,6 +212,8 @@ class TestAQuestionThatStopped(Whole):
                     self.assertEqual((self.rec(first)["verdict"]["ok"], self.rec(asked).get("verdict")), (True, None))
                     self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == page["id"]], [])        # that drops the question
                     self.assertNotIn(asked, needsyou.waiting_runs(self.p))
+                    rows = {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+                    self.assertFalse(asked in rows and (rows[asked]["status"] == "asks" or "answer_with" in rows[asked]))
 
     def test_a_question_that_was_stopped(self):
         """Nothing waits for the person then, and the button is there all the same: so are the problems."""

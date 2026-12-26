@@ -269,7 +269,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 if not asked(*pair) or any(n and plain(n).startswith(here) for n in pair) != inside:
                     continue
                 where += [f":(top,literal){n}" for n in pair if n]
-                size += sum(len(n) for n in pair if n)
+                size += sum(len(n) + 16 for n in pair if n)
                 if size > 8000:
                     text, where, size = text + said_of(where), [], 0
             return text + (said_of(where) if where else "")

@@ -770,7 +770,7 @@ class Facts:
                       for r in self.job.runs if (v := _dict(r.get("review")))]
             return clean("\n\n".join("\n".join(map(str, x)) for x in rounds))
         from . import holds
-        from .review import changes
+        from .review import beside, changes
         cwd = Path(self.work["cwd"])
         first = next((r for r in self.parts if r.get("cwd") == self.work["cwd"]), self.work)          # all rounds that worked there
         if not cwd.is_dir():
@@ -785,14 +785,20 @@ class Facts:
             # when git kept what each round left, what others changed since is not the job's
             known = not self.running and all(not source and (names or r.get("mode") == "read" or r.get("diffstat") == "no changes") for r, (names, source) in zip(here, lists))
             with keptgit.kept(snap):
-                text = clean(changes(cwd, snap, failed := [], only=its if known else None)[1])
+                # new files outside its folder may be another's: in a copy of its own they are its, else they are only named
+                failed: list[str] = []
+                out = [n for n in beside(cwd, snap, failed) if not known or n in its]
+                own = out if worktree_repo(cwd) else []
+                text = clean(changes(cwd, snap, failed, also=own, only=its if known else None)[1])
                 ends = [run_snapshot(self.p, r, stored=True) for r in here] if known else [None]
                 # edited between two rounds: what others wrote then is in the change
                 between = any(s and s.get("chain_broken") and not s.get("chain_gap") for s in ends[1:])
                 same = self.running or (None if between else left_as_it_was(cwd, ends[-1]))
             if failed:                                     # a part of it would pass for the whole
                 raise ValueError(failed[0])
-            return text if same or not text else self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text
+            if text and not same:
+                text = self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text
+            return text if own or not out else self.say("diff_beside", files=clean(", ".join(out[:20]) + (" …" if len(out) > 20 else ""))) + "\n" + text
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc
 

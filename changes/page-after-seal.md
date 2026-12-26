@@ -16,4 +16,6 @@
   - Demos start no late review, and handing a job over works in them (#2114).
   - A reply that may not have reached the board: the reason stands at the end of the sentence, where another language does not
     break it.
+  - The change of a job that ran in a folder of the repository: its files outside that folder are in it too, and new ones
+    there that git does not track are named. `ccx now` no longer lists a question about work that was accepted since.
 - Kept: every command and option as it was.

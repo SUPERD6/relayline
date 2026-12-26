@@ -9,11 +9,12 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, runroot, viewdata
+from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger, mcp_jobs, projects, queue, queuecopy, runroot, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -168,6 +169,21 @@ class TestReads(AdapterEnv):
         snap = json.loads(file.read_text(encoding="utf-8"))
         file.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_blobs", "end_ts", "end_stamps")}), encoding="utf-8")
         self.assertIn("not known how the job left", self.ask("text", {"id": rid, "what": "diff"})["text"].splitlines()[0])
+
+    def test_a_new_file_outside_the_jobs_folder_is_named(self):
+        for d in ("sub", "shared"):
+            (self.work / d).mkdir()
+            (self.work / d / "old.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "sub", "shared"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--cwd", str(self.work / "sub"), "add x", FAKE_WRITE="../shared/new.py=x = 1")
+        (self.work / "shared" / "theirs.py").write_text("somebody = 3\n", encoding="utf-8")
+        text = lambda **more: self.ask("text", {"id": rid, "what": "diff"}, **more)["text"]
+        self.assertIn("shared/new.py", text().splitlines()[0])                      # not an empty change
+        self.assertNotIn("+x = 1", text())                                          # whose it is nobody can say for certain
+        self.assertNotIn("theirs", text())
+        self.assertIn("没进 Git", text(lang="zh"))
+        self.assertIn("shared/new.py", mcp_jobs.Jobs._part(SimpleNamespace(p=self.p, _later_edits=lambda rec: ""), rid, ledger.load_run(self.p, rid), "diff"))
 
     def test_an_edit_between_two_rounds_is_told(self):
         rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")

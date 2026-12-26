@@ -1396,7 +1396,7 @@ class Jobs:
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
                 for r in self._rounds(rec if not rec.get("work_run") else ledger.load_run(self.p, rec["work_run"])) if (v := review_of(r)))
         elif part == "diff":
-            from .review import changes
+            from .review import beside, changes
             from .workspace import run_snapshot
             if not rec.get("cwd"):                         # it never began
                 return "none"
@@ -1408,6 +1408,8 @@ class Jobs:
             if failed:                                     # a part of it would pass for the whole
                 return "not read: " + failed[0]
             text = self._later_edits(rec) + text if text else ""
+            if out := beside(Path(rec["cwd"]), run_snapshot(self.p, rec), []):
+                text = f"(not shown, new or changed outside the job's folder, maybe by others: {', '.join(out[:20])}{' ...' if len(out) > 20 else ''})\n" + text
         elif part == "check":
             check = rec.get("check") or {}
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
