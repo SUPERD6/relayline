@@ -460,6 +460,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
+    rec = wholejob.looked_up(rd.p, rec)
     act = None if wholejob.about_open_work(rd.p, rec) else _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []

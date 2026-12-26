@@ -342,7 +342,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
                                   ("cost_", "why_cost", {"expected"}),                       # the plain "About $…"
-                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
+                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free", "no_git"}),        # nobody reviews
                                   ("rev_none_", "why_review", {"named", "big", "if_big", "always", "no_check"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
                                   ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
@@ -638,6 +638,25 @@ def _open(served, tmp_path, lang="en"):
     b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.getElementById('lang').click()")
     b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.item')")
     return b
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(served, tmp_path):
+    """The job waits for an answer, and its files wait too (ccx/apijobs.py `beside`): the button is one that takes files, and
+    what the review found stands above it."""
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
+                   "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
+                   "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']});"
+                   "return new Response(JSON.stringify(out),{status:r.status})}})()")
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
+        said = b.evaluate("document.querySelector('#job').innerText")
+        assert "Got it" not in said and "Did not pass" in said and "If you accept it as it is, this question is dropped." in said
+        assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept"
+    finally:
+        b.close()
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")

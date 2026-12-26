@@ -785,6 +785,7 @@ Why this reviewer, or why nobody. Words may be added.
 | `small` | a small change gets no review |
 | `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
+| `no_git` | the project is not in git, so ccx cannot show a reviewer what changed |
 | `none_free` | nobody else can review it now |
 | `same_company` | only the same company can: does not count as reviewed |
 

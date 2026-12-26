@@ -454,7 +454,7 @@
     return [jobHead(j.title, hide),
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
-      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over && result(job),
+      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), (over || j.need && ["failed", "not_reviewed"].includes(j.proof)) && result(job),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */

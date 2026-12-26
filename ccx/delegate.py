@@ -1371,6 +1371,7 @@ def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: 
     try:
         job = {} if side else jobcost.with_damaged(p, prev)
         runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        runs = [wholejob.looked_up(p, r, runs) for r in runs]
         record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
         seen_to = next((r["run_id"] for r in runs if r.get("mode") == "write" and _settled(r)), "")
         if lost := sorted(rid for rid, r in job.items() if not r and rid > seen_to):
@@ -1449,6 +1450,12 @@ def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
         return all_asked(p, rec)
     if not start:
         return None
+    first, run, seen = snap.get("began_in") or start, rec, set()
+    while isinstance(run, dict) and run.get("run_id") not in seen:
+        if run.get("went_on_from"):                 # another AI took the job over in that part: what it was asked is in its brief.md
+            return all_asked(p, rec)
+        seen.add(run.get("run_id"))
+        run = ledger.look_record(p.runs / str(run.get("resumed_from")) / "run.json")[0] if run.get("run_id") != first else None
     return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 

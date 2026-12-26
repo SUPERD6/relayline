@@ -661,6 +661,22 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("write one.py and two.py", asked)
         self.assertIn("and say more in two.py", asked)
 
+    def test_the_reviewer_of_a_fix_is_told_all_that_was_asked(self):
+        """The fix round's own review was owed: what was asked when the work went on is part of what it is judged by."""
+        self.quota("codex", 0.1)
+        self.says("codex", "pass", "issues", "quota", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}}, {"files": {"two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
+        _, first = self.write("--new", to="claude")
+        self.j("resume", first["run_id"], "--review", "on", "and two.py, which must keep Y")
+        fix = next(r for r in map(self.rec, sorted(os.listdir(self.p.runs))) if r.get("review_round"))
+        self.assertTrue(owed.is_owed(fix), fix["review"])
+        self.quota("codex", 0.1)
+        self.assertIn("pass", [x["review"] for x in self.pay()])
+        asked = self.reviews()[-1]["prompt"]
+        self.assertIn("# fixed", asked)
+        self.assertIn("write one.py and two.py", asked)
+        self.assertIn("which must keep Y", asked)
+
     def test_what_a_review_found_is_no_part_of_the_task(self):
         self.quota("codex", 0.1)
         self.says("codex", "issues", "pass")

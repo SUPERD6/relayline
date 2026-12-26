@@ -376,6 +376,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
+        rec = wholejob.looked_up(p, rec, recs.values())
         act = _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs)
         if act and not act.get("alone"):
             open_.append(f.parent.name)

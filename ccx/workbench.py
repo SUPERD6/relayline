@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import notin, waiting, workbench_history, workspace
+from . import notin, waiting, wholejob, workbench_history, workspace
 from .assessment import assess, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
@@ -155,6 +155,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
+    rec = wholejob.looked_up(rd.p, rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))

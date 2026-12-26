@@ -265,6 +265,11 @@ class TestPlan(Calls):
         got = self.ask("plan", wish=got["wish"], picked=pid)
         self.assertEqual((got["project"], got["plan"]["can_undo"]), (pid, "no"))            # it is no git repository
         self.assertIn("no_undo", got["plan"]["notes"])
+        for wish in (got["wish"], {**got["wish"], "reviewer": {"agent": "claude"}}):
+            plan = self.ask("plan", wish=wish, picked=pid)["plan"]
+            self.assertEqual(("reviewer" in plan, plan["why_review"]), (False, "no_git"))         # nobody could see what changed
+        plan = self.ask("plan", wish={"task": "what is in the pager?"}, picked=pid)["plan"]
+        self.assertEqual(plan["why_review"], "read")
         self.no("not_found", "plan", wish={"task": "fix the pager"}, project="p-000000")
 
     def folder(self, *names, mark="AGENTS.md"):

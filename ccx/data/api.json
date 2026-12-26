@@ -26,7 +26,7 @@
     "small": {"en": "a small change gets no review", "zh": "小改动不另请人审"},
     "told_not_to": {"en": "you asked for no review", "zh": "你说不用审"},
     "read": {"en": "nothing is changed", "zh": "不改文件"},
-    "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
+    "no_git": {"en": "the project is not in git, so ccx cannot show a reviewer what changed", "zh": "项目没用 Git，ccx 没法把改了什么拿给别家审"}, "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
     "same_company": {"en": "only the same company can: does not count as reviewed", "zh": "只有同一家能审，不算审过"}
    }
   },

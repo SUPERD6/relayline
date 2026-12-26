@@ -277,7 +277,7 @@ class Plans:
             out = jobs.dry(a)
             by = worker(out["first_rung"])
         bare = {**a, "flags": list(a["flags"])}
-        reviewer, why_review = self._reviewer(a, out, wish, barred, cfg)
+        reviewer, why_review = self._reviewer(a, out, wish, barred, cfg, bool(project.get("git")))
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
@@ -316,12 +316,14 @@ class Plans:
         priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
         return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 
-    def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict) -> tuple[dict | None, str]:
+    def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict, git: bool) -> tuple[dict | None, str]:
         """Who would review, and why, as ccx/review.py picks. Puts into `a` what keeps those out who take no part."""
         if a["mode"] == "read":
             return None, "read"
         if wish.get("no_review"):
             return None, "told_not_to"
+        if not git:                                        # a review gets what git says has changed, also with [snapshots] no_git
+            return None, "no_git"
         if a.get("reviewer"):
             return worker(out.get("reviewer")) or wish["reviewer"], "named"
         when = review_tests.trigger(cfg.get("review") or {})

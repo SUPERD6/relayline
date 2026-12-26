@@ -107,7 +107,7 @@ def _work(p, rec: dict) -> dict | None:
         before = list(_earlier(p, rec))
         run = _last_work(before, rec)
         run = run and last_that_ran(p, run)
-        return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else run
+        return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else looked_up(p, run, before)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
         return None
 
@@ -123,9 +123,12 @@ def mode_of_job(p, rec: dict) -> str | None:
 
 
 def about_open_work(p, rec: dict) -> bool:
-    """Is it a question about work that nobody has settled? Then the work waits for the person, not the question too."""
-    work = work_before(p, rec)
-    return work is not None and said(work) is None and not work.get("dismissed")
+    """Is it a question about work that nobody has settled? Then the work waits for the person, not the question too. Nor does one
+    that waits for an answer, or broke off, when that work was accepted after it was asked."""
+    work = _work(p, rec)
+    if work is None or work.get("dismissed"):
+        return False
+    return said(work) is None if only_looked(rec) else said(work) is True and said(rec) is None
 
 
 def left_in(rec: dict) -> list[dict]:
@@ -173,13 +176,25 @@ def with_work(rec: dict, work: dict | None) -> dict:
 
 def whole_of(p, runs: list[dict]) -> dict:
     """`whole` for a job whose records are at hand, oldest first."""
+    return with_work(looked_up(p, runs[-1], runs), _work_of(p, runs))
+
+
+def _work_of(p, runs: list[dict]) -> dict | None:
     work = _last_work(reversed(runs[:-1]), runs[-1])
-    return with_work(runs[-1], None if work and _gone(p, work, _ids(runs)) else work)
+    return None if not work or _gone(p, work, _ids(runs)) else looked_up(p, work, runs)
+
+
+def files_of(p, runs: list[dict]) -> dict | None:
+    """What to say of the files of a job whose last run is a question that waits for an answer or broke off: the record of the work
+    that it was about, which is open or was settled since. None: the last run is no such question. To hear its answer and to take
+    those files are two things; whoever shows a button for one must not do the other."""
+    rec = runs[-1]
+    return None if rec.get("mode") != "read" or rec.get("state") == "running" or only_looked(rec) else _work_of(p, runs)
 
 
 def whole(p, rec: dict) -> dict:
     """What to show for a run, or to settle its job by."""
-    return with_work(rec, _work(p, rec)) if isinstance(rec, dict) else rec
+    return with_work(looked_up(p, rec), _work(p, rec)) if isinstance(rec, dict) else rec
 
 
 def found_in(work: dict) -> dict | None:
@@ -237,11 +252,43 @@ def work_so_far(p, record: dict, prev: dict, job: list[dict]) -> list[dict]:
     return sorted([*since, *up], key=lambda r: place.get(r.get("run_id"), len(place))) if since else up
 
 
-def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of) -> None:
-    """Into the record of a run that begins: problems found in the work before it (`runs`: work_so_far) that are still open (no key:
-    none). `snapshot_of`: workspace.run_snapshot. A damaged record never fails the run: then its review is taken for one of its own part."""
+def _unlooked(rec: dict) -> bool:
+    """Is it the record of an earlier ccx, which did not look for problems that were open when it went on from another run?"""
+    return ("open_before" not in rec and rec.get("mode") == "write" and rec.get("state") != "running" and said(rec) is None
+            and rec.get("kind") not in NOTHING_RAN and not is_side(rec) and bool(before(rec)))
+
+
+def _snap(p, rec: dict) -> dict:
+    return notin.snapshot(p.runs / str(rec.get("run_id")))
+
+
+def looked_up(p, rec: dict, runs=()) -> dict:
+    """`rec` with what `note_before` would have written, where an earlier ccx made that record. Never written back. What was
+    settled or taken back since then is not open. When the runs before it cannot be read, it is work that nobody has reviewed as a
+    whole. `runs`: records at hand."""
+    if not _unlooked(rec):
+        return rec
+    at_hand, line, seen = {r.get("run_id"): r for r in runs}, [rec], {rec.get("run_id")}
+    why = None
     try:
-        if left := _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of):
-            record["open_before"] = left
+        while (up := before(line[-1])) and up not in seen and len(seen) < 50:
+            seen.add(up)
+            line.append(at_hand.get(up) or ledger.load_run(p, up))
+    except (OSError, ValueError, RecursionError) as e:
+        why = f"{type(e).__name__}: {str(e)[:200]}"
+    for i in range(len(line) - 2, -1, -1):                 # the oldest first: each goes by what those before it have
+        if _unlooked(line[i]):
+            line[i] = dict(line[i])
+            note_before(p, line[i], line[i + 1:], _snap(p, line[i]), _snap)
+    if why and not line[0].get("open_before"):
+        line[0] = {**line[0], "files_before_error": line[0].get("files_before_error") or why}
+    return line[0]
+
+
+def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of) -> None:
+    """Into the record of a run that begins: problems found in the work before it (`runs`: work_so_far) that are still open (None:
+    looked, and there are none). `snapshot_of`: workspace.run_snapshot. A damaged record never fails the run: then its review is taken for one of its own part."""
+    try:
+        record["open_before"] = _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of)
     except Exception as e:  # noqa: BLE001 — as said above
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

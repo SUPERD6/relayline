@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, oslock, stillthere, stop, viewdata,
                waitlist, workspace, without)
-from .apijobs import NOT_BEGUN, Facts, clean, line
+from .apijobs import Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .lang import current, say
@@ -90,7 +90,7 @@ class Does:
     def _over(self, f: Facts, a: dict) -> None:
         if f.running:
             raise Refused("cannot", self._say("still_at_work", a))
-        if f.state in NOT_BEGUN:
+        if not f.began:
             raise Refused("cannot", self._say("never_began", a))
 
     def _whole(self, f: Facts, a: dict) -> None:

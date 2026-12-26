@@ -766,6 +766,7 @@ ccx 认识的一个项目。
 | `small` | 小改动不另请人审 |
 | `told_not_to` | 你说不用审 |
 | `read` | 不改文件 |
+| `no_git` | 项目没用 Git，ccx 没法把改了什么拿给别家审 |
 | `none_free` | 现在没有别家能审 |
 | `same_company` | 只有同一家能审，不算审过 |
 

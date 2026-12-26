@@ -364,7 +364,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    req = Request(to=rec["to"], brief=all_asked(p, rec), cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
+    asked = all_asked(p, rec)
+    req = Request(to=rec["to"], brief=asked, whole_task=asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
     jobcost.later(p, req, rec, shadow)
