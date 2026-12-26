@@ -222,7 +222,7 @@ def before(p, prev: dict, job=None) -> dict:
     for rid, rec in found.items():
         rv = rec.get("review") or {}
         if rows := reviews.get(rid):       # every review there was: the record has the last one, and none that was dropped
-            rec = {**rec, "review": None}
+            rec = {**rec, "review": None, "review_dropped": None}
             for row in rows:
                 u = row.get("usage") or {}
                 add(row.get("ae_usd") or 0, sum(u.get(k) or 0 for k in ("input", "cached", "output")), u.get("cached") or 0,
@@ -348,9 +348,9 @@ def later(p, req, rec: dict, counted: dict) -> None:
 def raised(rec: dict) -> list[str]:
     """The option a resume of this run needs because its job has used up its cap: as much again on top. [] when there is
     something left, or no cap."""
-    was, lost = rec.get("cap_chain") or {}, rec.get("review_dropped") or {}
-    usd = (was.get("usd") or 0) + _spent(rec) + (lost.get("usd") or 0)
-    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"] + (lost.get("tokens") or 0)
+    was = rec.get("cap_chain") or {}
+    usd = (was.get("usd") or 0) + _spent(rec)
+    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"]
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:

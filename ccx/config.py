@@ -530,7 +530,7 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
     (subscription agents)."""
     own = _billing(cfg, agent)
-    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+    return None if own is None else float((own or {}).get("daily_usd", DAILY_USD))
 
 
 def daily_cap_written(cfg: dict, agent: str) -> bool:

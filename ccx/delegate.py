@@ -2295,6 +2295,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt, session, dispatch_phase, i = first_prompt, None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
+        if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
+            req.keep_session = record["session_kept"] = True
         if unpaid:
             kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
             _write_record(run_dir, record)
@@ -2525,15 +2527,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
-        own_home = child_env.get("CLAUDE_CONFIG_DIR")
+        own_home = recover.home_of(cli, child_env, inv.cwd or cwd)
         cap = livecap.for_attempt(
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): recover.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
+                own_home, kids if req.allow_subagents else None), since=t0,
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
-                cli, livecap.session_now(record, _s, _f), t0), day=day)
+                cli, livecap.session_now(record, _s, _f), t0, own_home), day=day)
         livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60)
         kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
@@ -2619,13 +2621,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (ended_early or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
-            ch = child_env.get("CLAUDE_CONFIG_DIR")
-            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
-                                              home=Path(ch).expanduser() if ch else None, short=short)
+            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid), home=own_home, short=short)
             oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
             if refused and not any(recovered[0].values()):
                 same_total, recovered = recovered[1], None
-                partial = partial or recover.unread(cli, sid, t0)       # it did use something: unknown, not nothing
+                partial = partial or recover.unread(cli, sid, t0, own_home)       # it did use something: unknown, not nothing
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
@@ -2687,19 +2687,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
                     req_usages = reqstats.claude_request_usages(so.splitlines())
                 else:                  # #811: the transcript's outputs are final, the stream's are placeholders;
-                    ch2 = child_env.get("CLAUDE_CONFIG_DIR")      # read now, before sessions.archive moves the file
-                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage,
-                                                          Path(ch2).expanduser() if ch2 else None)
+                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage, own_home)     # now: sessions.archive moves the file
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
-            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, Path(own_home).expanduser() if own_home else None,
+            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, own_home,
                                          livecap.pricer(p, to, spec["model"], t0), req_usages, ae)
         if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
             missed: list = []
             oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids,
+                cli, oc.usage, session, cwd, t0, own_home, kids,
                 livecap.pricer(p, to, spec["model"], t0), missed)
             blind, partial = missed, partial or bool(missed)
             ae = None if ae is None else ae + extra_usd

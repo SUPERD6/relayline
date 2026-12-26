@@ -381,7 +381,7 @@ SETTINGS = {
                                   "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
-                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "per day; they are stopped at three quarters of it, their work kept: the rest is for the request on its way (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
                                   before=partial(_not_negative, float, "0 (no total) or a positive amount")),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "

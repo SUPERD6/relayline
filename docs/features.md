@@ -1610,10 +1610,15 @@ uses a sign-in or a server of your own too: its models need a price (`prices."<m
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
-`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+`--max-usd` asks for, else at most half of what is left that day. A quarter of each cap (`daily_usd` and `paid_daily_usd`) is
+kept for the request a run is in when the rest is used up, whose cost is known only afterwards: with 2 USD, runs stop and none
+begins at 1.50. A request that costs more than that quarter by itself, or several runs in their last request at once, can still
+go over. `ccx ask` and other one-off questions to such an agent keep their session file, which is where ccx reads what they use;
+`sessions.archive` treats it like any other. While the record of a run that was at work today cannot be read (locked or damaged),
+all of the day's money counts as taken and nothing billed per token begins; the message names the run. About `--max-usd`: a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx.
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A

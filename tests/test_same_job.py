@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import delegate, jobcost, ledger, needsyou  # noqa: E402
+from ccx import delegate, jobcost, ledger, needsyou, receipt  # noqa: E402
 from ccx.commands import after  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
@@ -341,6 +341,18 @@ class TestCap(Job):
         got = jobcost.before(self.p, {**self.rec(one), "review": {"verdict": "pass", "usd": 0.5, "used": {"tokens": 16, "cache_reads": 5}}})
         self.assertAlmostEqual(got["chain_usd"] - was["chain_usd"], 0.5)                          # once, not twice
         self.assertEqual((got["chain_tokens"] - was["chain_tokens"], got["chain_cache_reads"] - was["chain_cache_reads"]), (16, 5))
+
+    def test_a_review_that_was_dropped_counts_once_for_the_job(self):
+        one = self.first("--review", "off", "--max-usd", "5")
+        was = jobcost.before(self.p, self.rec(one))
+        dropped = {**self.rec(one), "review_dropped": {"usd": 0.5, "tokens": 16}}
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # its record has it
+        row = {"run_id": "r-review", "label": f"review:{one}", "agent": "codex", "ae_usd": 0.5, "usage": {"input": 9, "cached": 5, "output": 2}}
+        with open(self.p.ledger, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # and the ledger, too
+        self.assertAlmostEqual(receipt._spent(dropped) - receipt._spent(self.rec(one)), 0.5)               # within the run itself
+        self.assertEqual(receipt._tokens(dropped)["tokens"] - receipt._tokens(self.rec(one))["tokens"], 16)
 
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",

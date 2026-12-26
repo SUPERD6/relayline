@@ -51,9 +51,10 @@ UNREAD_NOTE = ("the usage of {n} attempt(s) could not be read (all of it, or a p
 
 
 def _spent(record: dict) -> float:
-    """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
-    (#1140, #1153)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+    """This run's own $: its attempts, its review and those it dropped because a check failed (no fix round). An `attempts`
+    of another shape is no attempts (#1140, #1153)."""
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + sum(
+        (record.get(k) or {}).get("usd") or 0 for k in ("review", "review_dropped"))
 
 
 def _capped(req: Request, record: dict, before: str) -> bool:
@@ -89,7 +90,8 @@ def clock(at) -> str:
 def _tokens(record: dict) -> dict:
     """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
     mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
-    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
+    reviews = (record.get("review") or {}).get("used") or {}, record.get("review_dropped") or {}
+    return {k: v + sum(int(x.get(k) or 0) for x in reviews) for k, v in mine.items()}
 
 
 def _unknown(record: dict) -> int:
@@ -688,7 +690,7 @@ def _usd(record: dict, res: dict) -> float:
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:
         return cc["ae_usd"]
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+    return _spent({**record, "review": res.get("review")})
 
 
 def _next(record: dict) -> str:

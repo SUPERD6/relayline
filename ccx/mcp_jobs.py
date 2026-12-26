@@ -1382,8 +1382,8 @@ class Jobs:
     @staticmethod
     def _usd(rec: dict) -> float:
         chain = (rec.get("cost_chain") or {}).get("ae_usd")
-        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
-            (rec.get("review") or {}).get("usd") or 0)
+        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + sum(
+            (rec.get(k) or {}).get("usd") or 0 for k in ("review", "review_dropped"))
 
     def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown
