@@ -115,7 +115,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     on with)."""
     out, needs, runs = [], [], set()
     look = command(root, cwd, "q ls")
-    gone_on = {r["resumed_from"] for r in here}
+    gone_on = guardrails.gone_on_with((r["run_id"], r["resumed_from"], r["looks"]) for r in here)
     for r in here:
         if r["at_work"]:
             out.append({"kind": "run", "id": r["run_id"], "text": "is at work", "next": f"ccx stop {r['run_id']}"})
@@ -132,11 +132,12 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
                         "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
-        elif r["waits_for"] and r["run_id"] not in gone_on:
-            text, words = (("stopped and waits for an answer", '"YOUR ANSWER"') if r["waits_for"] == "answer" else
-                           ("stopped at a limit (quota, login or budget) and nobody went on with it", ""))
-            out.append({"kind": "run", "id": r["run_id"], "text": text,
-                        "next": f"ccx show {r['run_id']}; then ccx resume {r['run_id']} {words}".rstrip()
+        elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
+            asks = r["waits_for"] == "answer"
+            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
+                        "stopped before it was done (quota, login, budget, time or this computer) and nobody went on with it",
+                        "next": f"ccx show {r['run_id']} says how to go on" + (
+                            f' (with your answer: ccx resume {r["run_id"]} "...")' if asks else "")
                                 + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue

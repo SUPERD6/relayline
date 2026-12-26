@@ -11,11 +11,12 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, recover, runners,
                tidy, workspace)
 from .config import Paths
+from .fixrounds import NOTHING_RAN
 
 DEFAULT_KEEP_HANDOFFS = 50
 DEFAULT_KEEP_REPORTS_DAYS = 30.0
@@ -396,7 +397,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, review, by_hand, judged}
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, looks, review, by_hand, judged}
     (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
@@ -460,7 +461,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         at_work = _at_work(p, rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(rec),
-                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec),
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "looks": rec.get("mode") == "read",
                      "review": review, "by_hand": owed.left_to_you(rec) if review else "",
                      "judged": bool(review and (v := rec.get("verdict")) and isinstance(v, dict) and not v.get("soft"))})
         total_runs += 1
@@ -1029,27 +1030,51 @@ def _is_answer(rec: dict) -> bool:
 
 def _went_on_from(rec: dict) -> str | None:
     """The run whose work this one took over. None also for a new piece of work in the same conversation (`continued`), an
-    answer to a message and one that was set aside: what those came from waits as before."""
+    answer to a message, one that was set aside and one whose AI never began: what those came from waits as before."""
     up = rec.get("resumed_from")
-    return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec)) else None
+    return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec) or _never_began(rec)) else None
+
+
+def _never_began(rec: dict) -> bool:
+    return rec.get("kind") in NOTHING_RAN or rec.get("kind") in ("env", "user_stopped") and not ledger.attempts_of(rec)
 
 
 def waits_for(rec: dict) -> str:
     """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
-    without one), "quota" (or a login, or a higher limit); "" for nothing. Not a review or another run of ccx's own, and
-    not a piece of a queue: the queue says what becomes of that."""
-    if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or _is_answer(rec)
+    without one), "limit" (quota, a full model, a login, budget, time, or something on this computer to be put right);
+    "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
+    piece of a queue: the queue says what becomes of that."""
+    if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)
             or str(rec.get("label") or "").startswith((*ledger.OWN_LABELS, "q:"))):
         return ""
-    said = rec.get("result")
-    if isinstance(said, dict) and said.get("status") == "blocked":
-        return "answer"
-    return "quota" if rec.get("auth_problem") or rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") else ""
+    kind, said = rec.get("kind"), rec.get("result")
+    if rec.get("auth_problem") or rec.get("stopped_midway") or kind in (
+            "quota", "capacity", "over_budget", "max_usd", "timeout", "env"):
+        return "limit"
+    # (needs_write: it only looked, and what it asks for is another run)
+    return "answer" if isinstance(said, dict) and said.get("status") == "blocked" and kind != "needs_write" else ""
+
+
+def gone_on_with(runs: Iterable[tuple[str, str | None, bool]]) -> set[str]:
+    """The runs that a later one went on with, of (run, the one it went on from, whether it only looked). One that only
+    looked at work that could change files took over nothing; what went on from the look went on from the work too."""
+    ups, looked, out = {}, set(), set()
+    for rid, up, looks in runs:
+        ups[rid] = up
+        if looks:
+            looked.add(rid)
+    for rid, up in ups.items():
+        seen = set()
+        while up and up not in seen and (rid not in looked or up in looked):
+            seen.add(up)
+            up = ups.get(up) if up in looked else None
+        out |= seen
+    return out
 
 
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
-    seen, gone_on, taken_over, looks = [], set(), set(), {}
+    seen, went_on, taken_over, looks = [], [], set(), {}
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
@@ -1062,7 +1087,7 @@ def runs_places(p: Paths) -> list[RunAt]:
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
         work = not _is_answer(rec) and rec.get("mode") != "read"
-        gone_on.add(up := _went_on_from(rec))
+        went_on.append((d.name, up := _went_on_from(rec), rec.get("mode") == "read"))
         if work:                                # one that only looked at it took over nothing
             taken_over.add(up)
         elif up:
@@ -1072,6 +1097,7 @@ def runs_places(p: Paths) -> list[RunAt]:
     for run in [*taken_over]:                   # what went on from a look went on from what that looked at
         while run := looks.pop(run, None):
             taken_over.add(run)
+    gone_on = gone_on_with(went_on)
     return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), waits=r.waits and r.run_id not in taken_over)
             for r, cut_off in seen]
 
