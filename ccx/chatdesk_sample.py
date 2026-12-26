@@ -45,7 +45,7 @@ def _seed(now: float) -> list[dict]:
     codex, sonnet = _by("codex", "gpt-6.3-astra"), _by("claude", "sonnet")
     return [{**base, **j} for j in (
         {"id": "s1", "title": _w("加折扣码功能", "Add discount codes"), "state": "blocked", "proof": "unfinished", "by": codex, "reviewer": sonnet,
-         "started": now - 14 * m, "at": now - 3 * m, "usd": .31, "need": {**_question(), "since": now - 3 * m}},
+         "started": now - 14 * m, "at": now - 3 * m, "ended": now - 3 * m, "usd": .31, "need": {**_question(), "since": now - 3 * m}},
         {"id": "s2", "title": _w("登录页加「记住我」", "“Remember me” on the login page"), "state": "running", "phase": "does", "check": "not_yet",
          "by": sonnet, "started": now - 4 * m, "at": now - 20, "usd": .07,
          "step": _w("刚跑完登录的测试，正在改页面。", "Just ran the login tests, now changing the page.")},
@@ -223,6 +223,8 @@ class Sample:
         row = {"id": j["id"], "rev": self._rev(j), "project": j["project"], "title": j["title"], "state": j["state"], "lane": self._lane(j), "proof": j["proof"],
                "by": j["by"], "asked_by": "user", "mode": j["mode"], "check": j["check"], "review": self._review(j), "spent": {} if j["usd"] is None else {"usd": j["usd"]},
                "changed_at": j["at"], "started_at": j["started"], "can": ["answer", *can] if j["need"] else can}
+        if j["ended"]:
+            row["ended_at"] = j["ended"]
         for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved"):
             if j.get(k):
                 row[k] = j[k]
@@ -430,7 +432,7 @@ class Sample:
         hit = [self._find(asked["job"])] if given == ["job"] else [j for j in self.jobs if (given == ["all"] or j["project"] == asked["project"])]
         hit = [j for j in hit if "stop" in self._row(self._tick(j))["can"]]
         for j in hit:
-            self._touch(j, state="stopped", proof="unfinished", proof_why=None, live=None, step=None, held=j["need"], need=None)
+            self._touch(j, state="stopped", ended=self.now(), proof="unfinished", proof_why=None, live=None, step=None, held=j["need"], need=None)
         over = [] if hit or given != ["job"] else [{"job": asked["job"], "why": _w("它已经结束了。", "It had ended already.")}]
         return {"stopped": [j["id"] for j in hit], "stopping": [], "failed": over}
 
