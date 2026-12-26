@@ -1305,7 +1305,7 @@ def test_the_cards_mask_a_password_before_the_cut(project, hook):
 
 
 def test_a_piece_without_a_title_gets_a_masked_one(project):
-    brief = "Restore the nightly dump with psql postgres://app:hunter2-correct-horse@db.example/x"      # cut in the middle of it
+    brief = "Restore the nightly dump with psql postgres://app:hunter2-correct-horse@db.example.com/x"      # cut in the middle of it
     queue.add_plan(project, {"tasks": [{"id": "a", "brief": brief}, {"id": "b", "title": "Compare", "deps": ["a"]}]})
     items = queue.load(project)["items"]
     title = items["q1"]["title"]
