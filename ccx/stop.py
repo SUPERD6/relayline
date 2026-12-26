@@ -387,10 +387,11 @@ def _ended_but_goes_on(p: Paths, but: set[str]) -> tuple[list[dict], bool]:
             rec = ledger.read_record(d / "run.json")
             if rec.get("run_id") != rid or rec.get("state") == "running" or rec.get("host") != socket.gethostname():
                 continue
-            told, cut = left_of(ledger.attempts_of(rec)), rec.get("kind") in CUT
+            told, cut = left_of(ledger.attempts_of(rec)), rec.get("kind") in CUT or bool(rec.get("stop_requested"))
             there = [x for x in told if runners.pid_alive(x[0])]
             if cut and seen is None:
-                seen, whole = runners.runs_at_work()
+                seen, all_ = runners.runs_at_work()
+                whole = whole and all_
             if not there and not (cut and rid in seen):
                 continue
             left, all_ = runners.still_at_work(rid if cut else None, None, told)

@@ -353,11 +353,12 @@ class TestStopSaysSo(StopEnv):
         last, it = rec["attempts"][-1], [(rid, [pid])]
         bare = [{k: v for k, v in a.items() if k != "left_running"} for a in rec["attempts"]]
         gone = [{**last, "left_running": [{**row, "started": "2001-01-01 00:00:00"}]}]         # the number is in use again
-        fine = {"kind": "ok", "ok": True, "state": "finished"}
+        fine = {"kind": "ok", "ok": True, "state": "finished", "stop_requested": False}
         self.assertEqual(named(), it)
         for kind in ("user_stopped", "killed", "interrupted", "timeout"):       # its own ccx was gone and wrote down nothing
             self.assertEqual(named(kind=kind, attempts=bare), it, kind)
         self.assertEqual(named(**fine, attempts=bare), [])              # it may be meant to stay
+        self.assertEqual(named(**{**fine, "stop_requested": True}, attempts=bare), it)          # the stop came when its agent had just ended
         self.assertEqual(named(**fine), it)                             # named when another agent went on after a limit
         self.assertEqual(named(**fine, attempts=gone), [])              # that has ended: what the run left besides is not asked for
         self.assertEqual(named(but=[rid]), [])
