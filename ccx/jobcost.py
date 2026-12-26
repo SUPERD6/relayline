@@ -190,6 +190,13 @@ def past_damaged(p, found: dict, up: list[str]) -> dict:
     return found
 
 
+def with_damaged(p, prev: dict) -> dict[str, dict | None]:
+    """`runs`, with those of the job whose record is there and cannot be read: None."""
+    found, first_ones = runs(p, prev)
+    return {rid: rec for rid, rec in past_damaged(p, found, [up for up in first_ones.values() if up]).items()
+            if rec or (p.runs / rid / "run.json").exists()}
+
+
 def before(p, prev: dict, job=None) -> dict:
     """The five `chain_*` of a Request: what the job cost up to now. job: `runs`, when the caller has it."""
     out = {"chain_usd": 0.0, "chain_tokens": 0, "chain_cache_reads": 0, "chain_unknown": 0, "chain_unread": 0}

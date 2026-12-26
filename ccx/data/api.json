@@ -134,6 +134,7 @@
     "not_yet": {"en": "there will be one, or it is under way", "zh": "会审，或正在审"},
     "passed": {"en": "an AI of another company read the change and found no problem. Whether it ran anything is not recorded", "zh": "别家审过，没查出问题。它有没有真跑，记录里没有"},
     "not_independent": {"en": "passed, but by the same company or by one that wrote part of it: counts as not reviewed", "zh": "通过了，但审的是同一家，或者审的人自己也写过一部分：不算审过"},
+    "part": {"en": "passed, but it saw only the last part of the change: what was changed before somebody edited or committed in between was not in it", "zh": "通过了，但只看了最后一段改动：中间有人改过或提交过，那之前改的没审到"},
     "issues": {"en": "found problems", "zh": "查出问题"},
     "skipped": {"en": "the rules did not ask for one (a small change, no change)", "zh": "按规则不用审（小改动、没改动）"},
     "not_run": {"en": "was due and did not run", "zh": "该审没审成"},

@@ -27,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
-from .assessment import check_status, given_up, review_shown, review_status, review_word
+from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
 from .jsonfile import utc_now
@@ -312,7 +312,7 @@ def _said_there(p: Paths, later: dict) -> dict | None:
     """What the review of a run that went on with the work says of the whole of it, this run's part included. None: it
     has none, so this run needs its own. NotNow while that one is still to come."""
     from .standby import cut_at
-    rid, status, said = later["run_id"], review_status(later), later.get("review") or {}
+    rid, status, said = later["run_id"], own_review(later), later.get("review") or {}
     if owed.undone(p, rid):                               # `ccx undo` takes back the whole chain and marks the one run
         return {"verdict": "not-run", "error": f"the change was taken back with run {rid} before anybody reviewed it"}
     waits = waitlist.listed(p).get(rid)                   # without a time: its window was closed, or the power just came back
@@ -670,7 +670,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     from .queuerules import why_no_more
     from .request import Request
     from .review import fix_rereview
-    from .workspace import write_end_tree
+    from .workspace import run_snapshot, write_end_tree
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
@@ -691,7 +691,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
-                          whole_task=delegate.all_asked(p, rec) if rec.get("went_on") else None,
+                          whole_task=delegate.asked_here(p, rec, run_snapshot(p, rec)),
                           **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
             jobcost.later(p, req, rec, rec)
             if _capped(req, rec, "fix round"):

@@ -60,7 +60,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
-| `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
+| `review found problems` | 审查找出问题，而且没改掉；看 `findings`。之后只是问了一句，或接着做了一段、但没人重新审过前面那部分的，也还是这个 |
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
@@ -88,7 +88,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
 换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
-`before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。
+`before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。这时审查通过会写成 `pass (only what this run changed: …)`，按整件没审过算。
+带 `after`、没写 `mode` 时，会改文件的活接着还是能改文件，哪怕上一句只是问了个问题。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
 （`jobs`，先发生的在前，只限这个项目；用 `ccx run` 开的也算，可能晚 20 秒才出现）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。

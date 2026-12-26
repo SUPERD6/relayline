@@ -389,9 +389,7 @@ def _undo(p, gid, op):
                     raise grants.Refused("invalid", detail=str(exc)) from exc
 
             result = workspace._undo(p, apply=True, expected_snapshot=live["snapshot"], check_plan=check_plan, **args)
-            if result.get("refused"):
-                raise grants.Refused("invalid", detail=result["refused"])
-            return result, 0
+            return result, 2 if result.get("refused") else 0           # then every file is as it was, and that is known
 
         preview = prepared["preview"]
         return _consume(p, gid, op, act, prepared=prepared, blocked=preview if preview.get("refused") else None)[0]
@@ -400,7 +398,7 @@ def _undo(p, gid, op):
     if not out.get("refused") and op["payload"]["wrong"]:
         from .ability import after_verdict
         after_verdict(p)
-    return out, 2 if out.get("refused") else 0
+    return out, workspace.undo_exit(out)
 
 
 def _judge_then_queue(p, root, before, runs, ok, notes, updates):

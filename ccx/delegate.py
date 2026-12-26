@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk)
+               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -55,16 +55,16 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
-                      is_policy_line, review_permission)
+                      is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, positive_self_report, review_status
+from .assessment import assess, files_before, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
-from .review_task import rules_from
+from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
@@ -122,18 +122,28 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
     return left
 
 
+def _stuck(req: Request, oc, status: str | None, cheap: bool) -> bool:
+    """Is a stronger model the way on? Not for a question to the person: one that is told to finish would guess."""
+    if cheap:
+        return dispatch.retry_cli(oc.ok, oc.kind)
+    if status == "blocked":
+        return not (req.asks_person and still_asked(oc.result))
+    return status == "failed" or not oc.ok and oc.kind == "error"
+
+
 class SessionBusy(RuntimeError):
     """Resuming a session in which another run is still working."""
 
 
-def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[int, ...] = ()) -> None:
+def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[int, ...] = (), then: str = "") -> None:
     """Raise SessionBusy when a run is still alive in prev's session (`ccx resume --bg` asks before detaching).
     claims (#855: `ccx resume` and --seat only): also when another process has claimed the session for a run that is
     still starting (an automatic continue, commands.common.claim_session). ccx's own follow-ups (review fix round,
     queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
-    sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session)."""
+    sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session). then: the command that
+    goes on afterwards, for a run that is not gone on with by `ccx resume` (a queue piece)."""
     from . import sessionguard
-    from .stop import asked, way_on
+    from .stop import asked, queue_piece, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
@@ -153,13 +163,15 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             f"run {busy}'s ccx process is gone, but the sub-agent it started (process {pid}) is still running in that "
             "session and folder: starting another one now would put two agents to work on the same files. End it with "
             f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
-            f"`{way_on(prev) if asked(p, prev) else 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
+            f"`{way_on(prev) if asked(p, prev) else then or 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
     if found:
         from .recover import may_be_left
         busy, left = found
         skip = "".join(f" --not-agent {n}" for n in (not_agent or ()))      # the numbers already looked at, kept
+        piece = queue_piece(prev) if then else None                        # the list would not hear of that resume by itself
         raise SessionBusy(f"run {busy}'s ccx process is gone, and "
                           + may_be_left(left, mine, skip)
+                          + (f", and when that has done the work, `ccx q{piece[0]} done {piece[1]} --ok 1`" if piece else "")
                           + ". Starting another one beside the sub-agent would put two agents to work on the same files.")
     if held:                                # a run of its own is named above, once it has a record
         raise SessionBusy(held)
@@ -1294,10 +1306,11 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
 FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
 
 
-def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "") -> str:
+def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "", start: str | None = None) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
     asked (follow-up.md; `fixes`: also what a review found, given to a fix round; not one that says what `words`, sent as
-    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut."""
+    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut.
+    `start`: go back no further than this run."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
@@ -1308,7 +1321,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
                 asked.append((said, f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
-        if rec.get("went_on_from") or rec.get("fresh_session"):
+        if rec.get("went_on_from") or rec.get("fresh_session") or rec.get("run_id") == start:
             break                           # its brief.md holds all that was asked before it
         try:
             rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
@@ -1319,7 +1332,8 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
     for x, where, found in asked:
         take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
-        parts.append(f"\n\n{FOUND if found else 'Asked after that:'}\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+        head = f"\n\n{FOUND}\n" if found else ASKED_THEN
+        parts.append(head + x[:take] + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
@@ -1345,39 +1359,50 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
 
 
 def _settled(run: dict) -> bool:
-    """The lead accepted it, or it was `DONE` and not rejected: what it changed has been looked at."""
+    """The lead accepted it, or its review passed, it was `DONE` and nobody rejected it: what it changed has been looked at."""
     from .leadview import record_headline
     decision = assess(run)["decision"]
-    return decision == "accepted" or decision != "rejected" and record_headline(run) == "DONE"
+    return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 
-def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:
+def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
+    """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
+    runs = None
+    try:
+        job = {} if side else jobcost.with_damaged(p, prev)
+        runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
+        seen_to = next((r["run_id"] for r in runs if r.get("mode") == "write" and _settled(r)), "")
+        if lost := sorted(rid for rid, r in job.items() if not r and rid > seen_to):
+            record["files_before_error"] = f"the record of a run of this job cannot be read: {', '.join(lost)[:200]}"
+    except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
+        record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+    if runs and not side:
+        wholejob.note_before(p, record, runs, snap, run_snapshot)
+
+
+def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | None:
     """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
-    that its own review and undo do not have (testrules.files_before). One that joins their snapshot has what its chain
+    that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing."""
-    from .testrules import files_before
     from .timeouts import changed_by, left_as_found, left_by, told
-    top, left, run, seen = str(snap["repo"]), [], prev, set()
+    top, left = str(snap["repo"]), []
     joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
-    while run and run.get("run_id") not in seen and not (run.get("mode") == "write" and _settled(run)):
-        seen.add(run["run_id"])
+    for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
+        if run.get("mode") == "write" and _settled(run):
+            break
         if run.get("mode") == "write":
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
                 if not joined:
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
-        before = None if run.get("continued") else run.get("resumed_from")
-        try:
-            older = ledger.load_run(p, before) if before else None
-        except (OSError, ValueError):
-            older = None
-        if older is None and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
+        # it took over (`--carry-on`), or the record of the one before it is gone
+        if (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
-        run = older
     return told(left)
 
 
@@ -1400,8 +1425,31 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
 
 def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
+    run, seen = rec, set()
+    while isinstance(run, dict) and run.get("run_id") not in seen and (up := wholejob.before(run)):
+        seen.add(run.get("run_id"))
+        try:
+            before = ledger.load_run(p, up)
+        except (OSError, ValueError):
+            break
+        if run.get("fresh_session") or run.get("went_on_from"):
+            if run.get("went_on"):                  # its brief.md begins with ccx's words, or has them in it
+                return all_asked(p, before) + since_then(p, rec, report=False, fixes=False, start=run["run_id"])
+            break
+        run = before
     task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
     return task + since_then(p, rec, report=False, fixes=False)
+
+
+def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
+    """What the review of `rec`, which goes on from another run, goes by when its diff begins before `rec` did: all that was
+    asked for what is in that diff. None: the diff is this run's own part, and so are the words that go with it."""
+    start = (snap or {}).get("chain_from")
+    if rec.get("went_on") or start and not snap.get("chain_broken"):    # what it is told when it went on by itself is ccx's own
+        return all_asked(p, rec)
+    if not start:
+        return None
+    return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 
 def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
@@ -1513,7 +1561,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    allow_subagents=req.allow_subagents, subagents=req.subagents,
                    budget_usd=req.budget_usd, mcp=req.mcp,
                    step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
-                   queue_run=req.queue_run,
+                   queue_run=req.queue_run, asks_person=req.asks_person,
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
                    merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
@@ -1955,8 +2003,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     }
     if prev:
         takeover.take_along(record, prev, req.review_round)
-        if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
-            req.whole_task = all_asked(p, prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -2024,14 +2070,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
             if prev and not cont:
-                try:
-                    record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
-                except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
-                    record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                _note_the_ones_before(p, record, prev, snap, req.side_message)
                 try:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
+        req.whole_task = req.whole_task or (asked_here(p, record, snap) if prev and not cont else None)
         beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and snap and snap.get("chain_from") and owed.on(cfg):
@@ -2554,9 +2598,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if capacity_signal:
             oc.kind = "capacity"
         same_total = None                       # Codex: its session's total, when this attempt added nothing to it
-        recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
-        if oc.ok and oc.usage and (gap := metering.missing_usage(oc.usage)):    # #1564: it answered, so a 0 is no count
-            oc.usage, partial = ({}, partial) if gap == "all" else (oc.usage, True)
+        recovered, short, partial = None, [], oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
+        oc.usage, partial = metering.as_said(oc, partial)
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         used = any((oc.usage or {}).values())
@@ -2575,8 +2618,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
             recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
-                                              home=Path(ch).expanduser() if ch else None)
-            oc.usage = recovered[0] or oc.usage
+                                              home=Path(ch).expanduser() if ch else None, short=short)
+            oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
             if refused and not any(recovered[0].values()):
                 same_total, recovered = recovered[1], None
                 partial = partial or recover.unread(cli, sid, t0)       # it did use something: unknown, not nothing
@@ -3007,18 +3050,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-        stuck = (not cheap_dispatch and ((not oc.ok and oc.kind == "error") or status in ("blocked", "failed"))
-                 or cheap_dispatch and dispatch.retry_cli(oc.ok, oc.kind))
+        stuck = _stuck(req, oc, status, cheap_dispatch)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
-                      if session else first_prompt)
+                      if session else first_prompt) + still_asked(oc.result)
             dispatch_phase = "escalation"
             i += 1
             continue
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] != to and not oc.auth_problem:
             # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same brief
-            prompt, session = first_prompt, None
+            prompt, session = first_prompt + still_asked(oc.result), None
             dispatch_phase = "escalation"
             i += 1
             continue
@@ -3208,7 +3250,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent"))
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
                        "max_usd", "review_issues", "review_failed", "env", "stale_receipt") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):

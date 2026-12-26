@@ -50,6 +50,7 @@
     unconfirmed:["回执待核对","Receipt unconfirmed"],
     "not-independent":["不是别家审的，不算审过","Not independent, counts as not reviewed"],
     owed:["还没审","Not reviewed yet"], mutual:["互审：放进主线前要你点头","Reviewed by each other: your word before it goes in"],
+    part:["只审了最后一段","Only the last part reviewed"],
     skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
     self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
     accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]
@@ -719,7 +720,7 @@
       for (const [key,caption] of [["not_undone",t("未撤销","Not undone")],["not_moved",t("未移走","Not moved")],
         ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")],
         ["left_untracked",t("只从 git 里拿掉","Only taken out of git")],
-        ["left_ignored",t("开工时被忽略，原样留下","Ignored when the run started, left")]]) {
+        ["left_ignored",t("可能原来就在（被 git 忽略等），原样留下","Maybe there before (ignored by git, for one), left")]]) {
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }

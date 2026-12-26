@@ -3,6 +3,7 @@ compared. Real git, the real command line, a fake sub-agent."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,8 @@ def everything_of(proj):
 
 
 def write(proj, do=ALL, *args):
+    if "resume" in args:                                     # of two rounds of one second undo counts both ends (`_run_ends`)
+        time.sleep(1 - time.time() % 1)
     rec, r = proj.run_it(do, *(args or RUN))
     assert rec and (rec["ok"] or FLIP in do and rec["kind"] == "no_changes"), r.stdout + r.stderr          # which git does not see
     return rec["run_id"]
@@ -179,9 +182,8 @@ def test_a_later_round_that_is_undone_along(proj, notes):  # noqa: F811
                 "resume", first, "--review", "off", "again")
     out, note = undo(proj, first)
     assert out["also_undone"] == [run]
-    assert everything_of(proj) == {**before, "cache.tmp": b"c", **({"notes.txt": b"y"} if notes else {})}
-    assert note["as_before"] is not notes
-    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is not notes
+    assert everything_of(proj) == {**before, "cache.tmp": b"c"} and note["as_before"] is True
+    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is True
 
 
 def test_a_hidden_file_that_is_gone(proj):  # noqa: F811
@@ -336,16 +338,17 @@ def test_a_link(proj):  # noqa: F811
 
 
 def test_a_file_that_cannot_be_written(proj, monkeypatch):  # noqa: F811
-    """In use by another program, on Windows: it is as the run left it, and that is what is said."""
+    """In use by another program, on Windows: nothing is undone, every file is as the run left it, and that is what is said."""
     start(proj)
     run = write(proj, FLIP + "; open('new.txt', 'w').write('n')")
 
     def busy(*_):
         raise PermissionError(13, "in use")
     monkeypatch.setattr(lineends, "_write", busy)
+    left = everything_of(proj)
     out = workspace.undo(Paths(proj.hub), run, True)
     assert set(out["not_restored"]) == {"index.html", "win.txt", "mixed.txt"} and "not_compared" not in out
-    assert "could not be read or written" in out["warning"] and "safe copy" not in out["warning"]
+    assert not out["applied"] and "every file is as it was" in out["refused"] and everything_of(proj) == left
 
 
 def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: F811
@@ -390,11 +393,11 @@ def test_an_error_after_git_wrote_the_files_does_not_stop_the_undo(proj, monkeyp
 
 @pytest.mark.parametrize("ours", [True, False])
 def test_a_file_of_the_persons_that_git_does_not_track(proj, ours):  # noqa: F811
-    """`ccx undo` leaves such a file as the run left it: then the folder is not as it was, whatever else was compared."""
+    """`ccx undo` puts such a file back from the copy of the start: then the folder is as it was."""
     start(proj)
     proj.put({"notes.txt": b"mine\n"})
     out, note = undo(proj, write(proj, "open('index.html', 'wb').write(b'x')" + ("; open('notes.txt', 'wb').write(b'y')" if ours else "")))
-    assert note["not_compared"] == [] and note["as_before"] is not ours
+    assert note["not_compared"] == [] and note["as_before"] is True and (proj.work / "notes.txt").read_bytes() == b"mine\n"
 
 
 def test_a_program_of_the_projects_writes_the_file(proj):  # noqa: F811

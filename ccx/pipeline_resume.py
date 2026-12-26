@@ -577,8 +577,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         except (OSError, ValueError):
             env = False
         if env:
-            asks.append({"what": "environment", "why": f"its {at} stage stopped on a problem with the machine (kind "
-                         "env): go on only once that is fixed, or the same wall is met and paid for again"})
+            asks.append({"what": "environment", "why": f"its {at} stage stopped on a problem with the machine or the "
+                         "tool's version (kind env): go on only once that is fixed, or the same wall is met and paid for again"})
         docs = rs["docs"]
         gone = (lost(folder, cwd, [docs.get("start"), *(t for r in docs["runs"] for t in r)])
                 if "docs" in rs["recheck"] and not docs.get("unchecked_ok") else [])

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from . import happened, ledger, queue as wq
-from .assessment import NOT_YET, assess, review_word
+from .assessment import NOT_YET, assess, review_of, review_word
 from .fence import block
 from .printed import one_line
 from .relaypack import changed
@@ -122,8 +122,8 @@ def _stands(it: dict, rec: dict | None, rid: str | None, undone: str = "") -> st
         return "; ".join(x for x in ("no record of a run that can be read: NOT CHECKED here", told) if x)
     if rec.get("state") == "running":
         return "; ".join(x for x in ("its newest run HAS NOT ENDED: it is being redone, or was cut off", told) if x)
-    a, review, check, kind = assess(rec), rec.get("review"), rec.get("check"), _line(rec.get("kind") or "failed", 30)
-    word = review_word(review if isinstance(review, dict) and review else None)
+    a, review, check, kind = assess(rec), review_of(rec), rec.get("check"), _line(rec.get("kind") or "failed", 30)
+    word = review_word(review or None)
     ended = (f"ended as {kind if a['delivery'] == 'unknown' and rec.get('kind') else _line(a['delivery'], 20)}, not as done"
              if a["delivery"] != "done" else "" if rec.get("ok") else f"ended as {kind}")
     checked = ("NOT CHECKED: the check ran on an unchanged tree" if isinstance(check, dict) and check.get("unchanged_tree") else

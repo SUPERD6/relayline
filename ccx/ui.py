@@ -87,9 +87,9 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
-from . import sessions, ui_grants, uiactions
+from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, receipt_ok, review_shown
+from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown
@@ -97,6 +97,7 @@ from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
+from .cliparts import CANNOT_READ
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .takeover_run import hands
@@ -360,7 +361,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
     from .landed import undo
-    from .workspace import chain_running
+    from .workspace import ignored_left, chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -391,28 +392,23 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
+    if dry.get("changed_since"):
+        raise LookupError(dry["apply_blocked"])
     if dry.get("also_undone"):                # #890: the page would undo more than the run it shows
         raise LookupError(f"undo would also undo run(s) {', '.join(dry['also_undone'])}, which went on from this one. "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    left = dry.get("left_alone") or []
-    if left:                                  # #833: the confirm box has no place to say what stays: terminal
-        more = f" and {len(left) - 5} more" if len(left) > 5 else ""
-        raise LookupError(f"undo would leave files that appeared or changed after the run as they are "
-                          f"({', '.join(left[:5])}{more}). `ccx undo {run_id}` in a terminal lists everything first")
-    if hidden := dry.get("hidden_from_git"):  # nor for these
+    if hidden := dry.get("hidden_from_git"):  # the confirm box has no place to say what stays: terminal
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    ignored = dry.get("left_ignored") or []
-    if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
-        more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
-        raise LookupError("undo would leave files as they are that git ignored when the run started (or that cannot "
-                          f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
-                          f"`ccx undo {run_id}` in a terminal lists everything first")
+    if ignored := dry.get("left_ignored"):    # #1222
+        dry["not_checked"] = ". ".join(filter(None, (dry.get("not_checked"), ignored_left(ignored))))
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
+    if dry.get("apply_blocked"):
+        raise LookupError(dry["apply_blocked"])
     card = judge(p, run_id)
     if card.get("note") == "j_bad_record":
         raise LookupError(_record_unreadable(run_id))
@@ -421,7 +417,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []))}       # git shows no change in the latter
+    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []), *(dry.get("untracked") or []))}    # git shows no change in these
     touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:
@@ -430,8 +426,6 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
     if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
-        if dry.get("apply_blocked"):
-            raise LookupError(dry["apply_blocked"])
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
@@ -466,14 +460,14 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    act = _act(rec, verdict, now, lv["beat"], rd.p.runs)
+    act = None if wholejob.about_open_work(rd.p, rec) else _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
     if not rec.get("check"):
         skip.append(STEP["check"])
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
-    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual"):
+    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual", "part"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -544,6 +538,8 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
         if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
             key = "h_own_files"
+        if key == "h_env" and str(rec.get("env_error") or "").startswith(CANNOT_READ):
+            key = "h_env_newer"
         if key == "h_timeout" and rec.get("stalled"):
             key = "h_stalled"
         out.append({"ts": t, "k": key, "p": {"t": title},
@@ -985,7 +981,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     atts = rec.get("attempts") or []
     c = rec.get("check") or {}
     cov = c.get("covers") or {}
-    rv = rec.get("review") or {}
+    rv = review_of(rec)
     check = None
     if c:
         check = {"passed": None if c.get("stopped") else bool(c.get("passed")),
@@ -1646,7 +1642,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
     from .reqstats import run_fields
     d, rec = _run_record(rd, rid)
     check = rec.get("check") or {}
-    review = rec.get("review") or {}
+    review = review_of(rec)
     fixes = []
     try:
         history = json.loads(_run_text(d, "repair-rounds.json")["text"] or "[]")
@@ -2028,6 +2024,9 @@ def _left_over(stdout: str) -> str:
         got = json.loads(stdout)
     except (ValueError, RecursionError):
         return ""
+    if isinstance(got, dict) and got.get("applied") is True:                  # an undo that is done but for these, it ends with 2
+        names = dict.fromkeys(str(n) for k in ("hidden_from_git", "left_untracked", "left_ignored") for n in got.get(k) or [])
+        return " ".join([*(str(got[k]) for k in ("cannot_undo",) if got.get(k)), *([", ".join(names)] if names else [])])[:600]
     late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
     return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
 
@@ -2054,9 +2053,9 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         out = {"started": True, "pid": proc.pid, "log": str(out_f)}
     else:
         flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
-        try:
+        try:                                         # an undo is never ended half-way
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=90, cwd=str(p.state), env=env, **flags)
+                               errors="replace", timeout=None if argv[1:2] == ["undo"] else 90, cwd=str(p.state), env=env, **flags)
             # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
             err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}
@@ -2065,7 +2064,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
     uiactions.note(p, {**row, **{k: out.get(k) for k in ("exit", "started", "pid")}})
-    out["ok"] = bool(out.get("started")) or out.get("exit") == 0
+    out["ok"] = bool(out.get("started")) or out.get("exit") == 0 or out.get("exit") == 2 and argv[1:2] == ["undo"] and "left" in out
     return out
 
 

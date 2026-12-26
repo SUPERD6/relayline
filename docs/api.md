@@ -898,6 +898,7 @@ The review by another AI. Words may be added.
 | `not_yet` | there will be one, or it is under way |
 | `passed` | an AI of another company read the change and found no problem. Whether it ran anything is not recorded |
 | `not_independent` | passed, but by the same company or by one that wrote part of it: counts as not reviewed |
+| `part` | passed, but it saw only the last part of the change: what was changed before somebody edited or committed in between was not in it |
 | `issues` | found problems |
 | `skipped` | the rules did not ask for one (a small change, no change) |
 | `not_run` | was due and did not run |

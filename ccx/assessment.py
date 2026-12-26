@@ -34,7 +34,17 @@ review_status(record) -> str         the independent review
     "owed"          it was due, nobody could give one, and ccx makes it later ([review] late, ccx/owed.py): not done
     "mutual"        two companies wrote the change and each passed the part the other wrote: finished, but no review of
                     the whole by somebody who had no hand in it, so never the review an automatic merge needs
+    "part"          it passed, but it saw only what this run changed: files that earlier runs of the same work left changed
+                    (`files_before`, as somebody edited or committed in between) were not in it. Counts as a missing one
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
+    "issues" also when an earlier run of the same work was found to have problems and no review has seen it since
+    (open_issues): this run may well have passed its own
+
+open_issues(record) -> dict | None    those problems, {"run", "by", "issues", "joined"} as `open_before` was written when the
+    run began (ccx/wholejob.py). A review that saw that work again (`joined`) has the word instead, and a person's yes to
+    that run before this one began had settled them
+review_of(record) -> dict             `record["review"]` as whoever shows a run should have it, with what the record says of
+    the work before this run: the bare `review` is only about this run's own part
 
 review_shown(review) -> str           what to show for `record["review"]`, the one place that decides when a review may
     read as passed (#1796): its verdict as recorded ("none" without one), except a "pass" that review_status does not
@@ -64,14 +74,15 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     `ok` is the previous step's receipt `ok`. None: the next step may run. Otherwise one line saying why not, in
     this order: not an assessment of version 1; execution not "finished"; decision "rejected"; decision "accepted"
     (the lead's verdict) lets it run whatever else says; `ok` not True; delivery not "done"; check not one of
-    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped", "not-independent". An allow-list:
+    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped", "not-independent", "mutual",
+    "part". An allow-list:
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
 
 receipt_ok(record) -> bool           the `ok` of a receipt and of `ccx show`: may a reader who looks at nothing else take
     the run as having gone well? False for whatever exit_ok refuses, a sub-agent that said blocked or failed, an
-    environment problem, and a check that failed (new or old failures) or tested nothing. True is still not a verdict.
+    environment problem, a check that failed (new or old failures) or tested nothing, and open_issues. True is still not a verdict.
 exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The one function here that needs a record with
     an `ok` and raises without it.
 """
@@ -196,8 +207,48 @@ def _no_reviewer(review: dict) -> bool:
             and not review.get("reviewer_calls"))
 
 
+def files_before(record: dict) -> dict | None:
+    """What was changed here before this run took over (`ccx run --carry-on` of a ccx run's conversation, or a resume that
+    counts from its own start): {"run", "files", "more"}. None of it is in this run's own change, so its review and its
+    undo do not have it."""
+    on = record.get("files_before")             # a resume looked itself: {} when nothing is left
+    if not isinstance(on, dict):
+        on = record.get("route")
+        for key in ("carried_on", "before"):
+            on = on.get(key) if isinstance(on, dict) else None
+    return on if isinstance(on, dict) and isinstance(on.get("files"), list) and on["files"] else None
+
+
 def review_status(record: object) -> str:
     """See the module docstring."""
+    own = own_review(record)
+    if own != "owed" and open_issues(record, own):
+        return "issues"
+    return "part" if own == "passed" and (record.get("files_before_error") or files_before(record)) else own
+
+
+def open_issues(record: object, own: str = "") -> dict | None:
+    """See the module docstring. `own`: what is known already of this run's own review."""
+    left = record.get("open_before") if isinstance(record, dict) else None
+    if not isinstance(left, dict):
+        return None
+    seen_again = left.get("joined") and (own or own_review(record)) in ("passed", "issues", "not-independent", "mutual")
+    return None if seen_again else left
+
+
+def review_of(record: dict) -> dict:
+    """See the module docstring."""
+    review, said = record.get("review"), review_status(record)
+    review = review if isinstance(review, dict) else {}
+    if said == "issues" and (left := open_issues(record)):
+        own = (review.get("issues_full") or review.get("issues") or []) if own_review(record) == "issues" else []
+        return {"verdict": "issues", "by": review.get("by") if own else left.get("by"), "issues": [*own, *(left.get("issues") or [])],
+                "whole": said, "open_in": left.get("run")}
+    return {**review, "whole": said} if said == "part" else review
+
+
+def own_review(record: object) -> str:
+    """review_status of what this run changed, whatever was there before."""
     if not isinstance(record, dict):
         return "unknown"
     review = record.get("review")
@@ -233,7 +284,9 @@ def review_status(record: object) -> str:
 
 # what a line of text adds to a pass that review_status does not count
 NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
-               "issues": " (it lists problems: not counted as passed)"}
+               "issues": " (it lists problems: not counted as passed)",
+               "part": " (only what this run changed: the work before it was not in that review)"}
+OPEN = "issues (found in run {run}, and no review has seen it since)"
 NOT_YET = "not reviewed yet"
 MUTUAL = "reviewed by each other"               # two companies, each the part the other wrote: the person decides
 NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
@@ -258,6 +311,8 @@ def late_problems(record: dict, verdict: dict | None = None) -> bool:
 
 def review_shown(review: object) -> str:
     """See the module docstring."""
+    if isinstance(review, dict) and review.get("whole"):
+        return review["whole"]
     verdict = review.get("verdict") if isinstance(review, dict) else None
     status = review_status({"review": review}) if verdict in ("pass", "not-run") else "passed"
     if verdict == "not-run" and status != "owed":
@@ -268,6 +323,8 @@ def review_shown(review: object) -> str:
 def review_word(review: object) -> str:
     """See the module docstring."""
     shown = review_shown(review)
+    if isinstance(review, dict) and review.get("open_in") and shown == "issues":
+        return OPEN.format(run=review["open_in"])
     return in_words(review.get("verdict") if isinstance(review, dict) else None, shown)
 
 
@@ -306,7 +363,7 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
 
 
 _CHECK_GOES = ("passed", "self_checked", "weak", "missing")
-_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent", "mutual")   # #1315: same-vendor review
+_REVIEW_GOES = ("passed", "missing", "skipped", "not-independent", "mutual", "part")   # #1315: same-vendor review
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:
@@ -340,7 +397,7 @@ def receipt_ok(record: dict) -> bool:
     """See the module docstring. The record's own `ok` (the sub-agent ended well) and the exit codes stay as they were."""
     said = (record.get("result") or {}).get("status")
     return (exit_ok(record) and said not in ("blocked", "failed") and record.get("kind") != "env"
-            and check_status(record) not in ("failed", "broken"))
+            and check_status(record) not in ("failed", "broken") and not open_issues(record))
 
 
 def exit_ok(record: dict) -> bool:

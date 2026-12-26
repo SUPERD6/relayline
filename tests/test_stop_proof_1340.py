@@ -280,7 +280,7 @@ class TestStopRace(StopEnv):
         from ccx.stop import stop
         folder = self.put(current={"agent": "codex", "model": "fake", "rung": "fake", "t0": time.time()})
 
-        def partial(*args):
+        def partial(*args, **kw):
             self.assertTrue((folder / "final.lock").exists())
             lock = oslock.take(folder / "record.lock", 0, lambda: AssertionError("still locked"))
             oslock.let_go(lock)

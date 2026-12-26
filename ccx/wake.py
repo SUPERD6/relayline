@@ -267,7 +267,9 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
     if not said:
         try:
-            return recap(rec, compact(rec))
+            from .wholejob import whole
+            told = whole(p, rec)
+            return recap(told, compact(told))
         except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
             said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
     said = " ".join(str(said).split())

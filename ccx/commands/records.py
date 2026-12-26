@@ -5,7 +5,8 @@ import os
 import time
 from pathlib import Path
 
-from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged,
+                wholejob, workspace)
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -99,12 +100,10 @@ def cmd_undo(a) -> int:
         return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
-    if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
-        return 2
-    if a.apply and a.wrong:
+    if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
-    return 0
+    return workspace.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:
@@ -184,6 +183,7 @@ def wait_run(p, run_id: str, seconds: float) -> tuple[dict | None, str]:
 
 
 def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None) -> dict:
+    rec = wholejob.whole(paths(), rec)
     if full:
         return leadview.with_headline(rec)
     res = compact(rec, cfg)
@@ -282,7 +282,7 @@ def cmd_show(a) -> int:
         raise
     rec, rid = follow_chain(p, rec)
     if a.full:
-        _out(leadview.with_headline(rec))
+        _out(_result(rec, run_id, rid, True))
         if rid != run_id:
             print(f"\nchain: {run_id} -> {rid}")
             print(f"\nlogs of {run_id}: {p.runs / run_id}")
@@ -306,7 +306,7 @@ def cmd_show(a) -> int:
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
     res.update(_doing(p, rec, rid))
-    res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
+    res["recap"] = recap(wholejob.whole(p, rec), res)                # pending fix-round flags must agree with the printed recap
     try:
         cfg = load_config(p)
     except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown

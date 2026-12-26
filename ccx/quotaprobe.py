@@ -13,6 +13,7 @@ from pathlib import Path
 from . import allowlist, childenv, learn, overflow, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
+from .cliparts import CANNOT_READ, read_back
 from .config import load_config, loads_deep_safe, models_in_use
 from .jsonfile import atomic_json
 
@@ -98,21 +99,21 @@ def _probe_agent(p, agent: str) -> dict:
                 events.append(ev)
         if agent == "claude":
             row["readings"] = quota.save_claude(p, events)
-            oc = parse_claude(r.stdout, r.stderr, r.returncode)
+            oc = read_back(parse_claude, r.stdout, r.stderr, r.returncode)
         else:
             # The probe writes new session data: discard only that vendor's pre-probe readings.
             cache = quota._READINGS.get()
             if cache is not None:
                 cache.pop((p.state, "codex"), None)
             row["readings"] = sum(r["ts"] >= row["ts"] for r in quota._readings(p, "codex"))
-            oc = parse_codex(r.stdout, r.stderr, r.returncode, None)
+            oc = read_back(parse_codex, r.stdout, r.stderr, r.returncode)
         row.update(exit_code=r.returncode, usage=oc.usage, cost_usd=oc.cost_usd,
                    # no `requests=` on purpose: the probe is one tiny request (no history, no tools, a prompt of
                    # tens of thousands of tokens at most), far below Haiku's 100k-token long-prompt tier (#794)
-                   ae_usd=learn.price_usd(p, agent, model, oc.usage) if oc.usage else None)
+                   ae_usd=learn.price_usd(p, agent, model, oc.usage) if oc.usage and not oc.usage_short else None)
         if not row["readings"]:
             row["error"] = "probe returned no quota windows; reading remains Unknown/stale"
-        if r.returncode:
+        if r.returncode or (oc.error or "").startswith(CANNOT_READ):
             row["error"] = oc.error or oc.kind
     except (OSError, subprocess.SubprocessError) as e:
         row["error"] = f"{type(e).__name__}: {e}"

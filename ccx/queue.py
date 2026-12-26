@@ -988,6 +988,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import MUTUAL, assess, why_stop
+    from .wholejob import whole
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1099,12 +1100,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             it["latest_run"] = new
         if not rejected or it["status"] != "done":
             continue
-        said_now = assess(rec(new))
+        last = whole(p, rec(new))                # a question asked after it was rejected is not work done again
+        said_now, by = assess(last), (last or {}).get("work_run") or new
         if said_now["decision"] == "rejected":
-            it["rejected"] = (f"you rejected this run (`ccx verify {new} --ok 0`): send it back "
+            it["rejected"] = (f"you rejected this run (`ccx verify {by} --ok 0`): send it back "
                               f"(`ccx resume {new} --brief-file FILE`) or verify it ok first")
         elif new != first:
-            why = why_stop(said_now, ok=_run_ok(rec(new)))
+            why = why_stop(said_now, ok=_run_ok(last))
             if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
                 why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
             if why:
@@ -1308,7 +1310,7 @@ def unfinished(q: dict) -> list[dict]:
     for i in q["order"]:
         it = q["items"][i]
         out.extend(it.get("left_branches", []))
-        pending = it["status"] in ("todo", "dep_blocked") and it.get("failures")
+        pending = it["status"] in ("todo", "dep_blocked") and (it.get("failures") or not it.get("resume"))
         if ((pending or it["status"] in ("failed", "blocked")) and it.get("worktree")
                 and not it.get("merged") and it.get("verdict") is None):
             out.append(_branch(it))
