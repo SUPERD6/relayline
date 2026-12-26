@@ -107,6 +107,7 @@ def for_run(a) -> tuple[dict | None, dict | None]:
     if e.get("worktrees") and not e.get("worktree_of"):
         sys.stderr.write("note: running in the repository folder; to run in one of its worktrees give its name or "
                          f"path with --project ({', '.join(w['name'] for w in e['worktrees'])})\n")
+    e = projects.with_rules_now(e, e["path"])
     rules = projects.approval_rules(e)
     if rules and not a.rules_ok:
         return None, {"delegated": False, "project": e["name"], "path": e["path"], "approval_rules": rules,

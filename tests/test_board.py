@@ -232,3 +232,10 @@ class TestBoardNowAndGitHub(AdapterEnv):
         self.assertEqual((out["pushed"], out["pulled"]), (0, 1))
         self.assertIn("from the other computer", self.ccx("board", env=CLAUDE).stdout)
         self.assertEqual(self.j("board", "--sync", "--force")["pulled"], 0)   # not twice
+
+    def test_a_sync_before_the_first_message_keeps_the_board_out_of_git(self):
+        self.j("config", "set", "board.github", "o/board")
+        self.j("board", "--sync")
+        self.j("say", "--to", "codex", "hi", env=CLAUDE)
+        ignored = (self.work / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([x for x in board.IGNORES if x not in ignored], [])

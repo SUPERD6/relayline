@@ -243,6 +243,13 @@ class TestCap(Job):
         self.assertIsNone(two.get("max_usd_cap"))
         self.assertEqual(two["caps_given"], ["max_usd"])
 
+    def test_the_cap_counts_the_whole_job_whatever_the_run_is_called(self):
+        one = self.first("--review", "off", "--max-usd", "0.001")
+        before = len(self.calls())
+        self.after(one, "--label", "q:q1", code=(3,))
+        self.assertIn("nothing was started: this job has used", self.err)
+        self.assertEqual(len(self.calls()), before)
+
     def test_a_cap_from_the_settings_is_the_one_of_now(self):
         self.ccx("config", "set", "run.max_usd", "0.0000001")
         one = self.first("--review", "off")

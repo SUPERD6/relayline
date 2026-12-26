@@ -574,6 +574,7 @@ def sync(root: Path, repo: str, host: str, force: bool = False) -> dict:
     if not force and time.time() - float(st.get("pulled", 0)) < GH_EVERY:
         return {"skipped": "pulled less than 10 minutes ago"}
     check_repo(root, repo)
+    _ensure_ignored(root)                    # before there is a file: in a new clone this may be the first thing that writes one
     title = f"ccx board: {root.name}"
     num = st.get("issue")
     if not num:

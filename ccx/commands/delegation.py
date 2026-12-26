@@ -510,9 +510,8 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     around = next(iter(known.values()), None)
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 
-    def rules(e: dict, f) -> list[dict]:           # the files as they are now too, not only those the last scan saw
-        return projects.approval_rules({"rules": dict.fromkeys([*(e.get("rules") or []),
-                                                                *(str(Path(f) / x) for x in projects.RULE_FILES)])})
+    def rules(e: dict, f) -> list[dict]:
+        return projects.approval_rules(projects.with_rules_now(e, f))
     asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
              (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
     for f in folders:
@@ -564,7 +563,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
-    for key in ("reviewer", "max_tokens", "after"):    # only when given: a yes from before the option existed stays valid
+    for key in ("reviewer", "max_tokens", "after", "max_usd"):    # only when given: a yes from before the option existed stays valid
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):

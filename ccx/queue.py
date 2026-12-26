@@ -798,6 +798,7 @@ def current_budget(root: Path) -> float | None:
 
 
 def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
+    """`lower_only`: never above the one that is there when it is written."""
     with _lock(root):
         if lower_only:
             current = current_budget(root)

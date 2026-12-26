@@ -117,8 +117,10 @@ def _cmd_q(a) -> int:
         return _confirm(a, root)
     elif a.q_cmd == "budget":
         try:
-            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+            wq.set_budget(root, a.usd, lower_only=a.lower_only or getattr(a, "no_raise", False))
         except wq.BudgetRaise as e:
+            if not a.lower_only:
+                raise ValueError(f"the limit has changed meanwhile (now {e.current}) and nothing was set: look again, then run it again") from None
             _out({"refused": "raise", "budget_usd": e.current})
             return 1
         _out({"budget_usd": a.usd})

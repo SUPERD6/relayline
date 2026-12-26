@@ -591,6 +591,24 @@ def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
         assert len(onlyperson.to_tell(paths())) == told
 
 
+@pytest.mark.parametrize("first", [None, 9])
+def test_a_limit_that_changes_meanwhile_is_not_raised_unasked(repo, monkeypatch, capsys, first):
+    """Looked at before the list is locked, and again when it is."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    queue.add(repo, "one", "one")
+    if first:
+        queue.set_budget(repo, first)
+    looked = onlyperson._raises
+
+    def then_they_lower_it(a):
+        said = looked(a)
+        queue.set_budget(repo, 3)
+        return said
+    monkeypatch.setattr(onlyperson, "_raises", then_they_lower_it)
+    code, out = ask(capsys, "q", "budget", "8")
+    assert code and "changed" in out and queue.current_budget(repo) == 3
+
+
 def test_what_is_taken_over_is_told_when_more_can_be_spent(repo, monkeypatch, capsys):
     monkeypatch.setenv("CCX_LEAD", "claude")
     queue.add(repo, "one", "one")

@@ -116,7 +116,8 @@ def _raises(a) -> bool:
         now = queue.current_budget(queuerules.root_of(a))
     except (OSError, ValueError):
         return True                                         # what is there cannot be read: rather say it once too often
-    return now is not None and not a.usd <= now
+    a.no_raise = now is None or a.usd <= now                 # it is held to that when it is written (`ccx q budget`)
+    return not a.no_raise
 
 
 def _lifts(a) -> bool:

@@ -1678,7 +1678,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
     restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
-    told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run or prev and not cont and str(req.label).startswith("q:"))
+    told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run)
     if cont:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
