@@ -167,9 +167,9 @@ class TestTheUsualCap(ListEnv):
         kids, _, _ = self.halves("--max-usd=1")
         for k in kids:
             wq.update(self.work, k, status="todo")
-        items, cfg = [self.item(k) for k in kids], load_config(paths())
+        (q, items), cfg = self.list(kids), load_config(paths())
         self.assertLess(max(it["max_usd"] for it in items), 1)
-        self.assertEqual([onlyperson.lifts(items, usd, cfg) for usd in (0.7, 1, 1.5, 20, 0)], [False, False, True, True, True])
+        self.assertEqual([onlyperson.lifts(q, items, usd, cfg) for usd in (0.7, 1, 1.5, 20, 0)], [False, False, True, True, True])
         told = self.hub / "ccx" / "only-person" / "done.jsonl"
         self.env["CCX_LEAD"] = "claude"                      # an AI types it: the person is told
         self.q("run", "--from", "claude", "--max-usd", "1")
@@ -189,13 +189,46 @@ class TestTheUsualCap(ListEnv):
         kids, _, _ = self.halves("--max-usd=6")
         self.assertEqual(self.again(kids), [3, 3])                    # the setting says 1
         self.assertEqual(self.again(kids, "--max-usd=0"), [0, 0])      # no limit for the list is none for a part
+        self.assertEqual(self.again(kids), [0, 0])                    # and stays so
+        self.assertFalse(onlyperson.lifts(*self.list(kids), 20, load_config(paths())))
+        self.assertEqual(self.again(kids[:1], "--max-usd=2"), [2])     # the other one has ended, and cost next to nothing
+        self.assertEqual(self.again(kids), [1, 1])                    # typed while only one was open: for both
 
-    def test_a_list_that_goes_on_by_itself_keeps_the_cap_nobody_agreed_to_raise(self):
-        kids, _, _ = self.halves("--max-usd=1")
-        now = time.time() + 5
-        items = [self.item(k) for k in kids]
-        self.assertTrue(onlyperson.lifts(items, 20, load_config(paths()), now))
-        self.assertFalse(onlyperson.lifts(items, 20, load_config(paths()), now - 1000))       # named after that line: it holds
+    def list(self, kids):
+        q = wq.load(self.work)
+        return q, [q["items"][k] for k in kids]
+
+    def test_a_list_that_goes_on_by_itself_raises_no_cap_typed_since(self):
+        kids, _, _ = self.halves("--max-usd=20")
+        then = time.time()
+        self.assertEqual(self.again(kids[:1], "--max-usd=2"), [2])
+        for k in kids:
+            wq.update(self.work, k, status="todo")
+        cfg = load_config(paths())
+        self.assertFalse(onlyperson.lifts(*self.list(kids), 20, cfg, then))       # the line from before is said again
+        self.assertTrue(onlyperson.lifts(*self.list(kids), 20, cfg, time.time() + 5))
+        got = []
+
+        def ran(req, p, **k):
+            got.append(req.max_usd)
+            raise ValueError("far enough")
+        with patch.object(workqueue, "run", ran), patch.dict(os.environ, self.env):
+            for k in kids:
+                workqueue._one(self.item(k), self.work, "claude", paths(), cfg, max_usd=20, cap_since=then)
+        self.assertEqual([round(x, 1) for x in got], [1, 1])
+
+    def test_all_of_them_know_what_was_typed_when_one_began(self):
+        kids, _, _ = self.halves("--max-usd=6")
+        one, two = kids
+        wq.update(self.work, one, cost_usd=2)
+        wq.update(self.work, two, max_usd=None, cap_share=None)        # as one that has not begun yet
+        self.assertEqual(self.again([two]), [4])
+
+    def test_a_piece_begun_without_a_limit_leaves_its_parts_one_for_all(self):
+        kids, _, _ = self.halves()
+        wq.update(self.work, self.item(kids[0])["parent"], max_usd=0)
+        self.assertEqual(self.again(kids), [0, 0])
+        self.assertEqual(self.again(kids, "--max-usd=2"), [1, 1])
 
     def test_one_that_is_typed_for_the_list_takes_its_place(self):
         kids, spent, caps = self.halves("--max-usd=20")

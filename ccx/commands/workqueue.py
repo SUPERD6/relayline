@@ -893,16 +893,22 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
+        now = wq.load(root)
+        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts(now, [it], max_usd, cfg, cap_since):
             max_usd = None                                   # it keeps the cap it has
         own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
-        now = wq.load(root)
-        for_all = jobcost.usd(max_usd) if max_usd is not None else it.get("cap_of") or jobcost.from_settings(cfg)
+        shares = bool(it.get("part")) and not own and not wq.above(now, it)          # of what is typed for the list, or usual
+        if shares and max_usd is not None and wq.said_later(now, it, cap_since):
+            max_usd = None
+        if shares and max_usd is not None:                   # kept where every part finds it
+            wq.update(root, it["parent"], cap_of=jobcost.usd(max_usd) or 0, cap_of_at=cap_since or time.time())
+            now = wq.load(root)
+        for_all = wq.for_parts(now, it, jobcost.from_settings(cfg))
         together = None if own else wq.share_now(now, it, for_all)
         capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
             None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
-        if max_usd == 0 and it.get("part") and not own and wq.above(now, it) is None:
-            capped = {**it, "cap_share": None}                # no limit for the list: none for its share either
+        if shares and not together:                          # no limit for the list: none for its share either
+            capped = {**it, "cap_share": None, "max_usd": for_all}
         named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
@@ -955,7 +961,6 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
                                           ("_retry_reason" in it or not named) else {}),
                         **({"cap_own": True} if own and it.get("part") else {}),
-                        **({"cap_of": jobcost.usd(max_usd) if together and wq.above(now, it) is None else None} if it.get("part") else {}),
                         **({"cap_at": time.time()} if cap_since is None else {}))
         if it.get("part"):
             note["cap_now"] = cap or 0

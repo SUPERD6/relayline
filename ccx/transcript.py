@@ -130,9 +130,9 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
 
 
-_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
-_WORD_SECRETS = (_secret(_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
-_BUT_COMMITS = (_secret(_WORD, r"|\b[0-9a-f]{41,}\b"), *_WORD_SECRETS[1:])
+_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
+_WORD_SECRETS = (_secret(_ANY_WORD), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_BUT_COMMITS = (_secret(_ANY_WORD, r"|\b[0-9a-f]{41,}\b"), *_WORD_SECRETS[1:])
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
 # `document` and `file` have no such mark and are left in: a block too many is better than words lost. Looked up 2026-12-26

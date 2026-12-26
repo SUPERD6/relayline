@@ -439,7 +439,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -1497,21 +1497,33 @@ def _unknown(q: dict, it: dict) -> bool:
 
 
 def above(q: dict, it: dict) -> float | None:
-    """The cap of the piece this one is a part of: None when it was given none."""
+    """The cap of the piece this one is a part of (0: no limit): None when it was given none."""
     up = q["items"].get(it.get("parent") or "") or {}
     return up.get("cap_now") if up.get("part") else up.get("max_usd")
+
+
+def said_later(q: dict, it: dict, since: float | None) -> bool:
+    """Was another cap typed for the parts of its piece after `since`, when the line that ccx repeats was typed?"""
+    return since is not None and ((q["items"].get(it.get("parent") or "") or {}).get("cap_of_at") or 0) > since
+
+
+def for_parts(q: dict, it: dict, usual: float | None) -> float | None:
+    """What this part and the others of its piece may cost together (0 or None: no limit): the cap of that piece, else the
+    `--max-usd` last typed for the list (`cap_of`, kept there once, so that all of them know it), else `[run] max_usd`."""
+    up, cap = q["items"].get(it.get("parent") or "") or {}, above(q, it)
+    return cap or next((x for x in (up.get("cap_of"), cap, usual) if x is not None), None)
 
 
 def share_now(q: dict, it: dict, usual: float | None) -> float | None:
     """The parts of a split piece use one cap together: what this one may cost in all if it starts now. None: no limit.
     What the others have cost is gone, one that is at work keeps what it was started with, and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
-    what this one leaves. `usual`: `--max-usd` or else `[run] max_usd`, for a piece that was given no cap."""
+    what this one leaves. `usual`: see `for_parts`, for a piece that was given no cap."""
     up = q["items"].get(it.get("parent") or "")
     if not it.get("part") or not up:
         return None
     whole = above(q, it)
-    if not (whole := usual if whole is None else whole):
+    if not (whole := whole or usual):
         return None
     own, others = float(it.get("cost_usd") or 0), [k for k in children(q, up["id"]) if k["id"] != it["id"]]
     left = whole - float(up.get("cost_usd") or 0)

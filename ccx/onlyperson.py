@@ -125,9 +125,9 @@ def _lifts(a) -> bool:
     from . import queue, queuerules
     from .config import load_config, paths
     try:
-        items = queue.load(queuerules.root_of(a))["items"]
+        items = (q := queue.load(queuerules.root_of(a)))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        return lifts([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
+        return lifts(q, [one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")],
                      a.max_usd, load_config(paths()), alone=bool(one))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
@@ -160,17 +160,16 @@ def _later(a) -> bool:
     return False
 
 
-def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
-    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces has?"""
+def lifts(q: dict, items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
+    """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces of `q` has?"""
     from . import queue
     usual = (cfg.get("run") or {}).get("max_usd")
 
     def caps(it: dict) -> tuple:
-        have, typed = usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)
-        if it.get("cap_of") and have == it.get("cap_share") and not (
-                alone or it.get("cap_own") or since is not None and (it.get("cap_at") or 0) > since):
-            return it["cap_of"], usd                        # a share of what was typed for the list: it is worked out anew from `usd`
-        return have, typed
+        if it.get("part") and not (alone or it.get("cap_own") or queue.above(q, it)):
+            have = queue.for_parts(q, it, usual)            # its share is worked out anew from what they may cost together
+            return have, have if queue.said_later(q, it, since) else usd
+        return usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)
     have = [caps(it) for it in items]
     return any(cap and not 0 < typed <= cap for cap, typed in have)
 
