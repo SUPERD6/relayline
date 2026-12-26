@@ -229,6 +229,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         if req.pinned:      # #917: one rung, the name as given (splitting the text would cut a model that holds ':')
             return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
+        if rung in ladder:                            # a run that goes on with the model an earlier one climbed to: up from there
+            ladder = ladder[ladder.index(rung) + 1:]
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             ladder = _ladder(req, p, rung, max_esc)
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude

@@ -69,9 +69,9 @@ class TestEachStartIsATry(ListEnv):
         kw = {"to": "claude", "model": "a", "effort": "low", "route": {"rung": "claude:a:low", "ladder": ["claude:b:low", "claude:c:high"]}}
         self.assertEqual(nod.last_start(yes, {}, kw, cfg), {**kw, "escalate": 2})
         now = nod.last_start(yes, {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
-        self.assertEqual((now["model"], now["route"]["ladder"], now["escalate"]), ("b", ["claude:c:high"], 1))
+        self.assertEqual((now["model"], now["escalate"]), ("b", 1))
         plan = plan_mod._plan(delegate.Request(brief="b", **now), paths(), load_config(paths()), 1)
-        self.assertEqual([x["rung"] for x in plan], ["claude:b:low", "claude:c:high"])
+        self.assertEqual([x["rung"] for x in plan], ["claude:b:low", "claude:c:high"])      # as a fix round and an answer go on, too
 
     def test_what_is_no_try_and_what_belongs_to_one(self):
         yes, it, cfg = object(), {"id": "q1", "failures": 0}, load_config(paths())

@@ -1556,7 +1556,8 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
 
 
 def _escalations_left(req: Request, record: dict) -> bool | int | None:
-    """Of a number of times that the job may go on with a stronger model, what its first run has not used."""
+    """Of a number of times that the job may go on with a stronger model, what its first run has not used. Another
+    model after a limit counts as well here: rather one start too few."""
     if req.escalate is None or isinstance(req.escalate, bool):
         return req.escalate
     rungs = [a.get("rung") for a in record.get("attempts") or [] if a.get("rung")]

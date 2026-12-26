@@ -276,15 +276,15 @@ def _tries(it: dict, rec: dict, error: str | None, fixed: dict | None) -> list[d
 def last_start(nod: Nod | None, it: dict, kw: dict, cfg: dict) -> dict:
     """`kw`: who does the piece now. Under a yes it goes on with stronger models no more often than there are starts left
     (a review's fix round counts what was used: delegate.fix_request), and where that could be one too many it begins with
-    the model the last one ended with."""
+    the model the last one ended with, when that is one it would have climbed to."""
     d, left = cfg.get("defaults") or {}, wq.failure_limit(cfg) - (it.get("failures") or 0)
     if not nod or not d.get("auto_escalate", True):
         return kw
     route, last = kw.get("route") or {}, (it.get("tries") or [{}])[-1].get("rung")
-    if left <= int(d.get("max_escalations", 1)) and last in (ladder := route.get("ladder") or []):
-        (to, _, rest), after = last.partition(":"), ladder[ladder.index(last) + 1:]           # never back to a weaker one
+    if left <= int(d.get("max_escalations", 1)) and last in (route.get("ladder") or []):
+        to, _, rest = last.partition(":")
         model, _, effort = rest.rpartition(":")
-        kw = {**kw, "to": to, "model": model, "effort": effort, "route": {**route, "rung": last, "ladder": after}}
+        kw = {**kw, "to": to, "model": model, "effort": effort, "route": {**route, "rung": last}}
     return {**kw, "escalate": max(0, left - 1)}
 
 

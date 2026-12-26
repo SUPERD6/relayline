@@ -1980,8 +1980,9 @@ def cmd_batch(a) -> int:
     def run_as(r, rid: str) -> dict:
         r.run_id = rid
         rec = run(r, p)
-        if rec.get("offline"):
-            no_net.append(rec["run_id"])
+        in_lanes = n and not use_merge                                 # noted before the next one's turn comes
+        if rec.get("offline") or in_lanes and rec.get("kind") == "env":
+            (env_hit if in_lanes else no_net).append(rec["run_id"])
         return rec
 
     def alone(r) -> dict:
@@ -2078,8 +2079,6 @@ def cmd_batch(a) -> int:
                 bad.append(True)
                 return {"label": r.label, "ok": False, "error": _why(e), **own}, None
             bad.append(not exit_ok(rec))
-            if rec.get("kind") == "env" or rec.get("offline"):
-                env_hit.append(rec["run_id"])
             return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **_said(extra)})
