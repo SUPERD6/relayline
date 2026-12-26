@@ -439,7 +439,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -1484,6 +1484,17 @@ def _cost(q: dict, it: dict) -> float:
     return float(it.get("cost_usd") or 0) + sum(_cost(q, k) for k in children(q, it["id"]))
 
 
+def _unknown(q: dict, it: dict) -> bool:
+    """Has this piece, or one of its parts, cost something nobody knows?"""
+    return bool(it.get("cost_unknown")) or any(_unknown(q, k) for k in children(q, it["id"]))
+
+
+def above(q: dict, it: dict) -> float | None:
+    """The cap of the piece this one is a part of: None when it was given none."""
+    up = q["items"].get(it.get("parent") or "") or {}
+    return up.get("cap_now") if up.get("part") else up.get("max_usd")
+
+
 def share_now(q: dict, it: dict, usual: float | None) -> float | None:
     """The parts of a split piece use one cap together: what this one may cost in all if it starts now. None: no limit.
     What the others have cost is gone, one that is at work keeps what it was started with, and what is left is divided
@@ -1492,7 +1503,7 @@ def share_now(q: dict, it: dict, usual: float | None) -> float | None:
     up = q["items"].get(it.get("parent") or "")
     if not it.get("part") or not up:
         return None
-    whole = up.get("cap_now") if up.get("part") else up.get("max_usd")
+    whole = above(q, it)
     if not (whole := usual if whole is None else whole):
         return None
     own, others = float(it.get("cost_usd") or 0), [k for k in children(q, up["id"]) if k["id"] != it["id"]]
@@ -1502,7 +1513,7 @@ def share_now(q: dict, it: dict, usual: float | None) -> float | None:
         used = _cost(q, k)
         if k["status"] in ("doing", "split"):
             used = max(used, k.get("cap_now") or 0)
-        elif k.get("cost_unknown"):                                     # no less than its equal share
+        elif _unknown(q, k):                                            # no less than its equal share
             used = max(used, even)
         left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
     beside = [k for k in others if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
