@@ -1,6 +1,7 @@
 """The board: open sessions write to each other, each reader sees only what is new and for it, loops stop."""
 import json
 from pathlib import Path
+from unittest import mock
 
 from ccx import board
 from test_adapters import AdapterEnv
@@ -189,6 +190,26 @@ class TestBoardNowAndGitHub(AdapterEnv):
         self.assertTrue(self.calls()[-1]["prompt"].lstrip().startswith(board.MARK) or
                         board.MARK in self.calls()[-1]["prompt"])
         self.assertIn("do not run `ccx reply`", self.calls()[-1]["prompt"])    # ccx posts it; may not be on PATH
+
+    def test_a_finished_answer_is_posted_or_kept(self):
+        from ccx.commands import board as cmd
+
+        def ask(frm):
+            e = board.post(self.work, frm, "codex", "and the loop?")
+            with mock.patch("ccx.delegate.run"), mock.patch("ccx.assessment.exit_ok", return_value=True), \
+                    mock.patch("ccx.receipt.compact", return_value={"summary": "the answer", "agent": "codex"}):
+                return e, cmd.resume_answer(self.work, e, "r")
+        for frm, to in (("user", "all"), ("claude:c1", "claude:c1")):           # the person has no place on the board
+            e, out = ask(frm)
+            self.assertEqual([out["answer"][k] for k in ("from", "to", "text", "reply_to")], ["codex", to, "the answer", e["id"]])
+        for error in (ValueError("no such message"), OSError("disk full"), board.Busy("busy")):
+            real = board.post
+            with mock.patch.object(board, "post", lambda *a, **k: real(*a) if a[1] == "claude" else self.fail_with(error)):  # noqa: B023
+                out = ask("claude")[1]
+            self.assertEqual((out["summary"], out["not_posted"]), ("the answer", str(error)))
+
+    def fail_with(self, error):
+        raise error
 
     def gh_calls(self):
         return [c for c in self.calls() if c.get("agent") == "gh"]

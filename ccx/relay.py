@@ -51,6 +51,23 @@ def require_enabled(cfg: dict) -> None:
         raise ValueError("experimental relay is disabled; set relay.enabled true explicitly")
 
 
+def without(groups: list, mine) -> list:
+    """The hook groups of one event without the handlers whose command is `mine`; a group that had only those goes, every
+    other one stays as it is (even an empty one belongs to its owner)."""
+    out = []
+    for group in groups:
+        handlers = group.get("hooks", []) if isinstance(group, dict) else None
+        if not isinstance(handlers, list):
+            out.append(group)
+            continue
+        keep = [h for h in handlers if not (isinstance(h, dict) and mine(str(h.get("command", ""))))]
+        if len(keep) == len(handlers):
+            out.append(group)
+        elif keep:
+            out.append({**group, "hooks": keep})
+    return out
+
+
 def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     """Update only our handler; preserve third-party handlers even in the same group."""
     before = json.dumps(data, sort_keys=True)
@@ -64,21 +81,8 @@ def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     original_groups = hooks.get("StopFailure", [])
     if not isinstance(original_groups, list):
         return False
-    groups = []
-    removed = False
-    for group in original_groups:
-        if not isinstance(group, dict) or not isinstance(group.get("hooks", []), list):
-            groups.append(group)
-            continue
-        original = group.get("hooks", [])
-        handlers = [h for h in original
-                    if not (isinstance(h, dict) and "ccx" in str(h.get("command", ""))
-                            and " relay capture --hook" in str(h.get("command", "")))]
-        removed = removed or len(handlers) != len(original)
-        if len(handlers) == len(original):
-            groups.append(group)  # even an empty foreign group belongs to its owner
-        elif handlers:
-            groups.append({**group, "hooks": handlers})
+    groups = without(original_groups, lambda c: "ccx" in c and " relay capture --hook" in c)
+    removed = groups != original_groups
     if enabled:
         groups.append({"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]})
     if not enabled and not removed:

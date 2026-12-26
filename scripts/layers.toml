@@ -160,6 +160,7 @@ records = [
     "fixrounds",
     "notin",
     "wholejob",
+    "synced",
 ]
 # plan, run, check, review, judge, land, undo, hand over
 work = [

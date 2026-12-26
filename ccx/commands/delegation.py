@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -24,6 +25,7 @@ from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
                         require_installed, require_space, run)
+from ..gitpaths import worktree_repo
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -105,7 +107,7 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
                     "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
-def _background(argv: list[str], p, procs: list | None = None) -> dict:
+def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -119,7 +121,7 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
     proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
-                                             **({onlyperson.CAP_BG: word} if word != "1" else {})})
+                                             **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
     if run_id == given:
         if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
@@ -174,7 +176,7 @@ def _look_at_words(a) -> None:
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
-                   base: dict | None = None) -> int:
+                   base: dict | None = None, piped: str | None = None) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
@@ -182,7 +184,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs)
+    bg = _background(argv, p, procs, piped)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if base:
@@ -825,7 +827,7 @@ def _run_task(a, admission, held) -> int:
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
-        raise ValueError("--bg needs the task as text or --brief-file (stdin is not passed on)")
+        raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
     dry_run = bool(getattr(a, "dry_run", False))
@@ -846,6 +848,7 @@ def _run_task(a, admission, held) -> int:
     except (SessionBusy, ValueError) as e:       # under --bg a finished record too, for whoever waits for it
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
         raise
+    piped = a.brief == ["-"] and not a.brief_file
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
@@ -913,7 +916,7 @@ def _run_task(a, admission, held) -> int:
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a))
+                              base=_bg_base_preview(a), piped=text if piped else None)
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
@@ -1050,7 +1053,7 @@ def _run_task(a, admission, held) -> int:
         _look_at_words(a)
         jobcost.look(p, before, caps(a, cfg), ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a))
+                              base=_bg_base_preview(a), piped=text if piped else None)
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1405,6 +1408,36 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
+def _of_project(root: Path, task: str, session: str | None = None):
+    """Is this row or record a run of `task` in the project whose tasks are at `root`? It is of the nearest project at or above
+    the folder it worked in that has the task; a worktree, also one of ccx that is gone, counts as its repository. Where none
+    has it, the run whose session is noted with the step is ours. What cannot be looked at is not."""
+    asked: dict[str, Path | None | bool] = {}
+    home = canonical(root)
+
+    def has(d: Path) -> bool:
+        try:
+            return stat.S_ISDIR(os.stat(d / ".ccx" / "tasks" / task).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    def whose(cwd: str) -> Path | None | bool:
+        with suppress(OSError, ValueError, RuntimeError):
+            at = canonical(worktree_repo(cwd) or cwd)
+            top = canonical(learn.cp_root(at)) if at.is_dir() else at
+            return next((d for d in (top, at, *at.parents) if has(d)), None)
+        return False
+
+    def one(row: dict) -> bool:
+        cwd = row.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            return False
+        if cwd not in asked:
+            asked[cwd] = whose(cwd)
+        return asked[cwd] == home or asked[cwd] is None and bool(session) and row.get("session_id") == session
+    return one
+
+
 def cmd_task(a) -> int:
     """Long tasks (task-checkpoint): status, or continue an interrupted one with a single command."""
     p = paths()
@@ -1414,24 +1447,28 @@ def cmd_task(a) -> int:
     if a.task_cmd == "status":
         return int(cp.main(["status", *([a.task] if a.task else [])]) or 0)
     t = cp.Task(a.task, root)
-    t.save()
     steps = t.plan["steps"]
     nxt = next((s for s in steps if s["status"] in ("doing", "failed")), None) or \
         next((s for s in steps if s["status"] == "todo"), None)
     if nxt is None:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
-    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+    here, elsewhere = _of_project(root, a.task, nxt.get("session")), {}
+
+    def its(rows) -> list[dict]:
+        found = [r for r in rows if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+        elsewhere.update({r.get("run_id"): r.get("cwd") for r in found if not here(r)})
+        return [r for r in found if here(r)]
+    runs = its(ledger.rows(p))
     unread: list[str] = []
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        started = sorted((r for r in _run_records(p, unread) if r.get("task") == a.task and r.get("step") == nxt["n"]),
-                         key=lambda r: r.get("ts") or 0)
+        started = sorted(its(_run_records(p, unread)), key=lambda r: r.get("ts") or 0)
         runs = [r for r in started if r.get("session_id")]
         if unread and started:
             print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
                   f"{', '.join(unread)} cannot be read", file=sys.stderr, flush=True)
-    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
+    brief = cp.render_brief(t)
     if not runs and started:
         # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
         # resume, so start the step again from the person's brief instead of only printing advice
@@ -1440,6 +1477,7 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
                   "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
+              **({"not_of_this_project": elsewhere} if elsewhere else {}),
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} --brief-file FILE",
               "brief": brief})
         return 0
@@ -1711,7 +1749,7 @@ def _cmd_resume(a, admission=None) -> int:
         return refused
     if getattr(a, "bg", False):
         if not a.brief and not a.brief_file:
-            raise ValueError("--bg needs the follow-up as text or --brief-file (stdin is not passed on)")
+            raise ValueError("--bg needs the follow-up as text, --brief-file FILE, or - to read it from stdin")
         if a.brief_file:                             # a file that is not there fails here, not in the detached child
             _brief(a)
         _user_task(a)
@@ -1731,7 +1769,7 @@ def _cmd_resume(a, admission=None) -> int:
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
         _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=_brief(a) if a.brief == ["-"] and not a.brief_file else None)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
@@ -2760,8 +2798,8 @@ def register(sub) -> None:
     rs.add_argument("--brief-file")
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
-    rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text or "
-                    "--brief-file); wait for it with `ccx show <run_id> --wait`")
+    rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text, "
+                    "--brief-file, or - for stdin); wait for it with `ccx show <run_id> --wait`")
     rs.add_argument("--wait", type=float, metavar="SECONDS", help="with --bg: wait up to this long in the same call "
                     "and print the final result, as ccx run --bg --wait")
     rs.add_argument("--env-fixed", action="store_true", help="resume a run that stopped on an environment problem "

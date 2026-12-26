@@ -592,8 +592,8 @@ def _ago(seconds: float, lang: str) -> str:
 
 
 def _quote(text: str) -> str:
-    from .transcript import redact
-    t = " ".join(redact(text).split())
+    from .transcript import redact_words
+    t = " ".join(redact_words(text).split())
     t = t.translate(str.maketrans({'"': "'", "[": "(", "]": ")", "`": "'", "“": "'", "”": "'"}))
     return t if len(t) <= 100 else t[:99] + "…"
 

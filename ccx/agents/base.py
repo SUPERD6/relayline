@@ -127,6 +127,9 @@ class Adapter:
                                       # own settings: True, False or None (cannot tell). Without it the readings may
                                       # say so (`paid` on a row, ccx/overflow.py)
     paid_where: str = ""              # where the person sees that switch
+    mcp_servers: Callable | None = None  # () -> {name: settings} of the MCP servers it has for every project, read from
+                                      # its own file; {} = none, or the file cannot be read
+    mcp_remove: tuple = ()            # `<cli> <these> <name>` takes one of them out (`ccx uninstall`, #2109)
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
                                       # unreadable version is not asked (agents.can_ask); () = every version
     stand_in: str | None = None       # "module:NAME" of its standin.StandIn: how a self-check after an update

@@ -362,9 +362,8 @@ def _backfill(p, tmp_path):
 
 def _task_resume(p, tmp_path):
     task = SimpleNamespace(plan={"steps": [{"n": 1, "title": "t", "status": "todo"}]}, dir=tmp_path, save=lambda: None)
-    (tmp_path / "checkpoint.md").write_text("where it stood", encoding="utf-8")
     with (mock.patch.object(delegation, "paths", return_value=p), mock.patch.dict(os.environ),
-          mock.patch.object(learn, "module", return_value=SimpleNamespace(Task=lambda *_: task))):
+          mock.patch.object(learn, "module", return_value=SimpleNamespace(Task=lambda *_: task, render_brief=lambda t: "where it stood"))):
         assert delegation.cmd_task(SimpleNamespace(task_cmd="resume", task="x", cwd=str(tmp_path))) == 0
 
 
