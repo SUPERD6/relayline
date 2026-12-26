@@ -2,7 +2,7 @@
 name: try-stop-honest
 on:
   push:
-    branches: ["try/stop-honest"]
+    branches: ["try/stop-honest*"]
 permissions:
   contents: read
 jobs:
