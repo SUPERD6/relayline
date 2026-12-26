@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, delegate, jobcost, nested, onlyperson, runners, ui, workspace
+from ccx import cli, delegate, jobcost, lead, nested, onlyperson, runners, ui, workspace
+from ccx.commands import common
 from ccx.config import load_config, paths
 from ccx.request import Request
 from test_adapters import AdapterEnv
@@ -189,6 +190,17 @@ class TestTheNextTaskInAnOldConversation(AdapterEnv):
         self.assertTrue(json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))["continued"])
         told = (self.hub / "ccx" / "only-person" / "done.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(x)["line"] for x in told], ["ccx run --max-usd 70.0", "ccx run --max-usd 80.0"])
+
+
+@pytest.mark.parametrize("by,passed", [("ai:codex", True), (None, False)])
+def test_the_half_in_the_background_is_told_what_the_connection_said(hub, monkeypatch, by, passed):
+    seen = []
+    monkeypatch.setattr(lead, "_handed_on", by)
+    monkeypatch.delenv("CCX_ASKED_BY", raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **k: seen.append(argv[-3:]))
+    for flag in ("--usual-cap", "--usual"):
+        common.detach(["run", "--bg", flag, "--max-usd", "80"], hub.state / "bg.log", {})
+        assert (flag in seen.pop()) == passed
 
 
 def test_without_a_usual_cap_none_is_above_it(hub, monkeypatch):

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -52,7 +52,7 @@ def test_windows_export_uses_bash_without_cmd_quote_rewrite(tmp_path, monkeypatc
     assert run.call_args.args[0] == ["git-bash.exe", "--noprofile", "--norc", "-c", cmd]
     assert run.call_args.kwargs["shell"] is False
     assert resolver.call_args.args[0] == {"PATH": "fixture"}
-    assert run.call_args.kwargs["env"] == {"PATH": "fixture"}
+    assert run.call_args.kwargs["env"] == {"PATH": "fixture", "CCX_IN_CHECK": ANY}
 
 
 def test_missing_bash_is_broken_and_preserves_logs(tmp_path, monkeypatch):
