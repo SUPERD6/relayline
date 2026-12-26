@@ -136,10 +136,12 @@ def window(cwd: Path | str) -> str | None:
     return None if answer == "off" else "" if answer == "ok" else why or answer
 
 
-def yes_typed(cwd: Path | str) -> bool:
+def yes_typed(cwd: Path | str) -> bool | None:
+    """None: there is nothing to read an answer from, as with NUL on Windows, which looks like a terminal."""
     from .lang import say
     print(say("first_confirm_below" if below(cwd) else "first_confirm", folder=holds.plain(str(project(cwd)))), end="", file=sys.stderr, flush=True)
-    return sys.stdin.readline().strip().lower() in ("y", "yes")
+    answer = sys.stdin.readline()
+    return answer.strip().lower() in ("y", "yes") if answer else None
 
 
 def settle(cwd: Path | str) -> None:
