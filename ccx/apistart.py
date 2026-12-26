@@ -245,21 +245,22 @@ class Plans:
         first = list(dict.fromkeys([*said[:ASKED - 1], *([open_] if open_ in rows else []), *said, *rows]))[:ASKED]
         return self._need("project", "project", [{"key": pid, "say": rows[pid]["name"]} for pid in first], lang)
 
-    def _same(self, facts: dict, project: str, task: str, mode: str) -> Facts | None:
-        """The newest job of this project that was asked for in the very same words, within a day. One that came to nothing, was
+    def _same(self, facts: dict, project: str, task: str, mode: str) -> list[Facts]:
+        """The jobs of this project that were asked for in the very same words within a day, newest first. One that came to nothing, was
         turned down or was undone is none: that is to be done again. Nor is one that only looked, when files are to change now."""
         def words(text):
             for said in SAY_FIRST.values():
                 text = text.strip().removesuffix(said)
             return clean(text)
+        out = []
         for f in sorted(facts.values(), key=lambda f: when(f.job.runs[0].get("ts")) or 0, reverse=True):
             if (when(f.job.runs[0].get("ts")) or 0) < time.time() - SAME:
-                return None
+                break
             if f.job.project == project and f.work.get("mode") == mode and f.state not in NOTHING and f.taken != "no" and not f.undone:
                 with suppress(*DAMAGED):
                     if words(f.asked()) == words(task):
-                        return f
-        return None
+                        out.append(f)
+        return out
 
     def _line(self, wish: dict, project: dict, everything: dict, caller: Caller, lang) -> dict:
         agents = everything["agents"]
@@ -300,8 +301,9 @@ class Plans:
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
-        same = self._same(everything["facts"], project["id"], wish["task"], mode)
-        if same and same.running:                          # who starts it was told (`start` looks again): ccx is not to turn it down for that
+        alike = self._same(everything["facts"], project["id"], wish["task"], mode)
+        same = alike[0] if alike else None
+        if any(f.running for f in alike):                          # who starts it was told (`start` looks again): ccx is not to turn it down for that
             a["flags"].append("--again")
         for name, applies in (("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
@@ -388,8 +390,8 @@ class Plans:
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
             if "same" in shown:                            # begun since: by another tab, or by this very plan when its answer was lost
                 project, told_of = shown["same"]
-                same = self._same(self.reads._now(lang)["facts"], project, wish["task"], args["mode"])
-                if same and same.running and same.job.id != told_of:
+                alike = self._same(self.reads._now(lang)["facts"], project, wish["task"], args["mode"])
+                if alike and alike[0].job.id != told_of:
                     raise Refused("changed", say("api_plan_same", self.p, lang=lang))
         return self.begin(jobs, args | {"request_id": request(a)}, still, lang)
 

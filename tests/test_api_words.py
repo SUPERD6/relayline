@@ -45,6 +45,29 @@ class TestSameWords(Writes):
         self.assertNotEqual(again, done["id"])
         self.ended(again)
 
+    def test_a_plan_says_nothing_of_one_that_was_done_since(self):
+        old = self.ask("plan", wish=self.WISH)["plan"]["id"]
+        done = self.made()
+        self.no("changed", "start", plan=old, request_id="1")
+        now = self.ask("plan", wish=self.WISH)["plan"]
+        self.assertEqual(now["same_as"], done["id"])
+        with writes("a.py=x = 2"):
+            third = self.ask("start", plan=now["id"], request_id="2")["done"]["job"]["id"]
+            state = self.ended(third)["state"]
+        self.assertNotIn(state, apistart.NOTHING)
+        self.no("changed", "start", plan=now["id"], request_id="3")      # it was for one, and that is done
+
+    def test_the_newest_is_done_and_an_older_one_at_work(self):
+        with writes(**HANGS):
+            first = self.begin()
+        second = self.made()
+        self.assertEqual(self.about(), (second["id"], ["same_done"]))
+        third = self.begin()                                             # not turned down for the first
+        self.assertEqual(len({first, second["id"], third}), 3)
+        self.ended(third)
+        self.ask("stop", job=first, request_id="x")
+        self.ended(first)
+
     def test_what_was_turned_down_or_undone_is_to_be_done_again(self):
         row = self.made()
         self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="no", request_id="n")
@@ -76,7 +99,7 @@ class TestTheReadersLanguage(Writes):
         old = self.ask("plan", wish=same)["plan"]["id"]                   # when nothing was at work yet: it says nothing of the other
         with writes(**HANGS):
             first = self.begin()
-            self.assertIn("同一句话的另一件活刚开始做", self.chinese("changed", "start", plan=old, request_id="b"))
+            self.assertIn("同一句话在这之后又派过一件活", self.chinese("changed", "start", plan=old, request_id="b"))
             # who was told of the other can have it done twice, and is told of that one before there is a third
             told_of = self.ask("plan", wish=same)["plan"]
             second = self.ask("start", plan=told_of["id"], request_id="c1")["done"]["job"]["id"]
