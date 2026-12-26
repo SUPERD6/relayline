@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
-from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
+from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
 from .lang import current, say
@@ -319,9 +319,7 @@ class Facts:
 
     def asks(self) -> list[str]:
         """What the AI at work asks: it has stopped until somebody answers."""
-        res = _dict(self.rec.get("result"))
-        asked = [clean(q) for q in _list(res.get("open_questions")) if str(q or "").strip()]
-        return asked if res.get("status") == "blocked" else []
+        return [clean(q) for q in asks(self.rec)]
 
     def _check(self) -> str:
         rec = self.rec

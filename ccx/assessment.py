@@ -247,6 +247,14 @@ def review_of(record: dict) -> dict:
     return {**review, "whole": said} if said == "part" else review
 
 
+def asks(record: object) -> list[str]:
+    """What the AI at work asks: it stopped, and goes on when somebody answers. [] when it did not stop for a question. The
+    one rule for every list of what waits for the person."""
+    result = record.get("result") if isinstance(record, dict) else None
+    asked = result.get("open_questions") if isinstance(result, dict) and result.get("status") == "blocked" else None
+    return [str(q) for q in asked if str(q or "").strip()] if isinstance(asked, list) else []
+
+
 def own_review(record: object) -> str:
     """review_status of what this run changed, whatever was there before."""
     if not isinstance(record, dict):

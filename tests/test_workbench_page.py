@@ -189,6 +189,20 @@ def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_
     assert "你已经验收，但没有合并记录" in zh and "收下" not in zh and "ccx q accept q1 --cwd" in zh
 
 
+def test_a_question_is_shown_with_the_command_that_answers_it(tmp_path, desk):
+    root = tmp_path / "work"
+    _run(desk.p, root, "asker", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which <b>zone</b>?"]})
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="failed", questions=[{"id": "q1.1", "question": "Keep the old one?", "options": ["yes", "no"]}])
+    run, piece = _find(desk, run_id="asker")["key"], _find(desk, queue_id="q1")["key"]
+    zh, other, en = _page(_records(desk), f"""
+        await open("{run}"); const zh = $("detail").textContent;
+        await open("{piece}"); const other = $("detail").textContent;
+        await open("{run}"); await click($("language")); return [zh, other, $("detail").textContent];""")
+    assert "它停下来问：Which <b>zone</b>?" in zh and 'ccx resume asker "..."' in zh and "It stopped to ask: Which <b>zone</b>?" in en
+    assert "Keep the old one?" in other and 'decide q1.1 --answer "..."' in other
+
+
 def test_an_accept_says_what_is_not_updated_yet(tmp_path, desk, clerk, monkeypatch):
     """#1629: accepted and written; what waits on it could not be updated, and the person need not confirm again."""
     root = tmp_path / "work"

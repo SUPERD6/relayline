@@ -97,7 +97,7 @@ def _work(entries, reader=None):
         if not group:
             continue
         out = {k: row[k] for k in ("source", "status", "title", "worker", "run_id", "queue_id", "facts",
-                                   "message_id", "thread", "at") if k in row}
+                                   "message_id", "thread", "at", "question", "answer_with") if k in row}
         if row["source"] == "queue" and (count := earlier[entry.root, "q:" + row["queue_id"]]):
             out["facts"] = {**row["facts"], "earlier_attempts": count}
         if isinstance(rec.get("task"), str) and rec["task"]:
@@ -269,6 +269,8 @@ def _line(row):
         parts.append(", ".join(f"{k} {_short(facts[k], 24)}" for k in fields) + ", version unknown")
         if count := facts.get("earlier_attempts"):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
+    if row.get("question"):                # what to type is not cut
+        parts.append(f"asks: {_short(row['question'], 200)} · you: {row['answer_with']}")
     if row.get("doing"):
         parts.append(row["doing"])
     if row.get("next"):

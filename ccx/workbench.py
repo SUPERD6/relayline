@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import notin, waiting, workbench_history, workspace
-from .assessment import assess, review_of
+from .assessment import asks, assess, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
 
@@ -129,6 +129,8 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
+    if asks(rec) and facts["execution"] == "finished" and item.get("status") not in ("doing", "todo", "split", "dep_blocked"):
+        return "asks", []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
         return "quota", []
     if (facts["execution"] != "finished" or rec.get("stop_requested")
@@ -228,7 +230,10 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         # A new question is news even when the person has seen this piece before.
         row.update(key=_digest(pid, "question", pending["id"]),
                    status=status if status in ("conflict", "rework") else "asks", actions=[],
-                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
+                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending,
+                   answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
+    elif status == "asks":
+        row.update(key=_digest(pid, "question", rid), question=" ".join(asks(rec)), answer_with=f'ccx resume {rid} "..."')
     return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
