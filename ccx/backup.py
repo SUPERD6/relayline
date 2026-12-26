@@ -309,6 +309,21 @@ def _in(x, name: str = "") -> bool:
         or len(x) >= 20 and re.fullmatch(r"[\w+=-]+", x, re.A) is not None and any(_RUN.fullmatch(r) for r in re.split("[-_]", x)))
 
 
+def key_in_command(command: str, args: list) -> bool:
+    """A key or a password in a command another tool is to be given. Stricter than for a pack, where a file left out is
+    lost: a short one, one of digits only and a bare run of hex digits count too."""
+    from .transcript import COMMAND_SECRETS, KEYS
+    parts = [str(x) for x in (command, *args)]
+    line = " " + " ".join(parts)
+    if KEYS.search(line) or re.search(r"(?<![\w-])[0-9a-f]{32,}(?![\w-])", line, re.I) or _in(parts):
+        return True
+    if any(v and not _POINTS.match(v) for v in (_SCHEME.sub("", x, count=1) for x in _values(line, COMMAND_SECRETS))):
+        return True
+    named = re.findall(r"""(?<![\w-])(?=([\w-]+)[=:][ \t]*(?:(?:bearer|basic|token|oauth)[ \t]+)?([^\s&"',;]+))""", line, re.I)      # NAME=VALUE
+    named += [(a, b) for a, b in zip(parts, parts[1:]) if a.startswith("-") and not b.startswith("-")]      # --name VALUE
+    return any(_in(v, name) for name, v in named)
+
+
 def _said_in(text: str) -> bool:
     from .transcript import COMMAND_SECRETS
     return any(_is_one(v) for v in _values(text, COMMAND_SECRETS))

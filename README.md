@@ -170,7 +170,8 @@ ccx run --to codex --brief-file task.md
   lowers the risk of prompt injection; it cannot rule it out.
 - ccx never logs in for you and never copies or stores credentials. A sub-agent is started without the other vendors'
   login variables on a fixed list ([what stays](https://github.com/SUPERD6/relayline/blob/main/SECURITY.md)).
-  Importing MCP servers from Codex copies only the command and args, never `env` values; env values you write
+  Importing MCP servers from Codex copies only the command and args, never `env` values, and leaves out a server
+  whose command seems to hold a key or password, or that connects to ccx itself under one tool's name; env values you write
   yourself in the hub registry are passed to the tools on registration. It edits the tools' config files only in its own marked block or entry, after a dry
   run. `ccx ui` listens on 127.0.0.1 only.
 - Your memory, ledger and learned parameters stay in your hub folder; this repository holds no personal data, and CI

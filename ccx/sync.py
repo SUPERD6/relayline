@@ -30,7 +30,7 @@ from pathlib import Path
 if sys.version_info >= (3, 11):
     import tomllib
 
-from . import bashname, memory, waitlist
+from . import backup, bashname, memory, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
 from .agents import bin_argv, find_bin
@@ -710,6 +710,9 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
             continue
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
+        if why := _keep_apart(s, ["claude", "codex"]):
+            plan.warnings.append(f"MCP '{name}': not copied, {why}")
+            continue
         # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
         env = s.get("env")
         env_keys = sorted(env) if isinstance(env, dict) else []
@@ -726,6 +729,16 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
         for name, keys in skipped_env.items():
             plan.warnings.append(f"MCP '{name}': its env values ({', '.join(keys)}) were NOT copied; "
                                  "add them yourself in the other tool if it needs them")
+
+
+def _keep_apart(s: dict, targets: list[str]) -> str:
+    """Why ccx does not hand this server from one tool to another ("" when it may). Never says what it found."""
+    args = s.get("args") or []
+    if backup.key_in_command(s["command"], args):
+        return "its command seems to hold a key or a password; add it yourself in the other tool if it needs it"
+    if len(targets) > 1 and any("mcp_handoff" in str(x) for x in (s["command"], *args)):
+        return "a connection to ccx is made for one tool, under its name and with its rights; make one for the other tool too (docs/mcp-jobs.md)"
+    return ""
 
 
 def _run_mcp(argv: list[str], label: str) -> None:
@@ -761,7 +774,11 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
     have_codex = set((codex_conf.get("mcp_servers") or {}).keys())
     for name, s in reg.get("servers", {}).items():
         targets = s.get("targets", ["claude", "codex"])
+        apart = _keep_apart(s, targets)
         if "codex" in targets and name not in have_codex:
+            if apart:
+                plan.warnings.append(f"MCP '{name}' not added to Codex: {apart}")
+                continue
             if find_bin("codex"):
                 argv = [*bin_argv("codex"), "mcp", "add", name]
                 for k, v in (s.get("env") or {}).items():
@@ -775,6 +792,9 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                 plan.warnings.append(f"claude CLI not found; MCP '{name}' not added to Claude")
                 continue
             if _claude_has(name):
+                continue
+            if apart:
+                plan.warnings.append(f"MCP '{name}' not added to Claude: {apart}")
                 continue
             cfg = {"type": "stdio", "command": s["command"], "args": s.get("args", []),
                    "env": s.get("env", {})}
