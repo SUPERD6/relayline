@@ -1368,24 +1368,23 @@ def _settled(run: dict) -> bool:
 def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
     """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
     from .review import fix_passed
-    from .timeouts import changed_by
-    job, runs = {}, None
+    job, runs, asides = {}, None, []
     try:
         job = {} if side else jobcost.in_its_folder(p, prev)
     except Exception as e:  # noqa: BLE001 — a damaged record never fails the run: what `prev` leads to is looked at all the same
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
     try:
-        # (a message whose answer changed nothing breaks no chain; one that was accepted settles nothing but itself)
-        job = {rid: r for rid, r in job.items() if not r or not wholejob.is_side(r)
-               or not _settled(r) and changed_by(run_snapshot(p, r)) != set()}
-        runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
-        record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
+        known, asides = wholejob.apart(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        runs = wholejob.work_so_far(p, record, prev, known)
+        since = max((jobcost.when(r) for r in runs if r.get("mode") == "write" and _settled(r) and not wholejob.is_side(r)), default=())
+        asides = [group for group in asides if jobcost.when(group[0]) > since]       # whoever was settled after one was told of it
+        record["files_before"] = _left_by_the_ones_before(p, runs, snap, asides) or {}
         if lost := _not_known(p, job, runs, snap):
             record["files_before_error"] = f"the record of a run of this job cannot be read: {', '.join(lost)[:200]}"
     except Exception as e:  # noqa: BLE001
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
     if runs and not side:
-        wholejob.note_before(p, record, runs, snap, run_snapshot, fix_passed)
+        wholejob.note_before(p, record, runs, snap, run_snapshot, fix_passed, asides)
 
 
 def _not_known(p: Paths, job: dict[str, dict | None], runs: list[dict], snap: dict) -> list[str]:
@@ -1396,10 +1395,10 @@ def _not_known(p: Paths, job: dict[str, dict | None], runs: list[dict], snap: di
     if not lost:
         return []
     rows = {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
-    began = {rid: jobcost.when({"run_id": rid, "ts": (rows.get(rid) or job[rid] or {}).get("ts")}) for rid in job}
+    began = {rid: jobcost.when({"run_id": rid, "ts": (rows.get(rid) or r or happened.began(p.runs / rid)).get("ts")}) for rid, r in job.items()}
     open_, chains = [], [(snap, None)]
     for run in runs:
-        if run.get("mode") == "write" and _settled(run):
+        if run.get("mode") == "write" and _settled(run) and not wholejob.is_side(run):
             lost = [rid for rid in lost if began[rid] > jobcost.when(run)]
             break
         chains.append((run_snapshot(p, run) if run.get("mode") == "write" else None, jobcost.when(run)))
@@ -1412,29 +1411,37 @@ def _not_known(p: Paths, job: dict[str, dict | None], runs: list[dict], snap: di
     return sorted(open_)
 
 
-def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict) -> dict | None:
+def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) -> dict | None:
     """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
     that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
-    earlier one wrote down may have been committed or accepted since, or be missing."""
-    from .timeouts import changed_by, left_as_found, left_by, told
-    top, left = str(snap["repo"]), []
-    joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
+    earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart."""
+    from .timeouts import told
+    top = str(snap["repo"])
+    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
+    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False)])
+
+
+def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool) -> list[tuple[str, set[str], bool]]:
+    """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run."""
+    from .timeouts import changed_by, left_as_found, left_by
+    left = []
     for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
-        if run.get("mode") == "write" and _settled(run):
+        settled = run.get("mode") == "write" and _settled(run)
+        if settled and not wholejob.is_side(run):   # (the answer to a message settles nothing but itself)
             break
         if run.get("mode") == "write":
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
-                if not joined:
+                if not joined and not settled:
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
         # it took over (`--carry-on`), or the record of the one before it is gone
         if (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
-    return told(left)
+    return left
 
 
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:

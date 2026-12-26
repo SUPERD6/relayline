@@ -1173,6 +1173,7 @@ def fix_passed(p: Paths, fix: dict) -> bool:
     """Did the review after this fix of a preset pipeline (wholejob.its_own) pass? The pipeline notes it in the record of the fix;
     of one that was cut off before it could, the review is there all the same."""
     from .jsonfile import read_json
+    from .wholejob import said
     stage, again = fix["pipeline"], "review (again)"
     if stage.get("passed"):
         return True
@@ -1182,7 +1183,7 @@ def fix_passed(p: Paths, fix: dict) -> bool:
     if not rid or ran.get("build (fix)") != fix.get("run_id"):
         return False
     rec = ledger.look_record(p.runs / str(rid) / "run.json")[0] or {}
-    return rec.get("state") == "finished" and rec.get("ok") is True and verdict(rec.get("result"))["verdict"] == "pass"
+    return rec.get("state") == "finished" and rec.get("ok") is True and said(rec) is not False and verdict(rec.get("result"))["verdict"] == "pass"
 
 
 def verdict(result: dict | None) -> dict:

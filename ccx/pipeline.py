@@ -620,13 +620,15 @@ def _note_in(p: Paths, rec: dict, *keys: str) -> None:
     from .ways import _save_record
     rid = str(rec.get("run_id"))
     with contextlib.ExitStack() as held:
-        try:
-            held.enter_context(ledger.verdict_lock(p, rid))
-        except (OSError, ValueError):       # a folder that takes no locks: what was found is written all the same
-            pass
-        now = ledger.look_record(p.runs / rid / "run.json")[0] or {}
+        for _ in range(8):                  # 2 s each when somebody has it: a verdict may hold it for more than 10 s
+            try:
+                held.enter_context(ledger.verdict_lock(p, rid))
+                break
+            except (OSError, ValueError):   # at last a folder that takes no locks: what was found is written all the same
+                pass
+        now = ledger.look_record(p.runs / rid / "run.json")[0] or rec
         rec.update({k: v for k, v in now.items() if k not in keys})
-        _save_record(p, rec)
+        _save_record(p, {**{k: v for k, v in now.items() if k not in keys}, **{k: rec[k] for k in keys if k in rec}})
 
 
 def _record(p: Paths, run_id: str) -> dict:

@@ -1,6 +1,7 @@
 """What a job of several runs says of itself (ccx/wholejob.py) in the rarer cases of #2044: a damaged record in the middle, a
 pipeline cut off between its review and the note of it, a message answered in the session, the hour that the clock goes back,
 a verdict given while a review is at work. Real git and the real command line, fake AIs."""
+import contextlib
 import json
 import os
 import time
@@ -11,7 +12,7 @@ import pytest
 from ccx import delegate, handdown, happened, jobcost, ledger, pipeline, wholejob, workbench_history
 from ccx.config import Paths
 from test_pipeline_resume_917 import PY_OK, StopResume, preset
-from test_whole_job import BAD, Whole, _rec
+from test_whole_job import BAD, FOUND, Whole, _rec
 
 
 class TestADamagedRecord(Whole):
@@ -115,6 +116,61 @@ class TestAMessageAnsweredInTheSession(Whole):
         self.assertNotIn("files_before", got)
         self.assertEqual(got["assessment"]["review"], "passed")
 
+    def on(self, first, n, review="pass"):
+        return self.run_it("resume", first, "--review", "on", "and y", write=f"b{n}.py=y = 1", review=review)
+
+    def test_reviewed_accepted_or_taken_back_it_settles_nothing_of_the_work(self):
+        """The review found problems in the work, or there was none: that is said whatever became of the answer, or of its fix round."""
+        def nothing(said):
+            pass
+
+        def accepted(said):
+            fix = max(self.rounds())                        # the fix round of it when there was one: what its receipt names
+            self.ccx("verify", fix, "--ok", "1")
+
+        def taken_back(said):
+            self.ccx("undo", said, "--apply")
+        cases = [("pass", nothing, []), ("pass", accepted, []), ("issues,pass", accepted, []), ("not-run", taken_back, None)]
+        for n, (review, then, named) in enumerate(cases):
+            for work in "issues,issues", None:
+                with self.subTest(review, then=then.__name__, work=work):
+                    m = f"{n}{'i' if work else 'n'}"
+                    more = {"review": work} if work else {}
+                    first = self.work_with_problems(*(() if work else ("--review", "off")), write=f"a{m}.py=x = 1", **more)["run_id"]
+                    (self.log.parent / "fake-review-count").unlink(missing_ok=True)
+                    then(self.answer(first, f"s{m}.py=s = 1", review))
+                    got = self.on(first, m)
+                    if named is None:                       # as if it had never been: the review saw all that there is
+                        self.assertEqual((got["assessment"]["review"], got.get("files_before"), "open_issues" in got), ("passed", None, False))
+                    else:
+                        self.assertEqual((got["assessment"]["review"], got["files_before"]["files"]), ("issues" if work else "part", [f"a{m}.py"]))
+                    self.ccx("verify", got["run_id"], "--ok", "1")
+
+    def test_problems_in_it_stay_known_when_it_is_committed(self):
+        self.no_fix_rounds()
+        first = self.work_with_problems(review="pass")["run_id"]
+        self.answer(first, "s.py=s = 1", "issues")
+        self.commit(s_py="s = 1", a_py="x = 1")
+        got = self.on(first, 1)
+        self.assertEqual((got["assessment"]["review"], "s.py" in (got.get("files_before") or {}).get("files", ())), ("issues", False))
+
+    def test_going_on_from_the_answer_itself(self):
+        """What was there before it is no part of any chain that begins with it, and is settled by nobody who looked at it alone."""
+        for n, accepted in enumerate((False, True)):
+            with self.subTest(accepted=accepted):
+                first = self.work_with_problems(write=f"a{n}.py=x = 1")["run_id"]
+                said = self.answer(first, f"s{n}.py=s = 1" if accepted else "")
+                if accepted:
+                    self.ccx("verify", said, "--ok", "1")
+                got = self.on(said, n)
+                self.assertEqual((got["assessment"]["review"], got["open_issues"]["issues"]), ("issues", [FOUND]))
+                self.assertIn(f"a{n}.py", got["files_before"]["files"])
+                last = got["run_id"]
+                self.run_it("resume", last, "--review", "off", "anything else?")
+                got = self.on(last, f"{n}c")
+                self.assertEqual((got["assessment"]["review"], got["open_issues"]["issues"]), ("issues", [FOUND]))
+                self.ccx("verify", got["run_id"], "--ok", "1")
+
     def test_accepted_it_settles_nothing_of_the_work(self):
         first = self.work_with_problems("--review", "off")["run_id"]
         said = self.answer(first, "s.py=s = 1")
@@ -135,10 +191,12 @@ class TestAQuestionInBetween(Whole):
         self.assertEqual((state, names), ("UNDONE: its changes were put back", []))
 
 
-@pytest.mark.parametrize("about, stands", [("r1", "r2"), ("r2", "r2")])
-def test_a_question_about_one_of_two_attempts_makes_no_older_one_the_newest(tmp_path, about, stands):
+@pytest.mark.parametrize("about, settled, stands", [("r1", False, "r2"), ("r2", False, "r2"), ("r1", True, "r2"), ("r2", True, "r3")])
+def test_a_question_about_one_of_two_attempts_makes_no_older_one_the_newest(tmp_path, about, settled, stands):
+    """`settled`: the attempt that it is about was accepted before; then the question speaks for itself, as of that attempt."""
     step = {"task": "t", "step": 1, "cwd": str(tmp_path)}
-    runs = [_rec("r1", ts=1.0, **step), _rec("r2", ts=2.0, **step), _rec("r3", ts=3.0, mode="read", resumed_from=about, **step)]
+    yes = {about: {"verdict": {"ok": True, "ts": 2.5}}} if settled else {}
+    runs = [_rec("r1", ts=1.0, **step, **yes.get("r1", {})), _rec("r2", ts=2.0, **step, **yes.get("r2", {})), _rec("r3", ts=3.0, mode="read", resumed_from=about, **step)]
     (group, latest), = workbench_history.same_work({r["run_id"]: (tmp_path, r) for r in runs})[1]
     assert (sorted(group), latest) == (["r1", "r2", "r3"], stands)
 
@@ -205,12 +263,19 @@ class TestAPipeline(StopResume):
         return Paths(self.hub)
 
 
-def test_what_a_pipeline_found_is_written_where_no_lock_can_be_had(tmp_path):
-    p, rec = Paths(tmp_path), {"run_id": "r1", "kind": "ok", "review": {"verdict": "issues"}}
+@pytest.mark.parametrize("had", [False, True])
+def test_what_a_pipeline_found_is_written_when_the_lock_is_busy_and_where_none_can_be_had(tmp_path, had):
+    p, rec = Paths(tmp_path), {"run_id": "r1", "kind": "ok", "review": {"verdict": "issues"}, "dismissed": {"ts": 1.0}}
     (p.runs / "r1").mkdir(parents=True)
-    ledger.write_record(p.runs / "r1", {"run_id": "r1", "kind": "ok", "verdict": {"ok": True}, "review": None})
-    with mock.patch.object(ledger, "verdict_lock", side_effect=ValueError("could not lock")):
+    ledger.write_record(p.runs / "r1", {"run_id": "r1", "kind": "ok", "review": None})
+
+    def judged(*_):                                 # by whoever has the lock, before it lets go
+        ledger.write_record(p.runs / "r1", {"run_id": "r1", "kind": "ok", "verdict": {"ok": True}, "review": None})
+        return contextlib.nullcontext()
+    busy = [ValueError("could not lock"), ValueError("could not lock")]
+    with mock.patch.object(ledger, "verdict_lock", side_effect=[*busy, judged()] if had else ValueError("no locks here")) as lock:
+        judged()
         pipeline._note_in(p, rec, "review")
-    rec.pop("role", None)
-    assert rec == {"run_id": "r1", "kind": "ok", "verdict": {"ok": True}, "review": {"verdict": "issues"}}
-    assert ledger.load_run(p, "r1")["review"] == {"verdict": "issues"}
+    assert lock.call_count == 3 if had else lock.call_count > 3
+    now = ledger.load_run(p, "r1")
+    assert (now["review"], now["verdict"], rec["verdict"], "dismissed" in now) == ({"verdict": "issues"}, {"ok": True}, {"ok": True}, False)

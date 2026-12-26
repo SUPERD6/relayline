@@ -197,6 +197,7 @@ def _answered(rec: dict) -> bool:
     return is_side(rec) and rec.get("mode") == "write"
 
 
+@readscope.once
 def past_damaged(p, found: dict, up: list[str], answers: bool = False) -> dict:
     """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
     and events.jsonl says what it went on from. up: what the first ones went on from. `answers`: with those `_answered`."""
