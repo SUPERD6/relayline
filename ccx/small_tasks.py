@@ -11,7 +11,8 @@ def enabled(cfg: dict, key: str) -> bool:
 
 
 def run_advice(p, cfg: dict, a, text: str, caller: str, small_self) -> dict | None:
-    """Reuse the advisory rule, including its tier/context/quota exceptions, before --bg detaches."""
+    """Reuse the advisory rule, including its context/quota exceptions, before --bg detaches (not called with a picked
+    tier: that run goes out)."""
     if (not enabled(cfg, "small_self_run") or a.force or caller in ("user", "unknown")
             or os.environ.get("CCX_ROLE") == "subagent" or int(os.environ.get("CCX_DEPTH", "0") or 0) > 0
             or getattr(a, "mode", None) == "read"):

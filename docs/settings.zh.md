@@ -15,7 +15,7 @@
 |---|---|---|---|
 | `routing.mode` | 派活总开关 | `auto` | 设 `off` 就不再派新活；审查和 `ccx ask` 照常 |
 | `defaults.tradeoff` | 按什么倾向选模型：`save`、`balanced`、`fast`、`cheapest`，或 0 到 1 | `save` | 宁可多花钱换速度 |
-| `policy.picked` | 你固定选定的档位：`save`、`balanced`、`fast`、`cheapest` 或 `none`。该档要派的活直接算你已同意，不再先提议。自主级别照样管用：带 `--project` 或 `--autonomy` 的运行在 `L0`、`L1`（默认 `L1`）时改文件前会停；普通 `ccx run` 只有 `L0` 会停 | 空 | 不想每次都确认 |
+| `policy.picked` | 你固定选定的档位：`save`、`balanced`、`fast`、`cheapest` 或 `none`。该档要派的活直接算你已同意，不再先提议；[小活](small-tasks.zh.md)在每一档都由你的 AI 自己做。自主级别照样管用：带 `--project` 或 `--autonomy` 的运行在 `L0`、`L1`（默认 `L1`）时改文件前会停；普通 `ccx run` 只有 `L0` 会停 | 空 | 不想每次都确认 |
 | `review.mode` | 改动的独立审查（见下） | `read` | `on` 每次改动都审，`off` 不审 |
 | `autonomy.level` | 总管不问你能做多少：`L0` 只给建议，`L1` 只读的活自己派，`L2` 还能改文件、合并小分支（实验性） | `L1` | 想每件事都先批，或少批一点 |
 | `run.max_usd` | 每件活的花费上限（API 等价美元），不管哪个命令、哪条连接派的，两步之间和干活途中都检查。可能超出一点：正在进行的请求会做完，正在跑的审查一般也会做完。没有价格的模型它算不进去；只在结束时才报用量的工具，一次尝试的途中它停不住（[功能](features.zh.md)）。| `0`（不限） | 按 token 付费，或想设个上限 |
