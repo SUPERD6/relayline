@@ -1,0 +1,20 @@
+# Not for main: a one-time look at how cmd.exe goes through several commands.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-check-lines"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python try_cmd.py
