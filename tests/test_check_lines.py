@@ -101,6 +101,8 @@ SHELLS = [["/bin/sh"], ["/bin/bash", "--noprofile", "--norc"]] if not WINDOWS el
     ("echo \"a \\\nb\"\nfalse\necho end", 1, "a b\n"),
     ("for x in 1 2\ndo\n  echo $x\n  false\n  echo no\ndone", 1, "1\n"),
     ("for x in 1 2; do\n  test $x = 2\ndone\necho end", 1, ""),
+    ("for x in 1 2\ndo\n  (test $x = 2)\ndone\necho end", 1, ""),
+    ("for x in 1 2\ndo\n  echo $x | grep -q 2\ndone\necho end", 1, ""),
     ("(\ncd /\nfalse\necho no\n)\necho end", 1, ""),
     ("for x in 1 2\ndo\n  test $x = 2 && echo $x\ndone\necho end", 0, "2\nend\n"),
     ("cat <<EOF\nstd::cout << x; it's 1 << n\nEOF\nfalse\necho end", 1, "std::cout << x; it's 1 << n\n"),
@@ -123,6 +125,17 @@ SHELLS = [["/bin/sh"], ["/bin/bash", "--noprofile", "--norc"]] if not WINDOWS el
 def test_a_posix_command_over_several_lines_stays_whole(tmp_path, shell, cmd, exit_code, said):
     r = subprocess.run([*shell, "-c", every_line(cmd, shell)], cwd=tmp_path, capture_output=True, text=True)
     assert (r.returncode, r.stdout) == (exit_code, said), r.stderr
+
+
+@posix
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("cmd", [
+    "(\nfalse\ntrue\n) || exit 1\necho end", "for x in 1 2\ndo\n  test $x = 2 && echo $x\ndone\necho end",
+    "false | cat\necho end",
+])
+def test_what_the_page_says_a_posix_shell_does_not_tell(tmp_path, shell, cmd):
+    """docs/check-shell.md names these as not judged; when one of them is, that page is to be put right."""
+    assert subprocess.run([*shell, "-c", every_line(cmd, shell)], cwd=tmp_path, capture_output=True).returncode == 0
 
 
 @posix
@@ -160,7 +173,7 @@ def test_what_cmd_exe_is_given(cmd, given):
     ("set X=1\necho %X%", "fills in %X%"), ('a\nset "Path=x;%PATH%"\nb "%path:~0,3%"', "fills in %path:~0,3%|fills in %path%"),
     ("cd sub\necho %CD%", "fills in %CD%"), ("a\nif %errorlevel% neq 0 exit 1", "fills in %errorlevel%"),
     ("a \\\n  --flag", r"after `\\` .line 1"), ("a &&\nb", "after `&&`"), ("a |\nb", "after `.` .line 1"),
-    ("if exist x (\n  a\n)", "brackets around commands .* .line 1"), ("a & rem b\nc", "`rem` in line 1"), ("rem a\n:: b", "no command"), ("set /a N+=1, M = 2\na\nb %m%", "fills in %m%"), ("set MY-X=1\na %MY-X%", "fills in %MY-X%"),
+    ("if exist x (\n  a\n)", "brackets around commands .* .line 1"), ("a & rem b\nc", "`rem` in line 1"), ("set/a N=1\necho %N%", "fills in %N%"), ("rem a\n:: b", "no command"), ("set /a N+=1, M = 2\na\nb %m%", "fills in %m%"), ("set MY-X=1\na %MY-X%", "fills in %MY-X%"),
     ("python -c 'import sys\nprint(1)'", "quotation on the next line .line 1"), ("python -c 'a\nprint(\"b\")'", "next line .line 1"), ("\n \n", "no command"),
 ])
 def test_what_cmd_exe_cannot_do_is_refused(cmd, why):
@@ -220,6 +233,8 @@ def test_a_check_for_a_bash_that_is_not_there(monkeypatch):
         with pytest.raises(ValueError, match="Git Bash/bash was not found"):
             refuse_unless_every_line_runs(cmd)
     refuse_unless_every_line_runs("export X=1; a")          # a check of one line: `run_check` says it, as before
+    with pytest.raises(ValueError, match="no command"):
+        refuse_unless_every_line_runs("  ")
 
 
 BAD = 'python -c "print(1)\nprint(2)"' if WINDOWS else "echo 'a\necho b"

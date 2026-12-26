@@ -102,7 +102,7 @@ _CMD_BLOCK = re.compile(r"[\s@]*(?:if|for)\b|(?:^|[&|(])[\s@]*\(", re.I)      # 
 
 def refuse_unless_every_line_runs(cmd: str | None) -> None:
     """For whoever takes a check, before anything is paid: ValueError when `run_check` could not run all its lines."""
-    if not cmd or not re.search(r"[\r\n]", cmd):
+    if not cmd or not re.search(r"[\r\n]", cmd) and cmd.strip():
         return
     bash = None
     if os.name == "nt" and needs_bash(cmd) and not (bash := find_bash(dict(os.environ))):
@@ -138,8 +138,8 @@ def every_line(cmd: str, shell: list[str] | None, rewrite=str) -> str:
         return "&& ".join(f"({x})" for x in parts) if len(parts) > 1 else parts[0]
     if len(parts) == 1 and "\n" not in parts[0]:
         return parts[0]
-    # `set -e` for the lines inside a loop or a group; it passes over `a && b`, so the result of each command is looked at
-    # too. On lines of their own, so `cd` and `export` hold for what follows
+    # `set -e` for the lines inside a loop or a group; it passes over `a && b`, so the result of each whole command is
+    # looked at too. On lines of their own, so `cd` and `export` hold for what follows
     return "set -e\n" + "\ncase $? in 0) ;; *) exit $? ;; esac\n".join(parts)
 
 
@@ -147,9 +147,10 @@ def _posix_parts(text: str, shell: list[str]) -> list[str]:
     """The commands of `text`, of one or more lines each (a loop, a quotation, a here-document): the shell itself says
     where one is complete."""
     def unread(script: str) -> str:
-        r = subprocess.run([*shell, "-n", "-c", script], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=30)
-        return (r.stderr.strip() or f"exit {r.returncode}").splitlines()[0][:200] if r.returncode else ""
+        # from standard input: some shells take no notice of `-n` beside `-c` and would run it
+        r = subprocess.run([*shell, "-n"], input=script.encode(), capture_output=True, timeout=30)
+        said = r.stderr.decode("utf-8", errors="replace").strip() or f"exit {r.returncode}"
+        return said.splitlines()[0][:200] if r.returncode else ""
 
     parts, part, why = [], "", ""
     for line in text.split("\n"):
@@ -205,7 +206,7 @@ def _cmd_parts(text: str, rewrite) -> list[str]:
         if parts and (early := next((v for v in re.findall(r"%([^%:\s]+)(?::[^%]*)?%", line) if v.upper() in was_set), "")):
             raise ValueError(f"cmd.exe fills in %{early}% before any line runs, so line {n} would not see what the lines "
                              "before it did")
-        for said in re.findall(r"\bset\s([^&|]*)", line, re.I):
+        for said in re.findall(r"\bset(?=[\s/])([^&|]*)", line, re.I):
             was_set.update(v.upper() for v in re.findall(r"""([^\s=,"()]+?)\s*[-+*/%&^|<>]*=""", said))
         if re.search(r"(?:^|[&|(])[\s@]*(?:cd|chdir|pushd|popd)\b", plain, re.I):
             was_set.add("CD")
