@@ -914,11 +914,11 @@ def _unclaimed(files: list[str], said: set[str]) -> list[str]:
 def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     """(what this run and those it continues say they changed; False when an earlier attempt of another may have changed
     more, see not_named)."""
-    said, alone, _ = _own_words(p, record)
+    said, alone, _ = own_words(p, record)
     return {_norm(x) for x in said}, alone
 
 
-def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
+def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
     """_said_changed, the names as they were written; and whether each of those runs gave its list."""
     said: set[str] = set()
     listed = True
@@ -940,10 +940,12 @@ def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
     return said, True, listed and rec is None
 
 
-def _named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | None, files: list[str]) -> list[str]:
+def named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | None, files: list[str],
+                 changed: list[str] | None = None) -> list[str]:
     """Those of `files` (changed.beside) this work says are its own: another one's text goes to nobody. A name is taken as
     seen from its folder; as seen from the repository's top only when its folder has, and had, none of that name. `asked`:
-    the folder as the caller wrote it, maybe through a link, where `cwd` is the real one."""
+    the folder as the caller wrote it, maybe through a link, where `cwd` is the real one. `changed`: what else changed (default: looked
+    up there now)."""
     if not files:
         return []
     top, here = os.path.realpath(snap["repo"]), os.path.realpath(cwd)
@@ -961,10 +963,10 @@ def _named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | N
             at = os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
         return os.path.normcase(at)
     known = {full(top, f): f for f in files}
-    words = {x.replace("\\", "/") for x in _own_words(p, record)[0]}
+    words = {x.replace("\\", "/") for x in own_words(p, record)[0]}
     own = {known.get(full(here, x)) for x in words}
     if from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}:
-        was = {full(top, f) for f in changes(cwd, snap, names_only=True)[0]}
+        was = {full(top, f) for f in (changes(cwd, snap, names_only=True)[0] if changed is None else changed)}
         own |= {known[full(top, x)] for x in from_top if full(here, x) not in was}
     return [f for f in files if f in own]
 
@@ -1328,7 +1330,7 @@ NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of
 class Saved(NamedTuple):
     """The change as a run left it, in a copy made for a review that comes later (ccx/latereview.py)."""
     snap: dict                                   # the run's undo snapshot, for the copy
-    part: tuple[list[str], str] | None = None    # (files, diff) when only one writer's part is reviewed
+    part: tuple[list[str], str] | None = None    # (files, diff): the change, or only the part that one writer made
     note: str = ""                               # what the reviewer has to know about it
 
 
@@ -1355,7 +1357,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     snap = saved.snap if saved else run_snapshot(p, record)
     failed: list[str] = []
     not_shown = [] if saved else beside(cwd, snap, failed)
-    its_own = not_shown if not_shown and worktree_repo(cwd) else _named_beside(p, record, cwd, req.cwd, snap, not_shown)
+    its_own = not_shown if not_shown and worktree_repo(cwd) else named_beside(p, record, cwd, req.cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
@@ -1494,7 +1496,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
-        _unseen(record["review"], not_shown, _own_words(p, record)[2])
+        _unseen(record["review"], not_shown, own_words(p, record)[2])
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
@@ -1656,7 +1658,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
-    _unseen(record["review"], not_shown, _own_words(p, record)[2])
+    _unseen(record["review"], not_shown, own_words(p, record)[2])
     name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked

@@ -30,6 +30,7 @@ from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
+from .gitpaths import worktree_repo
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
 from .printed import file_name
@@ -285,14 +286,14 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
-            hidden = at.unseen(note["tree"], at.change(None, note["tree"])[0])
+            whole = _from_the_start(p, rec, note, snap, at, note["tree"])
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
-            review, kind = _ask(p, cfg, rec, at, None, cost, half, hidden)
+            review, kind = _ask(p, cfg, rec, at, whole, cost, half)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
         out_of_sight: set[str] = set()
         for part in parts:
-            part["change"] = at.change(part["from"], part["to"])
-            part["hidden"] = at.unseen(part["to"], part["change"][0]) if part["from"] is None else []
+            part.update({"change": at.change(part["from"], part["to"]), "hidden": []} if part["from"] else
+                        _from_the_start(p, rec, note, snap, at, part["to"]))
             if part["hidden"] and not part["change"][1].strip():
                 raise NotNow(f"{file_name(part['hidden'][0])} may have changed in the part {part['agent']} wrote and cannot be shown to a "
                              "reviewer: it waits for a third company or for you", waiting, nobody)
@@ -305,6 +306,21 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
                                  f"change now; {WHO}", waiting, nobody)
         at.show(note["tree"])
         return _each_other(p, cfg, rec, note, at, cost, [x for x in parts if x["change"][0]])
+
+
+def _from_the_start(p: Paths, rec: dict, note: dict, snap: dict, at: _Copy, end: str) -> dict:
+    """{change, hidden, in_doubt}: _Copy.change up to `end`, with the files outside the run's folder that the work names as its own;
+    _Copy.unseen of that; and may something of this work be in there? Not when each run said what it changed and named none of them."""
+    from .review import named_beside, own_words
+    change = at.change(None, end)
+    hidden = at.unseen(end, change[0])
+    beside = [n for n in hidden if not n.startswith(at.inside)]
+    its_own = beside if worktree_repo(note["cwd"]) else named_beside(p, rec, Path(note["cwd"]), Path(rec.get("cwd") or note["cwd"]), snap, beside, change[0])
+    if there := [n for n in its_own if os.path.lexists(at.top / n)]:
+        change = at.change(None, end, there)
+        hidden = [n for n in hidden if n not in change[0]]
+    return {"change": change, "hidden": hidden, "in_doubt": bool(hidden) and (
+        any(n in its_own or n not in beside for n in hidden) or not own_words(p, rec)[2])}
 
 
 def _said_there(p: Paths, later: dict) -> dict | None:
@@ -347,11 +363,11 @@ def _used(*reviews: dict) -> dict:
     return out
 
 
-def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: list[dict],
-         before: list[dict] = (), hidden: list[str] = ()) -> tuple[dict, str | None]:
+def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict],
+         before: list[dict] = ()) -> tuple[dict, str | None]:
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
-    used, for a caller that gets no review out of it. `before`: reviews of this change that are
-    paid for already; with what the run says of its own they count against its cap. `hidden`: _Copy.unseen."""
+    used, for a caller that gets no review out of it. `part`: _from_the_start, or one of _plan. `before`: reviews of this change that are
+    paid for already; with what the run says of its own they count against its cap."""
     from .delegate import all_asked, asked_here, run
     from .request import Request
     from .review import Saved, review_run
@@ -367,7 +383,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     asked = all_asked(p, rec)
     req = Request(to=rec["to"], brief=asked, whole_task=asked_here(p, rec, run_snapshot(p, rec)) or asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
-                  reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
+                  reviewer=part.get("rung") or rec.get("reviewer"), **caps)
     jobcost.later(p, req, rec, shadow)
     started, t0 = utc_now(), time.perf_counter()
     capped = req.max_usd is not None or req.max_tokens is not None
@@ -389,17 +405,21 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
             if out.get("disk_full"):                      # there was room before the copy: the trouble of this one
                 raise RuntimeError(str(out["disk_full"]))
         return out
-    said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part and part["where"] else ""
-    if hidden:
-        more = f" and {len(hidden) - 20} more" if len(hidden) > 20 else ""
-        said += HIDDEN_NOTE.format(names=", ".join(f"`{file_name(n)}`" for n in hidden[:20]) + more)
+    said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part.get("where") else ""
+    if hidden := part["hidden"]:
+        names = ", ".join(f"`{file_name(n)}`" for n in hidden[:20]) + (f" and {len(hidden) - 20} more" if len(hidden) > 20 else "")
+        said += HIDDEN_NOTE.format(names=names)
     review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer,
-               saved=Saved(at.snap, part and part["change"], said))
+               saved=Saved(at.snap, part["change"], said))
     review = shadow["review"] if "verdict" in shadow["review"] else {"verdict": "not-run", "error": "no review was made"}
     if review["verdict"] == "not-run" and not review.get("owed"):
         raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
                            review.get("error") or "no review was made")
     review.update(started_at=started, ended_at=utc_now(), seconds=round(time.perf_counter() - t0, 3))
+    if hidden and not review.get("owed"):
+        review["notes"] = [f"[ccx] not in what the reviewer was shown, only named to it: {names}", *(review.get("notes") or [])]
+        if part["in_doubt"]:
+            review["status"] = "not all seen"             # as in a review made at once: a pass is no clear one then
     kind = shadow.get("kind") if shadow.get("kind") in ("review_issues", "review_failed") else None
     return review, kind
 
@@ -416,7 +436,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
         if key in done:
             continue
         part["where"] = f"part {i + 1} of {len(parts)}" if len(parts) > 1 else ""
-        review, _ = _ask(p, cfg, rec, at, part, cost, list(done.values()), part["hidden"])
+        review, _ = _ask(p, cfg, rec, at, part, cost, list(done.values()))
         if review.get("owed") or review["verdict"] == "not-run":
             return review, None
         by = ledger.load_run(p, review["run_id"])
@@ -512,13 +532,13 @@ class _Copy:
         self.git("checkout-index", "-a", "-f", "-q", GIT_INDEX_FILE=index)
         self.cwd.mkdir(parents=True, exist_ok=True)
 
-    def change(self, start: str | None, end: str) -> tuple[list[str], str]:
-        """(files, diff) from one tree to another; `start` None: from where the run began."""
+    def change(self, start: str | None, end: str, also: list[str] = ()) -> tuple[list[str], str]:
+        """(files, diff) from one tree to another; `start` None: from where the run began, with `also` (changed.changes)."""
         if start is None:
             from .changed import changes
             self.show(end)
             failed: list[str] = []
-            got = changes(self.cwd, self.snap, failed)
+            got = changes(self.cwd, self.snap, failed, also=also)
             if failed:
                 raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
             return got
