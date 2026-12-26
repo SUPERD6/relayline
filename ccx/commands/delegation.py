@@ -1768,8 +1768,9 @@ def _cmd_resume(a, admission=None) -> int:
         jobcost.look(p, prev, caps(a, load_config(p)))
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
+        piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
         _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=_brief(a) if a.brief == ["-"] and not a.brief_file else None)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),

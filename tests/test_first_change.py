@@ -287,6 +287,24 @@ class TestCommands(AdapterEnv):
             self.assertRegex(r.stdout + r.stderr, "--kind first --ok")
         self.assertEqual(len(self.calls()), n)
 
+    def test_a_task_from_a_pipe_waits_too_and_arrives_whole_after_the_yes(self):
+        text = "add half.py\n第二行 \"quoted\" $HOME\n"
+        behind = [*WRITE[:1], "--bg", "--wait", "90", *WRITE[1:-1], "-"]
+        r = self.ccx(*behind, stdin=text)
+        self.assertRegex(r.stdout + r.stderr, "--kind first --ok")
+        self.assertEqual(self.calls(), [])
+        self.agreed()
+        r = self.ccx(*behind, stdin=text)
+        self.assertEqual(json.loads(r.stdout)["status"], "done", r.stdout + r.stderr)
+        self.assertIn("第二行 \"quoted\" $HOME", self.calls()[-1]["prompt"])
+
+    def test_nobody_is_asked_for_a_check_that_cannot_run(self):
+        for argv in (("way", "--preset", "code", "--yes"), ("way", "--yes")):
+            r = self.ccx(*argv, "--from", "claude", "--check", "echo a\nif", "add a line to it")
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("cannot run every line", r.stdout + r.stderr)
+            self.assertNotIn("--kind first", r.stdout + r.stderr)
+
     def test_a_list_of_pieces(self):
         self.assertEqual(self.ccx("q", "add", "add a line", "--to", "codex", "--mode", "write").returncode, 0)
         r = self.ccx("q", "run")
