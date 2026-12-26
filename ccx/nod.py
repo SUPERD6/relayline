@@ -19,6 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import decisions, queue as wq
+from .assessment import NO_ANSWER_HELPS
 from .config import paths
 from .fence import block
 from .ledger import midnight
@@ -303,7 +304,7 @@ def cut(nod: Nod | None, it: dict, cfg: dict) -> dict:
 
 
 def _question(rec: dict, result: dict) -> str | None:
-    if result.get("status") not in ("blocked", PARTIAL) or rec.get("kind") in ("check_baseline_failed", "check_broken", "env"):
+    if result.get("status") not in ("blocked", PARTIAL) or rec.get("kind") in NO_ANSWER_HELPS:
         return None
     asked = result.get("open_questions") or []
     asked = [x for x in (asked if isinstance(asked, list) else [asked]) if str(x).strip()]

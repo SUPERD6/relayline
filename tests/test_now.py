@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import board, desk_events, ledger, memory, needsyou, queue, workbench
+from ccx import board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
 from ccx.config import paths
 from ccx.settings import set_setting
 from test_workbench import _linked, _run
@@ -335,6 +335,30 @@ def test_a_run_that_stopped_with_a_question_asks_it_in_every_list(project):
     assert needsyou._asks(ledger.load_run(p, "broke"), None, time.time(), None)["what"] == "a_failed"
     _run(p, project, "answered", resumed_from="zone")
     assert "zone" not in [r["run_id"] for r in now(project, "--json")["items"]]           # it went on, once
+
+
+@pytest.mark.parametrize("more, what", [
+    ({"kind": "env", "env_error": "CreateProcess failed"}, "a_env"), ({"kind": "check_broken", "check": {"cmd": "x", "broken": "no tests"}}, "a_check_broken"),
+    ({"kind": "needs_write"}, "a_needs_write"), ({"kind": "env", "git_held": ["core.hooksPath"]}, "a_git_held")])
+def test_what_no_answer_helps_is_no_question(project, more, what):
+    """The machine, the check, a permission: that comes first, whatever the AI asked beside it."""
+    p = paths()
+    rec = _run(p, project, "stuck", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Shall I go on?"]}, **more)
+    assert needsyou._asks(rec, None, time.time(), None)["what"] == what
+    row, = workbench.Desk(p, project, 7).snapshot()["tasks"]
+    assert (row["status"], "question" in row) == ("blocked", False)
+
+
+def test_the_line_that_answers_raises_a_cap_that_is_used_up(project):
+    p = paths()
+    rec = _run(p, project, "poor", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
+               max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
+    flag, usd = jobcost.raised(rec)
+    line = f'ccx resume poor "..." {flag} {usd}'
+    assert needsyou._act(rec, None, time.time(), None)["buttons"][0]["cmd"] == line
+    row, = workbench.Desk(p, project, 7).snapshot()["tasks"]
+    assert row["answer_with"] == line
+    assert desk_events._decision(SimpleNamespace(row=row, parent=None), "x")["answer_command"] == line.replace('"..."', "<text>")
 
 
 def test_linked_checkout_sees_main_project_board_and_tasks(project):

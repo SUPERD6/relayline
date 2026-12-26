@@ -133,6 +133,22 @@ class TestReads(AdapterEnv):
         self.assertIn("edited after", text.splitlines()[0])                                  # the same file may be among what was edited
         self.assertIn("改过", diff(lang="zh").splitlines()[0])
 
+    def test_a_new_file_of_the_job_that_was_edited_later_is_told(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="new.py=x = 1")
+        self.assertNotIn("edited", self.ask("text", {"id": rid, "what": "diff"})["text"])
+        (self.work / "new.py").write_text("x = 1\nsomebody = 2\n", encoding="utf-8")            # git has only its name, before and after
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("edited after", text.splitlines()[0])
+
+    def test_a_commit_is_no_edit(self):
+        (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        git("add", "a.py")
+        git("commit", "-qm", "a")
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        git("commit", "-qam", "taken")
+        self.assertTrue(self.ask("text", {"id": rid, "what": "diff"})["text"].startswith("diff --git"))
+
     def test_a_job_that_changed_nothing_has_no_change_of_others(self):
         rid = self.go("look at a.py", code=2)
         (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")

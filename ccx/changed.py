@@ -245,9 +245,13 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
         wanted = [["."]]
         if only is not None:                       # some at a time: a command line has an end
-            here, pairs = inside(), [pair for pair in tracked if asked(*pair)]
-            some = [[f":(top,literal){n}" for pair in pairs[i:i + 100] for n in pair if n and n.startswith(here)] for i in range(0, len(pairs), 100)]
-            wanted = [x for x in some if x]
+            here, wanted, size = inside(), [], 0
+            for names_of in ([f":(top,literal){n}" for n in pair if n and plain(n).startswith(here)] for pair in tracked if asked(*pair)):
+                if not wanted or size > 8000:
+                    wanted, size = [*wanted, []], 0
+                wanted[-1] += names_of
+                size += sum(map(len, names_of))
+            wanted = [x for x in wanted if x]
         diff = "".join(_git(cwd, *q, "diff", "--no-relative", base, "--", *x, ":(exclude).ccx", *left_out(keys), attrs=base, failed=failed) for x in wanted)
     keys = [pair for pair in keys if asked(*pair)]
     if keys:

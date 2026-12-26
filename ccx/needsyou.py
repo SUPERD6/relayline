@@ -126,6 +126,15 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
                                           "handled by hand"])]}
 
 
+def answer_line(rec: dict) -> str:
+    """What the person types to answer the question of a run (assessment.asks), with a higher cap when its job has used up the one it had."""
+    try:
+        more = jobcost.raised(rec)
+    except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
+        more = []
+    return " ".join([f'ccx resume {rec["run_id"]} "..."', *more])
+
+
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
@@ -183,7 +192,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                                    "the task was already met"])]}
     if (asked := asks(rec)) and not leadview.waits_for_the_person(rec):          # it goes on with the answer, not when told to try again
         return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": " ".join(asked)}],
-                "buttons": [_btn("b_answer", f'ccx resume {rid} "..."', "primary"), show]}
+                "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
     if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
         more = jobcost.raised(rec) or ["--max-usd", "N"]
@@ -386,6 +395,6 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
-    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+    if p.ledger not in rd.shut and all(map(rd.settled, files)):          # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n

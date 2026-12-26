@@ -874,6 +874,10 @@ class TestAccept(Writes):
         self.assertEqual([x["path"] for x in self.ask("job", id=row["id"])["files"]], ["b.py", "c.py"])
         text = self.ask("text", id=row["id"], what="diff")["text"]
         self.assertEqual(("b.py" in text, "c.py" in text), (True, True))
+        real = apijobs.handdown.files_of                         # of one round it cannot be told what it changed: nothing is left out
+        with mock.patch.object(apijobs.handdown, "files_of", lambda p, r, root: ([], None) if r["run_id"] == row["id"] else real(p, r, root)):
+            text = self.ask("text", id=row["id"], what="diff")["text"]
+        self.assertEqual(("b.py" in text, "not known how" in text), (True, True))
         row = self.goes_on(row, "", "2", mode="read")
         self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("write", "no", True))       # a question about it: the job is still one that changed files
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]

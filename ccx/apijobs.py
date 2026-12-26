@@ -750,10 +750,12 @@ class Facts:
             lists = [handdown.files_of(self.p, r, self.job.root) for r in here]
             its = {n for names, _ in lists for n in names}
             # when git kept what each round left, what others changed since is not the job's
-            known = not self.running and not any(source for _, source in lists) and bool(its or self.files() == 0)
+            known = not self.running and all(not source and (names or r.get("mode") == "read" or r.get("diffstat") == "no changes") for r, (names, source) in zip(here, lists))
             with keptgit.kept(snap):
-                text = clean(changes(cwd, snap, only=its if known else None)[1])
+                text = clean(changes(cwd, snap, failed := [], only=its if known else None)[1])
                 same = self.running or left_as_it_was(cwd, run_snapshot(self.p, here[-1], stored=True) if known else None)
+            if failed:                                     # a part of it would pass for the whole
+                raise ValueError(failed[0])
             return text if same or not text else self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc

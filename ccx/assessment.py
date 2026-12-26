@@ -247,10 +247,15 @@ def review_of(record: dict) -> dict:
     return {**review, "whole": said} if said == "part" else review
 
 
+NO_ANSWER_HELPS = ("check_baseline_failed", "check_broken", "env")          # the check or the machine comes first, whatever was asked beside it
+
+
 def asks(record: object) -> list[str]:
     """What the AI at work asks: it stopped, and goes on when somebody answers. [] when it did not stop for a question. The
-    one rule for every list of what waits for the person."""
-    result = record.get("result") if isinstance(record, dict) else None
+    one rule for every list of what waits for the person. A stop for git settings (`git_held`) comes first in each, and is
+    `env` too, but the question is there when that is settled."""
+    ends = isinstance(record, dict) and (record.get("kind") not in NO_ANSWER_HELPS or record.get("git_held"))
+    result = record.get("result") if ends else None
     asked = result.get("open_questions") if isinstance(result, dict) and result.get("status") == "blocked" else None
     return [str(q) for q in asked if str(q or "").strip()] if isinstance(asked, list) else []
 

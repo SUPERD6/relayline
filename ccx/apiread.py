@@ -23,6 +23,7 @@ from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
+from .needsyou import answer_line
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
@@ -517,7 +518,7 @@ class Reads:
             return say("api_no_folder", self.p, lang=lang)
         rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
         if what == "answer":
-            return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
+            return say("api_do_answer", self.p, lang=lang, cmd=answer_line(rec))
         if what == "go_on":
             return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}

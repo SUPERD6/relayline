@@ -1380,7 +1380,8 @@ def left_as_it_was(cwd: Path, snap: dict | None) -> bool | None:
     """Is the folder still as the run of this snapshot left it? None: how it left it is not known."""
     try:
         after = (snap or {}).get("after")
-        return tree_state(cwd) == after and all(untracked_by_run(snap).values()) if after else None
+        # a commit alone changes no file; of a new file git has only the name, so its text is compared too
+        return {**(tree_state(cwd) or {}), "head": after.get("head")} == after and not _written_since(snap) if after else None
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
 

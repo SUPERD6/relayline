@@ -98,6 +98,10 @@ class Reader:
             return False
         return self._json.get(f, (None,))[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
 
+    def settled(self, f: Path) -> bool:
+        """Not to be read again until it changes: what `json_file` gave is what it holds, or it is damaged, not locked, and there is no old copy."""
+        return self.current(f) or f not in self._json and f not in self._locked
+
     def lines(self, f: Path, fold, start, *, strict=False):
         """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
         try:

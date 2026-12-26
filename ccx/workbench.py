@@ -129,7 +129,7 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
-    if asks(rec) and facts["execution"] == "finished" and item.get("status") not in ("doing", "todo", "split", "dep_blocked"):
+    if asks(rec) and rec.get("kind") != "needs_write" and not rec.get("git_held") and facts["execution"] == "finished" and item.get("status") not in ("doing", "todo", "split", "dep_blocked"):
         return "asks", []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
         return "quota", []
@@ -233,7 +233,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
                    at=item.get("updated"), title=queue_decisions.describe(pending), held=pending,
                    answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
     elif status == "asks":
-        row.update(key=_digest(pid, "question", rid), question=" ".join(asks(rec)), answer_with=f'ccx resume {rid} "..."')
+        row.update(key=_digest(pid, "question", rid), question=" ".join(asks(rec)), answer_with=needsyou.answer_line(rec))
     return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 

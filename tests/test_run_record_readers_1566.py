@@ -19,7 +19,7 @@ from unittest import mock
 import pytest
 from _own_sleep import own_sleep
 
-from ccx import agents, cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, review_task, tokenflow, ui, ways, workspace
+from ccx import agents, cli, learn, ledger, ledger_repair, needsyou, pipeline, relay_lock, review, review_task, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -477,6 +477,17 @@ def test_the_run_list_reads_again_what_was_locked_once(tmp_path):
     with refused(record_of(p, "one"), FOREVER):
         assert ui.runs_view(rd)["runs"][0]["running"]                  # what is known of it
     assert not ui.runs_view(rd)["runs"][0]["running"]
+
+
+def test_what_waits_is_counted_again_when_a_record_was_locked_once(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path, state="running", result=None, ok=False)
+    rd = ui.Reader(p)
+    assert not needsyou.waiting_runs(p, rd=rd)
+    put_run(p.hub, "one", tmp_path, ok=False, result={"status": "blocked", "summary": "x"})
+    with refused(record_of(p, "one"), FOREVER):
+        needsyou.waiting_runs(p, rd=rd)
+    assert list(needsyou.waiting_runs(p, rd=rd)) == ["one"]
 
 
 def test_a_file_that_stays_locked_costs_the_page_one_short_wait_not_one_a_poll(tmp_path):
