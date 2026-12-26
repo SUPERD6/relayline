@@ -162,6 +162,12 @@ def _tradeoff(key: str, raw: str) -> str:
     return raw
 
 
+def _share(key: str, raw: str) -> str:
+    if not 0 <= float(raw) <= 1:
+        raise ValueError(f"{key} must be a share from 0 to 1 (0.8 = 80%)")
+    return raw
+
+
 def _picked(key: str, raw: str) -> str:
     """A tier name; "none" and "off" are stored as "" (nothing picked)."""
     if raw not in ("save", "balanced", "fast", "cheapest", "none", "off", ""):
@@ -249,7 +255,8 @@ SETTINGS = {
     # (ccx roles set/unset), outside this scalar-key allowlist. Default role table: {}.
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
-    "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
+    "quota.avoid_above": Setting(float, "used share above which quota routing prefers another subscription, 0 to 1 (default 0.8)",
+                                 before=_share),
     "quota.paid_overflow": (_paid_overflow, "agent=word separated by ';', what YOU say of a subscription's paid use past the "
                             "plan (extra usage, credits): off or on = you looked at the switch (off holds unless ccx "
                             "reads that it is on; not known counts as on); ok, or a day as YYYY-MM-DD = it may go on for real money, "
@@ -292,8 +299,8 @@ SETTINGS = {
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
                                   "--model) or a role is left alone (default false)"),
     "routing.small_self": (_bool, "true | false: `ccx route` / `ccx propose` advise doing a small task yourself "
-                                  "instead of delegating it, sized by routing.small_self_by; `ccx run` still "
-                                  "delegates (default false until a measured round backs it)"),
+                                  "instead of delegating it, sized by routing.small_self_by, whatever tier is picked; "
+                                  "`ccx run` still delegates (default true)"),
     "routing.small_self_files": (int, "routing.small_self: the most source files a task may touch to count as small"),
     "routing.small_self_by": Setting(str, "files | cost: what routing.small_self sizes a task by: files (default) = at "
                                           "most routing.small_self_files source files by your --files; cost "
@@ -382,7 +389,7 @@ SETTINGS = {
                                   "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
-                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "per day; they are stopped at three quarters of it, their work kept: the rest is for the request on its way (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
                                   before=partial(_not_negative, float, "0 (no total) or a positive amount")),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "

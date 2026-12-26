@@ -45,6 +45,14 @@ class TestSameWords(Writes):
         self.assertNotEqual(again, done["id"])
         self.ended(again)
 
+    def test_a_question_that_was_stopped_does_not_speak_for_the_work(self):
+        done = self.made()
+        with writes(**HANGS):
+            self.ask("go_on", job=done["id"], seen=done["rev"], say="why so?", mode="read", request_id="q")
+            self.ask("stop", job=done["id"], request_id="s")
+            self.assertEqual(self.ended(done["id"])["state"], "stopped")
+        self.assertEqual(self.about(), (done["id"], ["same_done"]))
+
     def test_a_plan_says_nothing_of_one_that_was_done_since(self):
         old = self.ask("plan", wish=self.WISH)["plan"]["id"]
         done = self.made()

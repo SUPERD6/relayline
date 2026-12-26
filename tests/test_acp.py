@@ -469,6 +469,21 @@ class TestUsage(Direct):
             last = json.loads(self.stdout("done", "--usage-log", about).splitlines()[-1])
         self.assertEqual(last["usage"]["output"], 300)
 
+    def test_it_is_told_while_the_agent_says_nothing(self):
+        told, now = [], {"input": 7}
+        c = object.__new__(acp_client.Client)
+        c.__dict__.update(log=True, busy=True, logged_at=0.0, last_told={}, slowed_at=None, heard_at=time.monotonic(), opts={"quota": None},
+                          used=lambda: dict(now))
+        with mock.patch.object(acp_client, "emit", lambda kind, **k: told.append((kind, k))):
+            c.idle()
+            c.idle()                                                              # not at every look
+            c.logged_at -= acp_client.ALIVE_EVERY_S
+            c.idle()                                                              # nothing new
+            c.logged_at -= acp_client.ALIVE_EVERY_S
+            now["input"] = 9
+            c.idle()
+        self.assertEqual(told, [("usage", {"input": 7}), ("usage", {"input": 9})])
+
     def test_an_earlier_session_that_is_not_continued_costs_nothing(self):
         f = self.state / "used.jsonl"
         f.write_text(json.dumps({"type": "request", "id": "agy-1", "n": {"in": 9999}}) + "\n", encoding="utf-8")

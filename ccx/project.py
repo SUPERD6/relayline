@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -195,6 +195,18 @@ def _slug(name: str) -> str:
     return stem[:80] or "item"
 
 
+def _new_file(folder: Path, name: str) -> Path:
+    """An empty file of that name that was not there before, `-2`, `-3` ... before its ending when the name is taken: also when
+    two ccx ask at the same moment, only one of them gets a name."""
+    first = folder / name
+    for n in range(1, 10_000):
+        f = first if n == 1 else first.with_name(f"{first.stem}-{n}{first.suffix}")
+        with suppress(FileExistsError):
+            f.open("xb").close()
+            return f
+    raise FileExistsError(f"{first}: too many files of that name")
+
+
 def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None = None,
               name: str | None = None) -> dict:
     """Keep the original in inbox/, put ONE line about it in the journal (that line is all the other
@@ -202,12 +214,16 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
     pp = ProjectPaths(root)
     pp.inbox.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d")
-    if src is not None:
-        dst = pp.inbox / f"{stamp}-{_slug(name or src.name)}"
-        shutil.copy2(src, dst)
-    else:
-        dst = pp.inbox / f"{stamp}-{_slug(name or 'note')}.md"
-        dst.write_text(text or "", encoding="utf-8")
+    dst = _new_file(pp.inbox, f"{stamp}-{_slug(name or src.name)}" if src is not None else f"{stamp}-{_slug(name or 'note')}.md")
+    try:
+        if src is not None:
+            shutil.copy2(src, dst)
+        else:
+            dst.write_text(text or "", encoding="utf-8")
+    except BaseException:
+        with suppress(OSError):
+            dst.unlink()            # nothing was kept in it
+        raise
     rel = dst.relative_to(root).as_posix()
     try:
         entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")

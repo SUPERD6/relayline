@@ -14,7 +14,7 @@ from ccx import mcp_jobs, handoff_store, holds, needsyou, now, now_hook, onlyper
 from ccx.config import paths
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
-NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue",
+NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_first", "held_unwritten", "issue",
          "queue_lines", "queue_moved", "queue_other", *(f"big_{x}" for x in (*onlyperson.WORDS, "other"))}
 
 

@@ -30,7 +30,7 @@ from ..config import loads_deep_safe
 # What a line that can hold such a record contains: a cheap look before it is parsed.
 COUNT_MARK, REQUEST_MARK, TURN_MARK, LIMITS_MARK = ('"token_count"', '"token_usage_record"', '"turn_context"',
                                                     '"rate_limits"')
-SESSION_MARKS = ('"session_meta"', TURN_MARK, COUNT_MARK)       # all that a session's usage needs
+SESSION_MARKS = ('"session_meta"', TURN_MARK, COUNT_MARK, REQUEST_MARK)       # all that a session's usage needs
 TURN_DONE, TURN_FAILED = "turn.completed", "turn.failed"        # how a `codex exec --json` turn ends
 UNKNOWN_FORM = "usage in a form this ccx does not know"         # what a reader says of {}
 

@@ -145,7 +145,7 @@ def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list
             if dirs and dirs != before.get(place) and _git_takes(*dirs) and not here(*dirs)]
 
 
-def _key(path: Path | str) -> str:
+def key_of(path: Path | str) -> str:
     """Two names for one folder on a disk that takes them for the same (macOS keeps the case it was asked with)."""
     return unicodedata.normalize("NFC", str(path)).casefold()
 
@@ -275,10 +275,10 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
             taken = taken or _git_takes(*dirs)
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
-    here, ids = {_key(x) for x in (at, *at.parents, *git)}, ids_of(git)
-    inside = tuple(_key(x) + os.sep for x in git)
+    here, ids = {key_of(x) for x in (at, *at.parents, *git)}, ids_of(git)
+    inside = tuple(key_of(x) + os.sep for x in git)
     return [h for h in found if h["places"] is None or ids & set(h["ids"])
-            or any(k in here or k.startswith(inside) for k in map(_key, h["places"]))]
+            or any(k in here or k.startswith(inside) for k in map(key_of, h["places"]))]
 
 
 def held(cwd: Path | str | None = None, kind: str | None = None) -> dict | None:
@@ -343,6 +343,12 @@ def let_go(h: dict, shown: str | None = None) -> bool:
         return False
     if shown is not None:
         _write(_looked(h["kind"], h["cwd"], shown), {k: h[k] for k in ("kind", "cwd", "look_at", "names")})
+    drop(h)
+    return True
+
+
+def drop(h: dict) -> None:
+    """It waits for nobody any more."""
     for i in range(60):
         try:
             h["file"].unlink(missing_ok=True)
@@ -353,11 +359,10 @@ def let_go(h: dict, shown: str | None = None) -> bool:
             time.sleep(0.05)
         except OSError as e:
             raise ValueError(f"cannot remove {h['file']}: remove it by hand ({e})") from e
-    return True
 
 
 def _looked(kind: str, cwd: Path | str, fingerprint: str) -> Path:
-    return _record("looked", kind, _key(_home(cwd)), fingerprint)
+    return _record("looked", kind, key_of(_home(cwd)), fingerprint)
 
 
 def looked(kind: str, cwd: Path | str) -> bool:

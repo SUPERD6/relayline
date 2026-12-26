@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import autonomy, landing, ledger, notin, owed, staging
+from . import autonomy, landing, ledger, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
@@ -81,20 +81,9 @@ def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
     return cut, {k: v for k, v in (("unfinished_cleared", cleared), ("unfinished_elsewhere", elsewhere)) if v}
 
 
-def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
-    from .workspace import worktree_repo
-    cfg = cfg if cfg is not None else load_config(p)
-    st = autonomy.settings(cfg)
-    rec = ledger.load_run(p, run_id)
-    wt = Path(rec.get("cwd") or "")
-    branch = f"ccx/{run_id}"
-    no = []
-    if info["level"] != "L2":
-        no.append(f"autonomy is {info['level']}, merging needs L2")
-    if not info.get("auto_merge"):
-        no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
-    if rules:
-        no.append("the project has approval rules: the person merges")
+def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
+    """(what the run's own record says against a merge, which parts of its assessment that has said already)."""
+    no: list[str] = []
     if rec.get("stop_requested") or (p.runs / run_id / "stop.request").exists():
         # also the file itself: a stop can land after the record was written (#828)
         no.append("a stop was requested (`ccx stop`): the person decides")
@@ -135,6 +124,44 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                               ("delivery", (rec.get("result") or {}).get("status") == "partial")) if said}
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
+    return no, told
+
+
+def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str], dict]:
+    """(what has been said against the run since its record was read as `rec`, its assessment now for the answer). With its
+    verdict lock held no verdict is given until the merge is done."""
+    try:
+        now = ledger.load_run(p, run_id)
+    except (OSError, ValueError) as e:
+        return [f"its record cannot be read any more ({type(e).__name__})"], {}
+    against, told = _of_the_run(p, run_id, now)
+    assessment = assess(now)
+    said = [*against, *autonomy.assessed(assessment, told)]
+    if now.get("dismissed") and not rec.get("dismissed"):
+        said.append("it was put aside (`ccx verify --dismiss`)")
+    if now.get("checked_tree") != rec.get("checked_tree"):
+        said.append("it was checked again meanwhile, on other content")
+    if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
+        said.append(gone)
+    return said, {"assessment": assessment}
+
+
+def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
+    from .workspace import worktree_repo
+    cfg = cfg if cfg is not None else load_config(p)
+    st = autonomy.settings(cfg)
+    rec = ledger.load_run(p, run_id)
+    wt = Path(rec.get("cwd") or "")
+    branch = f"ccx/{run_id}"
+    no = []
+    if info["level"] != "L2":
+        no.append(f"autonomy is {info['level']}, merging needs L2")
+    if not info.get("auto_merge"):
+        no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
+    if rules:
+        no.append("the project has approval rules: the person merges")
+    against, told = _of_the_run(p, run_id, rec)
+    no.extend(against)
     out = {"run_id": run_id, "branch": branch, "merged": False}
     repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
@@ -143,7 +170,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                   f"cannot tell which working tree this run was given from ({own} is not one of its repository now): "
                   "the person merges it")
         said = assess(rec)                    # no worktree, so no fingerprint: revision unknown
-        no.extend(autonomy._assessed(said, told))
+        no.extend(autonomy.assessed(said, told))
         return {**out, "can_merge": False, "why_not": no, "assessment": said}
     rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")
     target = target if rc == 0 else ""
@@ -188,7 +215,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     seen: dict = {}
     no.extend(autonomy._unverified(rec, wt, since, run_id, seen))
     out["assessment"] = seen["assessment"]
-    no.extend(autonomy._assessed(seen["assessment"], told))
+    no.extend(autonomy.assessed(seen["assessment"], told))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         no.extend(autonomy._not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
         if head0 and (keys := autonomy.key_commits(repo, head0, f"refs/heads/{branch}", branch, wt)):
@@ -257,7 +284,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                      f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
     # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
-    # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
+    # the last look, so that only merge_branch's own look at the files in the way runs between that look and `git merge`.
     # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
     had = autonomy.already_in(repo, sha, target, head0)
     if had:
@@ -268,17 +295,31 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         return {**out, "can_merge": False, "why_not": [
             f"cannot tell whether the commit {sha[:12]} was merged before anywhere, so where this merge lands could "
             f"not be told apart (无法确认这个提交以前有没有被合并过，没合并); it stays on {branch}"]}
-    # The branch, its tip and the cleanliness were looked at at the top, before the checks and the commit (which can
-    # take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
-    # merged, and the commit stays on the run's branch.
-    moved = autonomy.project_moved(repo, target, head0)
-    if moved:
-        return {**out, "can_merge": False,
-                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {autonomy._retry(run_id)}"]}
-    m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
+    # The record, the branch, its tip and the cleanliness were looked at at the top, before the checks and the commit
+    # (which can take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
+    # merged, and the commit stays on the run's branch. A verdict given from here on waits for the merge.
+    stays = f"the commit {sha[:12]} stays on {branch}"
+    try:
+        with ledger.verdict_lock(p, run_id, required=True):
+            said, as_it_is = _turned_down(p, repo, run_id, rec)
+            if said:
+                return {**out, "can_merge": False, **as_it_is,
+                        "why_not": [*said, f"nothing was merged; {stays}"]}
+            moved = autonomy.project_moved(repo, target, head0)
+            if moved:
+                return {**out, "can_merge": False,
+                        "why_not": [f"{moved}; {stays}: {autonomy._retry(run_id)}"]}
+            m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
+    except oslock.Unlockable as e:
+        return {**out, "can_merge": False, "why_not": [
+            ("somebody is giving a verdict on this run" if str(e) == "busy" else f"the verdict of this run could not be locked ({e})")
+            + f", so nothing was merged; {stays}: "
+            + autonomy._retry(run_id, "once that is done", "等那边写完后重新合并这次运行就行")]}
+    if "in_way" in m:
+        return {**out, "can_merge": False, "why_not": [f"{m['error']}; {stays}: {autonomy._retry(run_id)}"]}
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {autonomy._failed(m)}"]}
-    # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
+    # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way and the
     # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
     # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
     where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old)

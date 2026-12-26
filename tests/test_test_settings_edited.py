@@ -239,6 +239,29 @@ def test_settings_moved_away_or_in(tmp_path):
     assert "similarity index 100%" in diff and sorted(review.edited_tests(diff)) == ["conftest.py", "pytest.ini"]
 
 
+@pytest.mark.parametrize("old, new, seen", [
+    ("tests/test_a.py", "tests/disabled.py", True), ("tests/test_a.py", "tests/test_a.py.off", True),
+    ("tests/test_a.py", "tests/testing_a.txt", True), ("tests/test_a.py", "old/test_a.py", True),
+    ("tests/a_test.py", "tests/a_check.py", True), ("test_a.py", "tests/test_a.py", True),
+    ("src/a.test.ts", "src/a.old.ts", True), ("pkg/a_test.go", "pkg/a_old.go", True), ("src/FooTest.java", "src/Foo.java", True),
+    ("tests/smoke.rs", "attic/smoke.rs", True), ("tests/test_a.py", "tests/Test_a.py", True),
+    ("tests/test_a.py", "tests/test_b.py", False), ("src/a.test.ts", "src/b.test.ts", False), ("tests/smoke.rs", "tests/start.rs", False),
+    ("tests/helpers.py", "tests/lib/util.py", False), ("tests/data/a.json", "tests/data/b.json", False),
+    ("src/latest.py", "src/newest.py", False)])
+def test_a_test_that_got_a_name_by_which_it_may_not_run(tmp_path, old, new, seen):
+    git(tmp_path, "init", "-q")
+    text = "".join(f"line {i}\n" for i in range(30))
+    (tmp_path / old).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / old).write_text(text, encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "mv", old, new)
+    assert review.edited_tests(git(tmp_path, "diff", "HEAD")) == ([old] if seen else [])
+    (tmp_path / new).write_text(text + "one more\n", encoding="utf-8")        # nor when lines were added on the way
+    assert review.edited_tests(git(tmp_path, "diff", "HEAD")) == ([old] if seen else [])
+
+
 def test_the_next_files_header_is_not_part_of_a_file(tmp_path):
     vite = NOT_SEEN["the bundler's settings"]
     diff = diff_of(tmp_path, *vite) + "diff --git a/test/x.md b/test/x.md\n--- a/test/x.md\n+++ b/test/x.md\n@@ -1 +1,2 @@\n x\n+y\n"

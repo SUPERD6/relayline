@@ -862,7 +862,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     what undo.json in `log_dir` says."""
     from . import check_programs, gitconfig, nested
     from .runners import without_launcher_vars
-    from .check_shell import find_bash, needs_bash
+    from .check_shell import NO_BASH, every_line, find_bash, needs_bash, posix_shell
 
     not_run: dict = {}
     if gitconfig.settle(None, cwd, None, not_run):              # #1656: a check may well start git
@@ -889,7 +889,12 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     bash_required = os.name == "nt" and needs_bash(ran)
     bash = find_bash(check_env) if bash_required else None
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
-    ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
+    broken = NO_BASH if bash_required and not bash else ""
+    if not broken:
+        try:
+            ran = every_line(ran, posix_shell(bash, os.name == "nt"), lambda line: _expand_globs(line, cwd))
+        except ValueError as e:
+            broken = str(e)
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
     planted = check_programs.Found()
     if os.name == "nt" and _env_get(check_env, NO_CWD_EXE_VAR.upper()) is None:
@@ -901,9 +906,6 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         if planted.skip:
             no_cwd_exe, check_env = True, no_cwd_exe_env(check_env)
     unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
-    broken = ""
-    missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
-                    "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
     login_hint = ""
@@ -912,8 +914,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                                     # running after a timeout or stop
     awake = Awake()                 # a duration: unmoved by wall-clock changes (#392)
     try:
-        if bash_required and not bash:
-            broken = missing_bash
+        if broken:
             code, tail, stderr = -1, broken[-tail_chars:], broken
         else:
             invocation = [bash, "--noprofile", "--norc", "-c", ran] if bash else ran
@@ -959,7 +960,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         # that disappeared after discovery. All pre-existing OS errors propagate.
         if not (bash_required and bash and cwd.is_dir() and not Path(bash).is_file()):
             raise
-        broken = missing_bash + f" ({str(e).replace(';', '.')})"
+        broken = NO_BASH + f" ({str(e).replace(';', '.')})"
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
@@ -1026,7 +1027,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        out.update(_check_doubt(cmd, cwd))
+        from .coverage import NONE_RAN_NOTE, none_ran
+        nothing = none_ran(cmd, stdout + "\n" + stderr)
+        out.update({"none_ran": nothing, "weak": nothing, "note": NONE_RAN_NOTE} if nothing else _check_doubt(cmd, cwd))
     return out
 
 
@@ -1411,6 +1414,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["after"] = tree_state(cwd)
                 snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
                 snap["end_ts"] = time.time()
+                if not snap.get("store"):                       # there the branch is one of ccx's own copy
+                    snap["end_branch"] = _git(cwd, "symbolic-ref", "-q", "HEAD")[1]             # "": on none
                 snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
                 # to tell a staged-then-deleted entry of the run from one made after it ended

@@ -441,6 +441,10 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
         return None
     if kw is None:
         return None
+    from .. import firstchange
+    if firstchange.needed(root):             # it writes one file below .ccx/, and an AI that may write there may write everywhere
+        print(f"ccx: no summary by a model: {firstchange.stop(root)}", file=sys.stderr)
+        return None
     rec = run(Request(brief=brief, mode="write", mode_source="explicit", cwd=root, caller=_caller(None),
                       review="off", ephemeral=True, fallback=True, label="handoff-from-transcript", **kw), p)
     if not rec.get("ok") or not out.exists():

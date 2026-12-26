@@ -14,15 +14,17 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
+    own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist, wholejob
 from ..assessment import assess, late_problems, review_of, review_status
 from ..budget_hold import Holds, left_of
-from ..config import load_config, paths
+from ..check_shell import refuse_unless_every_line_runs
+from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
+from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
@@ -62,6 +64,7 @@ def _cmd_q(a) -> int:
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
         # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
+        refuse_unless_every_line_runs(a.check)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
@@ -116,9 +119,13 @@ def _cmd_q(a) -> int:
     elif a.q_cmd == "confirm":
         return _confirm(a, root)
     elif a.q_cmd == "budget":
+        if not a.lower_only and not math.isfinite(a.usd):
+            raise ValueError("the limit has to be an amount in dollars")
         try:
-            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+            wq.set_budget(root, a.usd, lower_only=a.lower_only or getattr(a, "no_raise", False))
         except wq.BudgetRaise as e:
+            if not a.lower_only:
+                raise ValueError(f"the limit has changed meanwhile (now {e.current}) and nothing was set: look again, then run it again") from None
             _out({"refused": "raise", "budget_usd": e.current})
             return 1
         _out({"budget_usd": a.usd})
@@ -168,6 +175,7 @@ def _cmd_q(a) -> int:
 
 def _start(a, root: Path) -> int:
     from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
+    require_hub()                             # here, and not once for every piece
     p = paths()
     jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
     if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -192,6 +200,13 @@ def _start(a, root: Path) -> int:
             refusal = _grant_refusal(p, a, exc)
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
+    if (lead.a_person() or personcheck.asks() and not os.environ.get("CCX_WENT_ON")) and any(
+            x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
+        try:                                  # else the first piece that changes files stops there, and those that only read go on
+            onlyperson.first_change(root)
+        except holds.Held as e:
+            _out({"delegated": False, "why": str(e)})
+            return 2
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
@@ -554,7 +569,7 @@ def _capped(rec: dict) -> dict:
 
 def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
-        return {"said": livecap.said(hit), "day": True}
+        return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
@@ -579,7 +594,7 @@ def _stop_words(rec: dict) -> dict:
 def _open_issues(p, run_id: str) -> str:
     """What the review of a run that was then stopped had found, or that of the work before it: no fix round has told its
     agent yet."""
-    rv = review_of(rec := ledger.load_run(p, run_id))
+    rv = review_of(rec := wholejob.Earlier(p)(ledger.load_run(p, run_id)))
     issues = rv.get("issues_full") or rv.get("issues") if review_status(rec) == "issues" else None
     if not isinstance(issues, list) or not issues:
         return ""
@@ -642,7 +657,7 @@ def _go_on(it: dict) -> str:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
-                + (f"` {livecap.GO_ON}" if hit.get("day") else
+                + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
                    "(0 = no limit)")
                 + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
@@ -654,8 +669,7 @@ def _go_on(it: dict) -> str:
 
 
 def _cost(rec: dict) -> float:
-    """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + ((rec.get("review") or {}).get("usd") or 0)
+    return own_usd(rec)
 
 
 def _item_cost(rec: dict) -> float:
@@ -697,6 +711,8 @@ def _cost_unknown(p, rec: dict) -> bool:
     chain = (rec.get("cost_chain") or {}).get("runs")
     if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
         return True                                    # a fix round whose chain was not worked out: its first run is missing
+    if of_reviews(rec, "usd_unknown"):
+        return True
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:
@@ -1956,7 +1972,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
-                    status, why = _settle(last, stopped)
+                    status, why = _settle(wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last))}
@@ -1968,7 +1984,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(last),
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(wholejob.Earlier(p)(last)),
                            **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])

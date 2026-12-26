@@ -111,6 +111,8 @@ class Adapter:
     usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
                                       # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
                                       # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
+    home_env: str = ""                # the variable that names the folder it keeps its sessions in (recover.home_of): where
+                                      # ccx looks while a run with a folder of its own works; "" = the usual one
     ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
                                       # cap then no longer stops it (`ends_with` for one whose last line tells)
     turns_after_result: bool = False  # #1616: it can print a result and go on for another turn: one stopped in that

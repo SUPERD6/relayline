@@ -580,6 +580,7 @@ def test_misband_compares_files_with_files(tmp_path):
     f = r5.tier_fields("save", hub, {"id": "tiny-y", "size": 8, "files": 1})
     assert f["tier_plan"]["band"] == "medium" and f["ref_size"]["band"] == "small"
     assert f["misband"] == "same" and f["misband_overall"] == "over"
+    assert f["tier_plan"]["authorized"] is True          # the tier's own rule: routing.small_self is off in these hubs
     assert r5.files_band(1) == "small" and r5.files_band(2) == "medium" and r5.files_band(3) == "large"
     assert r5.files_band(None) is None and r5.files_band(0) is None
 

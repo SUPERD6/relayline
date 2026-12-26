@@ -946,6 +946,13 @@ def resolve(cat: dict, words: str) -> dict:
                         "`ccx projects` lists them, `ccx projects scan` refreshes"))
 
 
+def with_rules_now(e: dict, folder: Path | str) -> dict:
+    """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own."""
+    here = [str(f) for x in RULE_FILES if (f := Path(folder) / x).is_file()]
+    same = {os.path.realpath(x) for x in here}               # one file, however the way to it is written
+    return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if os.path.realpath(x) not in same)]}
+
+
 def approval_rules(e: dict, limit: int = 12) -> list[dict]:
     """The lines of the project's rule files (its own and the ones it inherits) that speak of approval,
     authorization or a freeze, quoted as written. ccx shows them; whether a task is allowed is the lead's call."""

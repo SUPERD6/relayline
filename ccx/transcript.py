@@ -252,12 +252,12 @@ def read_codex(path: Path) -> dict:
         typ = pl.get("type")
         it = pl.get("item") or {}
         if e.get("type") == "session_meta" and not d["session"]:
-            from .usage import codex_headless, codex_parent
+            from .usage import codex_headless, codex_spawned
             d["session"] = pl.get("id") or pl.get("session_id")
             d["cwd"] = pl.get("cwd")
             # These are the existing ccx session-discovery/usage signals for a
             # headless run or native spawned helper, not a guessed author field.
-            delegated = codex_headless(pl) or bool(codex_parent(pl))
+            delegated = codex_headless(pl) or codex_spawned(pl)
         if typ == "item_completed" and it.get("type") == "AgentMessage":
             d["texts"].append("".join(c.get("text") or "" for c in it.get("content") or []))
         elif typ == "agent_message" and pl.get("message"):
@@ -594,13 +594,13 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
                        compressed: bool = False) -> Path | None:
     """find_session for Codex: its rollouts under <CODEX_HOME>/sessions (and archived_sessions)."""
     from .config import codex_home as xh
-    from .usage import codex_headless, codex_parent
+    from .usage import codex_headless, codex_spawned
     from .sessionmeta import header
     here = str(root.resolve()).lower().rstrip("\\/")
 
     def mine(meta: dict) -> bool:
         return (_resolved(meta.get("cwd")) == here and not codex_headless(meta)
-                and not codex_parent(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+                and not codex_spawned(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
 
     home, packed = home or xh(), []
 
@@ -631,7 +631,7 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
                         size = sum(len(x) for x in lines)
                         kept = sum(len(x) for v in _lines.values() for x in v[0])
                         if mine(meta) or (meta and not codex_headless(meta)
-                                          and not codex_parent(meta) and kept + size <= KEEP_BYTES):
+                                          and not codex_spawned(meta) and kept + size <= KEEP_BYTES):
                             _lines[k] = (lines, why)    # read_codex (or the next folder) uses it, not decoded again
                         if meta:
                             _heads[k] = meta

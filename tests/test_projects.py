@@ -621,3 +621,19 @@ def test_many_projects_fold_quickly(tmp_path):
     for _ in range(20):
         projects.where(cat, "proj")
     assert (time.time() - t) / 20 < 0.5
+
+
+@pytest.mark.parametrize("name", projects.RULE_FILES)
+def test_rules_that_only_the_worktree_has_hold_there(tmp_path, name):
+    """Written since the last scan, too: the files are looked for when the job is to start."""
+    root = repo_with_worktree(tmp_path)
+    projects.save(paths(), projects.scan([str(root)]))
+    (root / "fix-branch" / name).write_text("# Here\n\nApproval needed before each change.\n", encoding="utf-8")
+    env = run_env(tmp_path)
+    line = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "--project", "fix-branch")
+    code, out = run_ccx(env, *line, "look")
+    assert code == 0 and out["delegated"] is False
+    assert [Path(r["file"]).parent.name for r in out["approval_rules"]] == ["fix-branch"]
+    assert not (tmp_path / "calls.jsonl").exists()
+    code, out = run_ccx(env, *line, "--rules-ok", "look")
+    assert code == 0 and name in json.loads((tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])["prompt"]

@@ -222,12 +222,11 @@ class HubInUse(Exception):
 def _saved_hub() -> Path | None:
     """The hub ~/.ccx/config.toml names now ($CCX_HUB aside), or None. Raises ValueError when the file is there but
     does not parse (the hub it meant is unknown, so `init --hub` must not overwrite it unasked)."""
-    from ..config import tomllib, user_config_file
+    from ..config import user_config
     try:
-        text = user_config_file().read_text(encoding="utf-8")
+        hub = user_config().get("hub")
     except OSError:
         return None
-    hub = tomllib.loads(text).get("hub")
     return Path(hub).expanduser().resolve() if isinstance(hub, str) and hub else None
 
 

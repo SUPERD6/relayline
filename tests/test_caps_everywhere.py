@@ -284,9 +284,9 @@ class TestQueueDay(Day):
 
 
 class TestAccounts(Day):
-    """An agent whose account's own `daily_usd` is above the total, beside one that has less."""
-    CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1.0},
-                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}, "daily_usd": 9.0}}, "run": {"paid_daily_usd": 2.0}}
+    """What may be taken is a round number here: a cap keeps a quarter back. An agent whose account's own `daily_usd` is above the total, beside one that has less."""
+    CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1 / 0.75},
+                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}, "daily_usd": 9.0}}, "run": {"paid_daily_usd": 2 / 0.75}}
 
     def begin(self, n):
         from time import strftime, time
@@ -335,7 +335,7 @@ class TestAccounts(Day):
         self.take("a", rec)
         self.ended(rec, "a", 0.01)
         self.assertEqual(self.rest("a"), 0.99)
-        cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1.0}}}
+        cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1 / 0.75}}}
         for closed in (False, True):                                     # read from its record, then from its ledger row
             if closed:
                 ledger.append(self.p, {**rec, "state": "finished"})
@@ -351,11 +351,11 @@ class TestTotal(Day):
 
     def test_two_accounts_share_the_total(self):
         self.cap(1)
-        self.total(1.2)
+        self.total(1.6)                                                   # of which 1.2 may be taken
         self.assertAlmostEqual(self.left()[0], 1)                         # its own is less
         rec = self.rec(self.run_by("dsh", "--max-usd", "0.9")["run_id"])
         cost = rec["attempts"][0]["ae_usd"]
-        for who, want in (("deepseek", 1 - cost), ("glm", min(1, 1.2 - cost))):
+        for who, want in (("deepseek", 1 - cost), ("glm", min(0.75, 1.2 - cost))):
             self.assertAlmostEqual(self.left(who)[0], want, places=6)
         self.assertEqual(self.left("claude"), (None, ""))                 # a subscription costs nothing more
 

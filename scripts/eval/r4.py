@@ -45,7 +45,7 @@ import r2  # noqa: E402
 import r3  # noqa: E402
 import tasks_r2  # noqa: E402
 import tasks_r3  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, boot_ci, lead_env, make_repo, map_stopping, parse_stream, read_jsonl, run_tree, score, sign_test  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, boot_ci, lead_env, make_repo, may_change, map_stopping, parse_stream, read_jsonl, run_tree, score, sign_test  # noqa: E402
 
 from ccx.agents import bin_argv  # noqa: E402
 
@@ -113,6 +113,7 @@ def calib_unit(u: dict, a, work: Path) -> dict:
                 "usd": round(float(res.get("cost_usd") or 0), 6), "tokens": res.get("context_tokens"),
                 "requests": res.get("requests")}
     hinfo = r3.make_hub(hub)
+    may_change(repo, hub)
     argv = ["run", "--mode", "write", "--new", "--no-ab", "--force", "--label", u["label"], "--minutes", "15",
             "--check", "python -m pytest -q", *CALIB_ARMS[u["arm"]], task["brief"]]
     res, rc, wall, err = r2.ccx(argv, repo, hub, a.timeout)
@@ -229,6 +230,7 @@ def long_unit(u: dict, a, work: Path, seed: dict) -> dict:
     r2._rmtree(hub)
     lay_repo(task, repo)
     hinfo = r3.make_hub(hub)
+    may_change(repo, hub)
     env = {**lead_env(), "CCX_HUB": str(hub), "CCX_NO_QUOTA_PROBE": "1", "BASH_DEFAULT_TIMEOUT_MS": "600000",
            "BASH_MAX_TIMEOUT_MS": "900000"}
     argv = [x for x in r3.lead_argv(u["arm"], a.lead_budget) if x != "--no-session-persistence"]
