@@ -1310,7 +1310,7 @@ def unfinished(q: dict) -> list[dict]:
     for i in q["order"]:
         it = q["items"][i]
         out.extend(it.get("left_branches", []))
-        pending = it["status"] in ("todo", "dep_blocked") and it.get("failures")
+        pending = it["status"] in ("todo", "dep_blocked") and (it.get("failures") or not it.get("resume"))
         if ((pending or it["status"] in ("failed", "blocked")) and it.get("worktree")
                 and not it.get("merged") and it.get("verdict") is None):
             out.append(_branch(it))

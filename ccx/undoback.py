@@ -61,7 +61,7 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
             if now.get(n) not in known:
                 out.append(n)
             continue
-        # too big to be read then, one too many, or a link: by its size and time; of a run of an older ccx by a later time alone
+        # too big to be read then, one too many, or a link: by its size and time; a run of an older ccx has only the time it ended
         known, ended = [s[n] for e in ends if n in (s := e.get("end_stamps") or {})], [ts for _, ts in was if isinstance(ts, (int, float))]
         try:
             st = os.lstat(undo_path(repo / n))

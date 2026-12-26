@@ -76,6 +76,44 @@ def test_a_file_the_run_made_that_was_only_committed_since_goes(proj, then):  # 
     assert out["move_aside"] == ["app.py"] and (Path(out["moved_to"]) / "app.py").read_bytes().split() == [b"v1"]
 
 
+STAGED = {"new": "import subprocess as s\nopen('new.py','w').write('v1\\n'); open('a.txt','w').write('two\\n'); s.run(['git','add','new.py'])",
+          "moved": "import subprocess as s\ns.run(['git','mv','a.txt','new.py'])"}
+
+
+@pytest.mark.parametrize("what", STAGED)
+@pytest.mark.parametrize("then", ["unstage", "bring back"])
+def test_a_file_the_run_gave_to_git_that_is_not_in_the_index_any_more_goes_too(proj, what, then):  # noqa: F811
+    before = everything_of(proj)
+    run = write(proj, STAGED[what])
+    if then == "unstage":
+        proj.git("reset", "-q")
+    else:
+        filemoves.note_undo(Paths(proj.hub), run, undone(proj, run, before), proj.work)
+        filemoves.bring_back(Paths(proj.hub), run)
+        assert (proj.work / "new.py").exists()
+    undone(proj, run, before)
+
+
+@pytest.mark.parametrize("what", STAGED)
+def test_what_was_written_in_it_after_it_was_taken_out_of_the_index_stays(proj, what):  # noqa: F811
+    run = write(proj, STAGED[what])
+    proj.git("reset", "-q")
+    (proj.work / "new.py").write_text("an hour of mine\n", encoding="utf-8")
+    refused(proj, run, "new.py")
+
+
+def test_a_repository_the_run_made_with_an_older_ccx_and_your_commits_in_it_stays(proj):  # noqa: F811
+    run = write(proj, "import subprocess as s\ns.run(['git','init','-q','sub']); open('sub/x','w').write('x'); open('a.txt','w').write('two\\n')")
+    note = proj.runs / run / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    for k in ("end_ts", "end_stamps"):
+        snap.pop(k)
+    note.write_text(json.dumps(snap), encoding="utf-8")
+    time.sleep(0.05)
+    (proj.work / "sub" / "mine").write_text("mine", encoding="utf-8")
+    refused(proj, run, "sub/")
+
+
 def test_a_second_undo_leaves_a_new_file_of_the_same_name(proj):  # noqa: F811
     before = everything_of(proj)
     run = write(proj, "open('app.py','w').write('v1\\n'); open('a.txt','w').write('two\\n')")

@@ -15,3 +15,5 @@
 - The page no longer ends an undo that takes longer than 90 seconds. It and `ccx undo RUN` say beforehand when `--apply` would be refused, for every reason.
 - When a file without a copy stayed, that is on the record too (`undone.json`), so that nobody is told later that all of it went. The page names it, and such an
   undo can be taken back like any other.
+- A new file that the run gave to git (`git add`, `git mv`) goes too when it was taken out of the index since, by you or by bringing an undo back. It
+  used to stay, and undo said that it was done.

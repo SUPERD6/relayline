@@ -2548,7 +2548,7 @@ def _stamp_of(f: Path) -> list[int] | None:
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
                new_files: list[str], kind: dict[str, str], off_index: set[str], seen: list[dict] = ()) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
-    "new" files only, or "", and which of those tracked files the run itself had changed: that change stays too).
+    "new" files only, or "", and which of all those the run itself had changed or made: that change stays too).
     undo leaves these as they are, in a shared folder they may be another session's. A tracked file counts when it
     differs from the end tree; not a folder (#870 refuses). One that is gone counts when it is known to have been there at the
     end (`seen`: the undo.json of these ends; the tree still has some that the run deleted), else putting it back loses nothing. `off_index`: tracked files out of the index but still on disk (#880's pairs). git compares through the
@@ -2576,8 +2576,11 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     ran: set[str] = set()
     for e in ends:
         rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", base, str(e["tree"]))
-        ran |= {*names, *(e.get("big") or ())} if rc == 0 else set(tracked)       # cannot tell: say it may be so
-    return tracked, new, "all", [n for n in tracked if n in ran]
+        big = e.get("big") or {}
+        ran |= {*names, *big} if rc == 0 else set(tracked)       # cannot tell: say it may be so
+        # the run gave it to git, and since then it was only taken out of the index: still the run's
+        new = [n for n in new if n in restore or n not in {*names, *big} or not (_stamp_of(repo / n) == big[n] if n in big else _same_blob(repo, str(e["tree"]), n))]
+    return tracked, new, "all", [n for n in dict.fromkeys((*tracked, *new)) if n in ran]
 
 
 def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
@@ -3219,6 +3222,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     began_in = snap.get("began_in") or snap.get("chain_from") or run_id
     flips, others, all_seen = ({}, set(), False) if git_failed else lineends.flipped(repo, base, p.runs / began_in)
     snaps = {x: _json_or_none(f) or {} for x in sorted({*group, began_in}) if (f := p.runs / x / "undo.json").exists()}    # not one that only read
+    for x, s in snaps.items():                    # an older ccx did not say when a run ended: that is when it wrote this file last
+        if "after" in s:
+            s.setdefault("end_ts", os.stat(p.runs / x / "undo.json").st_mtime)
     of_group = list(snaps.values())
     flips = {n: mark for n, mark in flips.items() if n not in changed}
     others.difference_update(changed)
