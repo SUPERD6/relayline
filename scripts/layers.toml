@@ -233,6 +233,7 @@ work = [
     "relay_usage",
     "relaypack",
     "handover",
+    "inway",
     "request",
     "review",
     "review_contract",

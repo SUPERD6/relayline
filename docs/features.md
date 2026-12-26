@@ -2380,6 +2380,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
   undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
   verdict and queue before retrying.
+  Something in the project folder that is not in git, ignored or not, is never written over: when the piece brings a file of that name, the
+  accept is refused, names it and touches nothing; move yours away and ask again. Do not make one
+  while the merge runs: between that look and git's writing there is a moment.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
