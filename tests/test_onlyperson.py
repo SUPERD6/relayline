@@ -591,6 +591,13 @@ def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
         assert len(onlyperson.to_tell(paths())) == told
 
 
+@pytest.mark.parametrize("usd", ["inf", "nan"])
+def test_a_limit_is_an_amount(repo, capsys, usd):
+    queue.add(repo, "one", "one")
+    code, out = ask(capsys, "q", "budget", usd)
+    assert code and "amount in dollars" in out and queue.current_budget(repo) is None
+
+
 @pytest.mark.parametrize("first", [None, 9])
 def test_a_limit_that_changes_meanwhile_is_not_raised_unasked(repo, monkeypatch, capsys, first):
     """Looked at before the list is locked, and again when it is."""

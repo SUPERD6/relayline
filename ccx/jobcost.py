@@ -10,6 +10,7 @@ from . import daymoney, happened, ledger, livecap, onlyperson
 from .config import load_config
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
+from .runroot import queue_piece
 
 CAPS = ("max_usd", "max_tokens")
 NEXT = "give a higher cap for the whole job, or do the rest yourself"
@@ -339,7 +340,7 @@ def later(p, req, rec: dict, counted: dict) -> None:
     """For a review of `rec`, or the fix round after it, that comes when the job may have gone on (ccx/latereview.py): the
     caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
-    if str(rec.get("label") or "").startswith("q:"):
+    if queue_piece(rec):
         req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
         return
     try:

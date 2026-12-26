@@ -990,6 +990,13 @@ class TestJobs(JobsEnv):
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_rules_written_since_the_last_scan_count_too(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        (self.repo / "CLAUDE.md").write_text("# Rules\n- Ask the owner for approval before any change.\n", encoding="utf-8")
+        out = self.client().call("run", task="look at a.py", to="codex", mode="read")
+        self.assertEqual((out["state"], out.get("rules")), ("needs the person", ["- Ask the owner for approval before any change."]), out)
+        self.assertEqual(self.runs(), [])
+
     def test_the_list_of_projects_is_needed_once_there_is_one(self):
         self._waits_for_the_person()
         listed = Paths(self.hub).state / "projects.json"

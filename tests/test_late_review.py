@@ -315,9 +315,14 @@ class TestOneCompanyWroteIt(Late):
     def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
         for given, cap in ((["max_usd"], None), ([], 3.0)):
             req = Request(to="claude", brief="x", cwd=self.repo)
-            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": given}, {})
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given}, {})
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
+
+    def test_a_run_that_only_has_such_a_label_is_held_by_its_job(self):
+        req = Request(to="claude", brief="x", cwd=self.repo)
+        jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": ["max_usd"], "max_usd_cap": 2.0}, {})
+        self.assertEqual((req.max_usd, req.chain_usd), (2.0, 0))
 
     def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
         rung = "deepseek:deepseek-flash:high"

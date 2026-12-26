@@ -699,7 +699,7 @@ def _rules(rd: Reader, e: dict) -> list[dict]:
     from . import projects
     return rd.every(f"rules:{e['path']}", MONTH_EVERY_S,
                     lambda: [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]}
-                             for r in projects.approval_rules(e, 6)])
+                             for r in projects.approval_rules(projects.with_rules_now(e, e["path"]), 6)])
 
 
 def _level(rd: Reader, e: dict | None) -> str | None:

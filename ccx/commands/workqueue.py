@@ -116,6 +116,8 @@ def _cmd_q(a) -> int:
     elif a.q_cmd == "confirm":
         return _confirm(a, root)
     elif a.q_cmd == "budget":
+        if not a.lower_only and not math.isfinite(a.usd):
+            raise ValueError("the limit has to be an amount in dollars")
         try:
             wq.set_budget(root, a.usd, lower_only=a.lower_only or getattr(a, "no_raise", False))
         except wq.BudgetRaise as e:

@@ -78,6 +78,7 @@ def cmd_where(a) -> int:
     r = projects.where(cat, " ".join(a.words), limit=a.limit)
     if r["pick"]:
         e = projects.find(cat, r["pick"]) or {}
+        e = projects.with_rules_now(e, e["path"]) if e else e
         r["path"] = e.get("path")
         r["read_first"] = e.get("rules", []) + [str(Path(e["path"]) / s) for s in e.get("state", [])
                                                  if s != "topics/"]
