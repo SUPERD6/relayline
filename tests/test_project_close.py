@@ -298,7 +298,7 @@ def test_a_cut_off_run_keeps_what_it_needs_until_someone_says_it_is_over(proj, h
 
 STOPPED = {"asks": {"kind": "ok", "ok": True, "result": {"status": "blocked", "open_questions": ["blue or red?"]}},
            "login": {"kind": "error", "auth_problem": True}, "midway": {"kind": "error", "stopped_midway": {"why": "it went away"}},
-           **{k: {"kind": k} for k in ("quota", "capacity", "max_usd", "over_budget", "timeout", "env")}}
+           **{k: {"kind": k} for k in ("quota", "capacity", "max_usd", "over_budget", "timeout", "env", "model", "auth")}}
 
 
 def stopped(p, wt, rid: str, how: str, **more):
@@ -318,7 +318,7 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
     stopped(p, wt, "r-1", how)
     said, = closing.preview(root, p)["unfinished"]
     assert said["kind"] == "run" and ("answer" if how == "asks" else "before it was done") in said["text"]
-    assert ("ccx resume r-1" in said["next"]) is (how == "asks") and "ccx show r-1" in said["next"]
+    assert ('ccx resume r-1 "YOUR ANSWER"' if how == "asks" else 'ccx resume r-1 "go on"') in said["next"]
     assert held(root, p) == (["r-1"], ["unfinished"])
 
 
@@ -334,6 +334,10 @@ def test_until_someone_goes_on_with_it_or_settles_it(proj):
                         ({"kind": "timeout"}, ["r-2"])]:                # and that one waits now
         record(p, wt, "r-2", **{"state": "finished", "mode": "write", "resumed_from": "r-1", **more})
         assert held(root, p) == (still, ["unfinished"] * bool(still)), more
+        if more["kind"] in ("refused", "never_began", "user_stopped", "timeout"):          # what goes on from that one goes on from r-1 too
+            record(p, wt, "r-3", state="finished", kind="ok", ok=True, mode="write", resumed_from="r-2")
+            assert held(root, p) == ([], []), more
+            shutil.rmtree(p.runs / "r-3")
     record(p, wt, "r-2", state="finished", kind="ok", ok=True, mode="read", resumed_from="r-1")
     record(p, wt, "r-3", state="finished", kind="ok", ok=True, mode="write", resumed_from="r-2")          # by way of the look
     assert held(root, p) == ([], [])
@@ -351,6 +355,17 @@ def test_what_nobody_goes_on_with_keeps_nothing(proj, more):
     root, p = proj
     stopped(p, worktree(root, "r-1"), "r-1", "quota", **more)
     assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_another_ai_that_carried_its_conversation_on_went_on_with_it(proj):
+    """`ccx run --carry-on`, the command `ccx show` gives after a crash: that run says only which conversation it took."""
+    root, p = proj
+    wt = worktree(root, "r-1")
+    stopped(p, wt, "r-1", "midway")
+    p.ledger.parent.mkdir(parents=True, exist_ok=True)
+    p.ledger.write_text(json.dumps({"run_id": "r-1", "ts": 1.0, "to": "codex", "usage4": {}, "sessions": ["s-1"]}) + "\n", encoding="utf-8")
+    record(p, wt, "r-2", state="finished", kind="ok", ok=True, mode="write", route={"carried_on": {"session": "s-1"}})
+    assert held(root, p) == ([], [])
 
 
 def test_one_whose_folder_is_gone_already_cannot_be_gone_on_with(proj):

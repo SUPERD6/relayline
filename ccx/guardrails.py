@@ -397,7 +397,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, looks, review, by_hand, judged}
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, only, review, by_hand, judged}
     (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
@@ -460,8 +460,8 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         at_work = _at_work(p, rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
-                     "resumed_from": _went_on_from(rec),
-                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "looks": rec.get("mode") == "read",
+                     "resumed_from": _went_on_from(p, rec),
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "only": _only(rec),
                      "review": review, "by_hand": owed.left_to_you(rec) if review else "",
                      "judged": bool(review and (v := rec.get("verdict")) and isinstance(v, dict) and not v.get("soft"))})
         total_runs += 1
@@ -1028,20 +1028,26 @@ def _is_answer(rec: dict) -> bool:
     return bool(rec.get("resumed_from")) and not rec.get("continued") and rec.get("resume_chain") == 0
 
 
-def _went_on_from(rec: dict) -> str | None:
+def _went_on_from(p: Paths, rec: dict) -> str | None:
     """The run whose work this one took over. None also for a new piece of work in the same conversation (`continued`), an
-    answer to a message, one that was set aside and one whose AI never began: what those came from waits as before."""
-    up = rec.get("resumed_from")
-    return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec) or _never_began(rec)) else None
+    answer to a message and one that was set aside: what those came from waits as before."""
+    up, route = rec.get("resumed_from"), rec.get("route")
+    if not up and isinstance(route, dict) and route.get("carried_on"):
+        from . import jobcost
+        up = jobcost.carried_from(p, rec)
+    return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec)) else None
 
 
-def _never_began(rec: dict) -> bool:
-    return rec.get("kind") in NOTHING_RAN or rec.get("kind") in ("env", "user_stopped") and not ledger.attempts_of(rec)
+def _only(rec: dict) -> str:
+    """"idle": its AI never began; "look": it could change no files; "" for a run that could."""
+    if rec.get("kind") in NOTHING_RAN or rec.get("kind") in ("env", "user_stopped") and not ledger.attempts_of(rec):
+        return "idle"
+    return "look" if rec.get("mode") == "read" else ""
 
 
 def waits_for(rec: dict) -> str:
     """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
-    without one), "limit" (quota, a full model, a login, budget, time, or something on this computer to be put right);
+    without one), "limit" (quota, a model that is full or not there, a login, budget, time, a crash, or something on this computer to be put right);
     "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
     piece of a queue: the queue says what becomes of that."""
     if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)
@@ -1049,25 +1055,24 @@ def waits_for(rec: dict) -> str:
         return ""
     kind, said = rec.get("kind"), rec.get("result")
     if rec.get("auth_problem") or rec.get("stopped_midway") or kind in (
-            "quota", "capacity", "over_budget", "max_usd", "timeout", "env"):
+            "quota", "capacity", "model", "auth", "over_budget", "max_usd", "timeout", "env"):
         return "limit"
     # (needs_write: it only looked, and what it asks for is another run)
     return "answer" if isinstance(said, dict) and said.get("status") == "blocked" and kind != "needs_write" else ""
 
 
-def gone_on_with(runs: Iterable[tuple[str, str | None, bool]]) -> set[str]:
-    """The runs that a later one went on with, of (run, the one it went on from, whether it only looked). One that only
-    looked at work that could change files took over nothing; what went on from the look went on from the work too."""
-    ups, looked, out = {}, set(), set()
-    for rid, up, looks in runs:
-        ups[rid] = up
-        if looks:
-            looked.add(rid)
+def gone_on_with(runs: Iterable[tuple[str, str | None, str]]) -> set[str]:
+    """The runs that a later one went on with, of (run, the one it went on from, `_only`). One that only looked at work that
+    could change files took over nothing, one whose AI never began took over nothing at all; what went on from such a one
+    went on from the work before it too."""
+    ups, only, out = {}, {}, set()
+    for rid, up, what in runs:
+        ups[rid], only[rid] = up, what
     for rid, up in ups.items():
-        seen = set()
-        while up and up not in seen and (rid not in looked or up in looked):
+        seen: set[str] = set()
+        while up and up not in seen and only[rid] != "idle" and (only[rid] != "look" or only.get(up)):
             seen.add(up)
-            up = ups.get(up) if up in looked else None
+            up = ups.get(up) if only.get(up) else None
         out |= seen
     return out
 
@@ -1087,8 +1092,8 @@ def runs_places(p: Paths) -> list[RunAt]:
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
         work = not _is_answer(rec) and rec.get("mode") != "read"
-        went_on.append((d.name, up := _went_on_from(rec), rec.get("mode") == "read"))
-        if work:                                # one that only looked at it took over nothing
+        went_on.append((d.name, up := _went_on_from(p, rec), only := _only(rec)))
+        if work and not only:                   # one that only looked at it took over nothing
             taken_over.add(up)
         elif up:
             looks[d.name] = up
