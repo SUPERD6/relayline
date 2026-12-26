@@ -441,8 +441,10 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
     # with keys it does not land now: to take its commits back would take back those of a piece before it that is not in
     other = _piece_before(p, root, chain, tip, landing=bool(keys) or landing and bool(sha))
     if other:
-        return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
-                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
+        return ((f"{keys[0]}. Before that: " if keys else "")
+                + f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
+                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand"
+                + (", the earlier piece and those files with it" if keys else "") + f". {by_hand()}")
     if keys:
         return f"{'. '.join(keys)}. After that, `{_by_hand_said(it)}`"
     meet = _meet(root, tip, own)

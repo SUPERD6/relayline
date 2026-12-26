@@ -227,7 +227,7 @@ class TestAccept(OwnEnv):
         def in_the_project():
             return ".env" in git(self.work, "log", "--name-only", "--format=").split() or (self.work / ".env").exists()
         why = self.stopped(q2)
-        self.assertIn("settle that one first", why)
+        self.assertLess(why.index(".env"), why.index("settle that one first"))        # what it is about comes first
         self.assertNotIn("reset --soft", why)                # that would undo the commits of `q` too
         out, code = self.take(q)                             # as it ended: the later piece's commit stays out
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
@@ -245,7 +245,7 @@ class TestAccept(OwnEnv):
     def test_the_first_of_two_pieces_has_it(self):
         """Its own steps, one after the other, lead on: both come in without the file once the later run is right too."""
         q, wt = self.one(commit_it)
-        q2 = self.another(q, "continued", lambda wt: None)
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "two.py").write_text("t = 2\n", encoding="utf-8"))
         why = self.stopped(q)
         git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
         out, code = self.take(q)
@@ -258,7 +258,7 @@ class TestAccept(OwnEnv):
         out, code = self.take(q)
         self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
         self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
-        self.assertFalse((self.work / ".env").exists())
+        self.assertEqual(((self.work / ".env").exists(), (self.work / "two.py").exists()), (False, True))
 
     def test_an_earlier_piece_you_rejected_does_not_hide_it(self):
         q, wt = self.one()
