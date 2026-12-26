@@ -53,7 +53,7 @@ def fell_silent(oc) -> bool:
 def not_over(oc, ended: tuple, cfg: dict) -> str | None:
     """Of one that ccx ended itself: why it is not certain that nothing of it is at work any more, so that nobody may edit
     beside it. None when ccx could look at everything and found nothing."""
-    left, whole = _left_by(*ended, every=True)
+    left, whole = _left_by(*ended, stopped=oc)
     if left:
         return why_beside(said_left(left))
     if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
@@ -106,15 +106,15 @@ def left_by(pid: int | None, pid_start: str | None, record: dict | None = None,
 
 
 def _left_by(pid: int | None, pid_start: str | None, record: dict | None = None, wait: float | None = None,
-             every: bool = False) -> tuple[list[tuple[int, str, str]], bool]:
+             stopped=None) -> tuple[list[tuple[int, str, str]], bool]:
     """`left_by`, and whether ccx could look at everything. A look that did not come to its end is made again: it says of nobody that
-    they have ended. `every`: also the ccx commands it ran, and what these started."""
+    they have ended. `stopped`: of one that ccx ended, also the ccx commands it ran and all that ran under it then."""
     from .runners import left_others, still_at_work
     end, record, seen = time.monotonic() + (WAIT_S if wait is None else wait), record or {}, {}
     tries = attempts_of(record)
     known, own = {(n, at) for n, _, at in left_of(tries[:-1])}, left_of(tries[-1:])
     while True:
-        found, whole = still_at_work(record.get("run_id"), told=own, every=every)
+        found, whole = still_at_work(record.get("run_id"), stopped.was_under if stopped else None, told=own, every=bool(stopped))
         left = {x[0]: x for x in (*left_others(pid, pid_start), *found) if (x[0], x[2]) not in known}
         seen = left if whole else {**seen, **left}
         if not seen and whole or time.monotonic() >= end:

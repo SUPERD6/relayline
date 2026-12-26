@@ -740,26 +740,27 @@ def under(pid: int | None) -> dict[int, tuple]:
     return look_under(pid)[0]
 
 
-def look_under(pid: int | None) -> tuple[dict[int, tuple], bool]:
-    """`under`, and whether ccx could look at all of them."""
+def look_under(pid: int | None) -> tuple[dict[int, tuple], bool, dict[int, tuple]]:
+    """`under`, whether ccx could look at all of them, and the same with every ccx and what it started."""
     def look():
-        all_, seen, todo = _programs(), set(), [pid]
+        all_, seen, todo = _programs(), set(), [(pid, False)]
         kids: dict[int, list[int]] = {}
         for n, x in all_.items():
             kids.setdefault(x.parent, []).append(n)
         while todo:
-            for n in kids.get(todo.pop(), ()):
-                ours = False
+            up, below_ours = todo.pop()
+            for n in kids.get(up, ()):
+                ours = below_ours
                 with contextlib.suppress(OSError, ValueError):
-                    ours = _is_ccx(_words_of(n)[0])
-                if n not in seen and not ours:
+                    ours = ours or _is_ccx(_words_of(n)[0])
+                if n not in seen:
                     seen.add(n)
-                    todo.append(n)
-                    yield n, all_[n].start
+                    todo.append((n, ours))
+                    yield n, all_[n].start, ours
     if not pid or os.name == "nt":
-        return {}, True
+        return {}, True, {}
     found, whole = _looked(look)
-    return dict(found), whole
+    return {n: at for n, at, ours in found if not ours}, whole, {n: at for n, at, _ in found}
 
 
 def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
@@ -1214,14 +1215,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     rc = -1
 
     below: dict[int, tuple] = {}             # what ran under it when it was stopped
+    every: dict[int, tuple] = {}             # and with what a ccx had started there
     unseen: list[bool] = []                  # that look did not come to its end
     cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
 
     def _stop():
         def tree():
             try:
-                found, whole = look_under(proc.pid)
+                found, whole, more = look_under(proc.pid)
                 below.update(found)
+                every.update(more)
                 if not whole:
                     unseen.append(True)
             finally:                                    # also on a second Ctrl-C meanwhile
@@ -1330,7 +1333,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
     oc.started_at, oc.exit_code, oc.tree_job, oc.slept_s = started_at, rc, job.why, awake.slept()
-    oc.left_running = left
+    oc.left_running, oc.was_under = left, every
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)

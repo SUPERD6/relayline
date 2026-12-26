@@ -132,10 +132,11 @@ class TestWholeRuns(Frozen):
                 end_own(pid, started.get(pid))
                 wait_for(lambda: not pid_alive(pid), 30)
         self.addCleanup(end)
-        for cheap in (False, True):                 # also not the next rung of its own ladder, whoever may take over
-            with self.subTest(cheap_first=cheap):
+        # also not the next rung of its own ladder, whoever may take over; with nothing held back no reason is given
+        for cheap, fallback in ((False, "true"), (True, "false"), (False, "false")):
+            with self.subTest(cheap_first=cheap, fallback=fallback):
                 (self.tmp2 / "order").unlink(missing_ok=True)
-                self.fallback = "false" if cheap else "true"
+                self.fallback = fallback
                 self.settings("[dispatch]\ncheap_first = true\n" if cheap else "")
                 out, rec = self.job(*(["--check", "python -m pytest -q"] if cheap else []), FREEZE_CHILD=str(f))
                 self.assertEqual("dispatch" in rec, cheap)
@@ -143,8 +144,11 @@ class TestWholeRuns(Frozen):
                 started[pid] = proc_start(pid)
                 self.assertTrue(pid_alive(pid), "ccx ended it")
                 self.assertEqual((self.order(), rec["kind"], rec["stalled"]), (["claude"], "timeout", True))
-                self.assertRegex(rec["takeover"]["not_switched"], rf"\({pid}\) still runs and may edit the files")
-                self.assertRegex(out["recap"], rf"claude was stuck without output; nobody took over: .*\({pid}\) still runs")
+                if not cheap and fallback == "false":
+                    self.assertNotIn("takeover", rec)
+                else:
+                    self.assertRegex(rec["takeover"]["not_switched"], rf"\({pid}\) still runs and may edit the files")
+                    self.assertRegex(out["recap"], rf"claude was stuck without output; nobody took over: .*\({pid}\) still runs")
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
                 self.assertIn("ccx resume", out["hint"])
                 end()
@@ -187,7 +191,7 @@ def not_over(oc, rec, *looks, cfg=None):
     """What it says when ccx's looks at what still runs give this, one after the other, the last one again and again."""
     looks = [*looks]
     with mock.patch("ccx.runners.left_others", return_value=[]), mock.patch.object(takeover_run, "WAIT_S", 0.6), \
-            mock.patch("ccx.runners.still_at_work", side_effect=lambda run, **kw: looks.pop(0) if len(looks) > 1 else looks[0]):
+            mock.patch("ccx.runners.still_at_work", side_effect=lambda run, *a, **kw: looks.pop(0) if len(looks) > 1 else looks[0]):
         return takeover_run.not_over(oc, (1, None, rec), cfg or {})
 
 
@@ -214,7 +218,7 @@ def test_a_look_that_was_cut_short_says_of_nobody_that_they_have_ended():
 def test_what_it_was_told_of_by_the_stop_is_asked_for_again():
     rec = {"run_id": "r1", "attempts": [{"agent": "claude", "left_running": [{"pid": 7, "name": "node", "started": "t"}]}]}
     with mock.patch("ccx.runners.left_others", return_value=[]), mock.patch.object(takeover_run, "WAIT_S", 0), \
-            mock.patch("ccx.runners.still_at_work", side_effect=lambda run, told=(), **kw: (list(told), True)):
+            mock.patch("ccx.runners.still_at_work", side_effect=lambda run, *a, told=(), **kw: (list(told), True)):
         assert "node (7)" in takeover_run.not_over(silent(), (1, None, rec), {})
 
 
@@ -224,7 +228,7 @@ def test_a_look_before_the_stop_that_was_cut_short_leaves_it_in_doubt(tmp_path):
     cli = tmp_path / "cli.py"
     cli.write_text("import time\nprint('{}', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
     for whole in (True, False):
-        with mock.patch.object(runners, "look_under", return_value=({}, whole)):
+        with mock.patch.object(runners, "look_under", return_value=({}, whole, {})):
             oc = runners.execute("codex", runners.Invocation([sys.executable, str(cli)], "", tmp_path), 60, dict(os.environ), stall_sec=1)[0]
         assert oc.stalled and bool(oc.tree_job) is not whole, oc
 
@@ -246,6 +250,25 @@ def test_a_command_it_ran_through_ccx_counts_too(tmp_path):
         os.killpg(p.pid, 9)
         p.wait()
         p.stdout.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_what_a_ccx_of_its_started_is_known_from_before_the_stop(tmp_path):
+    """Its environment does not say whose it is, and that ccx has ended: only the look before the stop had it."""
+    from ccx import runners
+    (tmp_path / "ccx.py").write_text(
+        "import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], env={}, start_new_session=True,"
+        " stdin=-3, stdout=-3, stderr=-3)\nopen('pid', 'w').write(str(p.pid))\np.wait()\n", encoding="utf-8")
+    (tmp_path / "cli.py").write_text("import subprocess, sys\nprint('{}', flush=True)\nsubprocess.run([sys.executable, 'ccx.py', 'sum'])\n", encoding="utf-8")
+    oc = runners.execute("codex", runners.Invocation([sys.executable, str(tmp_path / "cli.py")], "", tmp_path), 60,
+                         {**os.environ, "CCX_PARENT_RUN": "r-under"}, stall_sec=3)[0]
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        assert (oc.stalled, oc.left_running, oc.tree_job, pid_alive(pid)) == (True, [], "", True)
+        with mock.patch.object(takeover_run, "WAIT_S", 0):
+            assert f"({pid})" in takeover_run.not_over(oc, (None, None, {"run_id": "r-under", "attempts": [{"agent": "claude"}]}), {})
+    finally:
+        os.kill(pid, 9)
 
 
 def test_one_that_may_have_delegated_is_never_over_for_certain(monkeypatch):

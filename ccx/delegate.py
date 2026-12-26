@@ -3068,7 +3068,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
-        if wide is not None or beside and cheap_dispatch:      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
             stay = stays or beside
             left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)
