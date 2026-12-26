@@ -197,6 +197,78 @@ class TestStop(Writes):
         self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
         self.assertEqual(self.ended(jid)["state"], "stopped")
 
+    def test_a_stop_of_everything_names_what_an_earlier_one_left(self):
+        """#2079: `stop.stop_all` names it each time; no job is at work any more, so nothing else would."""
+        with writes(**HANGS):
+            jid = self.begin()
+            self.ask("stop", job=jid, request_id="1")
+            self.ended(jid)
+        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        left = self.left(jid, kid.pid)
+        for n, rows in enumerate(([left, {**left, "run_id": "not-listed"}], [{**left, "left_running": {"pid": kid.pid}, "why": "Not sure."}])):
+            with self.subTest(n), mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": rows}):
+                got = self.ask("stop", all=True, request_id=f"all{n}")
+                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid, "not-listed"][:len(rows)]))
+                self.assertIn("Not sure." if n else f"bash ({kid.pid})", got["failed"][0]["why"])
+                self.assertEqual(got["failed"][0]["yourself"], "look")
+                self.assertEqual(self.ask("stop", all=True, request_id=f"all{n}"), got)                # its answer got lost
+        kid.kill()
+        kid.wait()
+        self.assertEqual(self.ask("stop", all=True, request_id="all0"), {"stopped": [], "stopping": [], "failed": []})
+
+    @staticmethod
+    def left(rid, pid):
+        """What `stop` says of a run whose AI has ended and left this program."""
+        return {"run_id": rid, "stopped": False, "status": "stop_unknown", "state": "stopped", "hint": "look",
+                "left_running": {"sub_agent_ended": True, "others": [{"pid": pid, "name": "bash", "started": ""}]}}
+
+    def test_a_job_at_work_that_left_something_is_told_so_each_time(self):
+        """Also when the answer is asked for once more, or when it was an earlier round that left it."""
+        real, kid = stop.stop_all, subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        with writes(**HANGS):
+            jid = self.begin()
+            self.ask("stop", job=jid, request_id="1")
+            self.ended(jid)
+            row = self.ask("job", id=jid)["job"]
+            self.ask("go_on", job=jid, seen=row["rev"], request_id="more")
+            last = self.api.free[0].reads._now("en")["facts"][jid].rec["run_id"]
+            self.assertNotEqual(last, jid)
+            until = time.time() + 40                       # stopped while it gets ready, it would only be `stopping`
+            while not ledger.load_run(self.p, last).get("pid") and time.time() < until:
+                time.sleep(0.1)
+        unsure = {**self.left(last, kid.pid), "why": "Not sure that it exited.", "left_running": {"pid": kid.pid}}
+        with mock.patch.object(stop, "stop_all", lambda p, wait: {"stopped": [], "stop_unknown": [self.left(jid, kid.pid), unsure]}):
+            got = self.ask("stop", all=True, request_id="unsure")               # the round at work may go on: both are said
+        self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
+        self.assertTrue(got["failed"][0]["why"].startswith("Not sure that it exited.") and f"bash ({kid.pid})" in got["failed"][0]["why"], got)
+        for which in ([jid], [jid, last]):
+            def some_left(p, wait):
+                got = real(p, wait)
+                rows = [x for x in (*got["stopped"], *got["stop_unknown"]) if x["run_id"] not in which]
+                return {"stopped": [x for x in rows if x["stopped"]], "stop_unknown": [*(x for x in rows if not x["stopped"]), *(self.left(r, kid.pid) for r in which)]}
+            with self.subTest(which), mock.patch.object(stop, "stop_all", some_left):
+                self.ask("stop", all=True, request_id=f"a{len(which)}")
+                self.ended(jid)                            # on a slow machine the first answer may still be `stopping`
+                got = self.ask("stop", all=True, request_id=f"a{len(which)}")
+                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]), got)
+                self.assertEqual(got["failed"][0]["why"].count(str(kid.pid)), 1)
+                self.assertEqual(self.ask("stop", all=True, request_id=f"a{len(which)}"), got)
+
+    def test_a_round_that_ends_while_it_is_stopped_has_left_nothing(self):
+        """`stop` names the AI's own number as long as it has not seen it end."""
+        real = stop.stop_all
+        with writes(**HANGS):
+            jid = self.begin()
+
+        def slow(p, wait):
+            real(p, 20)
+            return {"stopped": [], "stop_unknown": [{**self.left(jid, os.getpid()), "requested": True, "left_running": {"pid": os.getpid()}}]}
+        with mock.patch.object(stop, "stop_all", slow):
+            got = self.ask("stop", all=True, request_id="1")
+        self.assertEqual((got["stopped"] + got["stopping"], got["failed"]), ([jid], []))
+
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
         def told(jid):

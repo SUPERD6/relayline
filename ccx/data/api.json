@@ -791,7 +791,7 @@
    "out": {
     "stopped": {"type": "list:id", "en": "Have stopped", "zh": "已经停了的"},
     "stopping": {"type": "list:id", "en": "Asked, not ended yet", "zh": "叫停了，还没停下来的"},
-    "failed": {"type": "list:cannot_stop", "en": "Were not stopped, or the one you named was over already", "zh": "没停成的；你点名的那件本来就结束了，也写在这里"}
+    "failed": {"type": "list:cannot_stop", "en": "Were not stopped, or the one you named was over already; when everything is stopped, also those that were over before and of which a program still runs", "zh": "没停成的；你点名的那件本来就结束了，也写在这里；全部停的时候，早先结束了、但它启动的程序还在跑的，也写在这里"}
    }
   },
   "accept": {

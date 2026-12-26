@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
+from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import notin, waiting, wholejob, workbench_history, workspace
 from .assessment import assess, review_of
 from .gitpaths import _group
@@ -80,11 +80,12 @@ def _metered(attempt):
 
 
 def _totals(rec: dict) -> dict:
-    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice."""
+    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice. `at_least`: of some attempt only a
+    part could be read (`usage_partial`), so what was used is that much or more (#2084)."""
     attempts = rec.get("attempts") or []
     tokens = cost = seconds = None
     if attempts and all(isinstance(a, dict) for a in attempts):
-        if all(_metered(a) for a in attempts):
+        if all(_metered(a) and (a.get("usage_partial") or not metering.usage_unread(a)) for a in attempts):
             try:
                 u = ledger.sum_usage(attempts)
                 tokens = u["input"] + u["cached"] + u["output"]
@@ -94,7 +95,8 @@ def _totals(rec: dict) -> dict:
             cost = _number(round(sum(a["ae_usd"] for a in attempts), 6))
         if all(_number(a.get("seconds")) is not None and a["seconds"] >= 0 for a in attempts):
             seconds = _number(round(sum(a["seconds"] for a in attempts), 1))
-    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
+    least = any(isinstance(a, dict) and a.get("usage_partial") for a in attempts)
+    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts), **({"at_least": True} if least else {})}
 
 
 def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=False):
@@ -342,7 +344,7 @@ class Entry:
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
                 "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
-                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd")}
+                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd", "usage_partial")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
 

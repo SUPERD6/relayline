@@ -311,7 +311,7 @@
 |---|---|---|
 | `stopped` | `list:id` | 已经停了的 |
 | `stopping` | `list:id` | 叫停了，还没停下来的 |
-| `failed` | `list:cannot_stop` | 没停成的；你点名的那件本来就结束了，也写在这里 |
+| `failed` | `list:cannot_stop` | 没停成的；你点名的那件本来就结束了，也写在这里；全部停的时候，早先结束了、但它启动的程序还在跑的，也写在这里 |
 
 可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`。
 

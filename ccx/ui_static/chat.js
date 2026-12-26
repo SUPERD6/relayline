@@ -358,8 +358,8 @@
     }), data.more && limit < 200 && h("button.quiet", {"data-f": "older", onclick: () => { limit = Math.min(limit + 30, 200); load(); }}, t("older"))];
   }
   function stoppedSay(r) {
-    const n = r.stopped.length + r.stopping.length;
-    return [n ? t("t_stopped", {n}) : r.failed.length ? "" : t("t_none"), ...r.failed.map(f => [f.why, f.yourself].filter(Boolean).join(" "))].filter(Boolean).join(" ");
+    const n = r.stopped.length, m = r.stopping.length;
+    return [n && t("t_stopped", {n}), m && t("t_stopping", {n: m}), !n && !m && !r.failed.length && t("t_none"), ...r.failed.map(f => [f.why, f.yourself].filter(Boolean).join(" "))].filter(Boolean).join(" ");
   }
   async function stopMany(what) { try { toast(stoppedSay(await write("stop", what))); } catch (e) { oops(e); } load(); }
 
