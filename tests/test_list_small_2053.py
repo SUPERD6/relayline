@@ -1,27 +1,32 @@
 """Small faults of a list of work that the reviews of `batch/list-judged` left over (#2053). Fake AI tools only."""
 import base64
 import json
+import os
 import random
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
+import test_list_judged
 from _own_procs import end_own
-from ccx import ledger, nod, queue as wq
+from ccx import ledger, nod, queue as wq, workspace
 from ccx.commands import workqueue
 from ccx.config import paths
 from ccx.transcript import without_keys
-from ccx.workspace import worktree_path
-from test_list_judged import ASKS, SUITE, ListEnv, TestStillAtWork, wrote
+from ccx.workspace import run_check, worktree_path
+from test_list_judged import ASKS, SUITE, ListEnv, wrote
 from test_nod import DONE
+from test_stop import wait_for
 
 ISSUES = '[review]\nmode = "on"\n'
 
 
 class TestWhereAPieceGoesOn(ListEnv):
-    killed = TestStillAtWork.killed
+    killed = test_list_judged.TestStillAtWork.killed
 
     def two(self, **answers):
         """Two that write, each in a copy of its own."""
@@ -69,7 +74,21 @@ class TestWhereAPieceGoesOn(ListEnv):
         shutil.rmtree(copy)
         self.run_list()
         self.assertEqual((self.state(one, two), len(self.asked("one"))), (["done"] * 2, 2))
-        self.assertTrue(Path(self.item(one)["worktree"], "one.py").exists())
+        self.assertTrue((self.work / "one.py").exists())                       # nobody beside it now, so it worked here
+
+    def test_it_was_ended_at_its_cap_and_its_copy_was_deleted(self):
+        one, two = self.two(one=[wrote(write={"one.py": "1\n"})], two=[wrote(write={"two.py": "1\n"})])
+        self.run_list()
+        run, copy = self.item(one)["run"], self.item(one)["worktree"]
+        file = paths().runs / run / "run.json"
+        rec = json.loads(file.read_text(encoding="utf-8"))
+        rec.update(max_usd={"cap": 1.0, "spent": 1.2}, ok=False, kind="max_usd", result=None)
+        file.write_text(json.dumps(rec), encoding="utf-8")
+        wq.update(self.work, one, status="doing", live=run, run=None, worktree=None, branch=None)
+        shutil.rmtree(copy)
+        self.run_list()
+        self.assertEqual(self.item(one)["why"], wq.STOPPED)
+        self.assertIn("spending cap", self.item(one)["cap_hit"]["said"])
 
     def test_its_copy_was_deleted(self):
         self.copy_deleted()
@@ -91,6 +110,11 @@ def test_a_project_that_is_a_copy_itself_is_no_copy_of_the_piece(tmp_path, monke
     assert workqueue._tree_fields({"cwd": str(other), "mode": "write"}, project)[1] == "abc"
 
 
+def test_ccx_own_folder_lies_in_any_folder():
+    state = {"head": "a", "untracked": [".ccx/a", "app/.ccx/b", '".ccx/\\303\\274"', "x.ccx/c", "new.py"]}
+    assert workspace._but_own(state)["untracked"] == ["x.ccx/c", "new.py"]
+
+
 class TestTurns(ListEnv):
     def test_checks_that_come_later_do_not_overtake_one_that_writes(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
@@ -103,6 +127,167 @@ class TestTurns(ListEnv):
         self.assertEqual(self.state(*early, w, *late), ["done"] * 6)
         began = {i: ledger.load_run(paths(), self.item(i)["run"])["ts"] for i in (*early, w, *late)}
         self.assertLess(began[w], min(began[i] for i in late))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there the Job Object ends all of it")
+class TestWhatATryThatWasEndedLeftRunning(ListEnv):
+    """An AI met its time limit; a command it had begun in a session of its own still writes in its folder."""
+    LATE = 25
+
+    def begin(self, *others, yes=True, late=LATE):
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            "[defaults]\nauto_escalate = false\ncapacity_fallback = false\ncrash_fallback = []\ntimeout_sec = 5\n", encoding="utf-8")
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(slow=[wrote(write={"half.py": "1\n"}, apart=[late, "late.py"], hang=120), wrote(write={"whole.py": "1\n"})],
+                     **{w: [wrote(write={f"{w}.py": "1\n"})] for w in others})
+        ids = [self.writes(w) for w in ("slow", *others)]
+        if yes:
+            self.q("nod")
+        return ids
+
+    def waits(self, slow, out):
+        self.assertEqual((len(self.asked("slow")), self.item(slow)["status"]), (1, "todo"), out)
+        said = [r["skipped"] for r in out["results"] if r["id"] == slow and "skipped" in r]
+        self.assertRegex(said[-1], r"python\S* \(\d+\)")
+        self.assertIn("`ccx q run` goes on once it has ended", said[-1])
+
+    def ends(self, folder=None):
+        self.assertTrue(wait_for((Path(folder or self.work) / "late.py").exists, 60))
+        time.sleep(1)
+
+    def test_nobody_writes_beside_it(self):
+        for lanes in ((), ("--lanes", "2")):
+            with self.subTest(lanes):
+                if lanes:
+                    self.tearDown()
+                    self.setUp()
+                slow, other = self.begin("other")
+                (self.work / "mine.py").write_text("1\n", encoding="utf-8")             # so no copies: they share the folder
+                began = time.monotonic()
+                out = self.run_list(0, "--max", "1", *lanes)
+                self.assertLess(time.monotonic() - began, self.LATE)
+                self.waits(slow, out)
+                self.assertEqual((self.state(other), self.asked("other")), (["todo"], []))
+                self.assertFalse((self.work / "late.py").exists())
+                self.waits(slow, self.run_list(0, *lanes))                        # the next `ccx q run` sees it too
+                self.assertEqual((self.due()["next"], self.due()["why"]), ("at", "held up"))
+                self.ends()
+                self.run_list(0, *lanes)
+                self.assertEqual(self.state(slow, other), ["done"] * 2)
+                self.assertEqual(len(self.asked("slow")), 2)
+
+    def test_in_its_own_copy_only_itself_waits(self):
+        slow, other = self.begin("other")
+        out = self.run_list()
+        self.waits(slow, out)
+        self.assertEqual(self.state(other), ["done"])
+        self.ends(ledger.load_run(paths(), self.item(slow)["run"])["cwd"])
+        self.run_list()
+        self.assertEqual(self.state(slow), ["done"])
+
+    def test_without_a_yes_too(self):
+        slow, = self.begin(yes=False)
+        self.run_list()
+        self.waits(slow, self.run_list())
+        self.ends()
+        self.run_list()
+        self.assertEqual(self.state(slow), ["done"])
+
+    def test_a_server_left_by_one_that_had_answered_holds_nobody_up(self):
+        self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
+        self.answers(fails=[{"status": "failed", "summary": "no luck", "apart": [self.LATE, "late.py"]}, wrote(write={"a.py": "1\n"})])
+        i = self.writes("fails")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual((self.state(i), len(self.asked("fails"))), (["done"], 2))
+        self.assertFalse((self.work / "late.py").exists())
+
+
+class TestAQuestionBeforeItsCheck(ListEnv):
+    PART = {**ASKS, "status": "partial", "write": {"a.py": "1\n"}}
+
+    def begin(self, first, **files):
+        self.project(**{"conftest.py": "", "test_x.py": "from pathlib import Path\n\n\ndef test():\n    assert Path('b.py').exists()\n", **files})
+        self.answers(asks=[first, wrote(write={"b.py": "1\n"})])
+        return self.writes("asks")
+
+    def test_under_a_yes_it_goes_to_the_person(self):
+        for first in (self.PART, {**self.PART, "status": "blocked"}):
+            for more in ("", "[dispatch]\ncheap_first = true\n"):
+                with self.subTest(first["status"], more=more):
+                    self.tearDown()
+                    self.setUp()
+                    self.as_shipped()
+                    (self.hub / "ccx" / "tiers.toml").write_text(more, encoding="utf-8")
+                    i = self.begin(first)
+                    self.q("nod")
+                    out = self.run_list()
+                    self.assertEqual(out["held"][i]["question"], "Which currency do the prices have?")
+                    self.assertEqual((len(self.asked("asks")), self.item(i).get("failures") or 0), (1, 0))
+                    self.assertEqual(next(r for r in out["results"] if r["id"] == i)["status"], "blocked")
+                    self.q("decide", out["held"][i]["id"], "--answer", "euro")
+                    self.run_list()
+                    self.assertEqual(self.state(i), ["done"])
+
+    def test_else_the_stronger_one_is_told_it(self):
+        self.as_shipped()
+        self.begin(self.PART)
+        self.j("run", "--to", "claude", "--mode", "write", "--check", SUITE, "look at <asks>")
+        self.assertIn("Which currency do the prices have?", self.asked("asks")[1]["prompt"])
+
+
+class TestOneMoreTry(ListEnv):
+    def test_named_by_the_person_it_has_one_whatever_ends_the_next_run(self):
+        self.nobody_else()
+        no = [{"status": "failed", "summary": f"reason {x}"} for x in "abc"]
+        self.answers(hard=[*no, {"quota": None}, DONE])
+        i = self.add("hard")
+        self.q("nod")
+        self.run_list()
+        self.assertEqual(self.state(i), ["failed"])
+        self.run_list(2, "--retry", i, "--force", "--reason", "the key is there now")
+        self.assertEqual((self.state(i), len(self.asked("hard"))), (["todo"], 4))
+        self.run_list()
+        self.assertEqual((self.state(i), len(self.asked("hard"))), (["done"], 5))
+
+    def test_and_no_second_one(self):
+        self.answers(hard=[{"status": "failed", "summary": f"reason {x}"} for x in "abcdefg"])
+        i = self.add("hard")
+        self.q("nod")
+        self.run_list()
+        self.run_list(0, "--retry", i, "--force", "--reason", "the key is there now")
+        self.run_list()
+        self.assertEqual((self.state(i), len(self.asked("hard"))), (["failed"], 4))
+
+
+def same(one, two):
+    return nod._try({}, one)["same"] == nod._try({}, two)["same"]
+
+
+def test_what_a_review_said_only_in_its_summary_counts():
+    one, two = ({"kind": "review_failed", "review": {"issues": [], "summary": f"REVIEW: issues in {f}"}} for f in ("the price", "the customer"))
+    assert not same(one, two) and same(one, dict(one))
+    assert "the price" in nod._try({}, one)["why"]
+
+
+def test_two_long_outputs_that_begin_differently(tmp_path):
+    def ended(first, rest):
+        (tmp_path / "t.py").write_text(f"print({first!r}); print({rest!r}, end=''); raise SystemExit(1)", encoding="utf-8")
+        got = run_check(f'"{sys.executable}" t.py', tmp_path)
+        assert not got["passed"]
+        return {"kind": "check_failed", "check": got}
+    rest = "\n".join(["assert price"] * 70)
+    whole = [ended(x, rest[:799 - len(x)]) for x in ("KeyError: 'price'", "ValueError: 'x'")]
+    assert [len(x["check"]["tail"]) for x in whole] == [800, 800] and not any("tail_cut" in x["check"] for x in whole)
+    assert not same(*whole)
+    cut = [ended(x, "x" * n + "\n" + rest[:750]) for x, n in (("one", 300), ("two", 310))]
+    assert all(x["check"]["tail_cut"] for x in cut) and same(*cut)
+
+
+def test_a_go_package_from_the_cache_is_no_other_error():
+    tail = "ok  \texample.com/a\t{}\n--- FAIL: TestB (0.00s)\n    b_test.go:7: got 2, want 3\nFAIL\nFAIL\texample.com/b\t0.004s\nFAIL\n"
+    one, two = ({"kind": "check_failed", "check": {"passed": False, "tail": tail.format(x)}} for x in ("0.012s", "(cached)"))
+    assert same(one, two)
 
 
 class TestTheAnswerGoesToTheRightOne(ListEnv):
@@ -141,6 +326,18 @@ class TestTheAnswerGoesToTheRightOne(ListEnv):
 
 
 HEAD = "-----BEGIN {}PRIVATE KEY-----"
+PREFIXES = ["", "E       ", "+", "   12 | ", "    12\t", "> ", "\t", "key: ", "[2026-12-26 10:00:00] ", "2026-12-26T10:00:00.1234567Z ", "stdout: ",
+            "web-1  | ", "ERROR "]
+
+
+def lines_of(size, width, seed=1):
+    body = base64.b64encode(random.Random(f"{size}{seed}").randbytes(size)).decode()
+    return [body[n:n + width] for n in range(0, len(body), width)]
+
+
+def shown(lines, text, least=6):
+    """Pieces of a key that are still to be read in the text."""
+    return [x[n:n + least] for x in lines for n in range(0, max(1, len(x) - least + 1)) if x[n:n + least] in text]
 
 
 def test_two_errors_that_name_a_key_are_two():
@@ -156,32 +353,46 @@ def test_two_errors_that_name_a_key_are_two():
     assert first["same"] != other["same"]
 
 
-@pytest.mark.parametrize("kind", ["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "])
-@pytest.mark.parametrize("before", ["", "E       ", "+", "   12 | ", "> ", "\t", "key: ", "[2026-12-26 10:00:00] "])
+@pytest.mark.parametrize("before", PREFIXES)
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\\n", "\n\n"])
-def test_of_a_key_without_its_end_nothing_is_left(kind, before, newline):
-    rnd = random.Random(kind + before + newline)
+def test_of_a_key_without_its_end_nothing_is_left(before, newline):
     for size in (30, 48, 100, 700):
-        body = base64.b64encode(rnd.randbytes(size)).decode()
         for width in (64, 70, 76, 10_000):
-            lines = [body[n:n + width] for n in range(0, len(body), width)]
-            whole = newline.join([HEAD.format(kind), *(before + x for x in lines)])
+            lines = lines_of(size, width)
+            whole = newline.join([HEAD.format("RSA "), *(before + x for x in lines)])
             for cut in (0, 3, 17):
                 left = without_keys(f"cat key.pem\n{whole[:len(whole) - cut]}\n\nAssertionError: the price is wrong")
-                for x in lines:
-                    assert not any(x[n:n + 6] in left for n in range(0, max(1, len(x) - 5 - cut))), (size, width, cut, left)
+                assert not shown(lines, left), (size, width, cut, left)
                 assert left.startswith("cat key.pem\n[redacted]") and left.endswith("AssertionError: the price is wrong")
 
 
-def test_a_key_in_code_and_with_its_header():
-    body = base64.b64encode(random.Random(1).randbytes(144)).decode()
-    lines = [body[n:n + 64] for n in range(0, len(body), 64)]
-    for text in ("".join([f'"{HEAD.format("")}\\n"', *(f'\n    "{x}\\n"' for x in lines)]),
-                 HEAD.format("RSA ") + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n" + "\n".join(lines)):
-        left = without_keys(text)
-        assert not any(x[n:n + 6] in left for x in lines for n in range(0, len(x) - 5)), left
+@pytest.mark.parametrize("before", PREFIXES)
+@pytest.mark.parametrize("kind,head", [("PRIVATE KEY", []), ("RSA PRIVATE KEY", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF", ""]),
+                                       ("PGP PRIVATE KEY BLOCK", [""]), ("PGP PRIVATE KEY BLOCK", ["Version: GnuPG v2", "Comment: made by hand", ""])])
+def test_nor_where_every_line_has_something_before_it(before, kind, head):
+    """The blank line and the headers of a key too. A long key counts as cut off although its last line is there."""
+    for size, end in ((700, False), (9000, True)):
+        lines = lines_of(size, 64)
+        rows = [f"-----BEGIN {kind}-----", *head, *lines, *([f"-----END {kind}-----"] if end else [])]
+        left = without_keys("\n".join(before + x for x in rows) + "\n\nAssertionError: the price is wrong")
+        assert not shown(lines, left), left[:300]
+        assert left.endswith("AssertionError: the price is wrong")
+
+
+def test_a_key_in_code_on_one_line_and_in_narrow_lines():
+    lines = lines_of(148, 64)
+    for text in ("".join([f'"{HEAD.format("")}\\n"', *(f'\n    "{x}\\n"' for x in lines)]), f"{HEAD.format('')} {' '.join(lines)} was not accepted",
+                 f"{HEAD.format('')},{','.join(lines)}"):
+        assert not shown(lines, without_keys(text)), without_keys(text)
+    for before in PREFIXES:
+        lines = lines_of(148, 24)
+        left = without_keys("\n".join(before + x for x in [HEAD.format(""), *lines]))
+        assert not shown(lines, left), left
 
 
 def test_a_long_text_takes_no_time():
-    for x in ("a " * 100_000, "A1 " * 60_000, "\\n" * 100_000, ("a" * 15 + "\n") * 10_000, "/a" * 100_000):
+    began = time.perf_counter()
+    for x in ("a " * 100_000, "A1 " * 60_000, "\\n" * 100_000, ("a" * 15 + "\n") * 10_000, "/a" * 100_000, "1234567890123456 " * 12_000,
+              "wordy 1234567890123456 " * 9_000, "\nA1" * 60_000, ("A1" * 20 + "\n") * 5_000):
         without_keys(HEAD.format("") + x)
+    assert time.perf_counter() - began < 20

@@ -2,7 +2,7 @@
 prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
 A message without a word belongs to the piece its conversation began with.
 An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "then" (the same, after the hang), "leave" (a program
-it starts and leaves behind, for so many seconds), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
+it starts and leaves behind, for so many seconds), "apart" ([seconds, path]: one in a session of its own that writes there at its end), "quota" (the limit is back in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
 import json
 import os
 import re
@@ -30,6 +30,10 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
         if "leave" in got:
             subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({got.pop('leave')})"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if "apart" in got:
+            secs, path = got.pop("apart")
+            subprocess.Popen([sys.executable, "-c", f"import pathlib, time; time.sleep({secs}); pathlib.Path({path!r}).write_text('late = 1\\n')"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         time.sleep(got.pop("hang", 0))
         for path, text in got.pop("then", {}).items():
             Path(path).write_text(text, encoding="utf-8", newline="")

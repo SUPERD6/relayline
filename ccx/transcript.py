@@ -44,11 +44,12 @@ KEYS = re.compile(_KEY)         # by their looks alone; `_SECRET` also takes a c
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
-_ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t]+[A-Za-z0-9+/]{1,39}={0,2}$)?")
+_ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,39}={1,2}(?![\w=+/])|[A-Za-z0-9+/]{1,39}$"
+                         r"|(?=[A-Za-z+/]*[0-9])(?=[a-z0-9+/]*[A-Z])[A-Za-z0-9+/]{4,39}(?![\w.:=+/-])))?")
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
-_HEAD_OF_KEY = re.compile(r"\W*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset)\b")
-_KEYS_OF_ONE_LINE = re.compile(_PLAIN)
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
+_HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): ")
+_KEYS_OF_ONE_LINE = re.compile(_PLAIN)
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{{6,}}|\b[0-9a-f]{{40,}}\b"
@@ -82,22 +83,33 @@ def redact(text: str, *more: re.Pattern) -> str:
 
 
 def _begun_key(text: str, at: int) -> int:
-    """Where what may belong to a private key ends, one whose first line ends at `at` and whose last line is not there. Its
-    lines are long and random; before each may stand what the program that printed it puts there, a line's number or a time."""
-    end, begun = at, False
-    while at < len(text):
+    """Where what may belong to a private key ends, one whose first line ends at `at` and whose last line is not there (or
+    far away). Its lines are long and random. Before each may stand what the program that printed it puts there: a line's
+    number, a time, a name; then a blank line is none to look at either. Of the words after it nothing is taken."""
+    def words(s: str) -> str:
+        return re.sub(r"[\W\d_]+", " ", s).strip()
+    end, begun, put, other = at, False, "", 0            # put: the words that stood before its lines; other: rows since the last
+    while at < len(text) and other <= 4:                # a header and a blank line may come first
         m = _ROW.match(text, at)
         row, at = m[1], m.end()
-        runs = [r for r in _ROW_OF_KEY.finditer(row) if _RANDOM.search(r[0]) and (len(r[0]) >= 40 or not _WORD.search(row[:r.start()]))]
-        if runs:
-            end, begun = m.start(1) + runs[-1].end(), True
-        elif _HEAD_OF_KEY.match(row) or not re.search(r"\w", row):
+        if _HEAD_OF_KEY.search(row):
             continue
-        elif (last := _END_OF_KEY.fullmatch(row)) and not _WORD.search(last["before"]) and (
-                begun or m.start(1) > m.start() and _MIXED.search(last["v"])):
+        first = w.start() if (w := _WORD.search(row)) else len(row)
+
+        def its(r: re.Match) -> bool:
+            before = r.start() <= first or begun and words(row[:r.start()]) == put
+            return bool(_RANDOM.search(r[0])) and (before or len(r[0]) >= 40 or r[0][0] != "/" and not re.search(r"\w", row[r.end():]))
+        runs = [r for r in _ROW_OF_KEY.finditer(row) if its(r)]
+        if runs:
+            end, begun, put, other = m.start(1) + runs[-1].end(), True, words(row[:runs[0].start()]), 0
+            continue
+        last = _END_OF_KEY.fullmatch(row)
+        if last and begun and words(last["before"]) == put or (
+                last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])):
             return m.start(1) + last.end("v")
-        else:
+        if begun and first < len(row) and words(row) != put:
             break
+        other += 1
     return end
 
 

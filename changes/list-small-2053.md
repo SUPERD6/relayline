@@ -13,3 +13,13 @@
 - The output of a check that has the first line of a private key without its last line keeps the words after it, so
   two different errors no longer look the same. Lines of the key are taken out also behind a line's number or a
   time.
+- `ccx q run`, not on Windows: when a piece that changes files was ended before its AI had answered (its time limit, a
+  crash) and a command that the AI had begun still runs, the piece is not tried again until that command has ended.
+  Under `ccx q nod` the other pieces that write in the same folder wait too. The answer names the program. Before,
+  both wrote in one folder at the same time. A server left by an AI that had answered holds nobody up, nor does a
+  usage limit.
+- `ccx q nod`: a question goes to the person also when the piece's check did not pass or the AI had done a part;
+  before, a stronger model went on first. Where nobody was asked for a yes, the next model is told the question.
+- `ccx q run --retry ID --force`: the one more try is not used up by a usage limit, a question or a restart.
+- `ccx q nod`: "the same error twice" now sees what a review said only in its summary, tells apart two long outputs
+  that differ only in their first line, and takes no notice of Go's `(cached)`.
