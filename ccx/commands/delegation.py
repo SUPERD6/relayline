@@ -1909,6 +1909,11 @@ def cmd_batch(a) -> int:
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
+        try:
+            refuse_unless_every_line_runs(check)
+        except ValueError as e:
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "check"})
+            continue
         if r.reviewer:
             from ..review import check_reviewer
             try:
