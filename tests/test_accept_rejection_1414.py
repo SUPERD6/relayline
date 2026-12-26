@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from ccx import accept, cli, ledger, queue as wq, verdicts
+from ccx import accept, cli, ledger, queue as wq, verdicts, workspace
 from ccx.config import Paths, load_config
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
@@ -330,6 +330,8 @@ class TestConcurrentDecision(RejectEnv):
         redo = self.redo(self.item(b)["run"], "20990101-000000-redo")
         # A different task in c's session and an unrelated old row with the same label as c.
         lane = self.redo(self.item(c)["run"], "20990101-000001-lane", continued=True)
+        wt = Path(self.item(c)["worktree"])
+        workspace.keep_start(self.p.runs / lane, workspace.undo_snapshot(wt), wt)              # as every write run does
         ledger.append(self.p, {"run_id": "20990101-000002-other", "label": f"q:{c}"})
 
         def lose_records():
