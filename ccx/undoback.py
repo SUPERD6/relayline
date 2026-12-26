@@ -2,6 +2,7 @@
 it tracks; of those it does not track, the copy from before the run (ccx/snapshots.py) has the text."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
@@ -33,6 +34,17 @@ def far(repo: Path) -> Path:
 
 # ---- files the run made ----
 
+def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
+    """{name: [size, write time]} of these untracked files that are not in `read`, which has what was in the others."""
+    out = {}
+    for n in map(unquoted, filter(_readable, names)):
+        if n not in read and not n.endswith("/") and not n.startswith(".ccx/"):
+            with contextlib.suppress(OSError, ValueError):
+                st = os.lstat(undo_path(repo / n))
+                out[n] = [st.st_size, st.st_mtime_ns]
+    return out
+
+
 def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     """Those of these files, which the run made and git did not track when it ended, that somebody wrote in since. `ends`: the
     undo.json of the runs that ended last."""
@@ -41,17 +53,19 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     out = []
     for n in names:
         if n.endswith("/"):                         # a repository of its own: git has only its name
-            if stamps := [ts for _, ts in was if isinstance(ts, (int, float))]:
-                out += [n] if _written_inside(far(repo) / n, max(stamps)) else []
+            if ended := [ts for _, ts in was if isinstance(ts, (int, float))]:
+                out += [n] if _written_inside(far(repo) / n, max(ended)) else []
             continue
         known = [b[n] for b, _ in was if n in b]
         if known:
             if now.get(n) not in known:
                 out.append(n)
             continue
-        stamps = [ts for _, ts in was if isinstance(ts, (int, float))]       # too big to be read then, or a link: by its time
+        # too big to be read then, one too many, or a link: by its size and time; of a run of an older ccx by a later time alone
+        known, ended = [s[n] for e in ends if n in (s := e.get("end_stamps") or {})], [ts for _, ts in was if isinstance(ts, (int, float))]
         try:
-            if stamps and os.lstat(undo_path(repo / n)).st_mtime > max(stamps):
+            st = os.lstat(undo_path(repo / n))
+            if [st.st_size, st.st_mtime_ns] not in known if known else ended and st.st_mtime > max(ended):
                 out.append(n)
         except OSError:
             continue

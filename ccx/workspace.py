@@ -1411,6 +1411,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["after"] = tree_state(cwd)
                 snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
                 snap["end_ts"] = time.time()
+                snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
                 # to tell a staged-then-deleted entry of the run from one made after it ended
                 snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
@@ -1575,7 +1576,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_ts", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_ts", "end_stamps", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
@@ -3747,8 +3748,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # #969: only recorded, no file decision hangs on it
         done = {"ts": time.time(), "wrong": wrong, "not_compared": not_compared, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
-        done.update({k: v for k, v in (("not_restored", [*hidden, *(n for n in stay if n in lost and n not in kept_as_is)]),
-                                         ("no_copy", [n for n in stay if n not in lost and n not in kept_as_is]), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
+        done.update({k: v for k, v in (("not_restored", [*hidden, *(n for n in stay if n not in kept_as_is)]), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
         done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
                                               or left_ends) and all(
@@ -3763,7 +3763,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             # from this run's own record, so the file stays true about it. The page reads these lists to say "partly
             # undone"; a later undo does not read them, so no file decision hangs on them (#943, #969). They are the
             # whole group's lists, not this run's alone: `lists_scope` says so (written only when there is a list)
-            kept = {k: v for k, v in done.items() if k in (*happened.UNDO_LISTS, "no_copy")}
+            kept = {k: v for k, v in done.items() if k in happened.UNDO_LISTS}
             atomic_json(p.runs / other / "undone.json",
                         {"ts": time.time(), "wrong": False, "undone_with": run_id, "as_before": done["as_before"], **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
