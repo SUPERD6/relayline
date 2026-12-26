@@ -347,10 +347,15 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
         same = runners.same_process(agent, rec.get("pid_start"))
         if agent in sessions and same:                      # a sub-agent always begins a session
             return f"this AI is doing the ccx job {rec.get('run_id')}"
-        at_work = runners.ccx_alive(rec) or runners.pid_alive(agent) and same
+        if lasting or unclear:
+            continue
+        try:
+            at_work = runners.ccx_alive(rec) or runners.pid_alive(agent) and same
+        except (ValueError, TypeError, OverflowError):      # a damaged record: ask its folder
+            at_work = moving(p.runs / str(rec.get("run_id")))
         if LINUX and not at_work and not _own_proc():       # the record's numbers mean nothing here: ask its folder
             at_work = moving(p.runs / str(rec.get("run_id")))
-        if at_work and not (lasting or unclear) and _unclear(rec):
+        if at_work and _unclear(rec):
             unclear = str(rec.get("run_id"))
     if far and not sure:
         return f"ccx cannot tell here whether this AI is itself doing the ccx job {far} (another container)"

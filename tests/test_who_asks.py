@@ -113,6 +113,13 @@ def test_a_job_started_from_inside_a_job_is_refused_whatever_the_variables_say(h
     assert [d.name for d in hub.runs.iterdir()] == [rid]
 
 
+@pytest.mark.parametrize("pid", ["x", 2 ** 70, None, [1]])
+@pytest.mark.parametrize("sure", [True, False])
+def test_a_damaged_record_of_another_job_stops_nobody_for_certain(hub, pid, sure):
+    job(hub, ccx_pid=pid, pid=pid, started_by=None)
+    assert (nested.inside_job(hub, sure=sure) or "cannot tell").count("cannot tell") == 1
+
+
 def test_how_deep_goes_by_the_setting(hub, monkeypatch):
     cfg = {"defaults": {"max_depth": 1}}
     delegate.depth_guard(cfg, hub)
