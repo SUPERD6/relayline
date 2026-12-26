@@ -1,7 +1,6 @@
 """A follow-up that climbs to another agent's model: that one starts a session of its own and has to be told the job."""
 import json
 
-from ccx import delegate
 from test_deepseek import DeepSeekEnv
 
 
@@ -58,13 +57,34 @@ class TestFollowUpOnAnotherAgent(DeepSeekEnv):
         self.assertEqual(len(calls), 2)
         self.told(calls[1])
 
-    def test_no_replacement_when_the_task_is_gone(self):
+    def test_with_the_task_gone_the_replacement_goes_on_in_the_session_that_knows_it(self):
         first = self.on_claude()
-        (self.hub / "ccx" / "runs" / first / "brief.md").unlink()
+        (self.hub / "ccx" / "runs" / first / "brief.md").write_bytes(b"\xe4\xbd")          # cut in the middle of a character
         r, calls = self.again(first, FAKE_UNSUPPORTED_CLAUDE="sonnet", FAKE_STATUS="done")
-        self.assertEqual(len(calls), 1)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("could not be read", r.stdout)
+        self.assertEqual((len(calls), r.returncode), (2, 0), r.stderr)
+        self.assertIn("--resume", calls[1]["argv"])
+
+    def no_money_left(self):
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8") as f:
+            f.write("[providers.deepseek]\ndaily_usd = 0.0001\n")
+
+    def test_it_has_the_task_when_the_one_that_knows_it_may_not_even_start(self):
+        self.no_money_left()
+        r, calls = self.again(FAKE_STATUS="done")
+        self.assertTrue(len(calls) == 1 and not calls[0]["base_url"], calls)
+        self.told(calls[0])
+        self.assertNotIn("continue in this session", calls[0]["prompt"])
+        self.assertIn("Done by: deepseek", calls[0]["prompt"])
+        run = self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"]
+        self.assertIn("FIRST TASK", (run / "prompt.md").read_text(encoding="utf-8"))
+
+    def test_it_does_not_start_when_nobody_could_be_told(self):
+        self.no_money_left()
+        (self.hub / "ccx" / "runs" / self.first / "brief.md").unlink()
+        r, calls = self.again()
+        self.assertEqual(calls, [])
+        self.assertIn("could not be read, so only deepseek can go on with it", r.stdout + r.stderr)
+        self.assertIn("budget is used up", r.stdout + r.stderr)
 
     def test_nobody_else_gets_it_when_the_task_is_gone(self):
         (self.hub / "ccx" / "runs" / self.first / "brief.md").unlink()
@@ -73,7 +93,3 @@ class TestFollowUpOnAnotherAgent(DeepSeekEnv):
         self.assertIn("could not be read, so only deepseek can go on with it", r.stderr)
         self.assertEqual({a["agent"] for a in json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json")
                                                          .read_text(encoding="utf-8"))["attempts"]}, {"deepseek"})
-
-    def test_a_plan_of_one_agent_stays_as_it_is(self):
-        plan = [{"agent": "claude"}, {"agent": "claude"}]
-        self.assertIs(delegate._who_knows_the_task({}, plan, ""), plan)

@@ -127,6 +127,16 @@ class TestFixRound(AdapterEnv):
         self.assertEqual(self.wrote(), ["deepseek"])
         self.assertEqual(len(list((self.hub / "ccx" / "runs").iterdir())), 2)          # the run and its review
 
+    def test_a_fix_round_that_starts_on_another_agent_is_told_the_task(self):
+        """Codex reviewed and DeepSeek's budget for today is used up, so Claude starts the fix round: not in DeepSeek's session."""
+        _, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues", DS_OTHER_JOB=self.ledger())
+        self.assertTrue(rec["review_round"], rec)
+        self.assertEqual({a["agent"] for a in rec["attempts"]}, {"claude"})
+        call = next(c for c in self.calls() if c["prompt"] and c.get("agent", "claude") == "claude" and not c.get("base_url") and "[ccx review" not in c["prompt"])
+        self.assertNotIn("--resume", call["argv"])
+        self.assertIn("write a.py", call["prompt"])
+        self.assertIn("What is left to do (an independent review asked for it)", call["prompt"])
+
     def test_nor_when_what_is_left_is_not_installed(self):
         """Codex reviewed, so Claude might go on, but its program is not on this machine (#1658)."""
         site = self.work.parent / "site"

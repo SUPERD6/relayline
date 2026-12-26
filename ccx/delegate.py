@@ -923,14 +923,20 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         if not kept:
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
+    if req.only_there:
+        kept = [x for x in plan if x["agent"] == req.session_of]
+        if not kept:
+            raise NoRungLeft(req.only_there)
+        if len(kept) < len(plan):
+            print(f"ccx: {req.only_there}", file=sys.stderr, flush=True)
+        plan = kept
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     try:
         plan = _within_budget(p, cfg, plan)
     except NoRungLeft as e:
-        if not req.reviewer_rungs:
-            raise
-        raise type(e)(f"{e}; {_reviewer_rungs_text(req)}") from None
+        e.args = ("; ".join(filter(None, (str(e), req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
+        raise
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
     req.rungs_not_installed = [x["rung"] for x in gone]
@@ -1155,19 +1161,15 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
-def _who_knows_the_task(prev: dict, plan: list[dict], task: str) -> list[dict]:
-    """A follow-up whose task as first given cannot be read any more has no rung on another agent: it could not be told."""
-    own = [x for x in plan if x["agent"] == plan[0]["agent"]]
-    if len(own) == len(plan) or task:
-        return plan
-    print(f"ccx: the task as first given to run {prev.get('run_id')} could not be read, so only {plan[0]['agent']} can go on with it",
-          file=sys.stderr, flush=True)
-    return own
-
-
-def _no_task_for(new: dict, spec: dict) -> str:
-    return (f"{spec['agent']}:{spec['model']} is not available on this account, and the task as first given could not be read, so "
-            f"{new['model']}, which would start without it, was not put in its place")
+def _asked_before(req: Request, p: Paths, prev: dict) -> tuple[bool, str | None]:
+    """(True, the task as first given) for a follow-up. Notes on `req` whose session it goes on in, and, when that text cannot
+    be read any more, why no other agent can take it: it could not be told."""
+    task, own = task_text(p, prev), prev.get("session_id")
+    req.session_of = next((a.get("agent") for a in reversed(prev.get("attempts") or []) if a.get("session_id") == own), prev.get("to"))
+    req.only_there = ""
+    if req.session_of and not task:
+        req.only_there = f"the task as first given to run {prev.get('run_id')} could not be read, so only {req.session_of} can go on with it"
+    return True, task
 
 
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
@@ -1695,6 +1697,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
     restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
+    follow_up, first_task = _asked_before(req, p, prev) if prev and not (cont or next_leg or restart) else (False, None)   # its agent knows the task
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
     told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run or prev and not cont and str(req.label).startswith("q:"))
     if cont:
@@ -2137,7 +2140,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
-    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -2150,7 +2152,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
-    follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
     stays = takeover.stays(req, prev, cfg)
     # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
     spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
@@ -2176,20 +2177,20 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
-    first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()      # now: it may be cleared away while the run works
+    first_task = first_task if follow_up else (restart_brief or req.brief).strip()
 
-    def takeover_prompt(oc: Outcome) -> str | None:
+    def takeover_prompt(oc: Outcome | None) -> str | None:
         """What another vendor's agent is sent when it goes on with this job: the task as first given plus the relay
         packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
-        which nobody else can go on with."""
+        which nobody else can go on with. No outcome: nobody worked in this run yet, so it is about the run before."""
         from . import relaypack
         if not first_task:
             return None
-        body = brief if not follow_up else first_task + since_then(p, prev)
+        body = brief if not follow_up else first_task + since_then(p, prev, report=bool(oc) or req.mode != "write")
         if req.mode == "write":
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
-                                   spent_usd=req.chain_usd + _spent(record))
+                                   spent_usd=req.chain_usd + _spent(record)) if oc else relaypack.build(p, prev, cwd, task=first_task)
             if relaypack.worth_telling(pack):
                 body += "\n\n" + relaypack.render(pack, with_task=False)
         if follow_up:
@@ -2197,10 +2198,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                      "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip()
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
 
-    def anew(oc: Outcome) -> str:
+    def anew(oc: Outcome | None) -> str:
         """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task."""
         return (takeover_prompt(oc) if follow_up else None) or first_prompt
-    plan = _who_knows_the_task(prev, plan, first_task) if follow_up else plan
+    if follow_up and plan[0]["agent"] != (req.session_of or plan[0]["agent"]):       # the one whose session it is may not start now
+        first_prompt, session, record["session_id"] = anew(None), None, None
+        (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
+    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -2953,13 +2957,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **{k: spec[k] for k in ("tier", "instead_of") if spec.get(k)}}
-            if new and follow_up and not first_task:
-                new, over = None, _no_task_for(new, spec)
             if new:
                 swaps += 1
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]
                 dispatch_phase = "recovery"
-                prompt, session = anew(oc), None
+                prompt, session = anew(oc), session if follow_up and not first_task else None
                 i += 1
                 continue
             if over:
