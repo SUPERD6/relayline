@@ -27,12 +27,18 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
+- **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
+  task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
+  looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
+  meant, the page asks; two with one name are shown as `parent/name`. With no project at all it says how to open one.
+- **Tested, or not:** ccx runs a check only where one is set for that project. The plan says whether there is one. Without one nothing is tested, and
+  a change is reviewed even when it is small, up to 20 such reviews a day (`[review] weak_daily`), unless you say "no review".
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its
   project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is
   up to you. A text file that looks like it holds a key is not taken until you say it holds none. What is not plain text (pictures, PDF,
   Office files, archives) is not looked through, nor is a text after its first 2 MB.
   Whether each real AI can open them there has not been tried.
-- **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
+- **Five lists:** waiting for you, in progress, in review, stopped or not right yet, finished. Above them, what each AI is doing and what is left
   of its quota, when that would be used up at this pace, and what today cost.
 - **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
   *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.

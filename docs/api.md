@@ -468,6 +468,7 @@ A project ccx knows.
 | `last_at` | `time`, may be missing | Last time something happened in it |
 | `git` | `flag`, may be missing | Is it a Git repository |
 | `open` | `number`, may be missing | Jobs not over |
+| `here` | `flag`, may be missing | The page was opened in this one |
 
 ### `worker`
 
@@ -638,6 +639,7 @@ What would happen, before anything does.
 | `why_say` | `text`, may be missing | The same in a sentence with its numbers |
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
+| `check` | `text`, may be missing | The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
 | `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
@@ -774,9 +776,10 @@ Why this reviewer, or why nobody. Words may be added.
 |---|---|
 | `named` | you named it |
 | `big` | a big change gets another company's review |
-| `if_big` | a small change is only tested, a big one gets the reviewer named here |
+| `if_big` | a small change gets no review, a big one gets the reviewer named here |
+| `no_check` | no check says whether it is right, so a small change is reviewed too |
 | `always` | your settings have every change reviewed |
-| `small` | a small change is only tested |
+| `small` | a small change gets no review |
 | `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
 | `none_free` | nobody else can review it now |

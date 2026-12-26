@@ -2398,7 +2398,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
-- A sub-agent cannot delegate again (`CCX_DEPTH`).
+- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command).
 - `ccx sync` is a dry run unless `--apply`:
   - Each changed file is backed up once a day.
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.

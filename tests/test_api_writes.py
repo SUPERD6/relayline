@@ -121,8 +121,10 @@ class TestStop(Writes):
         for rid in ("1", "2"):                             # sent once more, long after: it was about the round of then
             self.ask("stop", job=jid, request_id=rid)
         self.assertEqual(self.ask("job", id=jid)["job"]["lane"], "doing")
+        self.assertIn(("stopped", "page"), self.steps(jid))                          # #2031: of the round before, while the next is at work
         self.ask("stop", job=jid, request_id="3")
         self.ended(jid)
+        self.assertEqual([x for x in self.steps(jid) if x[0] == "stopped"], [("stopped", "page")] * 2)
 
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""

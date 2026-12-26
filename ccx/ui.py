@@ -114,6 +114,7 @@ from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a se
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
+SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
 VERDICTS_TO_KNOW = 30         # verdicts before "how much was saved" is worth a number
@@ -2386,8 +2387,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, chat: bool = False, parse=None, api=None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None):
         self.p, self.project, self.days = p, project, days
+        self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
@@ -2608,6 +2610,8 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
+                    ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
                     if urlsplit(self.path).path == "/api/workbench/seen":
                         return self._seen()
@@ -3559,6 +3563,13 @@ class UI:
         self.last_beat = now or time.time()
         self.hidden = bool(hidden)
 
+    def woke(self, slept: float) -> None:
+        """The time the computer slept is not held against the page, which could not say anything then either."""
+        now = time.time()                                  # its first word after the sleep may be here already
+        self.started = min(now, self.started + slept)
+        if self.last_beat:
+            self.last_beat = min(now, self.last_beat + slept)
+
     def idle_for(self, now: float | None = None) -> float:
         now = now or time.time()
         return now - (self.last_beat or self.started)
@@ -3575,7 +3586,11 @@ class UI:
     def _watch(self):
         from .latereview import kick
         observed, looked = 0.0, time.time()
+        turn = looked
         while not self._done.wait(1.0):
+            turn, before = time.time(), turn
+            if turn - before > SLEPT_S:
+                self.woke(turn - before)
             with self.lock:
                 self._drop_expired(time.time())
             if not self.workbench and not self.chat and time.time() - observed >= 5:

@@ -415,6 +415,16 @@ def code_context(cwd: Path | None, diff: str, budget: int, check_cmd: str = "") 
         "".join(out)
 
 
+def weak_left(p: Paths, rc: dict, now: float | None = None) -> bool:
+    """Would a change without a check that proves something still be reviewed today (`weak`, `weak_daily`)?"""
+    import time
+    if not rc.get("weak", True):
+        return False
+    t = time.localtime(now or time.time())
+    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    return sum(1 for r in ledger.rows(p) if r.get("type") == "weak_review" and (r.get("ts") or 0) >= midnight) < int(rc.get("weak_daily", 20))
+
+
 def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd: Path | None = None,
                 actual: list[str] | None = None, diff: str = "", edited: list[str] | None = None,
                 before: list[str] | None = None) -> str | None:
@@ -447,10 +457,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     if not why:
         return None
     now = now or time.time()
-    t = time.localtime(now)
-    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
-    today = sum(1 for r in ledger.rows(p) if r.get("type") == "weak_review" and (r.get("ts") or 0) >= midnight)
-    if today >= int(rc.get("weak_daily", 20)) and not edited and not before:
+    if not weak_left(p, rc, now) and not edited and not before:
         return None
     ledger.append_event(p, {"type": "weak_review", "run_id": record.get("run_id"), "why": why, "ts": now})
     return why

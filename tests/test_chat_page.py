@@ -343,11 +343,11 @@ def test_both_languages_have_every_word_the_page_asks_for():
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
                                   ("cost_", "why_cost", {"expected"}),                       # the plain "About $…"
                                   ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
-                                  ("rev_none_", "why_review", {"named", "big", "if_big", "always"}),            # somebody does
+                                  ("rev_none_", "why_review", {"named", "big", "if_big", "always", "no_check"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
                                   ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
                                   ("raw_", "text_of", set()), ("c_", "confirm_state", {"yours"}),
-                                  ("state_", "state", {"running", "needs_the_person", "done", "stopped"}),      # shown by its place
+                                  ("state_", "state", {"running", "done", "stopped"}),      # shown by its place
                                   ("review_", "review", {"not_yet", "skipped", "not_run", "missing", "unknown"})):
         assert {made + w for w in SPEC["words"][kind]["words"].keys() - not_there} <= WORDS["en"].keys()
     for k in WORDS["en"]:
@@ -625,6 +625,132 @@ def test_an_answer_that_arrived_without_a_word_back_is_not_called_unsent(served,
         assert "probably did" in said and "not sent" not in said and b.evaluate("document.getElementById('words').value") == "the shop"
     finally:
         b.close()
+
+
+ASK = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
+FREE = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+
+
+def _open(served, tmp_path, lang="en"):
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    b.call("Page.navigate", {"url": served.url})
+    b.wait_for("!!document.querySelector('.item')")
+    b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.getElementById('lang').click()")
+    b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.item')")
+    return b
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
+    """ccx runs a check only where one is set: elsewhere the plan, the job at work and its result say that nothing is tested."""
+    b, plan = _open(served, tmp_path), "document.querySelector('#reply').innerText"
+    try:
+        assert b.evaluate("document.getElementById('project').value") == "p-shop"          # where the page was opened
+        for project, tested, line, none in (("p-shop", True, "Claude does it, ccx runs the tests", "Only the tests ran."),
+                                            ("p-docs", False, "Claude does it", "ccx had no tests to run either.")):
+            b.evaluate(f"(()=>{{const p=document.getElementById('project');p.value='{project}';p.dispatchEvent(new Event('change'))}})()")
+            b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
+            b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+            said = b.evaluate(plan)
+            assert ("ccx runs the tests afterwards" in said, "it does not test the result" in said) == (tested, not tested), said
+            assert "No separate review, as you asked." in said and "still run" not in said
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job .way')")
+            assert b.evaluate("document.querySelector('#job .way li').innerText").split("\n")[0] == line
+            b.evaluate("document.querySelector('#job [data-f=stop]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+            b.evaluate("document.querySelector('[data-f=close]').click()")
+            # a small change nobody reviewed, as its result says it
+            b.evaluate("(()=>{const f=window.plain=window.plain||window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
+                       "Object.assign(out.data,{why_review:'small'});Object.assign(out.data.job,{check:'%s',review:'skipped'});return new Response(JSON.stringify(out),{status:r.status})}})()"
+                       % ("passed" if tested else "missing"))
+            b.evaluate("document.querySelector('[data-f=s4]').click()")
+            b.wait_for("document.querySelector('#job')?.innerText.includes('A small change: no separate review.')")
+            assert none in b.evaluate("document.querySelector('#job').innerText")
+            b.evaluate("document.querySelector('[data-f=close]').click();window.fetch=window.plain")
+        # with nothing to test, a small change is reviewed too, and that is the reason
+        b.evaluate(ASK % "'Claude writes. Fix the footer in docs-site'")
+        b.wait_for(f"({plan}).includes('Codex gpt-6.3-astra reviews (ccx has no tests to run here') && {FREE}")
+        assert "test the result" not in b.evaluate(plan)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate(ASK % "'Codex writes. Check the footer links'")
+        b.wait_for(f"document.querySelector('#reply')?.innerText.includes('Changes no file.') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=write]').click()")
+        b.wait_for(f"document.querySelector('#reply')?.innerText.includes('Changes files in shop-api') && {FREE}")
+        assert b.evaluate("document.querySelector('#reply .line b').innerText") == "shop-api" and not b.evaluate("!!document.querySelector('[data-f=write]')")
+        assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Codex")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypatch):
+    row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
+    as_it_is = {"s4": {"state": "failed", "proof": "unfinished"}, "s5": {"in_folder": "no", "files": 1}, "s6": {"state": "needs_the_person", "proof": "unfinished"},
+                "s3": {"stopping": True}, "s2": {"stopping": True}, "s1": {"need": "n-quota", "state": "failed", "can": ["accept", "go_on"]}}
+    more = [{"id": "n-quota", "kind": "out_of_quota", "ask": "Nobody has quota left", "options": [], "job": "s1", "yourself": "type `ccx resume s1`"},
+            {"id": "n-in", "kind": "sign_in", "ask": "Sign in", "options": [], "yourself": "codex login"}]
+
+    def odd(self, j):
+        new = {**row(self, j), **as_it_is.get(j["id"], {})}
+        if j["id"] == "s6":
+            new.pop("taken")
+        return new
+    monkeypatch.setattr(chatdesk_sample.Sample, "_row", odd)
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "needs": more})
+    b = _open(served, tmp_path)
+    try:
+        under = "[...document.querySelectorAll('.%s .item')].map(n=>n.dataset.f).sort().join()"
+        assert (b.evaluate(under % "broken"), b.evaluate(under % "done"), b.evaluate(under % "needs")) == ("s4,s6", "s5", "s1")
+        assert b.evaluate("document.querySelector('.broken .grouphead').innerText").split() == "Stopped or not right yet 2".split()
+        assert "Still waits for you" in b.evaluate("document.querySelector('[data-f=s6]').innerText")
+        assert "not in your project yet" in b.evaluate("document.querySelector('[data-f=s5]').innerText")
+        assert "finished first" in b.evaluate("document.querySelector('[data-f=s3]').innerText") and "finished first" not in b.evaluate("document.querySelector('[data-f=s2]').innerText")
+        # nobody had quota: going on is one click here too, and the one to click first
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+        assert b.evaluate("[...document.querySelectorAll('#job .primary')].map(n=>n.dataset.f).join()") == "goon"
+        # one thing waits and has no job: "1", not "1 00"
+        monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "jobs": [], "needs": more[1:]})
+        b.call("Page.reload")
+        b.wait_for("!!document.querySelector('.needs .grouphead') && !document.querySelector('.item')")
+        assert b.evaluate("document.querySelector('.needs .grouphead').innerText").split()[-1] == "1"
+        assert re.sub(r"\D", "", b.evaluate("document.querySelector('.needs .grouphead').innerText")) == "1"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_page_whose_ccx_is_gone_says_what_to_do(served, tmp_path, monkeypatch):
+    news = chatdesk_sample.Sample._changes
+    monkeypatch.setattr(chatdesk_sample.Sample, "_changes", lambda self, asked: news(self, {**asked, "wait": .5}))
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const now=performance.now.bind(performance);window.ahead=0;performance.now=()=>now()+window.ahead;"
+                   "window.fetch=async()=>{throw new Error('gone')}})()")
+        b.wait_for("document.getElementById('offline').innerText.includes('Trying again')")
+        # it does answer, only not well: opening the page again would not help
+        b.evaluate("window.ahead=30000;window.gone=window.fetch;window.fetch=async()=>new Response('{}',{status:500})")
+        time.sleep(2)
+        assert "Trying again" in b.evaluate("document.getElementById('offline').innerText")
+        b.evaluate("window.fetch=window.gone")
+        b.wait_for("document.getElementById('offline').innerText.includes('open the page again')")
+    finally:
+        b.close()
+
+
+def test_a_question_that_is_undone_has_no_result_to_count():
+    """#2030: its first try was there to be undone, and the page got no answer."""
+    demo = Demo()
+    job = next(j for j in demo("look")["jobs"] if j["id"] == "s1")
+    assert "0 file" in demo("undo", job="s1", seen=job["rev"])["done"]["confirm"]["say"]
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
