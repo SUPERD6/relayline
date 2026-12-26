@@ -332,6 +332,7 @@ shells = [
     "commands.held",
     "commands.install",
     "commands.intake",
+    "commands.list_on",
     "commands.memory",
     "commands.models",
     "commands.owed",

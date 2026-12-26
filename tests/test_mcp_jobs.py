@@ -238,6 +238,22 @@ class TestJobs(JobsEnv):
                 self.assertEqual((out["state"], "moved" in out), ("failed", False))
                 self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
 
+    def test_a_receipt_masks_a_password_before_the_cut(self):
+        """Every line of it: a cut could leave the middle of one."""
+        said = 'run it with --password "hunter2 correct horse" now ' + "x" * 600
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "finished", "kind": "error",
+               "attempts": [], "error": said, "quota_no_switch": {"why": said},
+               "result": {"status": "done", "summary": said, "open_questions": [said], "stay_in_folder": said},
+               "review": {"verdict": "not-run", "error": said, "passed_over": [said], "issues": [said]}}
+        jobs = self._jobs()
+        for out in (jobs._short("r1", rec, False), jobs._part("r1", rec, "summary"), jobs._part("r1", {**rec, "result": {}}, "summary")):
+            text = json.dumps(out)
+            self.assertIn("--password [redacted]", text)
+            for word in ("hunter2", "correct"):
+                self.assertNotIn(word, text)
+        self.assertEqual(mcp_jobs._cut("take over at " + "ab12" * 10, 240), "take over at " + "ab12" * 10)     # a commit
+        self.assertEqual(mcp_jobs._cut("sign with " + "ab12" * 16, 240), "sign with [redacted]")
+
     def test_what_a_stopped_job_left_behind_is_named(self):
         rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",
                "kind": "user_stopped", "attempts": [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}]}

@@ -29,6 +29,7 @@ from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
 from .takeover_run import last_move, went_through
+from .transcript import redact, redact_words
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -92,7 +93,8 @@ def check_args(schema: dict, args) -> None:
 
 
 def _cut(value, size: int) -> str:
-    text = " ".join(str(value or "").split())
+    """On one line, with secrets masked, for a cut could leave half of one that nothing knows any more."""
+    text = " ".join(redact_words(str(value or ""), commits=True).split())
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -730,7 +732,6 @@ class Jobs:
         if not gone or (d / "run.json").exists():
             return None
         try:
-            from .transcript import redact
             log = (d / "bg.log").read_text(encoding="utf-8", errors="replace")[-20000:].strip()
         except OSError:
             log = ""
@@ -740,7 +741,7 @@ class Jobs:
             said = [json.JSONDecoder().raw_decode(log, start)[0]["error"] or said[0]]
         except (IndexError, ValueError, KeyError):
             pass
-        return "it ended before it began" + (f": {_cut(redact(str(said[0])), 240)}" if said else "")
+        return "it ended before it began" + (f": {_cut(said[0], 240)}" if said else "")
 
     def _nothing_ran(self, rid: str) -> bool:
         if not (self.p.runs / rid).exists():               # removed: it is not known, so it is not done again
@@ -889,7 +890,7 @@ class Jobs:
         except ValueError:
             out = None
         if not isinstance(out, dict):
-            raise Rejected("ccx: " + (_cut((r.stderr or r.stdout).strip()[-400:], 400) or f"ended with {r.returncode}"))
+            raise Rejected("ccx: " + (_cut(redact_words((r.stderr or r.stdout).strip(), commits=True)[-400:], 400) or f"ended with {r.returncode}"))
         return out
 
     def _refused(self, out: dict) -> dict:
@@ -1048,7 +1049,7 @@ class Jobs:
             more, states, notes = len(states) > 10 or len(notes) > 5, states[:10], notes[:5]
         upto = f"{states[-1]['changed'] if states else max(job, 0)}.{notes[-1]['seq'] if notes else max(note, 0)}"
         return {"upto": upto} if not since else _kept({
-            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": r["title"],
+            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": _cut(r["title"], 70),
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
             "notes": [f"{r['sender']}: {r['message'].strip()}" for r in notes], "upto": upto, "more": more or None})
 
@@ -1395,7 +1396,6 @@ class Jobs:
 
     def _part(self, rid: str, rec: dict, part: str):
         from .assessment import review_of, review_word
-        from .transcript import redact
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
@@ -1426,7 +1426,7 @@ class Jobs:
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
-        text = redact(str(text)).strip()
+        text = (redact if part == "diff" else redact_words)(str(text)).strip()
         return (text if len(text) <= PART else text[:PART] + f"\n… ({len(text) - PART} more characters)") or "none"
 
     def _agents(self) -> dict:
@@ -1462,7 +1462,7 @@ class Jobs:
                 state = self._still_waiting(r)["state"]
             except Unreadable:                             # of the job it goes on from
                 state = "needs the person"
-            held.append(f"{r['run_id']} {state}: {r['title']}")
+            held.append(f"{r['run_id']} {state}: {_cut(r['title'], 70)}")
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
         jobs = {}
@@ -1475,7 +1475,7 @@ class Jobs:
                     break
                 except DAMAGED:
                     state = "(record cannot be read)"
-            held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
+            held.append(f"{rid} {state} {i.get('worker') or ''}: {_cut(titles.get(rid) or i['title'], 70)}")
         lines = held
         if len(jobs) > 10:
             lines.append(f"and {len(jobs) - 10} more")

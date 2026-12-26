@@ -441,7 +441,7 @@ class TestServer(Env):
         self.assertEqual(post({"id": a, "accept": "yes"})[0], 400)
         self.assertEqual(memory.entries(self.p), [])                                        # nothing written yet
         busy = memory.Busy("memory is busy: nothing was written")                           # said, not a dropped answer
-        with mock.patch.object(memory, "add", side_effect=busy):
+        with mock.patch.object(memory, "locked", side_effect=busy):
             self.assertEqual(post({"id": a, "accept": True}), (409, {"error": str(busy)}))
         code, out = post({"id": a, "accept": True}, site="same-origin")
         self.assertEqual((code, out["status"]), (200, "accepted"))

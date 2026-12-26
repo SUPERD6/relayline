@@ -37,6 +37,7 @@ class TestGrouping:
     def test_what_keeps_pieces_apart(self):
         a, b = req("a"), req("b")
         assert merge.groups([(a, {"paths": ["x.py"], **M2}), (b, {"paths": ["./x.py", "y.py"], **M2})], {}) == [[0], [1]]
+        assert merge.groups([(a, {"paths": ["x"], **M2}), (b, {"paths": ["x/"], **M2})], {}) == [[0], [1]]
         assert merge.groups([(a, {"paths": ["x.py"], **M2}), (b, {"paths": ["z.py"], **M2})], {}) == [[0, 1]]
         assert merge.groups([(a, M2), (b, {"paths": ["z.py"], **M2})], {}) == [[0, 1]]        # undeclared: may merge
         for other in (req("b", to="claude"), req("b", tier="T2"), req("b", cwd="elsewhere"), req("b", worktree=True),
@@ -211,6 +212,35 @@ class TestBatchMerge(AdapterEnv):
         self.assertEqual(rows[res[1]["run_id"]]["merge_of"], res[0]["run_id"])
         self.assertNotIn("merge_of", rows[res[0]["run_id"]])
 
+    def counted(self, name, passes):
+        """A check that passes only the times listed, counted from 1."""
+        (self.work / name).write_text(f"import pathlib, sys\nf = pathlib.Path({name + '.n'!r})\nn = int(f.read_text()) + 1 if f.exists() else 1\n"
+                                      f"f.write_text(str(n))\nsys.exit(n not in {passes!r})\n", encoding="utf-8")
+        cmd = f"python {name}"
+        tiers = Paths(self.hub).user_tiers
+        tiers.write_text(tiers.read_text(encoding="utf-8").replace("plan_commands = [", f"plan_commands = [{json.dumps(cmd)}, "), encoding="utf-8")
+        return cmd
+
+    def test_what_a_run_of_its_own_did_is_checked_again_after_the_next_one(self):
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True)
+        for broken in (True, False):
+            with self.subTest(broken=broken):
+                tasks = self.pieces(3, check=PASS)
+                # after the merged run, after the follow-up, after its own run, and once more after the run of p2
+                tasks[1]["check"] = self.counted(f"one{broken}.py", [3] if broken else [3, 4])
+                tasks[2]["check"] = self.counted(f"two{broken}.py", [3])
+                out, r = self.batch(tasks, "--merge")
+                res = out["results"]
+                self.assertTrue(all(x["spun_off"] for x in res[1:]), res)
+                self.assertEqual([x["ok"] for x in res], [True, not broken, True])
+                self.assertEqual(r.returncode, 2 if broken else 0, r.stdout)
+                self.assertEqual(res[1]["check"]["passed"], not broken)
+                own = self.rec(res[1]["run_id"])
+                self.assertEqual((own["check"]["passed"], own.get("kind")), (not broken, "check_failed" if broken else "ok"))
+                self.assertEqual(res[1].get("kind") == "check_failed", broken)
+                self.assertEqual((self.work / f"two{broken}.py.n").read_text(), "3")        # nothing ran after that one
+
     def test_overall_blocked_does_not_redo_pieces_whose_checks_passed(self):
         out, _ = self.batch(self.pieces(3, check=PASS), "--merge", code=0, env={"FAKE_STATUS": "blocked"})
         self.assertTrue(all(r["ok"] for r in out["results"]), out)
@@ -255,6 +285,36 @@ class TestBatchMerge(AdapterEnv):
         out, r = self.batch(self.pieces(2), "--merge", "--lanes", "1")
         self.assertEqual(r.returncode, 2)
         self.assertIn("lanes", json.dumps(out))
+
+    def test_a_folder_that_two_pieces_declared(self):
+        """In a record of before they were asked to say which: written `src/` by one and `src` by the other."""
+        rec = {"run_id": "r", "pieces": [{"id": "p0", "paths": ["src/"]}, {"id": "p1", "paths": ["src"]}, {"id": "p2", "paths": ["a"]}]}
+        for x in ("p0", "p1"):
+            with self.assertRaisesRegex(ValueError, "undo the whole run"):
+                merge.piece_files(rec, x)
+        self.assertEqual(merge.piece_files(rec, "p2"), ["a"])
+
+    def test_a_folder_of_one_piece_with_a_file_of_another_in_it(self):
+        """`src/` is p0's, `src/b.txt` is p1's: the closest one that was declared has it, in the undo and in the results."""
+        (self.work / "src").mkdir()
+        for name in "ab":
+            (self.work / f"src/{name}.txt").write_text("old", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        self.env.pop("FAKE_TOUCH")
+        self.env["FAKE_WRITE"] = "src/a.txt=new a;src/b.txt=new b;src/c.txt=new c"
+        self.env["FAKE_FILES_CHANGED"] = "src/a.txt;src/b.txt"
+        self.env["FAKE_SUMMARY"] = "[p0] done: a\n[p1] done: b"
+        tasks = self.pieces(2, worktree=False)
+        tasks[0]["paths"], tasks[1]["paths"] = ["src/"], ["src/b.txt"]
+        res = self.batch(tasks, "--merge", code=0)[0]["results"]
+        self.assertEqual([x["files_changed"] for x in res], [["src/a.txt"], ["src/b.txt"]])
+        run_id = res[0]["run_id"]
+        shown = {x: json.loads(self.ccx("undo", run_id, "--piece", x).stdout) for x in ("p0", "p1")}
+        self.assertEqual({x: (y["restore"], y["move_aside"]) for x, y in shown.items()},
+                         {"p0": (["src/a.txt"], ["src/c.txt"]), "p1": (["src/b.txt"], [])})
+        self.assertTrue(json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)["applied"])
+        self.assertEqual([(self.work / f"src/{x}.txt").exists() and (self.work / f"src/{x}.txt").read_text() for x in "abc"], ["old", "new b", False])
 
     def test_undo_piece_restores_only_that_pieces_paths(self):
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",

@@ -109,7 +109,7 @@ class Alarmed(Env):
         self.err = err.getvalue()
         return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
-    def detach(self, args, log, env, cwd=None):
+    def detach(self, args, log, env, cwd=None, lone=False):
         self.resumed.append(args)
         with mock.patch.dict(os.environ, env), mock.patch.object(lead, "_handed_on", env[lead.BEHIND]):
             try:

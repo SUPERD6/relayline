@@ -1079,6 +1079,26 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
         return i, it, fix
 
+    def test_a_question_in_the_fix_of_a_piece_under_a_yes_goes_to_the_person(self):
+        """Not to a stronger model first, which is told to finish and would guess (#2053)."""
+        plan = Path(self.tmp.name) / "answers.json"
+        self.env["FAKE_LIST"] = str(plan)
+        plan.write_text(json.dumps({"<one>": [
+            {"status": "done", "summary": "written", "write": {"one.py": ONE, "two.py": TWO}},
+            {"status": "blocked", "summary": "stuck", "open_questions": ["Which currency?"]},
+            {"status": "done", "summary": "guessed", "write": {"one.py": ONE + "# euro\n"}}]}), encoding="utf-8")
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        q = ("q", "--cwd", str(self.repo))
+        i = self.j(*q, "add", "one", "--brief", "write <one>", "--mode", "write", "--to", "claude", "--check", "python -c 1")["id"]
+        self.ccx(*q, "nod")
+        self.quota("codex", 1.0)
+        self.ccx(*q, "run")
+        self.assertTrue(owed.is_owed(self.rec(wq.load(self.repo)["items"][i]["run"])))
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.assertIn("did not fix it", self.pay()[0]["fix"])
+        self.assertEqual(len(plan.with_name("answers.json.one").read_text(encoding="utf-8").splitlines()), 2)
+
     def test_one_yes_to_a_list_is_no_review(self):
         """`ccx q nod`: a piece nobody has reviewed yet is not done, and what waits on it does not start."""
         self.steps("codex", {"quota": True})

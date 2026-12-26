@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, owed, queue, stop, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, onlyperson, owed, queue, stop, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -420,6 +420,19 @@ class TestAccept(Writes):
         got = self.ask("accept", LINE, job=other["id"], seen=other["rev"], ok=False, say="wrong file", request_id="4")["done"]
         self.assertEqual((got["job"]["taken"], (self.work / "c.py").exists()), ("no", True))
         self.assertIn(("turned_down", "line"), self.steps(other["id"]))
+
+    def test_a_request_to_merge_it_does_not_wait_after_that(self):
+        row = self.copied()
+        rid = self.rounds()[-1]
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):               # what the person typed is not kept for them
+            for x in (rid, "r-other"):
+                self.assertTrue(onlyperson.leave(self.p, "merge", self.work, ["q", "accept", x, "--into-protected"], [x], []))
+        (self.work / "b.py").write_text("mine\n")
+        self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="n")
+        self.assertEqual(len(onlyperson.waiting(self.p)[0]), 2)
+        (self.work / "b.py").unlink()
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="a")
+        self.assertEqual([r["about"] for r in onlyperson.waiting(self.p)[0]], [["r-other"]])
 
     def test_an_ai_only_says_what_it_thinks(self):
         row = self.made()
@@ -890,23 +903,27 @@ class TestAccept(Writes):
         self.assertFalse((self.work / "b.py").exists())
 
     def test_what_was_saved_after_it_was_cut_off_stays(self):
+        """In comes all of it or nothing: it is never counted as taken with a file left out."""
         row = self.copied("a.py=x = 1;b.py=y = 2")
         self.cut("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
         (self.work / "a.py").write_text("mine", encoding="utf-8")
-        done = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
-        self.assertEqual((done["job"]["in_folder"], (self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("yes", "mine", "y = 2"))
-        self.assertIn("a.py", done["say"])
-        self.assertIn(": 1.", done["say"])
-        token = self.ask("undo", job=row["id"], seen=done["job"]["rev"], request_id="2")["done"]["confirm"]["token"]
-        done = self.ask("confirm", token=token)["done"]    # the rest goes out, and comes back
-        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").exists(), "a.py" in done["say"]), ("mine", False, True))
-        done = self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="3")["done"]
-        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text(), "a.py" in done["say"]), ("mine", "y = 2", True))
-        token = self.ask("undo", job=row["id"], seen=done["job"]["rev"], request_id="4")["done"]["confirm"]["token"]
+        half = self.ask("job", id=row["id"])["job"]
+        for i, seen in ("1", row["rev"]), ("2", half["rev"]):
+            self.assertIn("a.py", self.no("cannot", "accept", job=row["id"], seen=seen, ok=True, request_id=i))
+            now = self.ask("job", id=row["id"])["job"]
+            self.assertEqual((now["in_folder"], now["rev"], now["can"], "taken" in now), ("unknown", half["rev"], ["accept", "undo"], False))
+            self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("mine", "y = 2"))
+        token = self.ask("undo", job=row["id"], seen=half["rev"], request_id="3")["done"]["confirm"]["token"]
         done = self.ask("confirm", token=token)["done"]
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").exists(), "a.py" in done["say"]), ("mine", False, True))
+        self.assertNotIn("taken", done["job"])
+        now = done["job"]
+        self.assertIn("a.py", self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id="4"))
+        self.no("cannot", "accept", job=row["id"], seen=now["rev"], ok=True, request_id="5")
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").exists()), ("mine", False))
         (self.work / "a.py").unlink()                      # as it was before the job: nothing of the person's is in the way any more
-        done = self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="5")["done"]
-        self.assertEqual(((self.work / "a.py").read_text().strip(), "a.py" in done["say"]), ("x = 1", False))
+        done = self.ask("undo", job=row["id"], seen=now["rev"], back=True, request_id="6")["done"]
+        self.assertEqual(((self.work / "a.py").read_text().strip(), (self.work / "b.py").read_text(), done["job"]["in_folder"]), ("x = 1", "y = 2", "yes"))
 
     def test_an_error_before_anything_moved_leaves_nothing_half_done(self):
         row = self.copied("b.py=y = 2")
@@ -992,6 +1009,57 @@ class TestAccept(Writes):
         done = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="7")["done"]
         self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 4", "z = 3", "yes"))
         self.assertIn(": 2.", done["say"])
+
+    def test_the_note_of_an_earlier_accept_is_damaged(self):
+        """Whether that round is in the project cannot be told then: nothing goes out or in, and the note is named."""
+        row = self.copied("b.py=y = 2")
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        row = self.goes_on(got["job"], "c.py=z = 3", "2", mode="write")
+        note = self.p.runs / self.rounds()[1] / filemoves.TAKEN
+        whole = note.read_bytes()
+        note.write_bytes(whole[:40])
+        now = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((now["in_folder"], [x for x in now["can"] if x in ("accept", "undo")]), ("unknown", []))
+        self.assertIn(str(note), self.no("cannot", "accept", job=row["id"], seen=now["rev"], ok=True, request_id="3"))
+        self.assertFalse((self.work / "c.py").exists())
+        note.write_bytes(whole)
+        now = self.ask("job", id=row["id"])["job"]
+        got = self.ask("accept", job=row["id"], seen=now["rev"], ok=True, request_id="4")["done"]["job"]
+        ask = self.ask("undo", job=row["id"], seen=got["rev"], request_id="5")["done"]["confirm"]
+        note.write_bytes(b"\xef\xbb\xbf" + whole)                              # an editor's mark in front of it hides nothing
+        self.assertIn("b.py", self.ask("undo", job=row["id"], seen=got["rev"], request_id="bom")["done"]["confirm"]["say"])
+        for bad in (whole[:40], b"[]", b"{}", b'{"in": true}', None):          # None: it is gone, and the later round tells of it
+            if bad is None:
+                note.unlink()
+            else:
+                note.write_bytes(bad)
+            now = self.ask("job", id=row["id"])["job"]
+            self.assertEqual((now["in_folder"], now["taken"], [x for x in now["can"] if x in ("accept", "undo")]), ("unknown", "yes", []))
+            self.assertIn(str(note), self.ask("job", id=row["id"])["heed"])
+            self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], request_id=f"6{bad and len(bad)}"))
+            self.no("changed", "confirm", token=ask["token"])
+            self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
+        note.write_bytes(whole)                                                # there again: as if nothing had been
+        self.assertTrue(self.ask("confirm", token=ask["token"])["done"]["job"]["undone"])
+        self.assertEqual([(self.work / n).exists() for n in ("b.py", "c.py")], [False, False])
+        for n, spoil in enumerate((lambda: note.write_bytes(b"{"), note.unlink)):
+            spoil()
+            now = self.ask("job", id=row["id"])["job"]
+            self.assertEqual(("bring_back" in now["can"], "undone" in now), (False, False))
+            self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id=f"7{n}"))
+            self.assertEqual([(self.work / x).exists() for x in ("b.py", "c.py")], [False, False])
+
+    def test_the_record_of_an_earlier_round_is_damaged(self):
+        """The later one does not know then that it goes on with that; it says so before it asks."""
+        row = self.copied("b.py=y = 2")
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        row = self.goes_on(got["job"], "c.py=z = 3", "2", mode="write")
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+        late, early = self.rounds()[:2]
+        (self.p.runs / early / "run.json").write_bytes(b"{")
+        now = self.ask("job", id=late)["job"]
+        self.assertIn(early, self.no("cannot", "undo", job=now["id"], seen=now["rev"], request_id="4"))
+        self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
 
     def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(self):
         row = self.copied("b.py=y = 2")
@@ -1115,6 +1183,37 @@ class TestUndo(Writes):
         self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id="b2")
         self.assertFalse((self.work / "new.py").exists())
 
+    def test_of_a_file_git_does_not_track_only_its_own_lines_go(self):
+        rows = [f"line {i}" for i in range(40)]
+        text = "\n".join(rows)
+        (self.work / "app.py").write_text(text, encoding="utf-8", newline="")            # there before, and not given to git
+        first = self.made("app.py=" + text.replace("line 10", "one") + ";h.py=h")
+        self.made("app.py=" + text.replace("line 10", "one").replace("line 30", "two"))
+        ask = self.ask("undo", job=first["id"], seen=self.ask("job", id=first["id"])["job"]["rev"], request_id="1")["done"]["confirm"]
+        self.assertTrue("app.py" in ask["say"] and "h.py" in ask["say"], ask["say"])
+        self.assertTrue(self.ask("confirm", token=ask["token"])["done"]["job"]["undone"])
+        self.assertEqual(((self.work / "app.py").read_text(encoding="utf-8"), (self.work / "h.py").exists()), (text.replace("line 30", "two"), False))
+
+    def test_of_a_file_git_does_not_track_the_same_line_stops_all_of_it(self):
+        rows = [f"line {i}" for i in range(40)]
+        text = "\n".join(rows)
+        (self.work / "app.py").write_text(text, encoding="utf-8", newline="")
+        first = self.made("app.py=" + text.replace("line 10", "one") + ";h.py=h")
+        self.made("app.py=" + text.replace("line 10", "one").replace("line 11", "two"))
+        now = (self.work / "app.py").read_bytes()
+        self.assertIn("app.py", self.no("cannot", "undo", job=first["id"], seen=self.ask("job", id=first["id"])["job"]["rev"], request_id="1"))
+        self.assertEqual(((self.work / "app.py").read_bytes(), (self.work / "h.py").exists()), (now, True))
+
+    def test_what_git_ignores_by_now_stays_and_the_rest_goes(self):
+        row = self.made("a.py=x = 1;build.log=log")
+        exclude = self.work / ".git/info/exclude"
+        exclude.write_text(exclude.read_text(encoding="utf-8") + "*.log\n", encoding="utf-8")
+        ask = self.ask("undo", job=row["id"], seen=row["rev"], request_id="1")["done"]["confirm"]
+        self.assertIn("build.log", ask["say"])
+        said = self.ask("confirm", token=ask["token"])["done"]["say"]
+        self.assertEqual([(self.work / n).read_text(encoding="utf-8") for n in ("a.py", "build.log")], ["x = 0\n", "log"])
+        self.assertIn("build.log", said)
+
     def test_two_yeses_at_once_undo_once(self):
         row = self.copied("b.py=y = 2")
         row = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
@@ -1141,6 +1240,41 @@ class TestUndo(Writes):
             self.no("unsure", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+
+    def test_a_copy_that_somebody_changed_since_is_not_what_comes_back(self):
+        row = self.made("a.py=x = 1;b.py=y = 1")
+        done = self.undone(row)[1]()
+        copies = {n: next(x for x in self.work.rglob(n) if ".ccx" in x.parts and "undo" in x.parts) for n in ("a.py", "b.py")}
+        for name, copy in copies.items():                  # one that was there before, and a new one
+            with self.subTest(name):
+                was, now = copy.read_bytes(), {x.name: x.read_bytes() for x in self.work.iterdir() if x.is_file()}
+                copy.write_bytes(b"x = 7")
+                got = self.no("cannot", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id=name)
+                self.assertIn(name, str(got))
+                self.assertEqual({x.name: x.read_bytes() for x in self.work.iterdir() if x.is_file()}, now)
+                copy.write_bytes(was)
+        for copy in copies.values():
+            copy.write_bytes(b"x = 7")
+        got = str(self.no("cannot", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="all"))
+        self.assertTrue("a.py" in got and "b.py" in got, got)
+        for name, copy in copies.items():
+            copy.write_bytes(b"x = 1" if name == "a.py" else b"y = 1")
+        self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("x = 1", "y = 1"))
+
+    def test_a_copy_that_cannot_be_read_just_then_comes_back_all_the_same(self):
+        """As one of an older ccx, whose note says nothing about the copies."""
+        row, real = self.made("a.py=x = 1;b.py=y = 1"), filemoves.print_of
+
+        def busy(f):
+            if ".ccx" in f.parts and "undo" in f.parts:
+                raise PermissionError(13, "in use", str(f))
+            return real(f)
+        with mock.patch.object(filemoves, "print_of", busy):
+            done = self.undone(row)[1]()
+        self.assertEqual(json.loads((self.p.runs / row["id"] / "back.json").read_text(encoding="utf-8"))["copies_are"], {})
+        self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("x = 1", "y = 1"))
 
     def test_what_could_only_be_undone_in_part_can_be_brought_back(self):
         (self.work / ".env").write_text("KEY=1\n", encoding="utf-8")                      # may hold a key: no copy is kept

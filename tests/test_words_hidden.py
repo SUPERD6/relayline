@@ -77,8 +77,12 @@ def test_what_carry_on_gives_the_next_ai():
     ("Authorization: OAuth2 hunter2 and go on", "Authorization: [redacted] and go on"),
     ("Authorization: Bearer `hunter2` and go on", "Authorization: [redacted]` and go on"),
     ("Authorization: Bearer 「hunter2」", "Authorization: [redacted]」"), ("Authorization: Bearer ``hunter2``", "Authorization: [redacted]``"),
-    ("Authorization: `Bearer hunter2` x", "Authorization: [redacted]` x"),
+    ("Authorization: `Bearer hunter2` x", "Authorization: `[redacted]` x"),
     ('curl -H Authorization:hunter2 "https://h/page"', 'curl -H Authorization:[redacted] "https://h/page"'),
+    ("**Authorization:** Basic hunter2 x", "**Authorization:** [redacted] x"), ("`Authorization`: Basic hunter2", "`Authorization`: [redacted]"),
+    ("Authorization: hunter2 \\nContent-Type: json", "Authorization: [redacted] \\nContent-Type: json"),
+    ("UID=sa;PWD=$hunter2;", "UID=sa;PWD=[redacted];"), ("UID=sa; Pwd=/hunter2;", "UID=sa; Pwd=[redacted];"), ("user=sa pwd=~Hunter2x y", "user=sa pwd=[redacted] y"),
+    ("UID=sa;  Pwd=/hunter2", "UID=sa;  Pwd=[redacted]"), ("pwd=$PASS!hunter2", "pwd=[redacted]"),
     ("Server=db;Pwd=$hunter2;", "Server=db;Pwd=[redacted];"), ("MYSQL_PWD=/hunter2 x", "MYSQL_PWD=[redacted] x"),
     ("with --pass = hunter2 now", "with --pass = [redacted] now"), ("uid=me;pwd=hunter2", "uid=me;pwd=[redacted]"),
     ("用mysql -uroot -phunter2 登录", "用mysql -uroot -p[redacted] 登录"), ("out\\nmysql -phunter2 x", "out\\nmysql -p[redacted] x"),
@@ -104,7 +108,7 @@ def test_a_mask_that_was_there_hides_nothing_beside_it(text):
     "./app -url=https://h/page", "chrome --user-data-dir=C:\\Users\\x", "add --token handling to it", "(the --token option).",
     "the --token option，然后", "ssh://git@github.com/x", '["https://a.com","x@y.z"]', "git push -u origin a:b", "run mysql -p and type it",
     "Authorization: required for all", "password=[redacted]，然后修复", "docker run --user=1000:1000 img", "./scan -u=https://h/page",
-    "run `docker run -u 1000:1000`", "用 docker run -u 1000:1000，然后重启", "mysql 和 docker run -p 3306:3306，然后", "PWD=/home/me/proj make",
+    "run `docker run -u 1000:1000`", "用 docker run -u 1000:1000，然后重启", "mysql 和 docker run -p 3306:3306，然后", "PWD=/home/me/proj make", "pwd=/home/me/proj ok", "pwd=$(pwd)", "OLDPWD=$HOME x",
     "docker run -u $(id -u):$(id -g) img", "mysql -u root --password= -h 127.0.0.1 db", "--key = the column to sort by"])
 def test_what_only_looks_like_one_stays(text):
     assert transcript.redact_words(text) == text
@@ -113,6 +117,7 @@ def test_what_only_looks_like_one_stays(text):
 def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
+    transcript.redact_words("Authorization: " + "*(" * 4000)
     assert time.process_time() - began < 5
 
 

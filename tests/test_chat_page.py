@@ -1092,6 +1092,22 @@ def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypa
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_to_heed_is_shown_while_it_waits_for_an_answer_too(served, tmp_path, monkeypatch):
+    look, one = chatdesk_sample.Sample._look, chatdesk_sample.Sample._job
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "needs": [
+        {"id": "n-ask", "kind": "question", "ask": "Which one?", "options": [], "job": "s1"}]})
+    monkeypatch.setattr(chatdesk_sample.Sample, "_job", lambda self, asked: (
+        lambda d: {**d, "job": {**d["job"], "need": "n-ask", "state": "needs_the_person"}, "heed": "a note is damaged\nput it back"})(one(self, asked)))
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job .ask')")
+        assert b.evaluate("[...document.querySelectorAll('#job .proof.warm div')].map(n=>n.innerText).join('|')") == "a note is damaged|put it back"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_a_page_whose_ccx_is_gone_says_what_to_do(served, tmp_path, monkeypatch):
     news = chatdesk_sample.Sample._changes
     monkeypatch.setattr(chatdesk_sample.Sample, "_changes", lambda self, asked: news(self, {**asked, "wait": .5}))

@@ -28,10 +28,10 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     return r.returncode, z_names(r.stdout)
 
 
-def blobs(repo: Path, raw: list[str], keep: bool = False) -> dict[str, str]:
+def blobs(repo: Path, raw: list[str], keep: bool = False, exact: bool = False) -> dict[str, str]:
     """{name: the id git would give its text now} of these untracked files, to tell later which were committed as they
     are; without those that are links or behind one, not there, too many or too long, and those after one that git
-    cannot read. `keep`: git keeps the text too, byte for byte."""
+    cannot read. `exact`: the id of its bytes as they are, line ends too; `keep`: git keeps these."""
     left, names, real = MARK_HASH_TOTAL, [], [unquoted(x) for x in raw[:MARKS_MAX] if _readable(x)]
     outside = behind_link(repo, real)
     for n in real:
@@ -46,7 +46,7 @@ def blobs(repo: Path, raw: list[str], keep: bool = False) -> dict[str, str]:
             names.append(n)
     if not names:
         return {}
-    r = subprocess.run([git_exe(repo), "hash-object", *(("-w", "--no-filters") if keep else ()), "--stdin-paths"], cwd=repo, capture_output=True, env=real_objects(),
+    r = subprocess.run([git_exe(repo), "hash-object", *(("-w",) if keep else ()), *(("--no-filters",) if keep or exact else ()), "--stdin-paths"], cwd=repo, capture_output=True, env=real_objects(),
                        input="".join(f"{n}\n" for n in names).encode())
     return dict(zip(names, r.stdout.decode("ascii", "replace").split()))
 

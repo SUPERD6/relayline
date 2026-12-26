@@ -24,6 +24,7 @@ from .config import paths
 from .fence import block
 from .ledger import midnight
 from .printed import one_line
+from .prompts import still_asked
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
@@ -42,7 +43,7 @@ SUMMARY = re.compile(r"""(?ix) \s* (?: [\W_]* | =+\ .*\ =+ | \d+\ (?:passed|fail
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
-NOT_PASSED, CUT = "its check did not pass: ", 780     # CUT: from here on workspace.run_check may have kept only the end
+NOT_PASSED = "its check did not pass: "
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
@@ -234,7 +235,8 @@ def _reason(rec: dict, error: str | None) -> str:
     if rec.get("kind") in ("check_failed", "check_broken") or check.get("passed") is False:
         return NOT_PASSED + _end(_safe(_of_check(check)))
     if rec.get("kind") in ("review_issues", "review_failed"):
-        return "the review found: " + _safe("; ".join(map(str, review.get("issues_full") or review.get("issues") or [])))
+        found = review.get("issues_full") or review.get("issues") or [review.get("summary_full") or review.get("summary") or "it does not say what"]
+        return "the review found: " + _safe("; ".join(map(str, found)))
     if rec.get("kind") in ("no_answer", "no_changes"):       # its own words say that all is well
         return "it said done and gave no answer" if rec["kind"] == "no_answer" else "it said done and changed no file"
     if result.get("status") == PARTIAL:
@@ -245,7 +247,7 @@ def _reason(rec: dict, error: str | None) -> str:
 def _same(text: str) -> str:
     """Without what differs between two runs of the same thing: times, addresses, and the folder a file is in."""
     text = re.sub(r"\S*[\\/](?=\S)", "", text[:4000].lower())      # slow on a long one
-    text = re.sub(r"0x[0-9a-f]+|duration_ms:? [\d.]+|goroutine \d+|(?<=' )\(\d+\)(?= panicked)|\d{4}-\d\d-\d\d[t ]?|\d+:\d\d(:\d\d)?|\d+(\.\d+)?\s*(ms|s|sec|seconds?)\b", "#", text)
+    text = re.sub(r"0x[0-9a-f]+|duration_ms:? [\d.]+|goroutine \d+|(?<=' )\(\d+\)(?= panicked)|\d{4}-\d\d-\d\d[t ]?|\d+:\d\d(:\d\d)?|\(cached\)|\d+(\.\d+)?\s*(ms|s|sec|seconds?)\b", "#", text)
     return " ".join(text.split())
 
 
@@ -253,7 +255,7 @@ def _try(it: dict, rec: dict, error: str | None = None) -> dict:
     said = same = _reason(rec, error)
     if said.startswith(NOT_PASSED):                 # all of what is left of its output: the last lines alone may be the same
         same = _of_check(rec.get("check") or {})                                        # for different errors
-        more = same.partition("\n")[2] if len(same) >= CUT else ""        # its first line may begin at another place each time
+        more = same.partition("\n")[2] if (rec.get("check") or {}).get("tail_cut") else ""     # its first line begins anywhere
         if any(not SUMMARY.fullmatch(x) for x in more.splitlines()):      # unless it is all that says anything
             same = more
     return {"at": time.time(), "run": rec.get("run_id"), "to": rec.get("to"),
@@ -268,7 +270,8 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
     a question goes to them and its piece waits, the others go on; a part that is done goes on with the rest; the same
     error twice running is not tried a third time. With a yes or without, a usage limit counts as no try."""
     result, session = _result(rec), bool(rec.get("session_id"))
-    if nod and status == "blocked" and why in (None, PARTIAL) and (ask := _question(rec, result)):
+    unfinished = rec.get("kind") == "check_failed" and still_asked(result)             # no wonder that its check did not pass
+    if nod and (status == "blocked" and why in (None, PARTIAL) or unfinished) and (ask := _question(rec, result)):
         return {"status": "todo", "resume": session and "answer", "questions": [
             *it.get("questions", []), decisions.new(it, ask)]}
     if status == "failed" and pressure:

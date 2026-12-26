@@ -267,7 +267,7 @@
     return list.map(a => {
       const p = {w: agentName(a.who), look: a.look_at || "", do: a.do, path: a.path || ""};
       return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
-        + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
+        + `<span class="said">${esc(a.title)}</span>${a.against ? `<span class="do">${t("ask_against", {what: a.against})}</span>` : ""}<span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
         + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
         + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}${a.kind === "big" ? " " + t("ask_leave") : ""}</span></div>`;
     }).join("");

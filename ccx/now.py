@@ -9,6 +9,7 @@ from pathlib import Path
 from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
+from .transcript import redact_words
 
 HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
             "active": "Sessions in this folder",
@@ -119,7 +120,7 @@ def _asked(asks):
     """What waits for the person and is no run or piece (ccx/waiting.py)."""
     for x in asks:
         yield {"source": "ask", "status": "only you" if x["kind"] == "big" else x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
-               "do": x["do"], "at": x["at"]}
+               "do": x["do"], "at": x["at"], **({"against": x["against"]} if x["against"] else {})}
 
 
 def _checkpoints(root, items, reader):
@@ -171,7 +172,7 @@ def _checkpoints(root, items, reader):
             yield {"source": "checkpoint", "task": folder.name, "title": viewdata._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
-                   "next": current.get("reason") or current.get("title"),
+                   "next": redact_words(str(current.get("reason") or current.get("title") or ""), commits=True) or None,
                    "facts": {"state": state, "step": current.get("n")},
                    "_saved": None if state == "running" else _saved_at(task, folder)}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
@@ -239,7 +240,7 @@ def _mark_later(items):
 
 
 def _short(value, size=60):
-    text = printed.spaced(str(value)).encode("utf-8", "replace").decode("utf-8")
+    text = printed.spaced(redact_words(str(value), commits=True)).encode("utf-8", "replace").decode("utf-8")       # masked before the cut
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -255,7 +256,8 @@ def _line(row):
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
     if row["source"] == "ask":     # what to type is not cut: half a line is of no use (ccx/waiting.py made it one line)
-        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {row['do']}"
+        against = f" · speaks against it: {row['against']}" if row.get("against") else ""
+        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])}{against} · you: {row['do']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):

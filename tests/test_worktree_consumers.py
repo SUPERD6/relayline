@@ -215,7 +215,7 @@ def test_worktree_aliases_share_paths_and_project_keys(tmp_path, path_alias, loc
     assert ledger.check_key("check", str(alias_wt / "src")) == ledger.check_key("check", str(wt / "src"))
     monkeypatch.setattr(lanes, "commit_block", lambda rec: None)
     monkeypatch.setattr(workspace, "_git", lambda cwd, *args: (0, "ccx/run-with-a-long-name"))
-    fields, _ = workqueue._tree_fields({"cwd": str(alias_wt), "mode": "write"})
+    fields, _ = workqueue._tree_fields({"cwd": str(alias_wt), "mode": "write"}, root)
     assert fields["worktree"] == str(wt)
     p = Paths(tmp_path / "hub")
     for rid, cwd in (("project", alias_root), ("subdir", alias_root / "src"), ("worktree", alias_wt)):

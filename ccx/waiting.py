@@ -24,7 +24,8 @@ def asks(p, project: Path | None = None, scratch=(), counted=()) -> tuple[list[d
     """(what waits, newest first; how many records of it could not be read).
     Each: kind (job | big | held | issue | queue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
     sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI
-    whose settings changed), url, who (the AI that asked), at, path, root (the project it is about, a Path; None: not known, so it
+    whose settings changed), url, who (the AI that asked), against (what speaks
+    against saying yes, or None), at, path, root (the project it is about, a Path; None: not known, so it
     is told everywhere), test (that is a temporary folder). `project`: only what is about its repository. `counted`:
     files the caller could not open and has counted already."""
     out, bad = [], 0
@@ -67,8 +68,11 @@ def _about(path: Path, home: Path) -> bool:
 
 
 def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
-    row = {"id": rid, "title": printed.one_line(title, 300), "why": printed.one_line(why, 300), "do": do, "cmd": None,
-           "look_at": None, "of": None, "url": None, "who": None, **more}
+    from .transcript import redact_agreed, redact_words
+    title, why = (printed.one_line(redact_words(str(x or ""), commits=True), 300) for x in (title, why))    # before the cut
+    against = printed.one_line(redact_agreed(str(more.get("against") or "")), 900)                          # a check's line, say
+    row = {"id": rid, "title": title, "why": why, "do": do, "cmd": None,
+           "look_at": None, "of": None, "url": None, "who": None, **more, "against": against or None}
     return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
 
 
@@ -103,7 +107,8 @@ def _only(r):
     do = f"if you agree, type `{cmd}` in a terminal; {leave}" if cmd else (
         f"if you agree, do it yourself in {holds.plain(r['folder'])}: it cannot be shown as one line that is safe to copy; {leave}")
     return (_row("big", r["id"], r["said"], f"only you may {onlyperson.WORDS[r['what']]}", do,
-                 f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None), r["folder"], None)
+                 f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None,
+                 against=r.get("against")), r["folder"], None)
 
 
 def _held(p):

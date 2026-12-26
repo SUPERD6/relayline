@@ -11,7 +11,8 @@ from . import decisions, holds, ledger, notin, project, queue as wq, staging, wh
 from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
-from .queueruns import asked_to_stop
+from .queueruns import asked_to_stop, item_runs, runner
+from .osproc import pid_alive
 
 
 def root_of(a) -> Path:
@@ -67,6 +68,7 @@ def _check_retry(q: dict, i: str, gate: bool) -> None:
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     """What `ccx q done` writes. A yes whose work git does not show in the project goes to `loose` as well."""
+    refuse_at_work(root, it)
     settled = wq.verdict_fields(it, ok)
     if not ok or not it.get("worktree") or it.get("merged"):
         return settled
@@ -78,6 +80,26 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     if held is not None:
         loose.append(it["id"])
     return {**settled, **(held or {})}
+
+
+def refuse_at_work(root: Path, it: dict) -> None:
+    """No verdict on a piece while an AI works on it: what waits on it would start before the work is there, and the result
+    would no longer be written down. One whose `ccx q run` was cut off can be settled by hand, also while a program that its AI
+    left behind still runs."""
+    if it["status"] != "doing":
+        return
+    from .recover import left_running
+    from .runners import ccx_alive, unreaped
+    p, i = paths(), it["id"]
+    runs = item_runs(p, root, it)
+    at_it = runner(root)                       # and it took up this piece, not one that is left from before
+    at_it = at_it and it["updated"] >= (at_it.get("started") or 0)
+    if not (at_it or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and pid_alive(r["pid"])
+                                and not unreaped(r["pid"]) and left_running(r, p.runs / r["run_id"]) for r in runs)):
+        return
+    run = runs[-1]["run_id"] if runs else it.get("live")
+    raise ValueError(f"{i} is at work now, so it has no result to judge yet; nothing was recorded. Wait until it has ended"
+                     + (f" (`ccx show {run} --wait`), or stop it first (`ccx stop {run}`)" if run else "") + ", then say it again")
 
 
 def held_for_merge(root: Path, now: dict, *, again: bool = False) -> dict | None:
@@ -251,6 +273,11 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
         return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
     roots = dict.fromkeys((Path(asked) if asked else None, repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
+
+
+def lists_of(record: dict) -> list[Path]:
+    """The folders of the queues that this run is a piece of."""
+    return list(dict.fromkeys(root for root, _ in _verdict_queues(record)))
 
 
 def leave_out(record: dict) -> None:

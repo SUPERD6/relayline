@@ -507,8 +507,8 @@ class Reads:
         for x in asks:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
-                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"], self.p, lang),       # its title: somebody wrote that
+                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200, commits=True), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"] + (f"; speaks against it: {x['against']}" if x.get("against") else ""), self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
@@ -544,7 +544,7 @@ class Reads:
         after = "ask_leave" if x["kind"] == "big" else "ask_again" if x["kind"] == "job" and x["need"] not in ("job_other", "job_again") else None
         return clean(" ".join(filter(None, (say("ask_" + x["need"], self.p, lang=lang, **words), x["cmd"] and f"`{x['cmd']}`",
                                             x["url"] or x["kind"] == "issue" and x["id"],
-                                            after and say(after, self.p, lang=lang, **words)))))
+                                            after and say(after, self.p, lang=lang, **words)))), commits=True)
 
     # ---- for one caller ----
 
