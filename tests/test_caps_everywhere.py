@@ -284,9 +284,9 @@ class TestQueueDay(Day):
 
 
 class TestAccounts(Day):
-    """An agent whose account has no `daily_usd` of its own, beside one that has."""
+    """An agent whose account's own `daily_usd` is above the total, beside one that has less."""
     CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1.0},
-                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}}}, "run": {"paid_daily_usd": 2.0}}
+                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}, "daily_usd": 9.0}}, "run": {"paid_daily_usd": 2.0}}
 
     def begin(self, n):
         from time import strftime, time
@@ -378,10 +378,10 @@ class TestTotal(Day):
         self.assertEqual((rec["kind"], rec["max_usd"]["day"]["setting"]), ("max_usd", "run.paid_daily_usd"))
         self.assertIn("(run.paid_daily_usd = 0.0001)", rec["error"])
 
-    def test_without_a_cap_of_its_own_the_total_holds(self):
+    def test_without_a_cap_of_its_own_the_usual_one_and_the_total_hold(self):
         cfg = {"providers": {"x": {"agent": "claude", "env": {}}}, "run": {"paid_daily_usd": 2}}
-        self.assertEqual([x[0] for x in daymoney.limits(cfg, "x")], [2.0])
-        self.assertEqual(daymoney.limits({**cfg, "run": {"paid_daily_usd": 0}}, "x"), [])
+        self.assertEqual([x[0] for x in daymoney.limits(cfg, "x")], [1.0, 2.0])
+        self.assertEqual([x[0] for x in daymoney.limits({**cfg, "run": {"paid_daily_usd": 0}}, "x")], [1.0])
 
 
 class TestConnection(Day):

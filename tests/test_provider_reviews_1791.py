@@ -18,7 +18,7 @@ from test_review_who_can import CODEX, TestTheReceipt as _Receipt  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import learn, paidreview, prompts, readsearch, review  # noqa: E402
+from ccx import learn, paidreview, prompts, readsearch, review, writers  # noqa: E402
 from ccx.agents.claude_start import no_shell  # noqa: E402
 from ccx.cli import parse  # noqa: E402
 from ccx.commands.common import cash_ready  # noqa: E402
@@ -287,9 +287,14 @@ class TestAReadRun(DeepSeekEnv):
         self.assertIn("Bash", argv[argv.index("--tools") + 1])
 
     def test_a_provider_without_a_daily_limit_reviews_nothing(self):
-        cfg = {"providers": {"own": {"agent": "claude", "env": {}}}}
+        cfg = {"providers": {"own": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "k"}}}}
         self.assertIn("no daily_usd is set", paidreview.not_payable(cfg, "own", "m", None))
         self.assertIn("no daily_usd is set", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
+        self.assertEqual(paidreview.not_payable({**cfg, "run": {"paid_daily_usd": 2}}, "own", "m", None), "")      # the person's own total
+        with mock.patch("ccx.daymoney.left", return_value=(-1, "today's budget is used up")):      # what is refused tomorrow too is not waited for
+            for more, who in (({}, []), ({"run": {"paid_daily_usd": 2}}, ["own"])):
+                later = paidreview.done_for_today(None, {**cfg, **more}, {"own:m": "x"}, (writers.Writer("codex", "openai"),))
+                self.assertEqual([x["who"] for x in later], who)
         for odd in ("1 USD", [1]):                    # says so and the next one reviews; it does not end the review
             cfg["providers"]["own"]["daily_usd"] = odd
             self.assertIn("own: ", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
