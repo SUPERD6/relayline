@@ -36,7 +36,7 @@
 | [lead-slim](lead-slim.zh.md) | `lead.slim_small`：小任务时给主导会话更短的指引 |
 | [review-contract-diag](review-contract-diag.zh.md) | `review.contract_diag`：审查前的离线契约诊断，不改任何判定 |
 | [self-first](self-first.zh.md) | `routing.default self_first`：优先在当前对话里自己做 |
-| [small-tasks](small-tasks.zh.md) | `routing.small_self_run`：小任务不外派；`routing.strict_escalate`：无检查的写任务跳过最便宜的一档 |
+| [small-tasks](small-tasks.zh.md) | 小任务由你正在用的 AI 自己做，不外派；`routing.small_self_run`：AI 自己直接跑的 `ccx run` 也拦；`routing.strict_escalate`：无检查的写任务跳过最便宜的一档 |
 | [late-review](late-review.zh.md) | `review.late`：现在没人能审的活先标上，之后自动补审（实验性） |
 | [test-review](test-review.zh.md) | `review.mode tests`：独立审查员根据任务写测试 |
 | [timeouts](timeouts.zh.md) | 每次尝试的 `defaults.timeout_sec`，以及超时的运行留下什么 |

@@ -184,7 +184,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `routing.require_ready`（`true`） | 优先已安装且有本地登录证据的 CLI | 普通功能 |
 | `routing.auto_paid`（`false`） | 按量付费的那家只在你点名，或者写进 `[review]` 当审查者时才用；`true`：密钥放好以后，`--to auto` 也可以选它（不超过它的 `daily_usd`） | 实验性（只用假程序测过） |
 | `routing.default`（`auto`） | `self_first`：先自己做的派活门（[self-first](self-first.zh.md)） | 实验性（未实测） |
-| `routing.small_self`（`false`） | `route` 和 `propose` 建议小活自己做（[小任务](small-tasks.zh.md)） | 实验性（等实测一轮支持） |
+| `routing.small_self`（`true`） | `route` 和 `propose` 建议小活自己做；点名交给谁的照派（[小任务](small-tasks.zh.md)） | 2026-12-26 起默认开，维护者看 pg1 的结果定的；「1 个文件」这个界线没测过 |
 | `routing.small_self_by`（`files`）、`routing.small_self_files`（1） | “小”按什么量：文件数，或 `cost` | `cost`：实验性 |
 | `routing.small_self_overhead_usd`（0.035）、`routing.small_self_quota`（0.9） | `cost` 的门槛，和用到多少额度后小活照旧委派 | 实验性（0.035 是 pg1 账本中位数） |
 | `routing.small_self_run`（`false`） | 对主导拒绝小活的 `ccx run`；`--force` 可绕过 | 实验性 |

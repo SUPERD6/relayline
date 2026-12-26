@@ -862,7 +862,7 @@ def _run_task(a, admission, held) -> int:
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
     from ..small_tasks import enabled, run_advice
-    if enabled(cfg, "small_self_run") and not before:
+    if enabled(cfg, "small_self_run") and not before and not picked_tier(cfg):      # a picked tier: run it, as before
         text = _brief(a)
         # Cache stdin too: the ordinary foreground/background path still needs the same brief.
         a.brief, a.brief_file = [text], None
@@ -920,7 +920,7 @@ def _run_task(a, admission, held) -> int:
         if preauth:
             spec["tier_preauth"] = True          # the tier decided who does it: no random A/B self-run, no trial
         else:
-            # a proposal the picked tier planned "self" was never offered: sending it out is the lead's own call
+            # a proposal the picked tier planned "self", or a small task's, was never offered: sending it out is the lead's own call
             proposal = proposals.get(p, a.proposal)
             if not proposal and not dry_run:
                 raise ValueError(f"no proposal {a.proposal!r} (`ccx propose` prints its id)")
@@ -2239,8 +2239,12 @@ def _route_pick(a) -> dict:
         if routing_mode(cfg) == "off":
             _routing_off(route)
         else:
+            # a tier the person picked that says self has decided already; one that is only shown has not. An agent
+            # with no price rows gets a tier and no rung (#1235): it would be sent out too
+            tp = route.get("policy") or {}
             _small_self(p, cfg, route, a, lead_ctx,
-                        delegates=bool(route.get("rung")) and (route.get("policy") or {}).get("mode") != "self")
+                        delegates=(bool(route.get("rung")) or route.get("tier") not in (None, "T0"))
+                        and not (tp.get("explicit") and tp.get("mode") == "self"))
         _lead_by_task(cfg, route, a)    # after `choice`: its built-in pick wins over builtin_model
         return route
     r = router.classify(" ".join(a.text), a.files)
@@ -2276,15 +2280,16 @@ def _route_pick(a) -> dict:
 
 
 def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) -> None:
-    """P0-6, `routing.small_self` (off unless set): a task that would cost less to do yourself than delegating's
+    """P0-6, `routing.small_self` (on as shipped): a task that would cost less to do yourself than delegating's
     fixed cost is advised as do-it-yourself instead of delegated. By `small_self_by`: files (default, #200's rule) =
     at most small_self_files source files; cost (experimental) = plan.self_cost (requests x your conversation's
     size, plus the files read) under `small_self_overhead_usd` (the lead's own share of a delegation: brief, wait,
-    acceptance; pg1 ledger median $0.035), scaled to your conversation and model. --minutes does not gate it, so the agent-delegate offer path, which passes 15+
-    minutes, is covered. Advice only: `ccx run` and the rung, ladder and tier plan are unchanged; a self/ccx `choice`
-    is turned to self, its pick kept as `recommend_before`. Not when the person picked a tier (its rules win),
-    --needs names what only a ccx run gives, the lead's context is large, or the lead's own quota is tight
-    (docs/maintenance.md, section 3)."""
+    acceptance; pg1 ledger median $0.035), scaled to your conversation and model. --minutes below that does not gate it, so the agent-delegate offer path,
+    which passes 15+ minutes, is covered. Advice only: `ccx run` and the rung, ladder and tier plan are unchanged; a self/ccx `choice`
+    is turned to self, its pick kept as `recommend_before`. It holds whatever tier the person
+    picked: one that sends small tasks out (save, cheapest) does so only when this rule is off or steps aside. It steps
+    aside with an explicit --mode read, an estimate of [policy.bands] large_minutes or more, --needs for what only a
+    ccx run gives, a large context of the lead's, or a tight quota of the lead's (docs/small-tasks.md)."""
     from ..plan import _rnum, self_cost
     rc = cfg.get("routing") or {}
     on = rc.get("small_self", False)
@@ -2292,8 +2297,9 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
         return
     by = "cost" if str(rc.get("small_self_by", "files")).strip().lower() == "cost" else "files"
     files, src = int(getattr(a, "files", 0) or 0), "--files"
-    if not files and (route.get("objective") or {}).get("files_named"):
-        files, src = int(route["objective"]["files_named"]), "brief"
+    named = route.get("objective") or {}
+    if not files and named.get("files_named") and not named.get("only_docs"):     # a plan it names is not its size
+        files, src = int(named["files_named"]), "brief"
     requests = getattr(a, "requests", None)
     if requests is not None and requests <= 0:
         raise ValueError("--requests must be more than 0")
@@ -2302,10 +2308,13 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
     if by == "cost" and not files and not requests:
         return                                      # nothing to size it by: routing as before
     lead = (a.lead or "").split(":")[0] or _caller(None)
-    pol = cfg.get("policy") or {}
+    bands = (cfg.get("policy") or {}).get("bands") or {}
     skip = None
-    if picked_tier(cfg):
-        skip = f"you picked tier {picked_tier(cfg)} (policy.picked): its rules decide"
+    minutes, long = getattr(a, "minutes", None), _rnum(bands, "large_minutes", 45)
+    if getattr(a, "mode", None) == "read":
+        skip = "--mode read asks for a reader (a review, a second opinion), not for an edit"
+    elif minutes and minutes >= long:
+        skip = f"{minutes:g} minutes of work is not a small task (from {long:g} on, policy.bands.large_minutes)"
     elif set(x for x in (getattr(a, "needs", None) or "").split(",") if x) & {"undo", "worktree", "other-vendor",
                                                                              "resume"}:
         skip = "--needs asks for what only a ccx run gives"
@@ -2316,7 +2325,7 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
             lead_ctx = context.lead_now(lead, lead_session_id(lead)) or 0
         except Exception:  # noqa: BLE001 — no reading: self_cost uses a fresh conversation's size
             lead_ctx = 0
-    if not skip and lead_ctx >= int((pol.get("bands") or {}).get("lead_ctx_large", 150000)):
+    if not skip and lead_ctx >= _rnum(bands, "lead_ctx_large", 150000):
         skip = f"your context is large ({lead_ctx} tokens): each turn of your own re-reads it"
     elif not skip:
         q = (route.get("choice") or {}).get("quota")       # three_way already read it
@@ -2437,6 +2446,9 @@ def cmd_propose(a) -> int:
     elif (route.get("self_first") or {}).get("applied"):
         out.update(worth_offering=False, authorized=False, recommend="self", why=route["self_first"]["why"],
                    say=None, next="not worth offering: do it yourself (routing.default=self_first)")
+    elif (route.get("small_self") or {}).get("applied"):      # before a picked tier: it holds in every tier
+        out.update(worth_offering=False, authorized=False, recommend="self", why=route["small_self"]["why"],
+                   say=None, next="not worth offering: do it yourself, nothing to ask (routing.small_self)")
     elif tp.get("explicit") and tp.get("mode"):
         # the person picked this tier in their settings (policy.picked): it pre-authorises what the tier delegates
         # (docs/DECISIONS.md, tiers). worth_offering agrees with authorized: true when the tier delegates (a skill
@@ -2460,9 +2472,6 @@ def cmd_propose(a) -> int:
                               ", then accept by its check + review (on review_failed, its hint)"))
             if mode == "direct":
                 out["may_be_wrong"] = True
-    elif (route.get("small_self") or {}).get("applied"):
-        out.update(worth_offering=False, recommend="self", why=route["small_self"]["why"],
-                   say=None, next="not worth offering: do it yourself, nothing to ask (routing.small_self)")
     else:
         worth = (c.get("recommend") == "delegate")
         out.update(worth_offering=worth, recommend=c.get("recommend"), why=c.get("why"),
@@ -2490,6 +2499,8 @@ def cmd_propose(a) -> int:
                                               "error") if k in tp}
         if route.get("routing_mode") == "off":
             out["tier"]["note"] = "informational: routing.mode is off, nothing is delegated"
+        elif (route.get("small_self") or {}).get("applied"):
+            out["tier"]["note"] = "informational: a small task stays with you in every tier (routing.small_self)"
         elif not tp.get("explicit"):
             out["tier"]["note"] = "informational: no tier picked, the offer-first rule above applies"
         elif not tp.get("mode"):
