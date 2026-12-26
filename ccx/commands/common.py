@@ -1,6 +1,7 @@
 """Helpers shared by the command modules (output, caller/lead detection, routing resolution)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -61,12 +62,12 @@ def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped:
     from ..winproc import BACKGROUND as kw   # hidden console: its git/codex/claude calls pop no windows
     args = [x for x in args if x != "--bg" and (not (x[:5] == "--usu" and "--usual-cap".startswith(x)) or lead.by_connection())]
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "w", encoding="utf-8") as lf, tempfile.TemporaryFile() as given:
-        if piped is not None:
+    with open(log, "w", encoding="utf-8") as lf, contextlib.nullcontext() if piped is None else tempfile.TemporaryFile() as given:
+        if given:
             given.write(piped.encode(getattr(sys.stdin, "encoding", None) or "utf-8", "surrogateescape"))
             given.seek(0)
         return subprocess.Popen([*ccx_argv(), *args], stdout=lf,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL if piped is None else given, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
+                                stderr=subprocess.STDOUT, stdin=given or subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
                                 cwd=cwd or os.getcwd(), **kw)
 
 

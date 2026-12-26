@@ -61,6 +61,25 @@ class TestSiteBuild(unittest.TestCase):
             self.assertEqual((site / "demo" / "index.html").read_text(), "demo")
             self.assertEqual([p.name for p in Path(d).iterdir()], ["_site"])
 
+    def test_what_was_put_there_during_the_build_stays(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d, site = Path(d), Path(d) / "_site"
+            self.assertEqual(self.build().returncode, 0)
+            r = self.build("build = b.sample_dashboard", "def slow(out): build(out); open('_site/mine.html', 'w').close()", "b.sample_dashboard = slow")
+            self.assertIn("added or changed since: mine.html", r.stderr)
+            self.assertTrue((site / "mine.html").exists() and (site / "index.html").exists())
+
+    def test_an_old_site_that_cannot_be_put_back_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            self.assertEqual(self.build().returncode, 0)
+            r = self.build("from pathlib import Path", "real = Path.rename", "def held(a, to):",
+                           "    if to.name == '_site': raise OSError('held')", "    return real(a, to)", "Path.rename = held")
+            kept = [p for p in self.d.iterdir()]
+            self.assertEqual(len(kept), 1, r.stderr)
+            self.assertIn(str(kept[0]), r.stderr)
+            self.assertTrue((kept[0] / "index.html").exists())
+
     @unittest.skipIf(sys.platform == "win32", "links need a right there")
     def test_a_link_is_not_followed(self):
         with tempfile.TemporaryDirectory() as d:

@@ -104,31 +104,41 @@ def not_ours(out: Path) -> str:
     return f"added or changed since: {', '.join(other[:5])}{' ...' if len(other) > 5 else ''}" if other else ""
 
 
+def look(out: Path) -> None:
+    if why := not_ours(out):
+        raise SystemExit(f"{out} is not only what this script built ({why}). Nothing was built or removed: give --out a new or "
+                         "an empty folder, or move this one away yourself")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "_site"))
     given = Path(ap.parse_args().out)
     out = given.parent.resolve() / given.name if given.name not in ("", "..") else given.resolve()    # a link stays one
-    why = not_ours(out)
-    if why:
-        raise SystemExit(f"{out} is not only what this script built ({why}). Nothing was built or removed: give --out a new or "
-                         "an empty folder, or move this one away yourself")
+    look(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".ccx-site-", dir=out.parent) as d:
-        new, old = Path(d) / "new", Path(d) / "old"
+        new = Path(d) / "new"
         shutil.copytree(ROOT / "site", new)
         shutil.copytree(ROOT / "docs" / "assets", new / "assets")
         sample_dashboard(new / "demo" / "index.html")
         (new / ".nojekyll").write_text("", encoding="utf-8")       # serve files as they are
         (new / MADE).write_text(json.dumps(_sums(new), indent=1, sort_keys=True), encoding="utf-8", newline="\n")
+        look(out)                                                  # again: the build took a while
+        old = Path(d + "-old")                                     # not in `d`, which goes away whatever happens
         if out.exists():
             out.rename(old)
         try:
             new.rename(out)
-        except OSError:
+        except OSError as e:
             if old.exists():
-                old.rename(out)
+                try:
+                    old.rename(out)
+                except OSError:
+                    raise SystemExit(f"could not put the new site at {out} ({e}), nor the old one back: it is at {old}") from e
             raise
+        if old.exists():
+            shutil.rmtree(old)
     print("built", out, "->", sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()))
     return 0
 

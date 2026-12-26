@@ -2767,8 +2767,8 @@ def register(sub) -> None:
     rs.add_argument("--brief-file")
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
-    rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text or "
-                    "--brief-file); wait for it with `ccx show <run_id> --wait`")
+    rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text, "
+                    "--brief-file, or - for stdin); wait for it with `ccx show <run_id> --wait`")
     rs.add_argument("--wait", type=float, metavar="SECONDS", help="with --bg: wait up to this long in the same call "
                     "and print the final result, as ccx run --bg --wait")
     rs.add_argument("--env-fixed", action="store_true", help="resume a run that stopped on an environment problem "
