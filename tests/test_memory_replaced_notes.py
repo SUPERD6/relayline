@@ -318,3 +318,28 @@ def test_legacy_replacement_of_two_archived_copies_is_visible_before_compact(mon
     assert [e["seq"] for e in memory.search(p, ["alpha", "beta"])] == [3]
     memory.compact(p)
     assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer beta"]
+
+
+def test_numbers_that_start_again_do_not_end_the_new_notes(notes):
+    """The snapshot's notes section was rewritten by hand: numbering starts again, the archive has the old numbers."""
+    memory.add(notes, "old one", by="claude")
+    memory.add(notes, "old two", by="claude", supersedes=1)
+    memory.compact(notes)
+    notes.memory_index.write_text("# my own context\n", encoding="utf-8")
+    for text, old in (("keep me", None), ("drop me", None), ("new two", 2)):
+        memory.add(notes, text, by="claude", supersedes=old)
+    assert [e["text"] for e in memory.live_entries(notes)] == ["keep me", "new two"]
+    memory.compact(notes)
+    text = notes.memory_index.read_text(encoding="utf-8")
+    assert "keep me" in text and "new two" in text and "drop me" not in text
+
+
+def test_a_shared_number_does_not_end_an_unrelated_note():
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+    with memory.open_append(memory._journal(p)) as f:
+        for text in ("prefer alpha", "unrelated"):
+            f.write(json.dumps({"seq": 5, "by": "claude", "topic": "general", "text": text}) + "\n")
+    memory.add(p, "prefer beta", by="claude", supersedes=1)
+    assert "unrelated" in [e["text"] for e in memory.live_entries(p)]

@@ -311,3 +311,14 @@ def test_a_late_duplicate_id_is_grouped_before_the_cursor_advances(tmp_path):
     assert "earlier" in turn and "late-copy" in turn
     assert "middle" in board.turn_text(root, "codex", budget=500)
     assert not board.turn_text(root, "codex")
+
+
+def test_notes_with_mixed_up_numbers_are_each_shown_once(tmp_path):
+    """Two branches with their own journal lines were merged."""
+    for name, numbers in (("order", (2, 3, 2)), ("equal", (2, 2))):
+        root = folder(tmp_path / name)
+        with (root / ".ccx" / "journal.jsonl").open("w", encoding="utf-8", newline="") as f:
+            for i, seq in enumerate(numbers):
+                f.write(json.dumps({"seq": seq, "by": "claude", "topic": "t", "text": f"note-{i} " + "x" * 480}) + "\n")
+        seen = "".join(board.turn_text(root, "codex", budget=900) for _ in range(5))
+        assert [seen.count(f"note-{i} ") for i in range(len(numbers))] == [1] * len(numbers), name
