@@ -194,6 +194,20 @@ class TestStop(Writes):
                 self.assertEqual({self.ended(j)["state"] for j in jids}, {"stopped"})
         self.made()                                        # new work is let in again
 
+    def test_one_that_was_still_getting_ready_when_all_were_stopped_is_stopping(self):
+        with writes(**HANGS):
+            jid = rid = self.begin()                       # (a job has the name of its first run)
+        for more, stopping in (({"requested": True}, True), ({"process_exited": True}, True), ({}, False), ({"requested": True, "host": "other"}, False)):
+            def told(p, wait):
+                (p.runs / rid / "stop.request").touch()
+                return {"stopped": [], "stop_unknown": [{"run_id": rid, "stopped": False, "status": "stop_unknown", "state": "running",
+                                                         "why": "Stop requested.", "hint": "Look.", **more}]}
+            with self.subTest(more), mock.patch.object(stop, "stop_all", told):
+                got = self.ask("stop", all=True, request_id=f"ready{more}")
+                self.assertEqual((got["stopping"], [x["job"] for x in got["failed"]]), ([jid], []) if stopping else ([], [jid]))
+        self.ask("stop", job=jid, request_id="end")
+        self.ended(jid)
+
     def test_the_queue_of_a_project_stops_too(self):
         items = [{"id": f"q{n}", "title": f"piece {n}", "brief": f"add x{n} to a.py", "b": 1, "to": "codex"} for n in (1, 2)]
         plan = Path(self.tmp.name) / "plan.json"

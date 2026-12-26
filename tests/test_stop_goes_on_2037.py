@@ -122,6 +122,13 @@ def test_what_goes_on_is_named_and_not_ended(work, how, env):
     assert pid_alive(pid), "ccx ended it"
 
 
+@posix
+def test_the_same_when_what_the_cli_printed_cannot_be_read(work, monkeypatch):
+    monkeypatch.setitem(runners.PARSERS, "codex", lambda *_: None.nothing)
+    oc = go(work, "leaves")
+    assert (oc.kind, [n for n, _, _ in oc.left_running]) == ("user_stopped", recorded(work / "late.pid"))
+
+
 def test_what_it_left_on_purpose_is_no_news(work):
     oc = go(work, "leaves", "end")
     assert oc.ok and oc.left_running == [] and "left_running" not in oc.how_it_went()
