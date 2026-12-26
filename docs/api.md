@@ -468,6 +468,7 @@ A project ccx knows.
 | `last_at` | `time`, may be missing | Last time something happened in it |
 | `git` | `flag`, may be missing | Is it a Git repository |
 | `open` | `number`, may be missing | Jobs not over |
+| `here` | `flag`, may be missing | The page was opened in this one |
 
 ### `worker`
 
@@ -567,7 +568,7 @@ One job as a row of the list.
 | `review` | `word:review` | The review |
 | `spent` | `money` | So far, with reviews and the AI's own helpers |
 | `cap` | `usd`, may be missing | Its spending cap |
-| `changed_at` | `time`, may be missing | This row last changed |
+| `changed_at` | `time`, may be missing | ccx last noticed a change in this row. The first look of all, and the first after an update of ccx, can find one in every row: for when a job ended, take `ended_at` |
 | `started_at` | `time`, may be missing | It began |
 | `ended_at` | `time`, may be missing | It ended |
 | `step` | `text`, may be missing | What is being done now, one sentence from the records; no AI is asked for it |
@@ -638,6 +639,7 @@ What would happen, before anything does.
 | `why_say` | `text`, may be missing | The same in a sentence with its numbers |
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
+| `check` | `text`, may be missing | The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
 | `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
@@ -774,9 +776,10 @@ Why this reviewer, or why nobody. Words may be added.
 |---|---|
 | `named` | you named it |
 | `big` | a big change gets another company's review |
-| `if_big` | a small change is only tested, a big one gets the reviewer named here |
+| `if_big` | a small change gets no review, a big one gets the reviewer named here |
+| `no_check` | no check says whether it is right, so a small change is reviewed too |
 | `always` | your settings have every change reviewed |
-| `small` | a small change is only tested |
+| `small` | a small change gets no review |
 | `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
 | `none_free` | nobody else can review it now |
@@ -895,6 +898,7 @@ The review by another AI. Words may be added.
 | `not_yet` | there will be one, or it is under way |
 | `passed` | an AI of another company read the change and found no problem. Whether it ran anything is not recorded |
 | `not_independent` | passed, but by the same company or by one that wrote part of it: counts as not reviewed |
+| `part` | passed, but it saw only the last part of the change: what was changed before somebody edited or committed in between was not in it |
 | `issues` | found problems |
 | `skipped` | the rules did not ask for one (a small change, no change) |
 | `not_run` | was due and did not run |

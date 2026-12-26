@@ -596,12 +596,23 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
      and undo count from its own start; what the run before it had changed and nobody committed or put back is then named
-     in `files_before`, as for `ccx run --carry-on`, unless that run was `DONE` or you accepted it (`ccx verify`). With
+     in `files_before`, as for `ccx run --carry-on`, unless that run was `DONE` with a review that passed, or you accepted it (`ccx verify`). With
      files named there a passed review alone does not make it `DONE`, only a passed check does. Accepting the run that is
      named clears its files from the next resume on; what others left is then named. What a run that took over with
      `--carry-on` had found clears when you accept that run itself. When ccx cannot tell, the
      receipt says so (`files_before_error`), and a review alone is not enough either. ccx looks at the run you
-     resume and those before it, not at others that were started from it since (#1861).
+     resume, those before it, and what went on from them in this folder since
+     (not a message that was answered in the session).
+   - What is said of a run that went on is said of the whole job, not only of its last part, in the receipt, `ccx show`, `ccx now`,
+     the pages, `ccx_show` and `ccx q accept` alike:
+     - After a run that only read (a question about the work), the check and the review are still those of the last run that
+       changed files; `work_run` names it. When that question itself failed, it stays failed, and problems a review found in the work
+       are still listed. A word on that work (`ccx verify`) goes to that run.
+     - When somebody edited or committed in between, the next review sees only the new part. Problems found before that stay
+       open (`open_issues`, `ok: false`) until a review sees that work again; accepting the newest run (`ccx verify`) settles them as it does those of any review. A pass while
+       `files_before` names files is `assessment.review: "part"`, which counts as no review of the whole.
+     - The reviewer is given the task as first asked and what was asked since, not only the last words; when it sees only the
+       new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
@@ -2387,7 +2398,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
-- A sub-agent cannot delegate again (`CCX_DEPTH`).
+- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command).
 - `ccx sync` is a dry run unless `--apply`:
   - Each changed file is backed up once a day.
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.

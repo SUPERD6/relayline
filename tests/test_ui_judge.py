@@ -289,6 +289,25 @@ class TestHiddenTab(Env):
         self.assertFalse(srv.should_stop(t0 + 650))
         self.assertTrue(srv.should_stop(t0 + 661))                       # visible: back to 60 s
 
+    def test_the_time_the_computer_slept_is_not_held_against_the_page(self):
+        srv, clock = self.make(), [1_000_000.0]
+        srv.beat(clock[0])
+        turns = iter([1, 1, 7200, 15, 15, 15, 15])              # seconds until the watcher looks again; the page never says a word
+
+        def wait(_):
+            clock[0] += next(turns)
+            return False
+        srv._done = mock.Mock(wait=wait)
+        srv.httpd.shutdown = lambda: None
+        with mock.patch("ccx.ui.time.time", side_effect=lambda: clock[0]), mock.patch("ccx.latereview.kick"), mock.patch.object(srv, "observe_runs"):
+            srv._watch()
+        self.assertEqual((list(turns), srv.why_stopped), ([], "page closed"))
+        # the page spoke first after the sleep: its word is not moved into the time to come
+        with mock.patch("ccx.ui.time.time", side_effect=lambda: clock[0]):
+            srv.beat(clock[0])
+            srv.woke(28800)
+            self.assertTrue(srv.should_stop(clock[0] + 61))
+
     def test_no_beats_stops_as_before_and_a_closed_hidden_tab_still_ends_it(self):
         srv, t0 = self.make(), 1_000_000.0
         srv.beat(t0)

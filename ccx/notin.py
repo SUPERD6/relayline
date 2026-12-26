@@ -108,12 +108,18 @@ def undo_group(run_dir: Path) -> str:
     return first if isinstance(first, str) else run_dir.name
 
 
+def begins(run_dir: Path) -> str:
+    """The run where the change of this one, and so its review and its undo, begins: not one in between that only read."""
+    first = snapshot(run_dir).get("began_in")
+    return first if isinstance(first, str) else undo_group(run_dir)
+
+
 def taken_back(runs: Path, rec: dict, among) -> str | None:
     """The run whose `ccx undo` took the change of this one back: itself, or one of `among` in the same chain."""
     rid = rec["run_id"]
     for i in (rid, *(x for x in among if x != rid)):
         done = undone(runs / i)
-        if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid):
+        if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid) and begins(runs / i) != rid:
             continue
         at, began = done.get("ts"), rec.get("ts")
         if not isinstance(at, (int, float)) or not isinstance(began, (int, float)) or at > began:       # else before it began

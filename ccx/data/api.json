@@ -20,9 +20,10 @@
    "words": {
     "named": {"en": "you named it", "zh": "你点名的"},
     "big": {"en": "a big change gets another company's review", "zh": "大改动要别家审"},
-    "if_big": {"en": "a small change is only tested, a big one gets the reviewer named here", "zh": "改动小就只跑测试，大了才由这家审"},
+    "if_big": {"en": "a small change gets no review, a big one gets the reviewer named here", "zh": "改动小就不另请人审，大了才由这家审"},
+    "no_check": {"en": "no check says whether it is right, so a small change is reviewed too", "zh": "没有检查能说明做得对不对，所以小改动也审"},
     "always": {"en": "your settings have every change reviewed", "zh": "你设了每次都审"},
-    "small": {"en": "a small change is only tested", "zh": "小改动只跑测试"},
+    "small": {"en": "a small change gets no review", "zh": "小改动不另请人审"},
     "told_not_to": {"en": "you asked for no review", "zh": "你说不用审"},
     "read": {"en": "nothing is changed", "zh": "不改文件"},
     "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
@@ -133,6 +134,7 @@
     "not_yet": {"en": "there will be one, or it is under way", "zh": "会审，或正在审"},
     "passed": {"en": "an AI of another company read the change and found no problem. Whether it ran anything is not recorded", "zh": "别家审过，没查出问题。它有没有真跑，记录里没有"},
     "not_independent": {"en": "passed, but by the same company or by one that wrote part of it: counts as not reviewed", "zh": "通过了，但审的是同一家，或者审的人自己也写过一部分：不算审过"},
+    "part": {"en": "passed, but it saw only the last part of the change: what was changed before somebody edited or committed in between was not in it", "zh": "通过了，但只看了最后一段改动：中间有人改过或提交过，那之前改的没审到"},
     "issues": {"en": "found problems", "zh": "查出问题"},
     "skipped": {"en": "the rules did not ask for one (a small change, no change)", "zh": "按规则不用审（小改动、没改动）"},
     "not_run": {"en": "was due and did not run", "zh": "该审没审成"},
@@ -335,7 +337,8 @@
     "folder": {"type": "text", "optional": true, "en": "Its folder on this computer", "zh": "它在这台电脑上的文件夹"},
     "last_at": {"type": "time", "optional": true, "en": "Last time something happened in it", "zh": "最近一次有动静"},
     "git": {"type": "flag", "optional": true, "en": "Is it a Git repository", "zh": "是不是 Git 仓库"},
-    "open": {"type": "number", "optional": true, "en": "Jobs not over", "zh": "没结束的活有几件"}
+    "open": {"type": "number", "optional": true, "en": "Jobs not over", "zh": "没结束的活有几件"},
+    "here": {"type": "flag", "optional": true, "en": "The page was opened in this one", "zh": "网页就是在它里面打开的"}
    }
   },
   "worker": {
@@ -428,7 +431,7 @@
     "review": {"type": "word:review", "en": "The review", "zh": "审查"},
     "spent": {"type": "money", "en": "So far, with reviews and the AI's own helpers", "zh": "到现在花了多少，审查和它自带的小帮手都算"},
     "cap": {"type": "usd", "optional": true, "en": "Its spending cap", "zh": "花费上限"},
-    "changed_at": {"type": "time", "optional": true, "en": "This row last changed", "zh": "这一行最近一次变的时间"},
+    "changed_at": {"type": "time", "optional": true, "en": "ccx last noticed a change in this row. The first look of all, and the first after an update of ccx, can find one in every row: for when a job ended, take `ended_at`", "zh": "ccx 最近一次发现这一行变了的时间。第一次看，或更新 ccx 后第一次看，可能每一行都算变过；要知道活什么时候做完，看 `ended_at`"},
     "started_at": {"type": "time", "optional": true, "en": "It began", "zh": "开始时间"},
     "ended_at": {"type": "time", "optional": true, "en": "It ended", "zh": "结束时间"},
     "step": {"type": "text", "optional": true, "en": "What is being done now, one sentence from the records; no AI is asked for it", "zh": "现在在干什么，从记录里拼的一句话，不另问 AI"},
@@ -495,6 +498,7 @@
     "why_say": {"type": "text", "optional": true, "en": "The same in a sentence with its numbers", "zh": "同一个意思，写成一句带数字的话"},
     "reviewer": {"type": "worker", "optional": true, "en": "Who reviews; missing: nobody, `why_review` says why", "zh": "谁审；没有就看 why_review"},
     "why_review": {"type": "word:why_review", "en": "Why this one, or why nobody", "zh": "为什么由它审，或为什么不审"},
+    "check": {"type": "text", "optional": true, "en": "The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself", "zh": "做完后 ccx 跑哪个检查，写它的名字；没有就是不跑，ccx 自己什么都不测"},
     "cost": {"type": "money", "en": "Expected cost, without the review", "zh": "大概花多少，不算审查"},
     "why_cost": {"type": "word:why_cost", "en": "Where that comes from, or why it is missing", "zh": "这个数怎么来的，或为什么没有"},
     "cost_low": {"type": "usd", "optional": true, "en": "With `earlier`: a quarter of those runs cost less", "zh": "why_cost 是 earlier 时：有四分之一的次数比这个少"},

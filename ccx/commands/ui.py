@@ -12,20 +12,30 @@ from ..config import paths
 from .common import _out
 
 
-def _interface(p):
+def _interface(p, inside: str | None, here=None):
     from ..api import Api, Caller
-    from ..nested import inside_job
     # a page that a sub-agent opened is that sub-agent, not the person
-    return Api(p).at(Caller("ai", "subagent", Path.cwd()) if inside_job(p, sure=True) else Caller("person"))
+    return Api(p, here=here).at(Caller("ai", "subagent", Path.cwd()) if inside else Caller("person"))
 
 
-def _chat(p, made_up: bool):
+def _opened_in(folder: str | None) -> Path | None:
+    """The project the chat page is about when nothing else is said: --project, else the folder it was opened in. The icon on the
+    desktop opens it in the home folder, so without --project only a folder with a mark of a project counts."""
+    from .. import projects, viewdata
+    root = viewdata.shown_root(folder or str(Path.cwd()))
+    if folder or not root:
+        return root
+    marked = projects.is_one(root) and root != Path.home().resolve()
+    return root if marked else None
+
+
+def _chat(p, made_up: bool, inside: str | None, here=None):
     """What the chat page asks: it hears the sentence itself and passes the rest on."""
     from ..chatdesk import Page
     if made_up:
         from ..chatdesk_sample import Sample
         return Page(Sample())
-    return Page(_interface(p))
+    return Page(_interface(p, inside, here))
 
 
 def _window(url: str) -> bool:
@@ -56,6 +66,7 @@ def _not_here() -> int:
 def _serve(p, project, days: float, a) -> int:
     if find_spec("ccx.ui") is None:
         return _not_here()
+    from ..nested import inside_job
     from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
     if workbench and a.export:
@@ -67,17 +78,22 @@ def _serve(p, project, days: float, a) -> int:
         print(f"next: open {out} in a browser", file=sys.stderr, flush=True)
         return 0
     chat, made_up = getattr(a, "chat", False), getattr(a, "demo", False)
-    if sys.stderr is None:                # opened from the desktop icon: no terminal to say anything in
+    here = _opened_in(getattr(a, "project", None)) if chat and not made_up else None
+    quiet = sys.stderr is None            # opened from the desktop icon: no terminal to say anything in
+    if quiet:
         try:
             p.state.mkdir(parents=True, exist_ok=True)
             sys.stdout = sys.stderr = open(p.state / "ui-window.log", "w", encoding="utf-8", buffering=1)
         except OSError:
             pass
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None),
-                api=lambda: _chat(p, made_up) if chat else _interface(p))
-    print(f"ccx ui: {srv.url}", flush=True)
-    print(f"next: open {srv.url} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr,
-          flush=True)
+    inside = None if chat and made_up else inside_job(p, sure=True)         # asked now: later whoever opened it may be gone
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None), inside=inside,
+                api=lambda: _chat(p, made_up, inside, here) if chat else _interface(p, inside))
+    at = srv.url.partition("#")[0] if quiet else srv.url      # a file that stays gets the bare address: the page is opened from here
+    print(f"ccx ui: {at}", flush=True)
+    kind = " --chat" if chat else " --workbench" if workbench else ""
+    print(f"next: if no window opened, click the icon again, or type ccx ui{kind} in a terminal" if quiet else
+          f"next: open {at} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr, flush=True)
     print(("the chat page (experimental) on made-up data: nothing there starts an AI or costs anything" if chat and made_up else
            "the chat page (experimental): a job starts, and uses your quota, once you have seen who would do it and clicked" if chat else
            "the workbench (experimental): a reply, an accept or a return is previewed and written on a second click; "
@@ -151,6 +167,9 @@ def cmd_ui(a) -> int:
         if changes or a.export or getattr(a, "workbench", False):
             print("--chat is a live page of its own: use it without --changes, --export or --workbench", file=sys.stderr)
             return 2
+        if getattr(a, "project", None) and not Path(a.project).is_dir():
+            print(f"--project: no such folder: {a.project}", file=sys.stderr)
+            return 2
         if getattr(a, "icon", False):
             return _icon()
         return _serve(paths(), None, 7, a)       # with --demo its data is in memory: no demo folder, and the hub is not read
@@ -216,7 +235,8 @@ def register(sub) -> None:
     n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
-    u.add_argument("--project", help="only this project folder (default: every project with recent runs)")
+    u.add_argument("--project", help="only this project folder (default: every project with recent runs); "
+                   "with --chat, the project a new job goes to unless you name another")
     u.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
     u.add_argument("--workbench", action="store_true", help="experimental: one page of every project's tasks, what "
                    "waits for you and the conversations; reply, accept or return there after a preview (nothing "

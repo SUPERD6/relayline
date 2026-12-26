@@ -64,7 +64,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |
 | `failed` | it ended without a usable result; `problem` says why |
 | `check failed` | the acceptance check did not pass |
-| `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
+| `review found problems` | the reviewer found problems and they were not corrected; see `findings`. It stays so after a question about the job, and after a part that went on without anybody reviewing the earlier work again |
 | `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (then `cost_cap` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again. With `same_as` the request has another job now: ask `ccx_show` with that id |
@@ -104,7 +104,9 @@ ccx asked for left no sign of having worked in this job ([threat-model.md](threa
 For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
 is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client, or a higher `[run] max_usd` when the entry has none).
 `before_it` names files the earlier parts left changed that this part's review did not see, because something was
-committed or edited in the folder in between.
+committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and
+counts as no review of the whole job.
+With `after` and no `mode`, a job that changes files goes on changing files, also when the last thing asked of it was only a question.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
 `since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those

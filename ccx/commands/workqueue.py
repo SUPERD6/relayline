@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
-from ..assessment import assess, late_problems, review_word
+from ..assessment import assess, late_problems, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
@@ -576,9 +576,10 @@ def _stop_words(rec: dict) -> dict:
 
 
 def _open_issues(p, run_id: str) -> str:
-    """What the review of a run that was then stopped had found: no fix round has told its agent yet."""
-    rv = ledger.load_run(p, run_id).get("review") or {}
-    issues = rv.get("issues_full") or rv.get("issues") if review_word(rv) == "issues" else None
+    """What the review of a run that was then stopped had found, or that of the work before it: no fix round has told its
+    agent yet."""
+    rv = review_of(rec := ledger.load_run(p, run_id))
+    issues = rv.get("issues_full") or rv.get("issues") if review_status(rec) == "issues" else None
     if not isinstance(issues, list) or not issues:
         return ""
     return ("Before the stop, an independent review of your change found the problems below. Fix the real ones and say "
