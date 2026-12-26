@@ -399,8 +399,11 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     limit_hits = sum(1 for r in data["runs"] if r.get("kind") == "quota")
     tr = _trial(p, compressed)
     measured = tr and tr.get("enough") and tr.get("saving_per_task_usd") is not None
-    # delegated runs that held up (a failed run saved nothing), the same rule as the model estimate above
-    n_delegated = sum(1 for r in run_rows if (r["verdict"] if r["verdict"] is not None else r["status"] == "done"))
+    # delegated tasks that held up (a failed one saved nothing), the same rule as the model estimate above; a review, a fix
+    # round or a resume is part of its task, whose whole cost the trial measured
+    n_delegated = sum(1 for r in run_rows if (r["verdict"] if r["verdict"] is not None else r["status"] == "done")
+                      and not r["label"].startswith("review:")
+                      and not any(sub_runs[r["run_id"]]["run"].get(k) for k in ("resume_chain", "carried_on")))
     by_role = {}
     if any(r.get("role") for r in run_rows):
         for r in run_rows:

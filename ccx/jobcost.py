@@ -178,6 +178,29 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     return found, first_ones
 
 
+def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
+    """{the run a job began with: the ledger rows of all of it, its reviews too}, in the order they were written. For looking
+    at many jobs that are over: it reads each record once, and only of a run that goes on with another."""
+    by_id, came = ledger.runs_by_id(rows), {}
+    for rid, r in by_id.items():
+        if str(r.get("label") or "").startswith("review:"):
+            came[rid] = r["label"][7:]
+        elif r.get("resume_chain") or r.get("carried_on"):
+            try:
+                came[rid] = _from(p, rid, _load(p, rid))
+            except Exception:  # noqa: BLE001 — an odd old record: its conversation tells
+                came[rid] = None
+            came[rid] = came[rid] or _last_id(p, r.get("session_id"), r)
+    out: dict[str, list[dict]] = {}
+    for rid, r in by_id.items():
+        at, seen = rid, set()
+        while came.get(at) in by_id and at not in seen:
+            seen.add(at)
+            at = came[at]
+        out.setdefault(at, []).append(r)
+    return out
+
+
 def past_damaged(p, found: dict, up: list[str]) -> dict:
     """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
     and events.jsonl says what it went on from. up: what the first ones went on from."""
