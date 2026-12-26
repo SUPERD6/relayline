@@ -1,0 +1,11 @@
+- `ccx undo` takes back all of a run or nothing. It used to take back a part when something had been changed since: the other files
+  went, the changed ones stayed with the run's work in them, and a file the run had made was moved away with what you had written in it.
+  Now, when what a run changed or made was changed again since, or one file cannot be put back safely, `--apply` touches nothing, names the
+  files and the reason (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. A grant and the page answer the same.
+- It puts back files that git does not track, which a run changed or deleted, from the copy made at the start. It used to say
+  "nothing to undo" of a run that had spoiled only such files, and the page called the folder as it was before.
+- A resume after you wrote in a file that the run before it had made is a work of its own now, as it already was after an edit in a tracked file.
+- The page no longer refuses an undo because other files, which the run did not change, changed since.
+- A job that was accepted, changed again and accepted once more: the page says that both together cannot be taken out yet. It said that the
+  job had no changes.
+- `ccx undo --apply` that did its work but had to leave a file (no copy of it, git told not to look at it, in use) ends with exit code 2 too.
