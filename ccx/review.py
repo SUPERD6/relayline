@@ -964,7 +964,7 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     ed += _covers_line(covers) if rubric else ""
     ed += SELF_CHECKED_LINE if self_checked else ""
     cut = f"; cut to {max_chars} characters, open the files for the rest" if len(diff) > max_chars else ""
-    from .transcript import COMMAND_SECRETS, redact, without_keys       # what the command says and prints is for this machine
+    from .transcript import COMMAND_SECRETS, redact, redact_words, without_keys       # what the command says and prints is for this machine
     cmd = redact(str((check or {}).get("cmd") or ""), *COMMAND_SECRETS)
     stopped = bool(check and check.get("stopped"))      # #828: `ccx stop` ended it, so nothing stands in for a run
     ran = (f"The acceptance command `{cmd}` was stopped (`ccx stop`) before it gave a result."
@@ -977,7 +977,7 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     if check and not stopped:
         # ccx's own result stands in for running it: the reviewer is given no permission to run tests (r6a)
         ran += " You need not run it yourself."
-        tail = redact(str(check.get("tail") or "")).strip()
+        tail = redact_words(str(check.get("tail") or "")).strip()
         if tail:
             ran += f"\nThe end of its output:\n```\n{tail[-CHECK_TAIL_IN_BRIEF:]}\n```"
     shown = diff[:max_chars]

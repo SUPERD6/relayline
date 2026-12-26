@@ -52,24 +52,77 @@ _HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset
 _KEYS_OF_ONE_LINE = re.compile(_PLAIN)
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
-_SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{{6,}}|\b[0-9a-f]{{40,}}\b"
-                     r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
-# a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
-VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
-_SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
+_CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
+
+
+def _secret(value: str) -> re.Pattern:
+    return re.compile(rf"({_KEY}|{_CALLED}(?:{value})|\b[0-9a-f]{{40,}}\b"
+                      r"""|(?i:access_?key(?:_?id)?\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{16,}={0,2})""")
+
+
+def _in_quotes(end: str) -> str:
+    """A value in quotes, whole, with what stands right behind it but for `end`; not `"token:"; cd …`, where the quote ends something."""
+    return (r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')"""
+            rf"""(?:\\''[^'\n]*'|[^\s"',;|&{end}])*""")
+
+
+_SECRET = _secret(r"\S{6,}")
+VALUE = _in_quotes("")
+_SECRET_QUOTED = re.compile(_CALLED + VALUE)
 _NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
 # secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
 COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
     r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
     + _NAMED,
-    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED,
+    # looked at from every option, for one before it may have no value (`--no-token --password …`)
+    r"""\s(?=--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED + ")",
     r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
     # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
+    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>\[redacted\](?!\S)|[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
     # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
     *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
       for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
     r"(?<=://)[^\s/@]+(?=@)"))
+
+
+# Chinese and its marks, and a backtick: in words a value ends there, for what follows it has no space before it
+_CHINESE = r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
+_WORD_END = "`" + _CHINESE
+
+
+def _in_words() -> tuple[re.Pattern, ...]:
+    """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
+    or `the --token option` is none, and what is around a value stays."""
+    end = _WORD_END
+    value = rf"""(?P<v>{_in_quotes(end)}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
+    new_line = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"                                # as _AT: how JSON writes one
+    option, word = rf"(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
+    stop = rf"""(?=[.:)\]}}]*(?:[\s"',;|{end}]|$))"""                                  # the word before it is all there is
+    is_type = rf"(?!(?:str|int|bool|bytes|float|none|null|undefined|true|false){stop})"
+    next_word = (r"(?!(?:options?|flags?|arguments?|args?|param(?:eter)?s?|values?|settings?|fields?|support|required|optional|mandatory|is|are|was|"
+                 r"to|and|or|as|in|on|from|for|with|by|of|at|the|a|an|it|this|that|should|must|can|will|when|if|so|instead|rather|does|do|not|"
+                 rf"has|have|reads?|takes?|needs?|works?|fails?|handling){stop})(?!--[a-z]|-[a-z](?:\s|$))")
+    numbers = rf"\d[\d.]*(?::\d+)+(?:/\w+)?{stop}"                                     # `-p 3306:3306`, `-u 1000:1000`
+    is_address = r"""\\?["']?(?:[a-z]:[\\/]|(?:[a-z]+=)?[a-z][a-z0-9+.-]*://)"""       # with the rest of a name: `-url=https://…`
+    user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
+    opens = r"""["'`\\(\u2018\u201c\u3000-\u303f\uff08]"""                                # quotes and brackets before a value
+    auth = rf"""{opens}*(?!{opens}|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    folder = r"(?!(?-i:(?<![A-Z_])PWD|(?<=OLD)PWD)=(?:[\\/.~$]|[a-z]:))"
+    return tuple(re.compile(x, re.I) for x in (
+        folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
+        rf"={is_type}{value}",
+        rf"{option}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:[ \t]*=(?:[ \t]+{next_word})?|[ \t]+(?!=){next_word}){value})",
+        rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
+        rf"(?!{numbers}){value}",
+        # in quotes to their end; else two words, for the first may be the name of a scheme
+        rf"""{word}authorization(?:\\?["'])?[ \t]*[=:][ \t]*(?:\\?["'])?(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
+        rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
+        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
+          for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
+        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
+
+
+_WORD_SECRETS = (_secret(rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"), re.compile(_CALLED + _in_quotes(_WORD_END)), *_in_words())
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,
@@ -80,6 +133,11 @@ _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instruc
 
 def redact(text: str, *more: re.Pattern) -> str:
     return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+
+
+def redact_words(text: str) -> str:
+    """`redact` for what a person or an AI said, with the command lines in it."""
+    return redacted(text or "", *_WORD_SECRETS)
 
 
 def _begun_key(text: str, at: int) -> int:
@@ -134,11 +192,26 @@ def without_keys(text: str) -> str:
     return redacted(_without_private_keys(text), _KEYS_OF_ONE_LINE, _AWS_SECRET)
 
 
+# a mask that is there already: all of a value but for marks, up to where the next thing begins
+_DONE = re.compile(rf"""(?:{_CALLED})?\[redacted\](?=[^\w\s]*(?:$|[{_CHINESE}])|&[\w.-]+=[^=]|\\[nrt])""")
+
+
+def _found(kind: re.Pattern, text: str):
+    """(from, to) of each secret `kind` finds: its group `v`, else all of it. What is masked already is none, and the
+    search goes on right after it."""
+    at, group = 0, "v" if "v" in kind.groupindex else 0
+    while m := kind.search(text, at):
+        done = _DONE.match(text, *m.span(group))
+        if not done:
+            yield m.span(group)
+        at = done.end() if done else max(m.end(), m.start() + 1)
+
+
 def redacted(text: str, *kinds: re.Pattern) -> str:
-    """Without what any of them finds (its group `v`, else all of it). Each looks at the whole text: what one takes
-    away does not hide from another where a secret begins."""
+    """Without what any of them finds. Each looks at the whole text: what one takes away does not hide from another where
+    a secret begins. Its own answer given to it again stays as it is."""
     out, end = [], 0
-    for a, b in sorted(m.span("v" if "v" in k.groupindex else 0) for k in kinds for m in k.finditer(text)):
+    for a, b in sorted(x for k in kinds for x in _found(k, text)):
         if a >= end:
             out += [text[end:a], "[redacted]"]
         end = max(end, b)
@@ -229,7 +302,7 @@ def read_codex(path: Path) -> dict:
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
             d["failed"].append({"cmd": cmd[-1] if isinstance(cmd, list) and cmd else str(cmd),
-                                "exit": it.get("exit_code"), "out": redact(it.get("aggregated_output") or "")[-300:]})
+                                "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
             d["final"] = pl["last_agent_message"]
         elif typ == "user_message":
@@ -298,7 +371,7 @@ def read_claude(path: Path) -> dict:
                 elif c.get("type") == "tool_result" and c.get("is_error") and c.get("tool_use_id") in bash:
                     out = c.get("content")
                     out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact(out)[-300:]})
+                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact_words(out)[-300:]})
         elif e.get("type") == "assistant":
             texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
             if e.get("isApiErrorMessage") and d["final"]:
@@ -619,7 +692,7 @@ def plan_from_text(texts: list[str]) -> list[str]:
     for t in reversed(texts or []):
         steps = [m.group(2).strip() for m in map(_NUMBERED.match, (t or "").splitlines()) if m]
         if len(steps) >= 2:
-            return [x[:200] for x in steps[:15]]
+            return [redact_words(x)[:200] for x in steps[:15]]
     return []
 
 
@@ -665,14 +738,14 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     """`on_disk` False: no git is started in `root`, and the part that says what is changed there is left out.
     `continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
-    users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
+    users = [redact_words(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
         users.pop()                               # tried again and again at a full limit: once says it (#1790)
     at = goal_of(users)
     if continued_from and continued_from[2]:
         tool, sid, was, _ = continued_from
         goal_head = f"## Goal (from {tool} session {sid}, which this session continued)"
-        goal = redact(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
+        goal = redact_words(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
                               if at else "")
     elif continued_from:
         tool, sid, _, read = continued_from
@@ -693,8 +766,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     else:
         goal_head = "## Goal (the person's first message)"
         goal = users[0] if users else "(no user message found)"
-    d = {**d, "final": redact(d["final"] or ""),
-         "failed": [{**x, "cmd": redact(str(x["cmd"])), "out": redact(str(x["out"]))} for x in d["failed"]]}
+    d = {**d, "final": redact_words(d["final"] or ""),
+         "failed": [{**x, "cmd": redact(str(x["cmd"]), *COMMAND_SECRETS), "out": redact_words(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
@@ -710,7 +783,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         + ("\n\nEarlier, first sentences only:\n" + "\n".join(f"- {_first_sentence(u)}" for u in earlier[-8:])
            if earlier else ""),
         "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:])
-        + (f"\n\nAfter that it was cut off: {redact(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
+        + (f"\n\nAfter that it was cut off: {redact_words(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
@@ -729,7 +802,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     if Path(path).name.endswith(".zst"):
         parts.insert(1, "_The session file is zstd-compressed: decompress a copy elsewhere first "
                         "(e.g. `zstd -dc FILE > copy.jsonl`) to read it._")
-    text = redact("\n\n".join(parts))
+    text = redact_words("\n\n".join(parts))
     if len(text) > max_chars:                    # trim the long free-text parts first, keep the structure
         cut = len(text) - max_chars
         text = text.replace(goal[:1200], goal[:max(200, 1200 - cut)], 1)
@@ -756,10 +829,10 @@ def from_model(text: str, by: str, root: Path, path: Path, unfinished: str = "",
     status = _git(root, "status", "--short")
     parts = [f"_Written by {by} from the session file (`ccx handoff --from-transcript`, model fallback: the code "
              f"could not read its format; {time.strftime('%Y-%m-%d %H:%M')}). Check before trusting._",
-             redact(text.strip())[:max_chars * 3 // 4],   # redact first: a cut must not leave a token body
+             redact_words(text.strip())[:max_chars * 3 // 4],   # redact first: a cut must not leave a token body
              "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"]
     if unfinished:
         parts.append("## Unfinished tasks\n" + unfinished)
     parts.append(f"## Full transcript\n`{path}`")
-    out = redact("\n\n".join(parts))
+    out = redact_words("\n\n".join(parts))
     return out if len(out) <= max_chars else out[:max_chars - 20] + "\n\n… (trimmed)"
