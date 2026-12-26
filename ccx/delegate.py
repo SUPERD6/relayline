@@ -33,13 +33,13 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, require_hub, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -1011,7 +1011,7 @@ def check_left(req: Request, p: Paths, cfg: dict, *, spends_yes: bool = False) -
             if spends_yes:
                 raise
         if spends_yes:
-            holds.free(req.cwd, "git")
+            firstchange.free(req.cwd, req.mode, req.own_folder)
 
 
 def note_paid(p: Paths, cfg: dict, record: dict) -> None:
@@ -1610,6 +1610,7 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
+    require_hub()                            # else the caps and the settings of the hub that is meant would not hold
     dispatch_guard(p, parent)
     depth_guard(cfg, p)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
@@ -1759,7 +1760,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not told:
         jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
-    holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
+    firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
     _use_yes(req, p, cfg, prev, not_held, on_from)

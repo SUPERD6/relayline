@@ -123,6 +123,24 @@ def test_a_scan_says_which_levels_no_project_has_any_more(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["levels_of_no_project"] == ["desk-pet"]
 
 
+@pytest.mark.parametrize("argv, code, one, all_", [
+    (["--project", "desk-pet", "set", "L2"], 0, "L2", "L1"), (["set", "L2", "--project", "desk-pet"], 0, "L2", "L1"),
+    (["--project", "desk-pet", "set", "L2", "--project", "desk-pet"], 0, "L2", "L1"),
+    (["--project", "notes-site", "set", "L2", "--project", "desk-pet"], 3, "L1", "L1"), (["set", "L2"], 0, "L2", "L2")])
+def test_the_project_may_be_named_before_or_after_the_word_set(tmp_path, capsys, argv, code, one, all_):
+    catalog(tmp_path)
+    assert (cli.main(["autonomy", *argv]) != 0) == (code != 0), capsys.readouterr()
+    assert (level("desk-pet")["level"], level("notes-site")["level"], level()["level"]) == (one, all_, all_)
+
+
+def test_merge_asks_the_project_named_on_either_side():
+    from ccx.commands.autonomy import _which
+    for argv in (["--project", "desk-pet", "merge", "r1"], ["merge", "r1", "--project", "desk-pet"]):
+        a = cli.parse(["autonomy", *argv])
+        _which(a)
+        assert a.project == "desk-pet"
+
+
 def test_setting_a_level_leaves_a_damaged_file_as_it_is(tmp_path):
     catalog(tmp_path)
     p = paths()

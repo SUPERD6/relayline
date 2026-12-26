@@ -150,6 +150,7 @@ records = [
     "quota",
     "relay_lock",
     "relay_state",
+    "firstchange",
     "repofiles",
     "resources",
     "statefiles",

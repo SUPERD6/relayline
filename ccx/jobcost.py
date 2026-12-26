@@ -250,17 +250,18 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
-def look(p, prev: dict, caps: dict) -> None:
-    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too."""
-    take_over(p, Request(to="", brief="", **caps), prev)
+def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
+    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
+    the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
+    take_over(p, Request(to="", brief="", handover=after, **caps), prev, ask=ask)
 
 
-def take_over(p, req, prev: dict | None) -> None:
+def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     """Tell a run that goes on with a job what that cost, and keep the caps last named for the job when none is named
     now. Raises JobSpent when one is used up."""
     if not prev:
-        if req.to and (over := over_usual(p, req)):
-            onlyperson.raised_cap(p, " ".join(["ccx run", *over]))
+        if (req.to or ask) and (over := over_usual(p, req)):
+            _raise(p, req, "run", over)
         return
     try:
         job = runs(p, prev)
@@ -281,7 +282,7 @@ def take_over(p, req, prev: dict | None) -> None:
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
     if req.max_usd is None and req.max_tokens is None:
-        return _tell(p, req, prev, raised)
+        return _tell(p, req, prev, raised, ask)
     try:
         cost = before(p, prev, job)
     except Exception as e:  # noqa: BLE001 — an odd old record never fails the run; its receipt says the cap may not hold
@@ -297,7 +298,7 @@ def take_over(p, req, prev: dict | None) -> None:
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
-    _tell(p, req, prev, raised)
+    _tell(p, req, prev, raised, ask)
 
 
 def over_usual(p, req) -> list[str]:
@@ -313,11 +314,20 @@ def over_usual(p, req) -> list[str]:
     return out
 
 
-def _tell(p, req, prev: dict, raised: list[str]) -> None:
-    """The next session's start says that the AI in the lead raised a cap; not for a look (no `to`)."""
-    if raised and req.to:
-        how = "run --carry-on" if not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
-        onlyperson.raised_cap(p, " ".join(["ccx", how, *raised]))
+def _tell(p, req, prev: dict, raised: list[str], ask: bool = False) -> None:
+    """A cap is raised: the person is asked, where that is switched on, and the next session's start says it when the AI in
+    the lead did it; not for a mere look (no `to`)."""
+    if raised and (req.to or ask):
+        how = "run --carry-on" if req.to and not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
+        _raise(p, req, how, raised)
+
+
+def _raise(p, req, how: str, raised: list[str]) -> None:
+    line, amounts = " ".join(["ccx", how, *raised]), " ".join(raised)
+    if req.to:
+        onlyperson.raised_cap(p, line, amounts)
+    else:                                  # before it detaches: the half that does the work tells
+        onlyperson.ask_cap(line, amounts)
 
 
 def more(spent: float, cap: float) -> float:

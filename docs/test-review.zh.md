@@ -45,7 +45,7 @@ ccx 在独立 Python 进程里实际执行。断言失败或测试方法内抛�
 没写出测试、收集或导入错误、跳过、超时、审查员不可用、失败未确认均为 Unknown。
 自写测试通过只说明这些检查通过，不能证明题目做对。首版支持 Python unittest，其他环境记 Unknown。
 
-测试源码和真实输出保留在运行目录 `review-tests/`，不进入实现改动；账本不存测试源码。
+测试源码和真实输出保留在运行目录 `review-tests/`，不进入实现改动；输出里像密钥的字写成 `[redacted]`；账本不存测试源码。
 `run.json` 新增 `review_test_mode="tests"`，`review` 中新增 `review_mode`、
 `tests_written`（收集到的测试用例数）、`tests_run`（扣除跳过后的执行数）、
 `tests_failed`（断言失败、运行时异常，以及标了 `expectedFailure` 的用例，不管结果如何：这个标记会把审查者找到的毛病藏起来，#1433）、`unknown_reasons`、`independent`、`left_out`（没复制的密钥类文件，有才写；结果是 Unknown 时原因里也写）和测试文件/输出证据路径。

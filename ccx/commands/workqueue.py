@@ -17,7 +17,7 @@ from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost,
     own_files, personcheck, plan_check, printed, queue as wq, resources, unattended, verdicts, waitcount, waitlist
 from ..assessment import assess, late_problems, review_of, review_status
 from ..budget_hold import Holds, left_of
-from ..config import load_config, paths
+from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
@@ -168,6 +168,7 @@ def _cmd_q(a) -> int:
 
 def _start(a, root: Path) -> int:
     from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
+    require_hub()                             # here, and not once for every piece
     p = paths()
     jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
     if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -192,6 +193,13 @@ def _start(a, root: Path) -> int:
             refusal = _grant_refusal(p, a, exc)
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
+    if (lead.a_person() or personcheck.asks() and not os.environ.get("CCX_WENT_ON")) and any(
+            x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
+        try:                                  # else the first piece that changes files stops there, and those that only read go on
+            onlyperson.first_change(root)
+        except holds.Held as e:
+            _out({"delegated": False, "why": str(e)})
+            return 2
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it

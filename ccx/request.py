@@ -24,6 +24,7 @@ class Request:
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
     fallback: bool = True           # on quota/rate limit, go on with the other agents
+    own_folder: bool = False        # ccx made cwd for this run and throws it away: no project of the person's (firstchange.free). No flag sets it
     no_copy: bool = False           # start in a folder without git although nothing can be undone then (ccx/folders.py)
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)

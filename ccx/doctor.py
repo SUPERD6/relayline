@@ -456,7 +456,7 @@ def config_row(p: Paths) -> tuple[str, str]:
     warn = []
     for f in files:
         try:
-            data = tomllib.loads(f.read_text(encoding="utf-8"))
+            data = tomllib.loads(f.read_text(encoding="utf-8-sig" if f == user_config_file() else "utf-8"))
         except tomllib.TOMLDecodeError as e:
             return "FAIL", toml_problem(f, e)
         except OSError as e:

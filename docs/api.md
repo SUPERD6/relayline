@@ -810,6 +810,8 @@ What you should know before it starts. Words may be added.
 | `quota_low` | the one you want has little quota left |
 | `quota_out` | the one you want has none left |
 | `signed_out` | nobody is signed in, on this computer, to the one that would do it |
+| `first_change` | no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project |
+| `first_typed` | no AI has changed files in this project before, and starting it from here does not show that it is you who agrees: it waits until you have typed the line that `start` answers |
 | `no_undo` | it cannot be taken back afterwards |
 | `cost_unknown` | its cost cannot be told |
 | `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |

@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
@@ -149,6 +149,9 @@ def _not_started(why) -> dict:
 
 
 def _held(why: str) -> dict:
+    if firstchange.about(why):
+        return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may AIs change files in this project from now on?",
+                "only_the_person": "if they agree, they type the line at the end of the reason in a terminal", "next": AGAIN}
     return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may ccx start git and AIs in this repository again?",
             "only_the_person": "look at the file it names, then type the line at the end of the reason in a terminal", "next": AGAIN}
 
@@ -452,6 +455,8 @@ class Jobs:
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
+            if mode == "write" and firstchange.needed(place):
+                return _held(firstchange.stop(place))
             entry, bound = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own

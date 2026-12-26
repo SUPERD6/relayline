@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from .. import agents, holds
+from .. import agents, firstchange, holds
 from .. import repofiles  # noqa: F401  fills holds.fingerprints and holds.now_there: without it, run on its own
 #                           (#1686), `ccx held --ok` could not say what a yes is for and kept none (#1760)
 from ..lang import LANGS, current, say
@@ -49,9 +49,36 @@ def _content(h: dict, a) -> list[str | None]:
     return [holds.content(x) for x in _places(h, a)]
 
 
+def _may_change(a, folders: list[str]) -> int:
+    """The person says whether AIs may change files in these projects (ccx/firstchange.py), one by one."""
+    asked, yes = list(dict.fromkeys(str(firstchange.project(x)) for x in folders)), []
+    for folder in asked:
+        said = firstchange.window(folder)
+        if said:
+            raise ValueError(f"nothing changed for {folder}: the Windows Hello window gave no yes: {said}")
+        if said is None and not a_person():
+            raise ValueError(f"only the person can say yes: ask them to type `{firstchange.line(folder)}` in a terminal")
+        if said == "" or firstchange.yes_typed(folder):
+            firstchange.settle(folder)
+            yes.append(folder)
+    _out({"may_change": [holds.plain(x) for x in yes], "not_agreed": [holds.plain(x) for x in asked if x not in yes],
+          "next": "send the job again" if yes else "nothing changed"})
+    return 0 if len(yes) == len(asked) else 2
+
+
 def cmd_held(a) -> int:
+    if a.ok and a.kind == firstchange.KIND:
+        if folders := [a.path] if a.path else [h["cwd"] for h in holds.holds(a.kind) if h["cwd"]]:
+            return _may_change(a, folders)
     found = holds.held_all(a.path, a.kind) if a.path else holds.holds(a.kind)
+    if a.ok:                                                 # another question: it has a line of its own
+        apart = [h for h in found if h["kind"] == firstchange.KIND]
+        found = [h for h in found if h not in apart]
     shown = [{k: _clean(h.get(k)) for k in ("kind", "cwd", "look_at", "names", "why", "run_id", "at")} for h in found]
+    if a.ok and not found and apart:
+        _out({"held": [_clean(h["cwd"]) for h in apart], "next": "a person types, for each of these projects in which AIs may change "
+              "files: " + "; ".join(firstchange.line(h["cwd"]) for h in apart)})
+        return 2
     if not a.ok or not found:
         _out({"held": shown, **({"next": "a person opens each `look_at` in an editor, puts right what is not wanted, "
                                          "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "

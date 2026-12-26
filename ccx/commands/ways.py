@@ -116,7 +116,8 @@ def _preset(a, p) -> int:
     max_diff, note = _max_diff(cfg)
     depth_guard(cfg, p)
     if over := jobcost.over_usual(p, Request(to="", brief="", max_usd=cap, caps_named=("max_usd",) if given else ())):
-        onlyperson.raised_cap(p, " ".join(["ccx way", *over]))
+        onlyperson.raised_cap(p, " ".join(["ccx way", *over]), " ".join(over))
+    onlyperson.first_change(lineup.cwd)
     print("\n".join([f"ccx way --preset {a.preset} (experimental), starting in {lineup.cwd}:"] +
                     [f"  {s['stage']:<7} {s['who']:<32} from {s['from']}"
                      + ("  [pays per token]" if s.get("pays_per_token") else "")
@@ -167,6 +168,9 @@ def cmd_way(a) -> int:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})
         return 0
+    if a.yes or not choice["needs_yes"]:
+        depth_guard(cfg, p)
+        onlyperson.first_change(a.cwd or Path.cwd())
     max_diff, note = _max_diff(cfg)
     out = ways.run(p, brief, choice, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), check=a.check,
                    caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)

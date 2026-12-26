@@ -31,7 +31,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, append_jsonl, bin_argv, ccx_rows, lead_env, make_repo, read_jsonl, run_tree, score  # noqa: E402
+from common import ROOT, append_jsonl, bin_argv, ccx_rows, lead_env, make_repo, may_change, read_jsonl, run_tree, score  # noqa: E402
 from ccx import ledger  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from tasks import PARALLEL_TASK, by_id  # noqa: E402
@@ -188,6 +188,7 @@ def check_codex_lead(a, work: Path) -> dict:
     task = by_id("roman")
     repo = make_repo(task, work / "codex-lead")
     env = check_env(work)
+    may_change(repo, hub_of(env))
     label = "eval-7c:func:codex-lead"
     ccx = " ".join(f'"{x}"' for x in CCX)
     if os.name == "nt":  # Codex's shell is PowerShell 5.1: a quoted program needs the call operator (as agent-delegate teaches)
@@ -237,6 +238,7 @@ def check_resume(a, work: Path) -> dict:
     task = {**by_id("inventory"), "visible": RESUME_VISIBLE}
     repo = make_repo(task, work / "resume")
     env = {**check_env(work), "CHECKPOINT_ROOT": str(repo)}
+    may_change(repo, hub_of(env))
     hub = hub_of(env)
     rc, out, err = sh([*CP, "init", "--title", "7c resume check", "--step", "implement the inventory changes"],
                       repo, env=env)
@@ -294,6 +296,7 @@ def check_undo(a, work: Path) -> dict:
     task = by_id("slugify")
     repo = make_repo(task, work / "undo")
     env = check_env(work)
+    may_change(repo, hub_of(env))
     h0 = tree_hash(repo)
     rc, out, err = sh(ccx_run(repo, "eval-7c:func:undo", task["brief"], [*CHEAP, "--review", "off"]), repo,
                       env=env)
@@ -315,6 +318,7 @@ def check_budget(a, work: Path) -> dict:
     task = PARALLEL_TASK
     repo = make_repo(task, work / f"budget-{a.budget_to}")
     env = check_env(work)
+    may_change(repo, hub_of(env))
     pick = ["--to", "claude", "--model", "haiku", "--effort", "low"] if a.budget_to == "claude" else CHEAP
     label = f"eval-7c:func:budget:{a.budget_to}"
     t0 = time.time()

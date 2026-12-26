@@ -2593,9 +2593,9 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
   `git clone` from a folder on the same disk too) takes
   old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
-  recognised and is copied like any text. A file that looks like it holds a key is not in the copies, nor in a commit
-  ccx makes, but what was in it can stay among git's own loose objects in `.git` until git clears them away
-  (`git gc`, as a rule after about two weeks): to tell what a run changed, ccx has git take in the whole folder. If you hand on the
+  recognised and is copied like any text. So is a file git has already, whatever its name: it is in the copies and in
+  the commits ccx makes. A new file that looks like it holds a key is in neither, but what was in it can stay among
+  git's own loose objects in `.git` until git clears them away (`git gc`, as a rule after about two weeks): to tell what a run changed, ccx has git take in the whole folder. If you hand on the
   whole folder, leave `.git` out or make a fresh clone from where you push to.
 - ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
   `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;

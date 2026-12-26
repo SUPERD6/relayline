@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import r2  # noqa: E402
 import r3  # noqa: E402
 import seven_ab as S  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, make_repo, read_jsonl, score  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, make_repo, may_change, read_jsonl, score  # noqa: E402
 from tasks import MEMORY  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "l5" / "results.jsonl"
@@ -126,6 +126,7 @@ def run_unit(u: dict, a, work: Path) -> dict:
         r2._rmtree(d)
     make_repo(case, repo)
     info = r3.make_hub(hub)
+    may_change(repo, hub)
     writer, pick = DIRECTIONS[u["dir"]]
     for topic, text in DISTRACTORS:
         mem_add(hub, repo, writer, topic, text)

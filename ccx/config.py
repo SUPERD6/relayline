@@ -117,20 +117,43 @@ def has_control_chars(value) -> bool:
     return False
 
 
+def user_config() -> dict:
+    """What the file that says where the hub is holds; ValueError when it is no TOML. An editor may put a mark at its start."""
+    f = user_config_file()
+    return tomllib.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+
+
+def hub_unknown() -> str | None:
+    """Why it cannot be told which hub is meant, so that its caps and settings are not known: nothing may start then."""
+    if os.environ.get("CCX_HUB"):
+        return None
+    f = user_config_file()
+    try:
+        hub = user_config().get("hub")
+    except tomllib.TOMLDecodeError as e:
+        return toml_problem(f, e)
+    except (OSError, ValueError) as e:
+        return f"{f} cannot be read: {e}"
+    return None if hub is None or isinstance(hub, str) else f"{f}: `hub` must be a folder in quotes"
+
+
+def require_hub() -> None:
+    if why := hub_unknown():
+        raise ValueError(f"nothing was started: ccx cannot tell which hub is yours. {why}")
+
+
 def hub_dir() -> Path:
     env = os.environ.get("CCX_HUB")
     if env:
         return Path(env).expanduser()
-    f = user_config_file()
-    if f.exists():
-        try:
-            hub = tomllib.loads(f.read_text(encoding="utf-8")).get("hub")
-            if hub:
-                return Path(hub).expanduser()
-        except tomllib.TOMLDecodeError as e:
-            # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
-            warn_once(toml_problem(f, e) + f"; using {Path.home() / '.ccx-hub'} for now (`ccx doctor`, row "
-                       "'ccx config')")
+    try:
+        hub = user_config().get("hub")
+        if hub and isinstance(hub, str):
+            return Path(hub).expanduser()
+    except tomllib.TOMLDecodeError as e:
+        # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
+        warn_once(toml_problem(user_config_file(), e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
+                  "until that is put right (`ccx doctor`, row 'ccx config')")
     return Path.home() / ".ccx-hub"
 
 
