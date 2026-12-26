@@ -43,7 +43,7 @@ AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", 
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
 NOT_PASSED = "its check did not pass: "
-NO_TRY = ("quota", "auth", "env", "capacity")     # ends of an AI that say nothing about the work
+NO_TRY = ("quota", "auth", "env", "capacity", "model")     # ends of an AI that say nothing about the work
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
@@ -264,29 +264,30 @@ def _try(it: dict, rec: dict, error: str | None = None) -> dict:
             "same": hashlib.sha256(f"{rec.get('kind')} {_same(same)}".encode("utf-8", "replace")).hexdigest()[:16]}
 
 
-def _tries(it: dict, rec: dict, error: str | None) -> list[dict]:
+def _tries(it: dict, rec: dict, error: str | None, fixed: dict | None) -> list[dict]:
     """One for each time an AI worked on the piece in this run and it came to nothing: a run that went on with a stronger model
-    is more than one. A limit, a login or this computer ended the others."""
-    before = [x for x in (rec.get("attempts") or [])[:-1] if isinstance(x, dict) and x.get("kind") not in NO_TRY]
+    is more than one. A limit, a login, a model that is not to be had or this computer ended the others. `fixed`: the run whose
+    review `rec` answers; that round belongs to the try it corrects."""
+    before = [x for x in [*((fixed or {}).get("attempts") or [])[:-1], *(rec.get("attempts") or [])[:-1]] if isinstance(x, dict) and x.get("kind") not in NO_TRY]
     return [*(_try(it, {"run_id": rec.get("run_id"), "to": x.get("agent"), "kind": x.get("kind"), "error": x.get("error"),
                         "result": x.get("said"), "check": x.get("check_said"), "attempts": [x]}) for x in before), _try(it, rec, error)]
 
 
 def last_start(nod: Nod | None, it: dict, kw: dict, cfg: dict) -> dict:
-    """`kw`: who does the piece now. When going on with a stronger model would be one start too many, it does not climb, and
-    begins with the model the last one ended with."""
-    d = cfg.get("defaults") or {}
-    if not nod or not d.get("auto_escalate", True) or wq.failure_limit(cfg) - (it.get("failures") or 0) > int(d.get("max_escalations", 1)):
+    """`kw`: who does the piece now. Where going on with stronger models could be one start too many, it does so as
+    often as there are starts left, and begins with the model the last one ended with."""
+    d, left = cfg.get("defaults") or {}, wq.failure_limit(cfg) - (it.get("failures") or 0)
+    if not nod or not d.get("auto_escalate", True) or left > int(d.get("max_escalations", 1)):
         return kw
     route, last = kw.get("route") or {}, (it.get("tries") or [{}])[-1].get("rung")
     if last in (route.get("ladder") or []):
         model, _, effort = last.partition(":")[2].rpartition(":")
         kw = {**kw, "model": model, "effort": effort, "route": {**route, "rung": last}}
-    return {**kw, "escalate": False}
+    return {**kw, "escalate": max(0, left - 1)}
 
 
 def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cfg: dict, *, error: str | None = None,
-          pressure: bool = False) -> dict:
+          pressure: bool = False, fixed: dict | None = None) -> dict:
     """The fields a try that ended as `status` leaves on its piece: queue.outcome, a line on each one that came to nothing,
     and, when nobody is at hand (a yes stands), what goes on without the person and what stops for them:
     a question goes to them and its piece waits, the others go on; a part that is done goes on with the rest; the same
@@ -301,7 +302,7 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
     part = nod and why == PARTIAL
     if status != "failed" and not part:
         return wq.outcome(it, status, cfg) | ({"cuts": 0} if it.get("cuts") else {})
-    new, old = _tries(it, rec, error) if nod else [_try(it, rec, error)], it.get("tries") or []
+    new, old = _tries(it, rec, error, fixed) if nod else [_try(it, rec, error)], it.get("tries") or []
     fields = wq.outcome({**it, "failures": (it.get("failures") or 0) + len(new) - 1}, "failed", cfg) | ({"cuts": 0} if it.get("cuts") else {})
     fields["tries"] = [*old, *new][-TRIES:]
     row = [x.get("same") for x in [*(old[-1:] if it.get("failures") else []), *new]]

@@ -221,7 +221,7 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
                 res.update({k: v for k, v in extra.items() if k not in res})
                 if rc is not None:
                     res["recap"] = rc            # last key: survives `| tail`
-            lead_out(res)
+            lead_out({"done_before": bg["done_before"], **res} if bg.get("done_before") else res)
             return 0 if exit_ok(rec) else 2
         if time.time() - swept >= 20:            # a run whose ccx process died: interrupted, not running forever
             snapshots.sweep(p)
@@ -1940,25 +1940,43 @@ def cmd_batch(a) -> int:
     from .. import folderhold, same_task
     turns, names, before, mine = folderhold.Turns(), {}, {}, set()
 
-    def given(r, of=None) -> dict:
-        """Run it, unless the same task is being done already; a writer without a folder of its own waits for its turn. `of`: the
-        requests it was merged from."""
-        r.run_id = ledger.new_run_id(p)
-        mine.add(r.run_id)
-        try:
-            with ExitStack() as held:
-                for name, shown in (names[id(x)] for x in of or [r]):
-                    if (last := same_task.last(p, name)) and last[0] not in mine and (said := done_before(p, last)):
+    def given(rs: list, do) -> tuple:
+        """(what `do(these requests, the id for their run)` gives, {id of a request: Doing}): without those whose task somebody
+        else is doing. Writers without a folder of their own wait for their turn first, and keep it until `do` is over."""
+        with ExitStack() as held:
+            if any(r.mode == "write" and not r.worktree for r in rs):
+                held.enter_context(turns.of(rs[0].cwd))
+            rid, free, doing = ledger.new_run_id(p), [], {}
+            mine.add(rid)
+            try:
+                for r in rs:
+                    name, shown = names[id(r)]
+                    said = done_before(p, last) if (last := same_task.last(p, name)) and last[0] not in mine else None
+                    try:
+                        held.enter_context(same_task.hold_here(p, name, rid))
+                    except same_task.Going as e:
+                        doing[id(r)] = Doing(e)
+                        continue
+                    free.append(r)
+                    if said:
                         before[shown] = said
-                    held.enter_context(same_task.hold_here(p, name, r.run_id))
-                if r.mode == "write" and not r.worktree:
-                    held.enter_context(turns.of(r.cwd))
-                return run(r, p)
-        except same_task.Going as e:
-            raise Doing(e) from None
-        finally:
-            with suppress(OSError):
-                (p.runs / r.run_id).rmdir()      # nothing came of it: an empty one only
+                return do(free, rid) if free else None, doing
+            finally:
+                with suppress(OSError):
+                    (p.runs / rid).rmdir()       # nothing came of it: an empty one only
+
+    def run_as(r, rid: str) -> dict:
+        r.run_id = rid
+        rec = run(r, p)
+        if rec.get("offline"):
+            no_net.append(rec["run_id"])
+        return rec
+
+    def alone(r) -> dict:
+        rec, doing = given([r], lambda rs, rid: run_as(r, rid))
+        if doing:
+            raise doing[id(r)]
+        return rec
     reqs, skipped, req_tasks, older = [], [], [], []
     for i, t in enumerate(tasks):
         try:
@@ -2025,7 +2043,7 @@ def cmd_batch(a) -> int:
         return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
                 "was started; run these pieces again once it is back"}
     if use_merge:
-        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started, given)
+        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started, given, run_as)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
         lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
@@ -2047,7 +2065,7 @@ def cmd_batch(a) -> int:
                     warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation)
                 if warm:
                     r.resume_run, r.continued = warm, True
-                rec = given(r)
+                rec = alone(r)
             except Doing as e:
                 bad.append(True)
                 return {"label": r.label, **e.row}, None
@@ -2066,10 +2084,7 @@ def cmd_batch(a) -> int:
         if no_net:
             return not_started(r)
         try:
-            rec = given(r)
-            if rec.get("offline"):
-                no_net.append(rec["run_id"])
-            return rec
+            return alone(r)
         except Doing as e:
             return {"label": r.label, **e.row}
         except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
@@ -2115,33 +2130,28 @@ def _why(e: Exception) -> str:
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
-                  no_net: list[str], not_started, given) -> int:
+                  no_net: list[str], not_started, given, run_as) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
     per piece, in plan order; `merged` lists the merged runs."""
     groups = merge.groups(list(zip(reqs, tasks)), cfg)
 
-    def ran(r, of=None) -> dict:
-        rec = given(r, of)
-        if rec.get("offline"):
-            no_net.append(rec["run_id"])
-        return rec
+    def together(idx: list[int], rid: str) -> list[tuple[int, dict, bool]]:
+        if len(idx) == 1:
+            rec = run_as(reqs[idx[0]], rid)
+            return [(idx[0], compact(rec, cfg), exit_ok(rec))]
+        rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
+        got = merge.finish(run_as(merge.merged_request(rs, ts), rid), rs, ts, p, cfg)
+        jobs_merged.append(got["merged"])
+        if got["offline"]:
+            no_net.append(got["offline"])
+        return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
 
     def job(idx: list[int]) -> list[tuple[int, dict, bool]]:
         if no_net:
             return [(i, not_started(reqs[i]), False) for i in idx]
         try:
-            if len(idx) == 1:
-                rec = ran(reqs[idx[0]])
-                return [(idx[0], compact(rec, cfg), exit_ok(rec))]
-            rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
-            rec = ran(merge.merged_request(rs, ts), rs)
-            got = merge.finish(rec, rs, ts, p, cfg)
-            jobs_merged.append(got["merged"])
-            if got["offline"]:
-                no_net.append(got["offline"])
-            return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
-        except Doing as e:
-            return [(i, {"label": reqs[i].label, **e.row}, False) for i in idx]
+            rows, doing = given([reqs[i] for i in idx], lambda rs, rid: together([i for i in idx if reqs[i] in rs], rid))
+            return [*(rows or []), *((i, {"label": reqs[i].label, **doing[id(reqs[i])].row}, False) for i in idx if id(reqs[i]) in doing)]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
             why = _why(e)
             return [(i, {"label": reqs[i].label, "ok": False, "error": why}, False) for i in idx]

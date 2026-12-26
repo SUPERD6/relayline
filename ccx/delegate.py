@@ -786,7 +786,8 @@ def max_escalations(req: Request, cfg: dict) -> int:
     if req.pinned:
         return 0
     escalate = cfg["defaults"].get("auto_escalate", True) if req.escalate is None else req.escalate
-    return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    most = int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    return most if isinstance(escalate, bool) else min(most, int(escalate))         # a number: no more than so many
 
 
 def _first_step(req: Request, requested: dict | None = None, p: Paths | None = None) -> str:

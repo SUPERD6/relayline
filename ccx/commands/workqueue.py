@@ -853,6 +853,14 @@ def _none_here(a, p, root: Path) -> dict | None:
     return {"refused": refused, "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
+def _fixed(p, rec: dict) -> dict | None:
+    """The run whose review this one answers (a fix round)."""
+    try:
+        return ledger.load_run(p, rec["review_of"]) if rec.get("review_of") else None
+    except (OSError, ValueError):
+        return None                              # only how often it climbed there is not counted then
+
+
 def _one(*a, **k) -> dict:
     with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
         return _one_held(held, *a, **k)
@@ -1065,7 +1073,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if why:
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec))
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
         if fields["status"] == "todo":
             fields.pop("why", None)
         again = nod.goes_on(standing, fields, limited)
@@ -2054,7 +2062,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     status, why = _settle(last, stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
-                                          pressure=_held_up(last))}
+                                          pressure=_held_up(last), fixed=_fixed(p, last))}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],

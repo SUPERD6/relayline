@@ -5,13 +5,15 @@ import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
 from test_list_judged import SUITE, ListEnv, wrote
 from test_same_job import CHECKPOINT
 from test_same_task_1588 import Busy
 
-from ccx import folderhold, ledger, queue as wq, queueruns, same_task
-from ccx.config import paths
+from ccx import cli, folderhold, ledger, nod, queue as wq, queueruns, same_task
+from ccx.commands import delegation
+from ccx.config import load_config, paths
 
 FAILED = {"status": "failed", "summary": "it does not build"}
 KEEP = ["--from", "claude"]
@@ -45,6 +47,25 @@ class TestEachStartIsATry(ListEnv):
     def test_a_stronger_one_that_does_it(self):
         n, it = self.tried([FAILED, wrote()])
         self.assertEqual((n, it["status"]), (2, "done"), it)
+
+
+    def test_as_many_stronger_ones_as_there_are_tries_left(self):
+        self.answers(one=[{**FAILED, "summary": f"broken {w}"} for w in ("here", "tree", "leaf", "root")])
+        self.as_shipped()
+        self.assertEqual(self.ccx("config", "set", "defaults.max_escalations", "3").returncode, 0)
+        i = self.add("one")
+        self.q("nod")
+        self.ccx("q", "run", *KEEP)
+        models = [(a["model"], a["effort"]) for d in sorted(paths().runs.iterdir()) for a in ledger.load_run(paths(), d.name)["attempts"]]
+        self.assertEqual((len(models), len(set(models)), self.item(i)["status"]), (3, 3, "failed"), models)
+
+    def test_what_is_no_try_and_what_belongs_to_one(self):
+        yes, it, cfg = object(), {"id": "q1", "failures": 0}, load_config(paths())
+        end = lambda kind, why, m="m": {"kind": kind, "agent": "claude", "model": m, "error": why, "rung": m}      # noqa: E731
+        rec = {"run_id": "r", "to": "claude", "kind": "failed", "error": "c", "attempts": [end("model", "not for you"), end("failed", "c")]}
+        self.assertEqual(nod.after(yes, it, rec, "failed", None, cfg)["failures"], 1)
+        first = {"attempts": [end("failed", "a"), end("ok", None)]}              # climbed once; the round after its review is no try of its own
+        self.assertEqual(nod.after(yes, it, {**rec, "review_of": "r0"}, "failed", None, cfg, fixed=first)["failures"], 2)
 
 
 class TestOneTaskAtATime(Busy):
@@ -116,6 +137,25 @@ class TestOneTaskAtATime(Busy):
             self.assertGreater(len(list(self.top.glob("seen-*"))), before)
 
 
+    def test_merged_ones_leave_out_what_somebody_else_does(self):
+        small = {"to": "codex", "tier": "T1", "mode": "write", "minutes": 2, "review": "off"}         # these are merged
+        self.go("run", *KEEP, *[f"--{k}={v}" for k, v in small.items()], "write b.py")
+        self.working()
+        rid = self.runs()[0]
+        tasks = [{"id": x, **small, "brief": f"write {x}.py"} for x in "abc"]
+        p = self.go(*self.plan(*tasks), "--merge")
+        self.working(2)
+        self.go_file.touch()
+        out = json.loads(p.communicate(timeout=100)[0])
+        a, b, c = out["results"]
+        self.assertEqual((b.get("same_task"), "same_task" in a, "same_task" in c), (rid, False, False), out)
+        self.assertEqual(json.dumps(out["merged"]).count('"b"'), 0, out["merged"])
+
+    def test_the_answer_of_one_waited_for_names_it_too(self):
+        self.go_file.touch()
+        first = self.out(*GIVEN, "look at a.py")["run_id"]
+        self.assertIn(first, self.out(*GIVEN, "--bg", "--wait", "60", "look at a.py")["done_before"])
+
     def test_a_step_of_a_long_task(self):
         task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"], cwd=self.work,
                               env=self.env, check=True, capture_output=True, text=True).stdout.strip()
@@ -176,6 +216,29 @@ class TestWritersTakeTurns(ListEnv):
             for n in ("one.txt", "two.txt"):
                 (self.work / n).unlink()
 
+    def test_merged_ones_keep_their_turn_until_their_follow_ups_are_over(self):
+        self.project(**{"a.py": "x = 1\n"})
+        at, seen = [], []
+
+        def does(r, p):
+            at.append(r.label)
+            seen.append(len(at))
+            time.sleep(0.3)
+            at.remove(r.label)
+            return {"run_id": r.run_id, "cwd": str(self.work), "attempts": []}
+
+        def follow(rec, rs, ts, p, cfg):
+            does(rs[0], p)
+            return {"merged": {"run_id": rec["run_id"]}, "offline": None, "results": [{"ok": True} for _ in rs]}
+        tasks = [{"id": f"{x}{n}", "to": "codex", "minutes": 60, "mode": "write", "review": "off", "brief": f"write {x}{n}", "cwd": str(self.work),
+                  "worktree": False} for x in "ab" for n in (1, 2)]
+        f = self.hub / "plan.json"
+        f.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        with mock.patch.object(delegation, "run", does), mock.patch.object(delegation.merge, "finish", follow), \
+                mock.patch.object(delegation.merge, "groups", lambda pairs, cfg: [[0, 1], [2, 3]]), mock.patch.object(delegation, "_out"):
+            delegation.cmd_batch(cli.build_parser().parse_args(["batch", str(f), *KEEP, "--merge"]))
+        self.assertEqual((len(seen), max(seen)), (4, 1))
+
     def test_at_once_with_a_copy_each(self):
         self.project(**{"a.py": "x = 1\n"})
         out, together = self.batch()
@@ -197,11 +260,11 @@ class TestARecordThatCannotBeRead(ListEnv):
         self.run_list()
         it = self.item(i)
         rec = paths().runs / it["run"] / "run.json"
-        for text in ("{ half", "[]"):
-            rec.write_text(text, encoding="utf-8")
+        for text, live, named in (('{"label": "q:q1", "half', None, True), ("[]", it["run"], True), ("{ half", None, False)):
+            rec.write_text(text, encoding="utf-8")               # the last: of other work, and damaged for ever
             unread: list[str] = []
-            self.assertEqual(queueruns.item_runs(paths(), self.work, it, unread), [])
-            self.assertEqual(unread, [it["run"]])
+            self.assertEqual(queueruns.item_runs(paths(), self.work, {**it, "live": live}, unread), [])
+            self.assertEqual(unread, [it["run"]] if named else [], text)
         rec.unlink()
         unread = []
         queueruns.item_runs(paths(), self.work, it, unread)
