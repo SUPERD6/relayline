@@ -333,12 +333,13 @@ def leave(p, what: str, folder, argv: list[str], about: list[str], against: list
     with what speaks `against` it. False: it could not be."""
     from types import SimpleNamespace
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
-    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more"] if len(against) > 5 else [])
+    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else [])
     return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
 
 
 def settled(p, runs: set[str]) -> None:
-    """These were taken in, whatever line did it: nothing about them waits any more (`leave`)."""
+    """These were taken in, whatever line did it: nothing about them waits any more (`leave`). A run that went on
+    from one after it was asked for is not known here: that request goes by itself after DAYS."""
     for row in waiting(p)[0]:
         if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
             with contextlib.suppress(OSError):

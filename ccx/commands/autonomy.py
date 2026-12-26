@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .. import autonomy, ledger, onlyperson, project, projects, queue, waiting
+from .. import autonomy, ledger, onlyperson, project, projects, queue
 from ..config import load_config, paths
 from ..gitpaths import canonical
 from .common import _out
@@ -45,15 +45,15 @@ def _for_the_person(p, cfg: dict, run_id: str, out: dict) -> dict:
     root = project.find_root(given) or (given if queue.journal(given).is_file() else Path(repo))        # as `ccx q` finds it (root_of)
     if canonical(next(iter(autonomy.git_tops(root)), root)) != canonical(repo):
         return {"next": f"`ccx q accept` cannot do this one: the queue is in {root}, and the run goes into another checkout, {repo}. "
-                        f"That is for the person. {autonomy.by_hand(Path(repo), out['branch'], Path(rec['cwd']))}"}
+                        f"Only the person merges it; this is for them. {autonomy.by_hand(Path(repo), out['branch'], Path(rec['cwd']))}"}
     seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
     if not (plan := seen.get("plan")):
         said = "; ".join(str(x.get("why")) for x in seen.get("refused") or []) or "it does not say why"
         done = said.startswith("already accepted") and ", but " not in said
         return {"next": "nothing is left to do: it is in the project already" if done else f"`ccx q accept` would not take it in now either: {said}"}
     # what ccx goes by when it merges by itself and `ccx q accept` does not ask about; as if it had leave to merge: that is theirs to give
-    against = [x for x in automerge.merge(p, run_id, {"level": "L2", "auto_merge": True}, cfg).get("why_not") or [] if " is protected: " not in x]
-    against += [str(x) for s in plan for x in (s.get("check_not_run"), s.get("not_with_it") and "later changes in the same copy stay out") if x]
+    against = [str(x) for s in plan for x in (s.get("check_not_run"), s.get("not_with_it") and "later changes in the same copy stay out") if x]
+    against += [x for x in automerge.merge(p, run_id, {"level": "L2", "auto_merge": True}, cfg).get("why_not") or [] if " is protected: " not in x]
     argv = ["q", "accept", run_id, "--into-protected"]
     if onlyperson.who_types() == "user":                   # no `--cwd`: a path inside JSON cannot be copied as it stands
         return {"next": f"when you agree, type in {root}: `ccx {' '.join(argv)}`"}
@@ -86,7 +86,7 @@ def cmd_autonomy(a) -> int:
         if a.apply and not out.get("merged"):
             try:
                 out |= _for_the_person(p, cfg, a.run_id, out)
-            except waiting.ODD as e:                       # a queue that cannot be read: the refusal stands
+            except Exception as e:  # noqa: BLE001         # a queue that cannot be read: the refusal stands
                 out["next"] = f"ccx cannot tell now whether the person could take it in: {type(e).__name__}: {e}"
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2

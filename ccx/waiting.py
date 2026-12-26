@@ -24,7 +24,8 @@ def asks(p, project: Path | None = None, scratch=(), counted=()) -> tuple[list[d
     """(what waits, newest first; how many records of it could not be read).
     Each: kind (job | big | held | issue | queue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
     sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI
-    whose settings changed), url, who (the AI that asked), at, path, root (the project it is about, a Path; None: not known, so it
+    whose settings changed), url, who (the AI that asked), against (what speaks
+    against saying yes, or None), at, path, root (the project it is about, a Path; None: not known, so it
     is told everywhere), test (that is a temporary folder). `project`: only what is about its repository. `counted`:
     files the caller could not open and has counted already."""
     out, bad = [], 0
