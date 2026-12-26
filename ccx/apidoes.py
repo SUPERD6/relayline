@@ -274,7 +274,7 @@ class Does:
                 if said[new[jid]].get("requested"):
                     out["stopping"].append(jid)
                 else:
-                    both.add(jid)
+                    both |= {jid} if new[jid] not in left else set()
                     out["failed"].append({"job": jid, "why": clean(said[new[jid]].get("why")) or self._say("not_stopped", a), "yourself": f"ccx stop {new[jid]}"})
             elif why or rid is None and jid in waits and f and f.running:            # ccx had gone on with it by then
                 both.add(jid)

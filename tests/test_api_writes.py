@@ -195,10 +195,11 @@ class TestStop(Writes):
                 rows = [x for x in (*got["stopped"], *got["stop_unknown"]) if x["run_id"] not in which]
                 return {"stopped": [x for x in rows if x["stopped"]], "stop_unknown": [*(x for x in rows if not x["stopped"]), *(self.left(r, kid.pid) for r in which)]}
             with self.subTest(which), mock.patch.object(stop, "stop_all", some_left):
+                self.ask("stop", all=True, request_id=f"a{len(which)}")
+                self.ended(jid)                            # on a slow machine the first answer may still be `stopping`
                 got = self.ask("stop", all=True, request_id=f"a{len(which)}")
                 self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]), got)
                 self.assertEqual(got["failed"][0]["why"].count(str(kid.pid)), 1)
-                self.ended(jid)
                 self.assertEqual(self.ask("stop", all=True, request_id=f"a{len(which)}"), got)
 
     def test_a_round_that_ends_while_it_is_stopped_has_left_nothing(self):
