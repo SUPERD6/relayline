@@ -299,7 +299,8 @@ class TestFromASentenceToAResult(Writes):
             self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id="g")
             self.ended(row["id"])
         undo(row, "u2")
-        self.assertIn("只撤了最后那一段", said(row))
+        text = said(row)
+        self.assertTrue("只撤了一部分：最后一轮之前提交过" in text and "找回来" in text, text)
         self.shot(b, "undone-in-part")
 
     def shot(self, b, name):
