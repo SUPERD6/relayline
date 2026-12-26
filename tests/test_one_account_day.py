@@ -119,6 +119,40 @@ class TestAccount(Day):
         self.assertNotIn("daily_usd_shared_with", rows["kimi"])
 
 
+class TestNoLimitWritten(Day):
+    """A provider of the person's own whose settings name no daily_usd: what the manual says it is holds."""
+    def mine(self, more=""):
+        f = self.hub / "ccx" / "tiers.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('[providers.mine]\nagent = "claude"\nenv = { ANTHROPIC_BASE_URL = "https://mine.invalid", ANTHROPIC_API_KEY = "$MINE_KEY" }\n'
+                     + more, encoding="utf-8")
+
+    def test_it_is_held_to_the_usual_one(self):
+        self.env["MINE_KEY"] = KEY
+        self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\n')
+        self.assertEqual({r["agent"]: r for r in self.go("agents")["agents"]}["mine"]["daily_usd"], 1)
+        self.assertEqual(self.left("mine"), (1, ""))
+        rec = self.rec(self.run_by("claude", "--provider", "mine", "--model", "dear")["run_id"])
+        self.assertEqual((rec["day_part"]["usd"], rec["day_part"]["daily_usd"]), (0.5, 1))
+        self.assertGreater(rec["attempts"][0]["ae_usd"], 1)
+        before = self.calls()
+        r = self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear"))
+        self.assertIn("mine: today's budget is used up (daily_usd = 1;", r.stdout + r.stderr)
+        self.assertEqual(self.calls(), before)
+        self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\ndaily_usd = 5000\n')
+        self.assertEqual(daymoney.limits(self.cfg(), "mine")[0][0], 5000)
+
+    def test_a_model_without_a_price_does_not_start(self):
+        self.env["MINE_KEY"] = KEY
+        self.mine()
+        r = self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear"))
+        self.assertIn("mine: no price for model 'dear'", r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_subscription_has_none(self):
+        self.assertEqual([daymoney.limits(self.cfg(), who) for who in ("claude", "codex")], [[], []])
+
+
 class TestTogether(Day):
     def test_what_one_spent_is_gone_for_the_others(self):
         self.cap(1)

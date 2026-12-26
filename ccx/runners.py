@@ -72,7 +72,8 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex":
         sid = ev.get("thread_id") if ev.get("type") == "thread.started" else None
     else:
-        sid = ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
+        sid = (ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it, and dsh's
+               or (ev.get("sessionId") if ev.get("type") == "session" else None))
     return sid if isinstance(sid, str) else None
 
 
@@ -737,31 +738,41 @@ def _looked(look) -> tuple[list, bool]:
 def under(pid: int | None) -> dict[int, tuple]:
     """What runs under `pid` right now, {number: its start}, to be asked before it is ended: whoever is still there then
     has another parent. Not what a ccx started: that is a run of its own."""
+    return look_under(pid)[0]
+
+
+def look_under(pid: int | None) -> tuple[dict[int, tuple], bool, dict[int, tuple]]:
+    """`under`, whether ccx could look at all of them, and the same with every ccx and what it started."""
     def look():
-        all_, seen, todo = _programs(), set(), [pid]
+        all_, seen, todo = _programs(), set(), [(pid, False)]
         kids: dict[int, list[int]] = {}
         for n, x in all_.items():
             kids.setdefault(x.parent, []).append(n)
         while todo:
-            for n in kids.get(todo.pop(), ()):
-                ours = False
+            up, below_ours = todo.pop()
+            for n in kids.get(up, ()):
+                ours = below_ours
                 with contextlib.suppress(OSError, ValueError):
-                    ours = _is_ccx(_words_of(n)[0])
-                if n not in seen and not ours:
+                    ours = ours or _is_ccx(_words_of(n)[0])
+                if n not in seen:
                     seen.add(n)
-                    todo.append(n)
-                    yield n, all_[n].start
-    return dict(_looked(look)[0]) if pid and os.name != "nt" else {}
+                    todo.append((n, ours))
+                    yield n, all_[n].start, ours
+    if not pid or os.name == "nt":
+        return {}, True, {}
+    found, whole = _looked(look)
+    return {n: at for n, at, ours in found if not ours}, whole, {n: at for n, at, _ in found}
 
 
 def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None, told=(), group: int | None = None,
-                  wait: float = 0.0) -> tuple[list[tuple[int, str, str]], bool]:
+                  wait: float = 0.0, every: bool = False) -> tuple[list[tuple[int, str, str]], bool]:
     """What a run's sub-agent started that still runs after it was ended, (number, program name, start as UTC text) each,
     and whether ccx could look at all of them: the programs with this run in the environment they were started with
     (CCX_PARENT_RUN, which every sub-agent has), those of `before` (`under`) and those of `told`, an earlier answer. ccx
     only names them. Not what is left in `group`, which was just killed, and nothing of a ccx among them: not itself, what it
     started, nor what shares its process group (the shell and the `| tail` around a `ccx run`). `wait`: how long they get
-    to end. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
+    to end. `every`: a ccx, and what is its, too: `ccx sum -- <tests>` that the
+    agent ran may still change files. Nothing on Windows (the Job Object). A program that was given another environment and whose parent had ended
     before is not found."""
     if os.name == "nt":
         return [], True
@@ -777,7 +788,7 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
             mine, ccx = before.get(pid) == x.start or (pid, x.started) in told, False
             with contextlib.suppress(OSError, ValueError):      # another user's (sudo), or gone
                 argv, env = _words_of(pid)
-                mine, ccx = mine or bool(run_id) and mark in env, _is_ccx(argv)
+                mine, ccx = mine or bool(run_id) and mark in env, not every and _is_ccx(argv)
             if mine:
                 yield pid, x, ccx
 
@@ -798,6 +809,22 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
     while (left := once())[0] and time.monotonic() < late:
         time.sleep(0.2)
     return left
+
+
+def runs_at_work() -> tuple[set[str], bool]:
+    """The runs that a program of now was started under (CCX_PARENT_RUN), itself aside: which of them to ask `still_at_work`
+    about, in one look at all programs; and whether it could look at all of them. Nothing on Windows, as there."""
+    mark = b"CCX_PARENT_RUN="
+
+    def look():
+        for pid in _programs():
+            with contextlib.suppress(OSError, ValueError):
+                if pid != os.getpid():
+                    yield from (x[len(mark):].decode("ascii", "replace") for x in _words_of(pid)[1] if x.startswith(mark))
+    if os.name == "nt":
+        return set(), True
+    found, whole = _looked(look)
+    return set(found), whole
 
 
 def _carries(environ: bytes, token: str) -> bool:
@@ -1205,12 +1232,18 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     rc = -1
 
     below: dict[int, tuple] = {}             # what ran under it when it was stopped
+    every: dict[int, tuple] = {}             # and with what a ccx had started there
+    unseen: list[bool] = []                  # that look did not come to its end
     cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
 
     def _stop():
         def tree():
             try:
-                below.update(under(proc.pid))
+                found, whole, more = look_under(proc.pid)
+                below.update(found)
+                every.update(more)
+                if not whole:
+                    unseen.append(True)
             finally:                                    # also on a second Ctrl-C meanwhile
                 if os.name != "nt" and proc.poll() is None:
                     cut.append(True)
@@ -1229,12 +1262,17 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
-        try:
-            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-            proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
+        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+        brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
+
+        def _tell():
+            try:
+                proc.stdin.write(brief)
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        # apart: a program that never reads a long brief must meet the time limit and `ccx stop` as well
+        threading.Thread(target=_tell, daemon=True).start()
 
         def _kill():
             fired.append(True)
@@ -1301,7 +1339,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         if fired or stopped or stop_file and stop_file.exists():
             job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
             left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
-            job.why = job.why or ("" if whole else "ccx could not look at all programs it may have left running")
+            job.why = job.why or ("" if whole and not unseen else "ccx could not look at all programs it may have left running")
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
@@ -1317,7 +1355,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
     oc.started_at, oc.exit_code, oc.tree_job, oc.slept_s = started_at, rc, job.why, awake.slept()
-    oc.left_running = left
+    oc.left_running, oc.was_under = left, every
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)

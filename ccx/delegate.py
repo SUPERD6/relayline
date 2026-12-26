@@ -2327,6 +2327,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       and (req.parallel or not clean_claude))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
+        if cli == "codex" and foreign:
+            # apps/plugins send every connector's full tool list to the provider's server: ~210k extra input tokens per
+            # request with DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
+            perm += ["--disable", "apps", "--disable", "plugins"]
+            if req.allow_subagents:         # its own sub-agents would ask for OpenAI's models on that server
+                perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]
+                perm += no_agents(spec["model"], told=False)
         if not req.allow_subagents:
             # --no-subagents: no agents of their own. The slim Claude start has no Agent tool anyway.
             if cli == "codex":
@@ -2336,14 +2343,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
                 # lost read-mode deny (git --output) would be silent
                 add_disallowed(perm, ("Agent",))
-        elif cli == "codex" and foreign:
-            # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
-            # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with
-            # DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
-            perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps",
-                     "--disable", "plugins"]
-            perm += no_agents(spec["model"], told=False)
-        elif cli == "codex":
+        elif cli == "codex" and not foreign:
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
             # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
             # names the model whenever security.allowed_models limits Codex.
@@ -3052,7 +3052,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-        stuck = _stuck(req, oc, status, cheap_dispatch)
+        beside = takeover.not_over(oc, ended, cfg) if takeover.fell_silent(oc) and not stop_file.exists() else None
+        stuck = not beside and _stuck(req, oc, status, cheap_dispatch)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
@@ -3067,9 +3068,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
-        if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
-            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if takeover.refused_login(oc) else {})}
-            stay, left = stays, None if stays else takeover.still_running(*ended)
+        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
+            stay = "; ".join(filter(None, (stays, beside)))
+            left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)
             fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too
             next_prompt = takeover_prompt(oc) if fb and not held else None
@@ -3086,8 +3088,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
             if held:
                 oc, stay = _git_stop(oc, record), gitconfig.said_held(record["git_held"])
-                if left:                # it may be what changed them, and may do so again after the person has looked
-                    stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
+                if left or beside:      # it may be what changed them, and may do so again after the person has looked
+                    stay = f"{beside or takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
                 p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
             takeover.nobody_went_on(record, {**note, "not_switched": not_switched})

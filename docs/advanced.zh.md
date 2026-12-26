@@ -244,7 +244,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 |---|---|---|
 | `defaults.timeout_sec`（1800） | 每次尝试的超时（[timeouts](timeouts.zh.md)） | 普通功能 |
 | `defaults.timeout_reminder`（`false`） | 告诉做的人时限，接近时先写阶段结果 | 实验性 |
-| `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled` | 实验性 |
+| `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled`；确认它全停干净了，由 `defaults.crash_fallback` 里的另一家接着做（[说明](timeouts.zh.md#卡住检测实验性默认关)） | 实验性 |
 | `run.offline_stop`（`true`） | 断了连接、各家 AI 的服务一家都连不上：停下、留着已做的，不换别家（[说明](timeouts.zh.md#电脑睡着断网硬盘快满实验性)） | 实验性 |
 | `run.min_free_mb`（100） | ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工；0 = 不看 | 实验性（100 是估的） |
 | `run.go_on`（`false`） | Windows：额度用完、重启、断电停下的活自己接着做，插着电源时会叫醒电脑（[说明](go-on.zh.md)） | 实验性 |

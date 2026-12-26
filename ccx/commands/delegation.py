@@ -1035,7 +1035,7 @@ def _run_task(a, admission, held) -> int:
     if role and not a.brief_file:
         text = roles.brief(p, cwd, role, text, cfg, check=a.check or "")
     if a.seat:
-        prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"])
+        prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"], mode["mode"])
     else:
         prev = before["run_id"] if before else None if (a.new or a.fork or a.worktree) else find_continuable(p, lead, cwd, kw["to"], mode["mode"])
         busy = claim_session(p, prev) if prev and not before and not dry_run else None
