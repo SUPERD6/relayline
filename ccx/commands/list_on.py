@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .. import autonomy, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
 from ..childenv import INBOX
-from ..config import load_config, paths
+from ..config import hub_env, load_config, paths
 from ..queueruns import runner
 from ..stop import dispatch_mark
 from . import common
@@ -30,7 +30,7 @@ def start(p, root: Path, e: dict, came: dict, lone: dict | None = None, **more: 
     `lone`: {"lone": True} for one that outlives the job this process may be doing (common.detach); `more`: for its environment."""
     argv = ["q", "run", "--cwd", e["root"], *e.get("args", [])]
     word = personcheck.again(p, argv, str(Path(e["root"]).resolve())) if "--max-usd" in argv else "1"
-    env = {BG: word, "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1",
+    env = {BG: word, **hub_env(p), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1",
            overflow.ALONE: "1", **dict.fromkeys(INBOX, ""), **more}           # the inbox is of whoever brought the news
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}-by-itself.log"
     here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else e["root"]

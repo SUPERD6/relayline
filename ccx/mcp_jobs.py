@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
@@ -878,7 +879,7 @@ class Jobs:
     def _ccx(self, *argv: str, rid: str | None = None, private: bool = False) -> dict:
         env = {k: v for k, v in os.environ.items()
                if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
-        env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
+        env |= {"CCX_LEAD_VIEW": "full", **config.hub_env(replace(self.p, hub=Path(self.p.hub).resolve())), **({"CCX_BG_ID": rid} if rid else {}),
                 **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({lead.BEHIND: by} if (by := self._behind()) else {}),
                 **({"CCX_NO_NOTES": "1"} if private else {}),
                 **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}

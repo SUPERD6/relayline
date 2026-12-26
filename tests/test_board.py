@@ -1,9 +1,11 @@
 """The board: open sessions write to each other, each reader sees only what is new and for it, loops stop."""
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
 from ccx import board
+from ccx.commands import board as commands
 from test_adapters import AdapterEnv
 
 CLAUDE = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c1"}
@@ -230,7 +232,6 @@ class TestBoardNowAndGitHub(AdapterEnv):
         self.assertEqual(r.returncode, 3)
         self.assertIn("PRIVATE", r.stdout)
         self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["issue", "comment"]])
-        import subprocess
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
         subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/board.git"], cwd=self.work, check=True)
         r = self.ccx("board", "--sync")
@@ -260,3 +261,22 @@ class TestBoardNowAndGitHub(AdapterEnv):
         self.j("say", "--to", "codex", "hi", env=CLAUDE)
         ignored = (self.work / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertEqual([x for x in board.IGNORES if x not in ignored], [])
+
+    def test_nor_does_a_pull_that_fails_leave_one_in_it(self):
+        self.j("config", "set", "board.github", "o/board")
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        with mock.patch.dict("os.environ", self.env), mock.patch.object(subprocess, "Popen") as begun:     # no network
+            self.assertTrue(commands.sync_in_background(self.work))
+        begun.assert_called_once()
+        self.assertTrue((self.work / ".ccx" / "board.gh.json").exists())
+        left = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.work, capture_output=True, text=True, check=True)
+        self.assertEqual(left.stdout.split(), ["??", ".gitignore"])
+
+    def test_a_gitignore_that_cannot_be_read_costs_the_turn_nothing_else(self):
+        self.j("config", "set", "board.github", "o/board")
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        (self.work / ".gitignore").write_bytes("# 说明\n".encode("gbk"))
+        with mock.patch.dict("os.environ", self.env):
+            self.assertFalse(commands.sync_in_background(self.work))
+        self.assertFalse((self.work / ".ccx" / "board.gh.json").exists())

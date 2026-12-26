@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
                personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
@@ -412,6 +412,7 @@ def cmd_run(a) -> int:
         old = os.environ.get("CCX_NO_QUOTA_PROBE")
         os.environ["CCX_NO_QUOTA_PROBE"] = "1"
         try:
+            require_hub()
             return _cmd_run(a)
         finally:
             if old is None:
@@ -598,6 +599,7 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
 
 
 def _with_grant(a, command) -> int:
+    require_hub()                                # before anybody is asked, or a grant is used up
     if getattr(a, "grant", None) is None or dry_run_flag(a):
         return command(a)
     from ..grant_dispatch import prepare
@@ -1257,6 +1259,7 @@ def _fit_to_answer(p, cfg: dict) -> list[str] | None:
 
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
@@ -1690,6 +1693,7 @@ def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
     go with it; without --max-usd it keeps the cap it was started with (#1256)."""
     from .. import pipeline, pipeline_resume
+    require_hub()
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
@@ -1905,6 +1909,7 @@ def cmd_batch(a) -> int:
     "review"? (auto|on|off, as `ccx run --review`), "reviewer"? (as `ccx run --reviewer`)}]}
     Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
     "deps_ignored"); `ccx q add --plan` is the one that waits for dependencies."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):

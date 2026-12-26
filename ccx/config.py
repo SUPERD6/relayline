@@ -16,7 +16,7 @@ import re
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import modelswaps, modules
@@ -120,12 +120,27 @@ def has_control_chars(value) -> bool:
 def user_config() -> dict:
     """What the file that says where the hub is holds; ValueError when it is no TOML. An editor may put a mark at its start."""
     f = user_config_file()
-    return tomllib.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+    try:
+        text = f.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if f.is_symlink():                   # it is somewhere else, and that place is not there now
+            raise
+        return {}
+    return tomllib.loads(text)
+
+
+HUB_FROM = "CCX_HUB_FROM"        # beside a $CCX_HUB that ccx set itself: "file:<hub>", or "guess:<hub>" where nobody knew
+
+
+def hub_named() -> bool:
+    """$CCX_HUB is somebody's word, not what an earlier ccx passed on."""
+    hub = os.environ.get("CCX_HUB")
+    return bool(hub) and os.environ.get(HUB_FROM, "").partition(":")[2] != hub
 
 
 def hub_unknown() -> str | None:
     """Why it cannot be told which hub is meant, so that its caps and settings are not known: nothing may start then."""
-    if os.environ.get("CCX_HUB"):
+    if hub_named():
         return None
     f = user_config_file()
     try:
@@ -134,12 +149,28 @@ def hub_unknown() -> str | None:
         return toml_problem(f, e)
     except (OSError, ValueError) as e:
         return f"{f} cannot be read: {e}"
-    return None if hub is None or isinstance(hub, str) else f"{f}: `hub` must be a folder in quotes"
+    if hub is not None and not isinstance(hub, str):
+        return f"{f}: `hub` must be a folder in quotes"
+    return STALE.format(f=f) if os.environ.get(HUB_FROM, "").startswith("guess:") and os.environ.get("CCX_HUB") else None
 
 
-def require_hub() -> None:
-    if why := hub_unknown():
-        raise ValueError(f"nothing was started: ccx cannot tell which hub is yours. {why}")
+NO_HUB = "nothing was started: ccx cannot tell which hub is yours. {why}"
+STALE = "{f} could not be read when this program was started; it can now, so start the program again"
+
+
+def no_hub(p: Paths | None = None) -> str | None:
+    """`hub_unknown`, also for a program that has kept `p` since it began."""
+    return hub_unknown() or (STALE.format(f=user_config_file()) if p is not None and p.guessed else None)
+
+
+def require_hub(p: Paths | None = None) -> None:
+    if why := no_hub(p):
+        raise ValueError(NO_HUB.format(why=why))
+
+
+def hub_env(p: Paths) -> dict[str, str]:
+    """The hub of `p` for the environment of what ccx starts, which can then still tell whether anybody named it."""
+    return {"CCX_HUB": str(p.hub), HUB_FROM: "" if hub_named() else f"{'guess' if no_hub(p) else 'file'}:{p.hub}"}
 
 
 def hub_dir() -> Path:
@@ -214,6 +245,7 @@ def load_layout(hub: Path) -> dict:
 @dataclass(frozen=True)
 class Paths:
     hub: Path
+    guessed: bool = field(default=False, compare=False, repr=False)       # nobody knew which hub was meant (`paths`)
 
     @property
     def layout(self) -> dict:
@@ -261,7 +293,7 @@ class Paths:
 
 
 def paths() -> Paths:
-    return Paths(hub_dir())
+    return Paths(hub_dir(), hub_unknown() is not None)
 
 
 def module_roots(p: Paths) -> tuple[Path, Path]:
@@ -373,7 +405,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
-        if f.exists():
+        if f.is_symlink() or f.exists():
             try:
                 with open(f, "rb") as fh:
                     over = tomllib.load(fh)

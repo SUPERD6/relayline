@@ -2230,10 +2230,12 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     """
     import subprocess
     from . import ledger
-    from .config import ccx_argv
+    from .config import ccx_argv, hub_env, require_hub
     from .winproc import BACKGROUND
     if len(argv) < 3 or argv[0] != "ccx" or argv[1] not in ("run", "discuss", "show"):
         raise ValueError("not a confirmed dialogue command")
+    if argv[1] != "show":
+        require_hub(p)
     rid = ledger.new_run_id(p) if argv[1] == "run" else None
     ident = rid or secrets.token_hex(8)
     # The CLI's detached-refusal path needs bg.log to persist a not_delegated record before any agent starts.
@@ -2241,7 +2243,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", **hub_env(p), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid

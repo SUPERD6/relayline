@@ -29,7 +29,7 @@ from pathlib import Path
 from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
-from .config import Paths, load_config
+from .config import Paths, load_config, require_hub
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
 from .printed import file_name
@@ -103,8 +103,8 @@ def kick(p: Paths) -> bool:
         newest = max((owed.file_of(p, rid).stat().st_mtime for rid in have), default=0.0)
         if 0 <= time.time() - last < LOOK_EVERY_S and newest <= last:
             return False
-        from .config import load_config
-        if not owed.on(load_config(p)) or agent_around(p):
+        from .config import load_config, no_hub
+        if no_hub(p) or not owed.on(load_config(p)) or agent_around(p):
             return False
         _looked(p).touch()
         from .childenv import INBOX
@@ -124,6 +124,7 @@ def kick(p: Paths) -> bool:
 def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
     `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
+    require_hub(p)                           # once for all: it is no failed attempt of theirs
     owed.restore(p)
     out = []
     with oslock.hold(p.state / owed.FOLDER / "pay.lock", 0, "the late review"):

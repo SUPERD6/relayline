@@ -32,7 +32,7 @@ from pathlib import Path
 from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
 from .assessment import review_of, review_word, task_program
 from .cliparts import left_of
-from .config import Paths
+from .config import NO_HUB, Paths, no_hub
 from .jsonfile import atomic_json
 from .runners import ccx_alive, end_tree, kill_tree, same_process
 from .runroot import queue_piece
@@ -40,6 +40,10 @@ from .runroot import queue_piece
 
 class DispatchStopped(RuntimeError):
     """A stop request prevented dispatch before an agent was launched."""
+
+
+class HubUnknown(DispatchStopped, ValueError):
+    """Nor does one start while it cannot be told which hub is meant: like a stop, no failure of the work."""
 
 
 def dispatch_mark(p: Paths) -> Path:
@@ -64,6 +68,9 @@ def _ancestors(p: Paths, parent: str | None):
 
 
 def dispatch_guard(p: Paths, parent: str | None = None) -> None:
+    """Every way to start an AI comes through here."""
+    if why := no_hub(p):                     # the caps and the settings of the hub that is meant would not hold
+        raise HubUnknown(NO_HUB.format(why=why))
     if dispatch_mark(p).exists():
         raise DispatchStopped("Dispatch is paused in this hub. A person can run `ccx stop --lift` to allow it again.")
     for owner in _ancestors(p, parent or os.environ.get("CCX_PARENT_RUN")):

@@ -25,7 +25,7 @@ def _start(p, one: dict):
 
     from ccx import lead, ledger, standby, unattended
     from ccx.commands.common import detach
-    from ccx.config import load_config
+    from ccx.config import hub_env, load_config
     cfg = load_config(p)                                    # as it is now, after the wait for the network
     rec, rid = one["rec"], ledger.new_run_id(p)
     before = rec["went_on"].get("n") if isinstance(rec.get("went_on"), dict) else 0
@@ -33,7 +33,7 @@ def _start(p, one: dict):
     if _never(p, cfg, rec) or not standby.starts(p, cfg, one, rid):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
-    env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came),
+    env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", **hub_env(p), unattended.WENT_ON: json.dumps(came),
            lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     try:
         return rid, detach(argv, p.runs / rid / "bg.log", env)
@@ -55,7 +55,10 @@ def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
     from ccx import awake, backup, diskroom, folderhold, netlook
     from ccx.agents import NAMES
     tool = tool if tool in NAMES else NAMES[0]
+    from ccx.config import no_hub
     from ccx.delegate import require_space
+    if why := no_hub(p):
+        return why
     end = time.monotonic() + NET_S
     while awake.on_mains() and netlook.offline(tool, os.environ):
         if time.monotonic() > end:
@@ -165,13 +168,13 @@ def main(hub: str) -> int:
     import threading
 
     from ccx import awake, oslock, overflow
-    from ccx.config import Paths
+    from ccx.config import Paths, hub_env
     p = Paths(Path(hub))
     if not p.state.is_dir():                                # ccx's folder was moved or deleted: the entry goes too
         from ccx import alarm
         alarm.drop(p.hub)
         return 0
-    os.environ["CCX_HUB"] = str(p.hub)
+    os.environ.update(hub_env(p))
     try:
         with oslock.hold(p.state / "go-on-work.lock", 0.0, "going on by itself"):
             over = threading.Event()        # a computer that was woken goes back to sleep within minutes otherwise
@@ -197,5 +200,6 @@ if __name__ == "__main__":
         sys.executable = str(_exe)                          # what this starts has its output in a file, and no window
     os.chdir(Path(__file__).anchor)                         # not in the way of a folder somebody wants to move
     os.environ["CCX_HUB"] = sys.argv[1]                     # before the first import: the modules of that hub count, too
+    os.environ["CCX_HUB_FROM"] = f"file:{sys.argv[1]}"
     import ccx  # noqa: F401 — no window for what it starts
     sys.exit(main(sys.argv[1]))

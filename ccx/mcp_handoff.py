@@ -17,7 +17,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx import __version__, now
-from ccx.config import Paths
+from ccx.config import Paths, hub_named
 from ccx.handoff_store import BODY, KEY, NAME, TICKET, Mailbox, Rejected, init
 
 VERSION = "2026-07-28"
@@ -388,7 +388,7 @@ def main():
                          *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
                          *(["--rules-ok"] if args.rules_ok else [])]
             entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})
-            if args.jobs and os.environ.get("CCX_HUB"):     # Codex passes on only what the entry names
+            if args.jobs and hub_named():     # Codex passes on only what the entry names
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))
         else:
