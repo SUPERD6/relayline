@@ -167,7 +167,8 @@ def lifts(items: list[dict], usd: float, cfg: dict, since: float | None = None, 
 
     def caps(it: dict) -> tuple:
         have, typed = usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, usd, alone, since)
-        if it.get("cap_of") and have == it.get("cap_share") and not (alone or it.get("cap_own") or since is not None and typed == have):
+        if it.get("cap_of") and have == it.get("cap_share") and not (
+                alone or it.get("cap_own") or since is not None and (it.get("cap_at") or 0) > since):
             return it["cap_of"], usd                        # a share of what was typed for the list: it is worked out anew from `usd`
         return have, typed
     have = [caps(it) for it in items]

@@ -14,7 +14,7 @@ import pytest
 
 from ccx import cli, delegate, firstchange, holds, ledger, onlyperson, personcheck, queue, waiting
 from ccx.api import Caller
-from ccx.commands import ui
+from ccx.commands import ui, workqueue
 from ccx.config import Paths, paths
 from ccx.delegate import Request
 from test_adapters import FAKES, AdapterEnv
@@ -336,6 +336,17 @@ class TestCommands(AdapterEnv):
         r = self.ccx("q", "run", env={"CCX_WENT_ON": "1"})
         self.assertNotRegex(r.stdout + r.stderr, "--kind first")
         self.assertEqual(len(self.calls()), 1, r.stdout + r.stderr)
+
+    def test_one_that_starts_by_itself_asks_nobody(self):
+        """Windows Hello is on and the project is new: what only reads goes on, what changes files waits."""
+        self.assertEqual(self.ccx("q", "add", "add a line", "--to", "codex", "--mode", "write").returncode, 0)
+        a = mock.Mock(grant=None, approved=False, max_usd=None, q_cmd="run", came={"why": "news"}, nod=None)
+        with mock.patch.object(onlyperson, "first_change", side_effect=AssertionError("asked")), mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(workqueue.personcheck, "asks", return_value=True), mock.patch.object(workqueue, "_run", return_value=7), \
+                contextlib.chdir(self.work):
+            self.assertEqual(workqueue._start(a, Path(self.work)), 7)
+            a.came = None
+            self.assertRaises(AssertionError, workqueue._start, a, Path(self.work))
 
     def test_a_way_of_working_together(self):
         self.refused("way", "--preset", "code", "--yes", "--from", "claude", "add a line to it")

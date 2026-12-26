@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -177,6 +178,24 @@ class TestTheUsualCap(ListEnv):
             wq.update(self.work, k, status="todo")
         self.q("run", "--from", "claude", "--max-usd", "20")
         self.assertIn("cap", told.read_text(encoding="utf-8"))
+
+    def again(self, kids, *typed):
+        for k in kids:
+            wq.update(self.work, k, status="todo")
+        self.run_list(0, *typed)
+        return [round(ledger.load_run(paths(), self.item(k)["run"]).get("max_usd_cap") or 0, 1) for k in kids]
+
+    def test_what_was_typed_holds_until_something_else_is(self):
+        kids, _, _ = self.halves("--max-usd=6")
+        self.assertEqual(self.again(kids), [3, 3])                    # the setting says 1
+        self.assertEqual(self.again(kids, "--max-usd=0"), [0, 0])      # no limit for the list is none for a part
+
+    def test_a_list_that_goes_on_by_itself_keeps_the_cap_nobody_agreed_to_raise(self):
+        kids, _, _ = self.halves("--max-usd=1")
+        now = time.time() + 5
+        items = [self.item(k) for k in kids]
+        self.assertTrue(onlyperson.lifts(items, 20, load_config(paths()), now))
+        self.assertFalse(onlyperson.lifts(items, 20, load_config(paths()), now - 1000))       # named after that line: it holds
 
     def test_one_that_is_typed_for_the_list_takes_its_place(self):
         kids, spent, caps = self.halves("--max-usd=20")

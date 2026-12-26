@@ -209,9 +209,10 @@ def _start(a, root: Path) -> int:
             refusal = _grant_refusal(p, a, exc)
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
-    if (lead.a_person() or personcheck.asks() and not os.environ.get("CCX_WENT_ON")) and any(
+    if not getattr(a, "came", None) and (lead.a_person() or personcheck.asks()) and any(
             x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
-        try:                                  # else the first piece that changes files stops there, and those that only read go on
+        try:                                  # else (also when ccx started it) the first piece that changes files stops there, and those
+                                              # that only read go on
             onlyperson.first_change(root)
         except holds.Held as e:
             _out({"delegated": False, "why": str(e)})
@@ -896,9 +897,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             max_usd = None                                   # it keeps the cap it has
         own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
         now = wq.load(root)
-        together = None if own else wq.share_now(now, it, jobcost.from_settings(cfg) if max_usd is None else jobcost.usd(max_usd))
+        for_all = jobcost.usd(max_usd) if max_usd is not None else it.get("cap_of") or jobcost.from_settings(cfg)
+        together = None if own else wq.share_now(now, it, for_all)
         capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
             None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
+        if max_usd == 0 and it.get("part") and not own and wq.above(now, it) is None:
+            capped = {**it, "cap_share": None}                # no limit for the list: none for its share either
         named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
@@ -949,7 +953,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
             note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
-                                          "_retry_reason" in it else {}),
+                                          ("_retry_reason" in it or not named) else {}),
                         **({"cap_own": True} if own and it.get("part") else {}),
                         **({"cap_of": jobcost.usd(max_usd) if together and wq.above(now, it) is None else None} if it.get("part") else {}),
                         **({"cap_at": time.time()} if cap_since is None else {}))
@@ -2050,7 +2054,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last, root)
-                    status, why = _settle(wholejob.Earlier(p)(last), stopped)
+                    status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last))}
@@ -2062,8 +2066,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(wholejob.Earlier(p)(last)),
-                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(last)}
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(whole),
+                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
                     if fields.get("why"):
