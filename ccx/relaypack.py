@@ -15,6 +15,7 @@ from pathlib import Path
 from . import ledger
 from .assessment import review_of, review_word
 from .config import Paths
+from .takeover_run import still_left
 from .wholejob import whole
 
 VERSION = 1
@@ -175,6 +176,8 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
             pack["changed_notes"] = {_line(n, SIZES["path"]): v for n, v in notes.items()}
         if len(names) > FILES:
             pack["changed_more"] = len(names) - FILES
+    if record.get("state") == "running" and (left := still_left(record)):         # they were looked for just now
+        pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left[:FILES]]
     check = _dict(check if check is not None else record.get("check"))
     if check.get("cmd"):
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
@@ -199,6 +202,11 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if record.get("run_id"):
         pack["more"] = f"ccx show {record['run_id']} --full"
     return pack
+
+
+def worth_telling(pack: dict) -> bool:
+    """False: it was refused before it did anything (a quota stop at once)."""
+    return pack["changed_from"] == "unreadable" or any(pack.get(k) for k in ("changed", "check", "said", "left"))
 
 
 def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
@@ -227,6 +235,9 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     else:
         parts.append(("changed", "Files changed so far: " + (
             "git could not tell; look at the folder yourself" if pack.get("changed_from") == "unreadable" else "none found")))
+    if pack.get("left"):
+        parts.append(("left", f"Still running, started by one before you: {', '.join(pack['left'])}. It may still change files "
+                              "here: look what it is before you edit, and wait for one that writes them."))
     check = _dict(pack.get("check"))
     if check:
         said = {True: "passed", False: "failed"}.get(check.get("passed"), "no result")

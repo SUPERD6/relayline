@@ -103,7 +103,7 @@ When another AI took over, `moved` says from whom to whom (after more than one m
 ccx asked for left no sign of having worked in this job ([threat-model.md](threat-model.md)); the job is not failed by it.
 For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
 is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client, or a higher `[run] max_usd` when the entry has none).
-`left_running` (Linux, macOS) names programs that the AI had started and that still ran when it was stopped; ccx does not end them.
+`left_running` (Linux, macOS) names programs that the AI had started and that still ran when it was stopped, or when another AI went on after a limit (that also on Windows); ccx does not end them.
 `before_it` names files the earlier parts left changed that this part's review did not see, because something was
 committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and
 counts as no review of the whole job.

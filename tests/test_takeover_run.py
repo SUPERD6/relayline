@@ -20,8 +20,11 @@ from ccx import doctor, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
+from ccx.runners import pid_alive, proc_start
+from _own_procs import end_own, noted
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
+from test_stop import wait_for
 from test_takeover import CSID, QUOTA_CLAUDE, TOOL, claude_lines
 
 CRASH = '''import os, runpy, sys
@@ -32,14 +35,15 @@ if work:
     log = Path(os.environ["CRASH_LOG"]) / name
     n = int(log.read_text()) + 1 if log.exists() else 1
     log.write_text(str(n))
+    if os.environ.get("CRASH_CHILD") and not os.path.exists(os.environ["CRASH_CHILD"]):       # what the first one leaves running
+        import subprocess
+        q = subprocess.DEVNULL
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=q, stdout=q, stderr=q,
+                                 start_new_session="CRASH_SESSION" in os.environ)
+        Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
     if n in {crash_on!r}:
         sys.stdin.buffer.read()
         Path("half.py").write_text("def half():\\n    # written before it was cut off\\n", encoding="utf-8")
-        if os.environ.get("CRASH_CHILD"):
-            import subprocess
-            q = subprocess.DEVNULL
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], stdin=q, stdout=q, stderr=q)
-            Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
         os._exit(9)
     if name != "claude":                # claude is also the reviewer: it must not change files
         Path("half.py").write_text(f"done = {{n}}\\n", encoding="utf-8")
@@ -203,18 +207,87 @@ class TestRun(AdapterEnv):
         self.assertNotEqual(self.write("--review", "off").returncode, 0)
         self.assertEqual(self.calls_of("claude"), 0)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc")
+    def leaving(self, own_session, **env):
+        """A write job whose first agent, Codex, leaves a program running: (the answer, the record, that program's number)."""
+        started = {}
+        f = self.tmp2 / f"child{len(list(self.tmp2.glob('child*')))}"
+
+        def end():
+            for pid in noted(f):
+                end_own(pid, started.get(pid))
+                wait_for(lambda: not pid_alive(pid), 30)             # Windows deletes no folder that a program is in
+        self.addCleanup(end)
+        r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(f), **({"CRASH_SESSION": "1"} if own_session else {}), **env})
+        started.update({pid: proc_start(pid) for pid in noted(f)})
+        out = json.loads(r.stdout)
+        return out, self.rec(out["run_id"]), int(f.read_text())
+
+    @unittest.skipIf(os.name == "nt", "no process groups or sessions there")
     def test_nobody_goes_on_while_a_program_it_started_still_runs(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
-        pid = self.tmp2 / "child"
-        r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(pid)})
-        try:
-            self.assertEqual(self.calls_of("claude"), 0, r.stdout + r.stderr)
-            rec = self.rec(json.loads(r.stdout)["run_id"])
-            self.assertIn("still runs and may edit the files", rec["takeover"]["not_switched"])
-        finally:
-            os.kill(int(pid.read_text()), 9)
+        for own_session in (False, True):
+            with self.subTest(own_session=own_session):
+                out, rec, pid = self.leaving(own_session)
+                self.assertEqual(self.calls_of("claude"), 0, out)
+                self.assertRegex(rec["takeover"]["not_switched"], rf"\({pid}\) still runs and may edit the files")
+
+    def test_after_a_limit_the_next_one_goes_on_and_is_told_what_still_runs(self):
+        self.crashing("claude", "fake_claude.py", ())
+        for own_session, limit in ((False, "capacity"), (False, "quota"), (True, "quota")):      # a used-up quota is remembered
+            if own_session and os.name == "nt":
+                continue
+            with self.subTest(own_session=own_session, limit=limit):
+                self.crashing("codex", "fake_capacity.py" if limit == "capacity" else "fake_codex.py", ())
+                out, rec, pid = self.leaving(own_session, FAKE_STATUS_CODEX="quota", FAKE_CAPACITY_MODELS="all")
+                self.assertEqual((out["ok"], rec["attempts"][-1]["agent"], rec["attempts"][-2]["kind"]), (True, "claude", limit), out)
+                self.assertTrue(pid_alive(pid), "ccx ended it")
+                self.assertEqual([x["pid"] for a in rec["attempts"] for x in a.get("left_running", [])], [pid])
+                prompt = self.calls()[-1]["prompt"]
+                self.assertRegex(prompt, rf"Still running, started by one before you: .*\({pid}\)")
+                self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
+
+    def test_one_that_the_job_went_on_beside_keeps_nobody_from_going_on_later(self):
+        self.antigravity_model()
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        out, rec, pid = self.leaving(os.name != "nt", FAKE_STATUS_CODEX="quota")
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex", "claude", "antigravity"], rec.get("takeover"))
+        self.assertTrue(pid_alive(pid))
+        self.assertEqual([[x["pid"] for x in a.get("left_running", [])] for a in rec["attempts"]], [[pid], [], []])
+        self.assertRegex(self.calls()[-1]["prompt"], rf"Still running, started by one before you: .*\({pid}\)")
+
+    def test_the_receipt_of_a_fix_round_names_it_too(self):
+        from ccx import delegate, wholejob
+        from ccx.receipt import left_behind
+        p = Paths(self.tmp2 / "other")
+        (p.runs / "r2").mkdir(parents=True)
+        row = {"left_running": [{"pid": 4242, "name": "node", "started": "2026-12-26T00:00:00Z"}]}
+        fix = delegate.link_fix(p, {"run_id": "r1", "review": {"verdict": "issues"}, "attempts": [{"agent": "codex", **row}, {"agent": "claude"}]},
+                                {"run_id": "r2", "attempts": [{"agent": "claude"}]})
+        self.assertEqual(left_behind(fix), ["4242 (node)"])
+        self.assertEqual(wholejob.left_in(fix), [row])                      # for a question about it
+        self.assertEqual(left_behind({**fix, "attempts": [row]}), ["4242 (node)"])          # a stop found it again
+        self.assertEqual(left_behind({**fix, "work_left": 3}), [])          # a damaged record
+
+    def test_the_command_for_a_person_names_what_was_named_before(self):
+        rec = {"run_id": "r1", "mode": "write", "cwd": str(self.repo),
+               "attempts": [{"agent": "codex", "left_running": [{"pid": n, "name": "node", "started": "x"} for n in (4241, 4242)]}, {"agent": "claude"}]}
+        req = mock.Mock(side_message=False, label="", fallback=True, user_words_file=None, task=None, worktree=False, route={},
+                        check=None, max_usd=None, max_tokens=None, reviewer=None, review="auto")
+        with mock.patch("ccx.runners.left_others", return_value=[]), \
+                mock.patch("ccx.runners.still_at_work", return_value=([], True)), \
+                mock.patch("ccx.runners.pid_alive", side_effect=lambda n: n == 4242):
+            said = takeover_run.by_hand(req, rec, Outcome(ok=False, exit_code=9), "s-1", lambda: "codex", (1, None, rec))
+            self.assertEqual(takeover_run.still_running(1, None, rec, wait=0), [])
+        self.assertEqual(said.get("running"), ["node (4242)"], said)
+
+    def test_what_ends_in_time_is_not_named(self):
+        with mock.patch("ccx.runners.left_others", side_effect=[[(4242, "node", "")], []]), \
+                mock.patch("ccx.runners.still_at_work", return_value=([], True)):
+            takeover_run.note_left(rec := {"attempts": [{"agent": "codex"}]}, (1, None, rec))
+        self.assertNotIn("left_running", rec["attempts"][0])
 
     def run_here(self, codex="crash", **patches):
         """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act

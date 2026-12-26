@@ -127,12 +127,17 @@ class Invocation:
     mcp_off: list[str] | None = None     # MCP servers of the user's own settings this launch turned off (the receipt names them)
 
 
+def left_rows(left) -> list[dict]:
+    """The same as `left_of` gives it, for an attempt's `left_running` in the record."""
+    return [{"pid": n, "name": name, "started": at} for n, name, at in left]
+
+
 def left_of(attempts: list[dict]) -> list[tuple[int, str, str]]:
-    """What stops of these attempts did not reach (`Outcome.left_running`), as `how_it_went` wrote it into the record; what
-    has another shape is passed over."""
+    """What these attempts started that still ran after they had ended: a stop did not reach it (`Outcome.left_running`), or
+    another agent went on meanwhile (takeover_run.note_left). Each once; what has another shape is passed over."""
     rows = [x for a in attempts if isinstance(a.get("left_running"), list) for x in a["left_running"] if isinstance(x, dict)]
-    return [(x["pid"], x["name"], x["started"]) for x in rows
-            if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)]
+    return list({(x["pid"], x["started"]): (x["pid"], x["name"], x["started"]) for x in rows
+                 if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)}.values())
 
 
 @dataclass
@@ -182,8 +187,7 @@ class Outcome:
         """Of the program itself, for the attempt's row in the record; only what there is to say."""
         return {**({"stalled": True} if self.stalled else {}),
                 **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
-                **({"left_running": [{"pid": n, "name": name, "started": at} for n, name, at in self.left_running]}
-                   if self.left_running else {}),
+                **({"left_running": left_rows(self.left_running)} if self.left_running else {}),
                 **({"slept": self.slept_s} if self.slept_s else {}),            # part of `seconds`, not of the time limit
                 **({"exit_code": self.exit_code} if not self.ok else {}),
                 # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started

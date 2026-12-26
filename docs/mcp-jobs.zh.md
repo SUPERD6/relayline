@@ -88,7 +88,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
 换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
-`left_running`（Linux、macOS）点名 AI 起的、停它的时候还在跑的程序；ccx 不会去结束它们。
+`left_running`（Linux、macOS）点名 AI 起的、停它的时候还在跑的程序，或因额度、满载换了别家接手时还在跑的（这种 Windows 上也有）；ccx 不会去结束它们。
 `before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。这时审查通过会写成 `pass (only what this run changed: …)`，按整件没审过算。
 带 `after`、没写 `mode` 时，会改文件的活接着还是能改文件，哪怕上一句只是问了个问题。
 
