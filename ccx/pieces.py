@@ -26,6 +26,8 @@ def piece_files(rec: dict, piece: str) -> list[str]:
                          + ", ".join(str(x.get("id")) for x in rows))
     if not row.get("paths"):
         raise ValueError(f"piece {piece!r} declared no paths, so its changes cannot be told apart: undo the whole run")
+    if twice := {_norm(x) for x in row["paths"]} & {_norm(x) for x in of_others(rec, piece)}:
+        raise ValueError(f"another piece declared {', '.join(sorted(twice))} too, so the changes of {piece!r} cannot be told apart: undo the whole run")
     return list(row["paths"])
 
 

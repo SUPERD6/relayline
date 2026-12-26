@@ -108,6 +108,8 @@ def _prepare(p, op, queue=None):
     pieces = {}
     for i in ids:
         it = items.get(i)
+        if merge and it and it.get("worktree") and (after := accept.own_end(p, root, it)[1]):
+            raise ValueError(accept.not_beforehand(after))
         pieces[i] = {**_metadata(p, it, merge), **_source(root, it, merge)}
         if it != raw.get(i):
             # judged() overlays the latest run and rejection. Keep the on-disk item for the locked read.
