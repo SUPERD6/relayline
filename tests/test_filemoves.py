@@ -64,6 +64,20 @@ class Copy:
                 if f.is_file() and f.relative_to(self.work).parts[0] not in (".git", ".ccx")}
 
 
+def test_a_later_round_never_goes_out_from_under_an_earlier_one(tmp_path):
+    """It does not know of that round when the record of it cannot be read: then all of it stays, and it says why."""
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b"))
+    x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c"))
+    x.take()
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    with pytest.raises(filemoves.Cannot, match="would stay"):
+        x.move(False)
+    with pytest.raises(filemoves.Cannot, match=x.runs[0]["run_id"]):
+        filemoves.also_changed(x.p, x.runs[-1], [])
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+
+
 def several(c):
     for i in range(6):
         (c / f"n{i}.txt").write_text(f"{i}\n", encoding="utf-8")

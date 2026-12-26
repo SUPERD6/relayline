@@ -8,3 +8,4 @@
 - When the note of an earlier accept is damaged, or gone while a later one tells of it, the page and `ccx api` neither undo, accept nor bring back that
   job; the job's page says why, which file it is and what to do. Before, only the later rounds went, and the page said that all of it was undone. That
   the note is gone can only be told for what is accepted from now on. `ccx q accept` and `ccx who` no longer call a damaged note a move that was cut off.
+  The same when the record of the earlier run cannot be read, and the page shows such notes while a job waits for an answer too.

@@ -196,7 +196,7 @@ you get:
 | `asked` | `text`, may be missing | What was asked for, as it was said |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
 | `problem` | `text`, may be missing | Why it did not work |
-| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold |
+| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |

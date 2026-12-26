@@ -856,6 +856,18 @@ class TestAccept(Writes):
             self.assertIn(str(note), self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id=f"7{n}"))
             self.assertEqual([(self.work / x).exists() for x in ("b.py", "c.py")], [False, False])
 
+    def test_the_record_of_an_earlier_round_is_damaged(self):
+        """The later one does not know then that it goes on with that; it says so before it asks."""
+        row = self.copied("b.py=y = 2")
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        row = self.goes_on(got["job"], "c.py=z = 3", "2", mode="write")
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+        late, early = self.rounds()[:2]
+        (self.p.runs / early / "run.json").write_bytes(b"{")
+        now = self.ask("job", id=late)["job"]
+        self.assertIn(early, self.no("cannot", "undo", job=now["id"], seen=now["rev"], request_id="4"))
+        self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
+
     def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(self):
         row = self.copied("b.py=y = 2")
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]

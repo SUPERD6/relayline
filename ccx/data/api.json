@@ -669,7 +669,7 @@
     "asked": {"type": "text", "optional": true, "en": "What was asked for, as it was said", "zh": "当时那句话"},
     "said": {"type": "text", "optional": true, "en": "What the AI says it did: its word, not proof", "zh": "干活的 AI 自己怎么说，不算凭据"},
     "problem": {"type": "text", "optional": true, "en": "Why it did not work", "zh": "没做成的原因"},
-    "heed": {"type": "text", "optional": true, "en": "What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold", "zh": "还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住"},
+    "heed": {"type": "text", "optional": true, "en": "What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone", "zh": "还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住、收下的记录坏了或没了"},
     "why_review": {"type": "word:why_review", "optional": true, "en": "Why it was reviewed, or why not", "zh": "为什么审，或为什么没审"},
     "files": {"type": "list:file", "optional": true, "en": "At most 200, `job.files` has the number; missing: not known, not none", "zh": "最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」"},
     "files_from": {"type": "word:files_from", "optional": true, "en": "Where that list comes from", "zh": "文件清单从哪来"},

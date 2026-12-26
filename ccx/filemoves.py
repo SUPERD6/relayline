@@ -113,6 +113,15 @@ def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
     return out
 
 
+def _all_of_it(p, rounds: list[dict]) -> None:
+    """Cannot when one more round is under these in the project: the record of it cannot be read, so the job does not know of it."""
+    going = [r["run_id"] for r in rounds]
+    for was in (taken(p, r).get("again") for r in rounds):
+        if isinstance(was, str) and was not in going and taken(p, {"run_id": was}).get("in"):
+            raise Cannot(f"an earlier round of it is in the project too and would stay, because its record cannot be read: {p.runs / was / 'run.json'}: "
+                         "put that file back from a backup, or take the changes out yourself")
+
+
 def names_in(p, rounds: list[dict]) -> list[str]:
     return sorted({n for r in rounds for n, *_ in taken(p, r).get("items") or []})
 
@@ -123,6 +132,7 @@ def also_changed(p, rec: dict, older: list[dict]) -> list[str]:
     state, d = taken(p, rec), p.runs / rec["run_id"]
     if "to" in state:                                      # cut off: that is finished
         return state.get("moving_joined") or []
+    _all_of_it(p, [rec, *older])
     rounds = [(d, state.get("items") or []), *((p.runs / r["run_id"], taken(p, r).get("items") or []) for r in older)]
     with tempfile.TemporaryDirectory(prefix="ccx-look-") as work:
         return sorted(_planned(Path(work), _top(Path(worktree_repo(rec["cwd"]) or "")), rounds, False, set(state.get("left") or []), False)[1])
@@ -372,6 +382,8 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
         _sure(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if older and not into and state.get("to") is True:
             raise Cannot("bringing in its last round was cut off; finish that first")
+        if not into and state["in"] and "to" not in state:
+            _all_of_it(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if state["in"] is not into or "to" in state:
             _move(p, rec, top, state, into, older)
             state = taken(p, rec)
