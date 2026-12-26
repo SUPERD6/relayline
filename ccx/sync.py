@@ -62,6 +62,13 @@ def _backup(path: Path) -> None:
             shutil.copy2(path, b)
 
 
+def _bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:                       # not there, or not to be read
+        return None
+
+
 def _write(path: Path, text: str) -> None:
     """Write a tool's file in the line endings it already has (a new file gets LF). Text mode would turn a
     user's LF config.toml into CRLF on Windows (seen live, J12 2026-10-24)."""
@@ -892,7 +899,11 @@ def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
             why = "it is still there" if name in tool.mcp_servers() else ""
         except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
             why = str(e)
-        _comments_back(codex_home() / "config.toml", above)
+        try:
+            _comments_back(codex_home() / "config.toml", above)
+        except OSError as e:
+            plan.warnings.append(f"the comments above {name} in {codex_home() / 'config.toml'} went with it and could not be "
+                                 f"put back ({e}); they are in the .ccx-backup copy beside it")
         if why:
             plan.warnings.append(f"MCP server {name} was not removed from {tool.name}: {why}. To remove it: {label}")
         else:
@@ -924,7 +935,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     plan = Plan(apply=apply)
     sj, ct = claude_home() / "settings.json", codex_home() / "config.toml"
     files = {sj, ct, _agy_hooks_file(), *(f for _agent, f in memory_targets(include_located=True))}
-    found = {f: f.read_bytes() for f in files if f.is_file()}
+    found = {f: raw for f in files if (raw := _bytes(f)) is not None}
     if sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
@@ -977,7 +988,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     _take_back_mcp(p, plan, made["mcp"])
     for f, was in found.items() if apply else ():
         try:
-            if f.is_file() and f.read_bytes() != was and (old := synced.before(f)) is not None:
+            if _bytes(f) not in (None, was) and (old := synced.before(f)) is not None:
                 _write_bytes(f, old)        # nothing in it but what was there before ccx: its own layout again
         except OSError as e:
             plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")

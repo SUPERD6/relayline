@@ -144,3 +144,18 @@ class TestUninstallOwn(Env):
             {"type": "command", "command": '"py" "ccx.py" relay capture --hook'}]}]}}), encoding="utf-8")
         self.uninstall()
         self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), {})
+
+    def test_a_file_that_cannot_be_written_again_does_not_stop_the_rest(self):
+        from unittest.mock import patch
+
+        from ccx import sync
+        self.sync()
+
+        def busy(*a):
+            raise PermissionError("in use")
+        with patch.object(sync, "_comments_back", busy), patch.object(sync, "_write_bytes", side_effect=sync._write_bytes) as put:
+            put.side_effect = lambda path, data, real=put.side_effect: busy() if data == SETTINGS else real(path, data)
+            plan = sync.uninstall(self.p, apply=True)
+        self.assertEqual(sorted("comments above" in w or "old layout" in w for w in plan.warnings), [True, True])
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.claude_servers(), {})
