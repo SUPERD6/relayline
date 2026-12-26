@@ -258,7 +258,7 @@ def test_run_project_with_approval_rules_stops_until_the_lead_read_them(tmp_path
 
 
 @pytest.mark.parametrize("asked", ["shop-old", "shop.bak", "elsewhere/shop", "other", "shop/src"])
-def test_a_whole_path_names_that_folder_or_no_project(tmp_path, asked):
+def test_a_whole_path_names_that_folder_or_no_project(tmp_path, monkeypatch, asked):
     shop = tmp_path / "ws" / "shop"
     (tmp_path / "ws" / asked).mkdir(parents=True)
     shop.mkdir(exist_ok=True)
@@ -267,7 +267,11 @@ def test_a_whole_path_names_that_folder_or_no_project(tmp_path, asked):
         with pytest.raises(ValueError, match="no project of the catalog is in exactly this folder") as e:
             projects.resolve(cat, path)
         assert ("it lies inside shop" in str(e.value)) == (asked == "shop/src")
-    for words in (str(shop), str(shop) + os.sep, "shop", "store", "fix the shop"):
+    monkeypatch.setenv("HOME", str(tmp_path / "ws"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "ws"))
+    with pytest.raises(ValueError, match="in exactly this folder"):
+        projects.resolve(cat, f"~/{asked}")
+    for words in (str(shop), str(shop) + os.sep, "~/shop", "shop", "store", "fix the shop"):
         assert projects.resolve(cat, words)["path"] == str(shop)
 
 

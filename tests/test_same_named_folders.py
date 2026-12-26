@@ -127,14 +127,56 @@ def test_a_turn_does_not_look_into_it_again(two, monkeypatch):
     cursor.parent.mkdir(parents=True)
     cursor.write_text(json.dumps({"deepseek": {"file": str(f), "mtime": 1, "ts": 1}}), encoding="utf-8")     # an earlier ccx took it
 
-    def turn(folder):
-        return context_share.turn_delta(Paths(home), folder, "claude", others=["deepseek"])
+    def turn(folder, later=None):
+        return context_share.turn_delta(Paths(home), folder, "claude", others=["deepseek"], later=later)
     assert (turn(here), len(opened)) == ("", 1)
     os.utime(f, (now + 5, now + 5))                                      # it is still being written to
     assert (turn(here), len(opened)) == ("", 1)
-    assert "their words" in turn(there)
+    later = []
+    assert "their words" in turn(there, later)
+    [step() for step in later]
     opened.clear()
     assert (turn(there), opened) == ("", [])
+
+
+def test_a_turn_that_is_cut_short_keeps_what_it_found_out(two, monkeypatch):
+    from ccx.config import Paths
+    home, here, there = two
+    now = time.time()
+    newest_first = [dsh(there, f"session-{n}", now - n) for n in (1, 2, 3)]
+    opened = []
+
+    def lines(path):
+        opened.append(path)
+        if len(opened) % 2 == 0:
+            raise KeyboardInterrupt                                      # the hook's time is up in the middle of the second
+        return [json.dumps({"type": "session", "cwd": str(there)})]
+    monkeypatch.setattr(context_share, "dsh_lines", lines)
+    for _ in newest_first[1:]:
+        with pytest.raises(KeyboardInterrupt):
+            context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"])
+    assert context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"]) == ""
+    assert opened == [newest_first[i] for i in (0, 1, 1, 2, 2)]
+
+
+def test_one_that_does_not_say_is_looked_at_again_once_it_was_written_to(two, monkeypatch):
+    _, here, _ = two
+    f, opened, places = dsh(here, "session-1", 1000), [], {}
+    monkeypatch.setattr(context_share, "dsh_lines", lambda path: opened.append(path))
+    for at, times in ((1000, 1), (1000, 1), (2000, 2)):
+        os.utime(f, (at, at))
+        assert context_share.find("dsh", here, places=places) == f and len(opened) == times
+
+
+def test_the_other_projects_conversations_are_not_counted_as_the_persons_here(two, monkeypatch):
+    from ccx import closing
+    home, here, there = two
+    monkeypatch.setattr("ccx.config.claude_home", lambda: home)
+    claude(home, here, "mine", 1000, said("a", here))
+    claude(home, there, "theirs", 2000, said("b", there))
+    monkeypatch.setattr(closing.archive, "finished_runs", lambda p: [])
+    rows, _ = closing._chats(None, here, [], set())
+    assert [r["count"] for r in rows if (r["tool"], r["whose"]) == ("claude", "you")] == [1]
 
 
 def test_an_old_conversation_is_not_opened_for_a_turn(two):

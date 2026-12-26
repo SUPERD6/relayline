@@ -348,17 +348,31 @@ class Reader:
     cannot_decode: str = "its session file cannot be read here"
 
 
+class Places(dict):
+    """Session file -> does it belong to this project (_dsh_here). Each answer is saved at once: the hook of a turn may be
+    ended before it is through, and would start over at the next one."""
+    def __init__(self, known, save: Callable[[dict], None]):
+        super().__init__(known if isinstance(known, dict) else {})
+        self.save = save
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        for old in list(self)[:-PLACES_KEPT]:
+            del self[old]
+        self.save(dict(self))
+
+
 def _dsh_here(f: Path, root: Path, places: dict) -> bool:
     """dsh's folder name leaves out what is no letter or digit, so two projects can share one: the session's first line
-    says where it was opened. To read that starts a program, so `places` keeps the answer, or, when there is none (it
+    says where it was opened. To read that starts a program, so `places` keeps the answer, or, when it does not say (it
     then counts as this project's), when the file was last written."""
     key, at = str(f), f.stat().st_mtime
     if not isinstance(places.get(key), bool) and places.get(key) != at:
         try:
-            other = elsewhere(json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd"), root)
+            cwd = json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd")
         except (ValueError, AttributeError):
-            other = None
-        places[key] = at if other is None else not other
+            cwd = None
+        places[key] = not elsewhere(cwd, root) if isinstance(cwd, str) else at
     return places[key] is not False
 
 
@@ -750,11 +764,10 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
             continue
         subs = _sub_sessions(p) if subs is None else subs
         seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
-        places = dict(seen["places"]) if isinstance(seen.get("places"), dict) else {}
-        before = dict(places)
+        places = Places(seen.get("places"), lambda known, a=agent, was=seen: _save_cursor(cf, {**began, a: {**was, "places": known}}))
         f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, places=places)   # an older file is dropped just below anyway
-        kept = {"places": dict(list(places.items())[-PLACES_KEPT:])} if places else {}
-        if places != before:
+        kept = {"places": dict(places)} if places else {}
+        if places != seen.get("places", {}):
             cur[agent] = seen = {**seen, **kept}
         if f is None or now - f.stat().st_mtime > RECENT_SEC:
             continue
