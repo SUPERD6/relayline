@@ -433,6 +433,12 @@ def test_a_key_in_code_on_one_line_and_in_narrow_lines():
         assert not shown(lines, left), left
 
 
+def test_the_words_after_a_key_that_is_not_there_stay():
+    """After its first line, indented as it is, the first word may be a short key's; what follows is what the program said."""
+    left = without_keys("  " + HEAD.format("") + "\n  Done\n  Retrying\n  Failed\n  Stopped")
+    assert left.endswith("  Retrying\n  Failed\n  Stopped"), left
+
+
 def test_a_long_text_takes_no_time():
     began, key = time.perf_counter(), "\n" + lines_of(48, 64)[0] + "\n"
     for x in ("a " * 100_000, "A1 " * 60_000, "\\n" * 100_000, ("a" * 15 + "\n") * 10_000, "/a" * 100_000, "1234567890123456 " * 12_000,

@@ -110,7 +110,9 @@ def _begun_key(text: str, at: int) -> int:
         if last and begun and words(last["before"]) == put:
             return m.start(1) + last.end("v")
         if (last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])):
-            end = m.start(1) + last.end("v")            # all of a key that is there, or what stands before each line of it
+            end = m.start(1) + last.end("v")
+            if not (n := _ROW.match(text, at, stop)) or not n[1].startswith(row.rstrip()):
+                return end                              # all of a key that is there, not what stands before each line of it
         if begun and first < len(row) and words(row) != put:
             break
         other += 1
