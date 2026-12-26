@@ -1006,6 +1006,25 @@ def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_stopping_is_not_called_stopped(served, tmp_path, monkeypatch):
+    """#2085"""
+    answer = {}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_stop", lambda self, asked: {"stopped": [], "stopping": [], "failed": [], **answer})
+    b = _open(served, tmp_path)
+    try:
+        for given, said in (({"stopping": ["s1"]}, "1 still stopping."), ({"stopped": ["s1", "s2"], "stopping": ["s3"]}, "Stopped 2. 1 still stopping."),
+                            ({"stopped": ["s1"]}, "Stopped 1."), ({}, "Nothing was running."),
+                            ({"failed": [{"job": "s1", "why": "bash (7) still runs."}]}, "bash (7) still runs.")):
+            answer.clear()
+            answer.update(given)
+            b.evaluate("document.querySelector('#toast').textContent = ''; document.querySelector('[data-f=stopall]').click()")
+            b.wait_for("!!document.querySelector('#toast').textContent")
+            assert b.evaluate("document.querySelector('#toast').textContent") == said
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypatch):
     row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
     as_it_is = {"s4": {"state": "failed", "proof": "unfinished"}, "s5": {"in_folder": "no", "files": 1}, "s6": {"state": "needs_the_person", "proof": "unfinished"},

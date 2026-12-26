@@ -749,10 +749,11 @@
   function usage(r) {
     const u=r.usage, b=block(t("本次运行","This run"));
     const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
+    const least = (part, v, f) => !part ? f(v) : v ? t("至少 ","at least ")+f(v) : null;       // only a part of it could be read back
     b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),u.seconds==null?null:u.seconds+" s"),
-      line("Tokens",u.tokens?.toLocaleString()),line(t("API 等价费用","API equivalent"),dollars(u.ae_usd)),
+      line("Tokens",least(u.at_least,u.tokens,v=>v?.toLocaleString())),line(t("API 等价费用","API equivalent"),least(u.at_least,u.ae_usd,dollars)),
       dom("p","small",t("只统计本次执行尝试，缺失数据保留未知。等价费用不代表订阅实际扣款。","Own attempts only. Missing readings stay unknown. API equivalents are not subscription charges.")));
-    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",dollars(a.ae_usd)].filter(Boolean).join(" · ")));
+    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",least(a.usage_partial,a.ae_usd,dollars)].filter(Boolean).join(" · ")));
     if (r.chain) {
       b.append(block(t("记录的返工链","Recorded repair chain"),
         line(t("关联运行","Linked runs"),r.chain.runs?.join("\n"),true),line(t("复核次数","Reviews"),r.chain.reviews),
@@ -972,12 +973,13 @@
   async function commit() {
     if (!job || saving) return;
     saving = true;
-    const {preview:p, row:r} = job;
+    const {preview:p, row:r} = job, draft = drafts.get(r.key);
     $("commit").disabled = true; $("cancel").disabled = true;
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      drafts.delete(r.key); notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
+      if (drafts.get(r.key) === draft) drafts.delete(r.key);        // not what was written since
+      notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
       // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.

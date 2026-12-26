@@ -284,7 +284,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                      f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
     # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
-    # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
+    # the last look, so that only merge_branch's own look at the files in the way runs between that look and `git merge`.
     # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
     had = autonomy.already_in(repo, sha, target, head0)
     if had:
@@ -298,25 +298,28 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # The record, the branch, its tip and the cleanliness were looked at at the top, before the checks and the commit
     # (which can take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
     # merged, and the commit stays on the run's branch. A verdict given from here on waits for the merge.
+    stays = f"the commit {sha[:12]} stays on {branch}"
     try:
         with ledger.verdict_lock(p, run_id, required=True):
             said, as_it_is = _turned_down(p, repo, run_id, rec)
             if said:
                 return {**out, "can_merge": False, **as_it_is,
-                        "why_not": [*said, f"nothing was merged; the commit {sha[:12]} stays on {branch}"]}
+                        "why_not": [*said, f"nothing was merged; {stays}"]}
             moved = autonomy.project_moved(repo, target, head0)
             if moved:
                 return {**out, "can_merge": False,
-                        "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {autonomy._retry(run_id)}"]}
+                        "why_not": [f"{moved}; {stays}: {autonomy._retry(run_id)}"]}
             m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     except oslock.Unlockable as e:
         return {**out, "can_merge": False, "why_not": [
             ("somebody is giving a verdict on this run" if str(e) == "busy" else f"the verdict of this run could not be locked ({e})")
-            + f", so nothing was merged; the commit {sha[:12]} stays on {branch}: "
+            + f", so nothing was merged; {stays}: "
             + autonomy._retry(run_id, "once that is done", "等那边写完后重新合并这次运行就行")]}
+    if "in_way" in m:
+        return {**out, "can_merge": False, "why_not": [f"{m['error']}; {stays}: {autonomy._retry(run_id)}"]}
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {autonomy._failed(m)}"]}
-    # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
+    # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way and the
     # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
     # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
     where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old)

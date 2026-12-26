@@ -318,7 +318,7 @@ def start_hint() -> dict:
 
 def fill(argv: list[str], given: dict | None) -> list[str]:
     """The button's argv with the page's form values put in, each checked: a reason from REASONS, a note of at most
-    200 printable characters, an amount 0 < USD <= 10000. Every value is one argument (no shell ever sees it)."""
+    200 printable characters, an amount of 0.01 to 10000 USD. Every value is one argument (no shell ever sees it)."""
     given = given or {}
     reason = given.get("reason") if given.get("reason") in REASONS else "other"
     note = re.sub(r"[\x00-\x1f\x7f]", " ", str(given.get("note") or "")).strip()[:200] or reason
@@ -335,8 +335,8 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
                 usd = float(given.get("usd"))
             except (TypeError, ValueError):
                 raise ValueError("an amount in USD") from None
-            if not 0 < usd <= 10000:
-                raise ValueError("an amount between 0 and 10000 USD")
+            if not 0.01 <= usd <= 10000:           # less is written as 0.00, which means no cap (#2083)
+                raise ValueError("an amount from 0.01 to 10000 USD")
             x = f"{usd:.2f}"
         out.append(x)
     return out
