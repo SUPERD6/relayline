@@ -238,8 +238,8 @@ Result JSON: status, summary, files_changed, diffstat, check, verification, open
 When the check passed, the review passed (or none ran) and nothing needs you, it is one line (`"view": "line"`:
 summary, files, diffstat, check, recap; after `--worktree` also a short `commit_state` with the commit command in
 `next`, and "N files uncommitted, see commit_state.next" in the recap); `ccx show <run_id>` has the rest, only if you need it.
-After a quota stop, a refused login, or Claude or Antigravity ending midway another agent may go on, each once
-(who, and `--no-fallback`: section 1). Nobody did, or it was a timeout, another crash or `ccx stop`: the session id is
+After a quota stop, a refused login, or Claude or Antigravity ending midway or stuck (`stalled`) another agent may go on, each once
+(who, and `--no-fallback`: section 1). Nobody did, or it was a time limit, another crash or `ccx stop`: the session id is
 kept, `ccx resume <run_id>` continues where it stopped.
 
 For work where a wrong result costs more, let the risk choose how it is done:

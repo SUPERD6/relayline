@@ -59,8 +59,15 @@ on its stdout JSON stream — for that many minutes. ccx ends the whole process 
 `ccx stop` (`kill_tree`). The attempt and the run are recorded as kind **`timeout`** with `"stalled": true`, and the
 error reads `stalled: no event from <agent> for Ns`. Reusing `timeout` is deliberate: every existing timeout rule applies
 unchanged — normally no climb to a stronger rung (under `dispatch.cheap_first` a timeout may move to the next rung,
-and so does a stall), no fallback, not learned as the model's failure, `timeout_context` and partial usage recovery,
-and `ccx resume <run_id>` continues the same session.
+and so does a stall), not learned as the model's failure, `timeout_context` and partial usage recovery,
+and `ccx resume <run_id>` continues the same session. One thing differs from a time limit that ran out:
+
+**Another agent goes on**, from the files as they are, between those `defaults.crash_fallback` names (as shipped Claude and
+Antigravity), each once a job and under the job's one cap; not with `--no-fallback`. Only when ccx is certain that the stuck one is
+over: its program has exited, what it had started was ended or has ended by itself (up to 7 seconds), and ccx could look at
+everything it looks at. Otherwise nobody goes on, on another vendor or on the next rung, the run stays a stalled timeout,
+and `takeover.not_switched` says what still runs or what could not be looked at. ccx cannot see a program that was given another
+environment and whose parent had ended before (Linux, macOS), or that another service of the system started for it.
 
 With 0 (the default) nothing new runs and receipts are exactly as before.
 
@@ -69,6 +76,7 @@ Limits: the only signal watched is the CLI's stdout event stream (all adapters s
 for a long time without emitting an event looks the same as a stalled one, so pick a threshold well above the longest
 quiet stretch you expect (a high-effort reasoning step can take minutes). A single long tool command — a build or a
 test suite — also prints no event until it ends, so the threshold must exceed the longest command the task may run.
+Set too low, it takes the job from an agent that was at work, and the next one may be stopped at the same command.
 `ccx ui` still shows a stalled run with the generic timeout wording.
 
 Evidence: **engineering check** only, using fake CLIs with a three-second threshold; no real-agent run, no measured
