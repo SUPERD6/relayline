@@ -2457,7 +2457,8 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   what *you* changed after the run.
 - **All of it or nothing.** `ccx undo` never takes back a part of a run. When a file the run changed or made was changed again since, by you or
   by a later run, or one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
-  nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When a later
+  nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
+  stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already, and names what it could not. When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
   refuse: they stay as they are (`left_alone`). A new file of the run that you only gave to git since (`git add`, a commit) with the same text
   goes along; one that you wrote in does not. `--wrong` is about the work, not the files: it is recorded even so.

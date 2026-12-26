@@ -41,6 +41,10 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
     now = blobs(repo, [n for n in names if any(n in b for b, _ in was)])
     out = []
     for n in names:
+        if n.endswith("/"):                         # a repository of its own: git has only its name
+            if stamps := [ts for _, ts in was if isinstance(ts, (int, float))]:
+                out += [n] if _written_inside(far(repo) / n, max(stamps)) else []
+            continue
         known = [b[n] for b, _ in was if n in b]
         if known:
             if now.get(n) not in known:
@@ -48,11 +52,29 @@ def written_since(repo: Path, names: list[str], ends: list[dict]) -> list[str]:
             continue
         stamps = [ts for _, ts in was if isinstance(ts, (int, float))]       # too big to be read then, or a link: by its time
         try:
-            if stamps and not n.endswith("/") and os.lstat(undo_path(repo / n)).st_mtime > max(stamps):
+            if stamps and os.lstat(undo_path(repo / n)).st_mtime > max(stamps):
                 out.append(n)
         except OSError:
             continue
     return out
+
+
+def _written_inside(folder: Path, ts: float) -> bool:
+    """Is there a file in it that was written, put there or committed after that moment? True when that cannot be told."""
+    def bad(e: OSError):
+        raise e
+    try:
+        for top, dirs, files in os.walk(folder, onerror=bad):
+            if ".git" in dirs:                      # `git status` alone writes in there
+                dirs.remove(".git")
+                files += [x for x in (os.path.join(".git", "logs", "HEAD"),) if os.path.lexists(os.path.join(top, x))]
+            for x in files:
+                st = os.lstat(os.path.join(top, x))
+                if max(st.st_mtime, st.st_ctime) > ts:
+                    return True
+    except OSError:
+        return True
+    return False
 
 
 # ---- files that were there before the run, which git does not track ----
@@ -169,7 +191,7 @@ class Back:
     """Files that undo writes back itself, all or none, before git does its part; `undo_it` when git then does not."""
 
     def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], work: Path, copies: Path):
-        self.repo, self.copies = repo, copies
+        self.repo, self.copies, self.done = repo, copies, False
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
         got, lost = fetch(repo, ours, work)
@@ -179,7 +201,94 @@ class Back:
 
     def do(self) -> None:
         swap.swap(far(self.repo), self.moves, f"in {self.copies}")
+        self.done = True
 
     def undo_it(self) -> None:
         swap.swap(far(self.repo), [(n, to, new, was, old) for n, was, old, to, new in self.moves], f"in {self.copies}")
 
+
+# ---- all or nothing ----
+
+class Stop(Exception):
+    """An undo cannot go on; the words say why. `names`: {what the answer calls them: files}."""
+
+    def __init__(self, why: str, **names):
+        super().__init__(why)
+        self.names = names
+
+
+class Steps:
+    """How everything was just before undo wrote anything, but for the files of `Back`; `back` makes it so again."""
+
+    def __init__(self, repo: Path, base: str, copies: Path, tracked: list[str], unstage: list[str], index, loose: Back | None):
+        """`tracked`: what git puts back, `unstage`: what goes out of the index; `index()`: {name: its entries} now."""
+        self.repo, self.base, self.copies, self.index, self.loose = repo, base, copies, index, loose
+        self.was = {n: swap.print_of(far(repo) / n) or None for n in tracked}
+        self.to = {n: b"%s %s 0" % row for n, row in _rows(repo, base, tracked).items()}       # their entries after a checkout
+        self.entries, self.unstage, self.unstaged, self.moved = index(), unstage, False, []
+
+    def back(self, move) -> list[str]:
+        """-> what is not as it was; what somebody else changed meanwhile stays as they have it. `move(from, to)`: for the new
+        files, which were moved aside."""
+        left, repo, copies = [], far(self.repo), far(self.copies)
+        for n in self.moved:
+            try:
+                move(self.copies / n, self.repo / n)
+            except OSError:
+                left.append(n)
+        for n, was in self.was.items():
+            f = repo / n
+            try:
+                if (swap.print_of(f) or None) == was:
+                    continue
+                if os.path.lexists(f) and not self._gits(n):
+                    left.append(n)
+                elif was is None:
+                    swap.remove(repo, f)
+                elif swap.print_of(copies / n) == was:
+                    swap.place(copies / n, f)
+                else:
+                    left.append(n)
+            except OSError:
+                left.append(n)
+        if self.loose and self.loose.done:
+            try:
+                self.loose.undo_it()
+            except (swap.Cannot, swap.Halfway, OSError):
+                left += [n for n, was, *_ in self.loose.moves if (swap.print_of(repo / n) or None) != was]
+        return left if self._index_back() else [*left, "the git index"]
+
+    def _gits(self, n: str) -> bool:
+        """Is what is there what git wrote, or a part of that where it stopped (a full disk)?"""
+        try:
+            mode, blob, _ = self.to[n].split()
+            f, text = far(self.repo) / n, None
+            if mode == b"120000" or f.is_symlink():
+                return mode == b"120000" and f.is_symlink() and os.fsencode(os.readlink(f)) == _git(self.repo, "cat-file", "blob", blob.decode())
+            if _git(self.repo, "hash-object", "--", n).strip() == blob:
+                return True
+            text = _git(self.repo, "cat-file", "blob", blob.decode()).replace(b"\r\n", b"\n")
+            return text.startswith(f.read_bytes().replace(b"\r\n", b"\n").removesuffix(b"\r"))
+        except (KeyError, OSError, subprocess.CalledProcessError):
+            return False
+
+    def _index_back(self) -> bool:
+        def ours() -> list[str] | None:
+            """The entries that are as undo made them, and were not so before."""
+            now = self.index()
+            return None if now is None else [
+                n for n in (*self.to, *(self.unstage if self.unstaged else ())) if now.get(n) != self.entries.get(n)
+                and now.get(n) == ([os.fsdecode(self.to[n])] if n in self.to else None)]
+        if self.entries is None or (names := ours()) is None:
+            return False
+        if not names:
+            return True
+        rows, size = [], max((len(x.split()[1]) for each in self.entries.values() for x in each), default=40)
+        for n in names:
+            entries = self.entries.get(n) or []
+            rows += [f"0 {'0' * size}\t{n}\0", *(f"{x}\t{n}\0" for x in entries)]
+        try:
+            _git(self.repo, "update-index", "-z", "--index-info", data=b"".join(map(os.fsencode, rows)))
+        except (OSError, subprocess.CalledProcessError):
+            return False
+        return ours() == []

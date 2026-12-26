@@ -2742,6 +2742,8 @@ def _changed_since(names: list[str], later: str, base: str, ends: list[dict]) ->
             "所以什么也没动)")
     if later:
         said += f". {later}"
+    said += (". What you want to keep of a file that this run made can be moved out of the project first (a log or a report that a tool "
+             "wrote again can just go); then it can be undone (它新建的文件，把要留的先挪出项目，就能撤)")
     if not keptgit.active() and ends and ends[-1].get("tree"):
         said += (f". By hand: `git diff {base[:12]} {str(ends[-1]['tree'])[:12]} -- <file>` shows what this run did to a file that git "
                  "tracks")
@@ -2768,7 +2770,7 @@ def _foreign_warning(run_id: str, f: dict, base: str, late_tracked: list[str], l
                    f"{_names(f['unnamed'])}")
     if f["copyable"]:
         out.append(f"--apply first copies the {len(f['copyable'])} tracked file(s) it puts back that exist now into "
-                   f"{trash} (a file whose copy fails is not put back), then puts them back to their content from "
+                   f"{trash} (when a copy fails nothing is touched), then puts them back to their content from "
                    f"before the run: {_names(f['copyable'])}")
     if f["deleted"]:
         out.append(f"tracked files that are gone now, --apply restores them: {_names(f['deleted'])}")
@@ -3081,7 +3083,8 @@ def undo_busy(run_id: str, e: Exception) -> dict:
 
 def undo_exit(out: dict) -> int:
     """The exit code of an undo that was asked for: 2 when nothing was done, or when something of the run is still there and named."""
-    return 2 if any(out.get(k) for k in ("refused", "not_restored", "not_moved", "hidden_from_git", "cannot_undo")) else 0
+    return 2 if any(out.get(k) for k in ("refused", "not_restored", "not_moved", "hidden_from_git", "cannot_undo",
+                                       "left_untracked", "left_ignored")) else 0
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
@@ -3205,6 +3208,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     loose, mixed = ({}, []) if git_failed or keptgit.active() else undoback.touched(repo, [(p.runs / x, s) for x, s in snaps.items()])
     if declared is not None:
         loose, mixed = {n: loose[n] for n in restrict(list(loose), declared)}, restrict(mixed, declared)
+    loose = {n: x for n, x in loose.items() if n in before_untracked}        # not what an earlier run of these made
+    mixed = [n for n in mixed if n in before_untracked]
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()
     pairs = _same_files(repo, restore, new_files, uncertain)
@@ -3381,9 +3386,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if paired := sorted(set(staged_pairs).intersection(planned)):
             said.append("another spelling of a tracked file that is put back, only that index entry goes: "
                         f"{_names(paired)}")
-        staged_note = ". " + "; ".join(said)
-        staged_offset = len(out["warning"])
-        out["warning"] += staged_note
+        out["warning"] += ". " + "; ".join(said)
     if ignored_then:                              # #1222
         out["warning"] += (f". LEFT AS THEY ARE, ignored by git when the run started, or that could not be told: "
                            f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
@@ -3403,11 +3406,12 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
     index_at_plan, stage_only, same_entry, working_at_plan = None, set(), set(), {}
-    if apply:
+    if not git_failed:
         index_at_plan = _undo_index(repo, [*restore, *planned])
-        missing = [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]
-        start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
-        stage_only, same_entry = _missing_with_staged_edits(repo, base, start, missing)
+        if missing := [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]:
+            start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
+            stage_only, same_entry = _missing_with_staged_edits(repo, base, start, missing)
+    if apply:
         for rel in unpaired:
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
@@ -3436,7 +3440,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                + "".join(x + ". " for x in (_ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
         msg += _wrong_anyway(p, run_id, out, apply and wrong)
         out["nothing_to_undo"] = msg
-        if apply and (hidden or "cannot_undo" in no_copy):         # asked to, and it left something that stays
+        if (apply or grant_preview) and (hidden or "cannot_undo" in no_copy):         # asked to, and it left something that stays
             out["refused"] = f"not applied, nothing was changed: {msg}"
         return out
     elif not (restore or new_files or unstage or loose):
@@ -3473,8 +3477,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     check_recovery = bool(needs_recovery) and (apply or grant_preview)
     if check_recovery and (obstacles := blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
-    if cannot := [*unknown, *folders, *sorted(stage_only)]:
-        why.append(f"{_not_put_back(cannot, set(), set(), stage_only, [], [])}. Undoing the rest alone would leave that part of this run in")
+    if cannot := list(dict.fromkeys([*unknown, *folders, *sorted(stage_only), *conflicts])):
+        why.append(f"{_not_put_back(cannot, set(), set(), stage_only, conflicts, [])}. Undoing the rest alone would leave that part of this run in")
+        if not (apply or grant_preview):
+            out.setdefault("apply_blocked", f"--apply is refused now: {why[-1]}")
     if (apply or grant_preview) and why:
         if cannot:
             out["not_restored"] = cannot
@@ -3553,164 +3559,124 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         changed_copies = set()
         changed_index = set()
         stamps: dict[str, list] = {}
-        with ExitStack() as copies_held:
-            for rel in gone:
-                if rel not in saved:
-                    continue
-                stamps[rel] = [_stamp(repo / rel), _stamp(trash / rel)]
-                matches = _checked_index_backup(copies_held, repo, rel, trash / rel)
-                if matches is not True:
-                    if matches is None:
-                        changed_index.add(rel)
-                    else:
-                        changed_copies.add(rel)
-                    not_restored.append(rel)
-            with ExitStack() as checks:
-                # Compare each saved file under a read handle. Keep earlier files stable until all of
-                # the potentially slow comparisons finish. Git needs write access at checkout.
-                for rel in copyable:
+        steps = None                             # from here on it is all or nothing: what goes wrong takes back what was done
+        try:
+            with ExitStack() as copies_held:
+                for rel in gone:
+                    if rel not in saved:
+                        continue
                     stamps[rel] = [_stamp(repo / rel), _stamp(trash / rel)]
-                    if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
-                        changed_copies.add(rel)
+                    matches = _checked_index_backup(copies_held, repo, rel, trash / rel)
+                    if matches is not True:
+                        if matches is None:
+                            changed_index.add(rel)
+                        else:
+                            changed_copies.add(rel)
                         not_restored.append(rel)
-                # Only a path which is still missing can be restored without a backup.
-                bare = [x for x in candidates if x not in saved and x not in not_restored]
-                for rel, state in _kinds(repo, bare).items():
-                    if state != "gone":
-                        changed_copies.add(rel)
-                        not_restored.append(rel)
-                # Where nothing holds them (macOS, Linux), one compared early may have changed since.
-                for rel, was in stamps.items():
-                    if rel in saved and rel not in not_restored and [_stamp(repo / rel), _stamp(trash / rel)] != was:
-                        changed_copies.add(rel)
-                        not_restored.append(rel)
-                failed_pairs = set()
-                for new, old in staged_pairs.items():
-                    if new not in planned:
-                        continue
-                    uncertain = set()
-                    # A failed copy already blocks both spellings via drop below. Report it once if
-                    # they still name the same working file, and both paths if the pair disappeared.
-                    missing = old not in saved and old not in not_restored
-                    if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
-                        failed_pairs.add(new)
-                # Read the index last, after all filesystem checks, including both spellings of a rename.
-                changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
-                # A different staged blob also differs from its backup. Report the index change.
-                changed_copies.difference_update(changed_index.intersection(gone))
-                not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
-                for new, old in staged_pairs.items():
-                    if new in planned and (new in failed_pairs or {new, old} & changed_index):
-                        not_restored.extend(x for x in (new, old) if x not in not_restored)
-                # The index may already have gained entries between listing additions and taking
-                # the first snapshot. Only a planned, successful removal may give way to checkout.
-                todo = [x for x in candidates if x not in not_restored]
-                retained_entries = set(planned).intersection(not_restored)
-                if index_at_plan:
-                    retained_entries.update(index_at_plan.keys() - set(planned))
-                conflicts.extend(_index_conflicts(todo, retained_entries))
-                not_restored.extend(conflicts)
-                copies = f"; the copies made before it are in {trash}" if backed_up else ""
-            if not_restored:                      # the last look before anything is written: all of it, or nothing
-                why = _not_put_back(not_restored, changed_copies, changed_index, set(), conflicts, [])
-                return {**out, "not_restored": not_restored, **({"backed_up": backed_up} if backed_up else {}), "refused": f"not applied, no file was put back or moved: undoing only a part would leave the rest of this run in. "
-                                          f"{why}. Run {again} once that is dealt with"
-                                          + (f". The copies already made are in {trash}" if backed_up else "")}
-            if loose:                             # all of them or none
-                try:
+                with ExitStack() as checks:
+                    # Compare each saved file under a read handle. Keep earlier files stable until all of
+                    # the potentially slow comparisons finish. Git needs write access at checkout.
+                    for rel in copyable:
+                        stamps[rel] = [_stamp(repo / rel), _stamp(trash / rel)]
+                        if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
+                            changed_copies.add(rel)
+                            not_restored.append(rel)
+                    # Only a path which is still missing can be restored without a backup.
+                    bare = [x for x in candidates if x not in saved and x not in not_restored]
+                    for rel, state in _kinds(repo, bare).items():
+                        if state != "gone":
+                            changed_copies.add(rel)
+                            not_restored.append(rel)
+                    # Where nothing holds them (macOS, Linux), one compared early may have changed since.
+                    for rel, was in stamps.items():
+                        if rel in saved and rel not in not_restored and [_stamp(repo / rel), _stamp(trash / rel)] != was:
+                            changed_copies.add(rel)
+                            not_restored.append(rel)
+                    failed_pairs = set()
+                    for new, old in staged_pairs.items():
+                        if new not in planned:
+                            continue
+                        uncertain = set()
+                        # A failed copy already blocks both spellings via drop below. Report it once if
+                        # they still name the same working file, and both paths if the pair disappeared.
+                        missing = old not in saved and old not in not_restored
+                        if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
+                            failed_pairs.add(new)
+                    # Read the index last, after all filesystem checks, including both spellings of a rename.
+                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
+                    # A different staged blob also differs from its backup. Report the index change.
+                    changed_copies.difference_update(changed_index.intersection(gone))
+                    not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
+                    for new, old in staged_pairs.items():
+                        if new in planned and (new in failed_pairs or {new, old} & changed_index):
+                            not_restored.extend(x for x in (new, old) if x not in not_restored)
+                    # The index may already have gained entries between listing additions and taking
+                    # the first snapshot. Only a planned, successful removal may give way to checkout.
+                    todo = [x for x in candidates if x not in not_restored]
+                    retained_entries = set(planned).intersection(not_restored)
+                    if index_at_plan:
+                        retained_entries.update(index_at_plan.keys() - set(planned))
+                    conflicts.extend(_index_conflicts(todo, retained_entries))
+                    not_restored.extend(conflicts)
+                    copies = f"; the copies made before it are in {trash}" if backed_up else ""
+                if not_restored:                      # the last look before anything is written: all of it, or nothing
+                    why = _not_put_back(not_restored, changed_copies, changed_index, set(), conflicts, [])
+                    return {**out, "not_restored": not_restored, **({"backed_up": backed_up} if backed_up else {}), "refused": f"not applied, no file was put back or moved: undoing only a part would leave the rest of this run in. "
+                                              f"{why}. Run {again} once that is dealt with"
+                                              + (f". The copies already made are in {trash}" if backed_up else "")}
+                steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned]), back if loose else None)
+                if loose:
                     back.do()
-                except swap.Cannot as e:
-                    return {**out, "refused": f"not applied, no file was put back or moved: {e}. The copies already made are in {trash}"}
-            # The working files that keep their index entry go first: right after the check that nothing is there, and,
-            # with a git that has no `restore` (before 2.23), before anything is written.
-            for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours]),
-                               (("checkout", base), [x for x in todo if x not in same_entry and x not in ours])):
-                if not names:
-                    continue
-                # a name git does not know (#896) or a locked index stops it before it writes anything
-                rc, msg = _git_said(repo, "--literal-pathspecs", *act, "--", *names)
-                if rc != 0:
-                    if loose:
-                        back.undo_it()
-                    done_first = [x for x in todo if x not in names] if act[0] == "checkout" else []
-                    raise RuntimeError(f"git {act[0]} failed, no file was moved aside or taken out of the index{copies}"
-                                       + (f"; put back already: {_names(done_first)}" if done_first else "") + ": "
-                                       + (msg or f"exit {rc}, git said nothing"))
-            shutil.rmtree(p.runs / run_id / "undo-work", ignore_errors=True)
-            not_compared = lineends.put_back(repo, base, todo, p.runs / began_in)
-            # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
-            stuck = [x for x in not_compared if x in ours]
-            not_restored.extend(stuck)
-            not_compared = [x for x in not_compared if x not in ours]
-            # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
-            # that was not put back: that file stays as it is, in the index too
-            drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
-            if drop:
-                # These entries have no recovery copy, only the working file checked before checkout.
-                relied_on = [x for x in drop if x in working and x not in loose]
-                for rel, state in _kinds(repo, relied_on).items():
-                    if state != working[rel] or (rel in working_at_plan and (
-                            working_at_plan[rel] is None or
-                            _working_version(copies_held, repo, rel) != working_at_plan[rel])):
-                        changed_copies.add(rel)
-                        not_restored.append(rel)
-                drop = [x for x in drop if x not in changed_copies]
-            if drop:
+                # The working files that keep their index entry go first: right after the check that nothing is there, and,
+                # with a git that has no `restore` (before 2.23), before anything is written.
+                for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours]),
+                                   (("checkout", base), [x for x in todo if x not in same_entry and x not in ours])):
+                    # a name git does not know (#896) or a locked index stops it before it writes anything, a file in use half-way
+                    if names and (said := _git_said(repo, "--literal-pathspecs", *act, "--", *names))[0]:
+                        raise undoback.Stop(f"git {act[0]} failed: {said[1] or f'exit {said[0]}, git said nothing'}")
+                not_compared = lineends.put_back(repo, base, todo, p.runs / began_in)
+                # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
+                if stuck := [x for x in not_compared if x in ours]:
+                    raise undoback.Stop(_not_put_back(stuck, set(), set(), set(), [], stuck), not_restored=stuck)
+                # #896: what goes out of the index goes after the checkout, which may still find the other spelling's entry.
+                # Some of these have no recovery copy, only the working file that was looked at before it.
+                relied_on = [x for x in planned if x in working and x not in loose]
+                moved_on = {x for x, state in _kinds(repo, relied_on).items() if state != working[x] or x in working_at_plan and (
+                    working_at_plan[x] is None or _working_version(copies_held, repo, x) != working_at_plan[x])}
                 # Check after the potentially slow file reads and any unrelated checkout.
-                later_index = _changed_index(repo, index_at_plan, drop, checked_out=todo)
-                changed_index.update(later_index)
-                not_restored.extend(x for x in drop if x in later_index)
-                drop = [x for x in drop if x not in later_index]
-            if changed_index or changed_copies:
-                retained = changed_index | changed_copies
-                new_files = [x for x in new_files if x not in retained]
-                kept_as_is = [x for x in kept_as_is if x not in retained]
-                out["move_aside"] = new_files
-            if drop:
-                rc, msg = _git_said(repo, "update-index", "--force-remove", "--", *drop)
-                if rc != 0:
-                    raise RuntimeError(f"git update-index failed: {_names(drop)} are still in the git index and no new "
-                                       f"file was moved aside, but the tracked files were put back already: "
-                                       f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
-        if planned and len(drop) != len(planned):
-            # Replace precisely the preview paragraph, never a matching string in a file name.
-            actual = f". Taken out of the git index: {_names(drop)}" if drop else ""
-            out["warning"] = out["warning"][:staged_offset] + actual + out["warning"][staged_offset + len(staged_note):]
-        moved: list[str] = []
-        not_moved: list[str] = []
-        move_errors: dict[str, str] = {}
-        for rel in new_files:
-            src = repo / rel
-            dst = trash / rel
-            try:
-                if check_recovery:
-                    _move_new(repo, src, dst)
-                else:
-                    if os.path.lexists(dst):  # #880: never overwrite an earlier copy
-                        not_moved.append(rel)
-                        continue
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    os.rename(src, dst)
-            except OSError as exc:
-                if not check_recovery and not isinstance(exc, (FileExistsError, NotADirectoryError)):
-                    raise
-                code = getattr(exc, "winerror", None)
-                detail = f" [WinError {code}]" if code is not None else ""
-                move_errors[rel] = f"{rel}: {type(exc).__name__}{detail}"
-                not_moved.append(rel)
-                continue
-            moved.append(rel)
-        out.update(applied=True, moved_to=str(trash) if moved or backed_up else None)
-        if not_moved:
-            out.update(move_aside=moved, not_moved=not_moved)
-            details = [move_errors.get(rel, rel) for rel in not_moved]
-            out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
-                f"NOT moved aside. Check the parent folders and the destination under {trash} "
-                f"(nothing there is overwritten): {_names(details)}")
-            put = [x for x in not_moved if x in backed_up]         # in both lists: checked out above, only not moved
-            if put:
-                out["warning"] += (f". Of these, put back all the same: {_names(put)} (what is there now is from before "
-                                   "the run; the content it had is in the copy)")
+                later_index = _changed_index(repo, index_at_plan, planned, checked_out=todo)
+                if moved_on or later_index:
+                    raise undoback.Stop(_not_put_back([], moved_on, later_index, set(), [], []), not_restored=sorted(moved_on | later_index))
+                if planned and (said := _git_said(repo, "update-index", "--force-remove", "--", *planned))[0]:
+                    raise undoback.Stop(f"git update-index failed: {said[1] or f'exit {said[0]}, git said nothing'}")
+                steps.unstaged = True
+            stuck_new = {}
+            for rel in new_files:
+                try:
+                    _move_new(repo, repo / rel, trash / rel)
+                    steps.moved.append(rel)
+                except OSError as exc:
+                    code = getattr(exc, "winerror", None)
+                    stuck_new[rel] = f"{rel}: {type(exc).__name__}" + (f" [WinError {code}]" if code is not None else "")
+            if stuck_new:
+                raise undoback.Stop(f"NOT moved aside, in use by another program or in the way under {trash}: {_names(list(stuck_new.values()))}",
+                                    not_moved=list(stuck_new))
+        except BaseException as e:
+            if steps is None:
+                raise
+            left = steps.back(lambda src, dst: _move_new(repo, src, dst))
+            if left or isinstance(e, swap.Halfway):
+                raise RuntimeError(f"undo stopped half-way: {e or type(e).__name__}. " + (
+                    f"These could not be put back to what they were just before: {_names(left)}. " if left else "")
+                    + f"The copies made before anything was written are in {trash}") from e
+            if not isinstance(e, (undoback.Stop, swap.Cannot, OSError)):
+                raise
+            return {**out, **getattr(e, "names", {}), **({"backed_up": backed_up} if backed_up else {}),
+                    "refused": f"not applied, every file is as it was: {e}. Run {again} once that is dealt with"
+                               + (f". The copies already made are in {trash}" if backed_up else "")}
+        finally:
+            shutil.rmtree(p.runs / run_id / "undo-work", ignore_errors=True)
+        out.update(applied=True, moved_to=str(trash) if new_files or backed_up else None)
         if not_compared:
             out["not_compared"] = not_compared
             out["warning"] += (". Put back by git, but not known to be byte for byte as before the run (line ends, a repository of "
@@ -3721,17 +3687,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             out["warning"] += f". {not_looked_at}"
         if backed_up:
             out["backed_up"] = backed_up
-        if not_restored:
-            out["not_restored"] = not_restored
-            out["warning"] += ". " + _not_put_back(not_restored, changed_copies, changed_index, set(), [], stuck)
-            if len(drop) < len(unstage):
-                left_in_index = [x for x in unstage if x not in drop]
-                entries = _undo_index(repo, left_in_index)
-                if entries is None:
-                    out["warning"] += f". Could not verify the git index: {_names(left_in_index)}"
-                left_in_index = [x for x in left_in_index if x in (entries or {})]
-                if left_in_index:
-                    out["warning"] += f". Kept in the git index: {_names(left_in_index)}"
+        if kept_as_is:
+            out["left_untracked"] = kept_as_is
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
@@ -3740,8 +3697,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # #969: only recorded, no file decision hangs on it
         done = {"ts": time.time(), "wrong": wrong, "not_compared": not_compared, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
-        done.update({k: v for k, v in (("not_moved", not_moved), ("not_restored", [*not_restored, *hidden]),
-                                       ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
+        done.update({k: v for k, v in (("not_restored", hidden), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
         done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
                                               or left_ends) and all(

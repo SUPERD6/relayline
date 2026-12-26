@@ -2017,6 +2017,9 @@ def _left_over(stdout: str) -> str:
         got = json.loads(stdout)
     except (ValueError, RecursionError):
         return ""
+    if isinstance(got, dict) and got.get("applied") is True:                  # an undo that is done but for these, it ends with 2
+        names = dict.fromkeys(str(n) for k in ("hidden_from_git", "left_untracked", "left_ignored") for n in got.get(k) or [])
+        return " ".join([*(str(got[k]) for k in ("cannot_undo",) if got.get(k)), *([", ".join(names)] if names else [])])[:600]
     late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
     return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
 
@@ -2054,7 +2057,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
     uiactions.note(p, {**row, **{k: out.get(k) for k in ("exit", "started", "pid")}})
-    out["ok"] = bool(out.get("started")) or out.get("exit") == 0
+    out["ok"] = bool(out.get("started")) or out.get("exit") == 0 or out.get("exit") == 2 and argv[1:2] == ["undo"] and "left" in out
     return out
 
 

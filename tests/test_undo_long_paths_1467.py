@@ -114,7 +114,7 @@ def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch
     existing = _extended((trash / rel).parent)
     other = repo.parent / "other"
     other.mkdir()
-    git = workspace._git_said
+    git, was = workspace._git_said, (repo / "mine.py").read_text(encoding="utf-8")
 
     def restore(*args):
         rc, msg = git(*args)
@@ -129,9 +129,8 @@ def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch
 
     monkeypatch.setattr(workspace, "_git_said", restore)
     out = workspace.undo(p, RID, apply=True)
-    assert out["applied"] and out["not_moved"] == [rel] and not out["move_aside"]
-    assert rel in out["warning"] and "parent" in out["warning"]
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert out["applied"] is False and out["not_moved"] == [rel] and rel in out["refused"]
+    assert (repo / "mine.py").read_text(encoding="utf-8") == was
     assert src.read_bytes() == DATA
     if obstacle == "file":
         assert existing.read_bytes() == b"keep this file"
@@ -152,7 +151,7 @@ def test_late_copy_at_move_preserves_both_files(env, monkeypatch):
 
     monkeypatch.setattr(workspace.os, "rename", keep_copy)
     out = workspace.undo(p, RID, apply=True)
-    assert out["not_moved"] == [rel] and not out["move_aside"]
+    assert out["not_moved"] == [rel] and out["applied"] is False
     assert dst.read_bytes() == b"copy" and src.read_bytes() == DATA
 
 
@@ -189,7 +188,7 @@ def test_report_a_missing_source_folder_after_tracked_restore(env, monkeypatch):
     repo, p = env
     src, rel, trash = _preview(repo, p, nested=True, tracked=True)
     moved = repo.parent / "saved"
-    git = workspace._git_said
+    git, was = workspace._git_said, (repo / "mine.py").read_text(encoding="utf-8")
 
     def restore(*args):
         rc, msg = git(*args)
@@ -199,9 +198,9 @@ def test_report_a_missing_source_folder_after_tracked_restore(env, monkeypatch):
 
     monkeypatch.setattr(workspace, "_git_said", restore)
     out = workspace.undo(p, RID, apply=True)
-    assert out["applied"] and not out["move_aside"] and out["not_moved"] == [rel]
-    assert "FileNotFoundError" in out["warning"] and rel in out["warning"]
-    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert out["applied"] is False and out["not_moved"] == [rel]
+    assert "FileNotFoundError" in out["refused"] and rel in out["refused"]
+    assert (repo / "mine.py").read_text(encoding="utf-8") == was
     assert (moved / src.name).read_bytes() == DATA and not _extended(trash / rel).exists()
 
 
@@ -221,8 +220,8 @@ def test_move_warning_keeps_the_windows_error_and_releases_handles(env, monkeypa
 
     monkeypatch.setattr(workspace.os, "rename", cannot_move)
     out = workspace.undo(p, RID, apply=True)
-    assert out["not_moved"] == [rel] and not out["move_aside"]
+    assert out["not_moved"] == [rel] and out["applied"] is False
     assert src.read_bytes() == DATA and not dst.exists()
     src.parent.rename(src.parent.with_name("released"))
     dst.parent.rename(dst.parent.with_name("released"))
-    assert f"{rel}: PermissionError [WinError {code}]" in out["warning"]
+    assert f"{rel}: PermissionError [WinError {code}]" in out["refused"]

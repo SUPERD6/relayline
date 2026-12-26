@@ -232,7 +232,7 @@ def test_an_added_file_goes_aside_but_not_onto_an_earlier_one(env, monkeypatch):
     monkeypatch.setattr(workspace, "_rename_new", late)
     out = workspace.undo(p, RID, apply=True)
     assert dst.read_text() == "earlier" and (repo / "new.txt").read_text() == "made by the run"
-    assert "new.txt" in out["warning"]
+    assert not out["applied"] and "new.txt" in out["refused"]
 
 
 @both

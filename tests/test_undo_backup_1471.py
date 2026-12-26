@@ -601,11 +601,7 @@ def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
     out = workspace.undo(p, RID, apply=True)
     assert staged == [True] and (trash / NAME).read_bytes() == STAGED
     assert NAME in index(repo) and git(repo, "show", f":0:{NAME}") == "updated"
-    if when == "after-copy":
-        _refused(repo, p, out, NAME)
-    else:                                         # too late to leave the rest: it says what is still there
-        assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
-        assert (repo / "mine.py").read_text() == "orig\n"
+    _refused(repo, p, out, NAME)                  # also after the checkout: that is taken back
 
 
 def test_an_index_backup_edited_during_the_other_checks_leaves_the_index_intact(env, monkeypatch):
@@ -656,7 +652,7 @@ def test_a_staged_file_lost_during_checkout_stays_in_the_index(env, monkeypatch)
     out = workspace.undo(p, RID, apply=True)
     assert (repo.parent / "moved-out").read_bytes() == STAGED
     assert path.name in index(repo) and git(repo, "show", f":0:{path.name}").encode() == STAGED
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
@@ -740,8 +736,7 @@ def test_a_git_that_cannot_put_the_working_file_back_changes_nothing_and_undo_ca
     with monkeypatch.context() as m:
         m.setattr(workspace, "_git_said",
                   lambda *a: (1, "git: 'restore' is not a git command") if "restore" in a else act(*a))
-        with pytest.raises(RuntimeError, match="git restore failed"):
-            workspace.undo(p, RID, apply=True)
+        assert "git restore failed" in workspace.undo(p, RID, apply=True)["refused"]
     assert other.read_bytes() == b"from the run" and not path.exists()
     assert not (p.runs / RID / "undone.json").exists()
     assert workspace.undo(p, RID, apply=True)["applied"]
@@ -788,7 +783,7 @@ def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_vers
     out = workspace.undo(p, RID, apply=True)
     assert path.read_bytes() == b"x" * len(STAGED)
     assert git(repo, "show", f":0:{path.name}").encode() == STAGED
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypatch):
@@ -812,9 +807,8 @@ def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypat
     monkeypatch.setattr(workspace, "_git_said", after_checkout)
     out = workspace.undo(p, RID, apply=True)
     assert path.name not in index(repo)
-    assert path.read_bytes() == STAGED and (repo / "mine.py").read_text() == "orig\n"
-    assert out["not_restored"] == [path.name] and not out["move_aside"]
-    assert "Kept in the git index" not in out["warning"]
+    assert path.read_bytes() == STAGED
+    assert out["not_restored"] == [path.name] and "refused" in out and (repo / "mine.py").read_bytes() == WORK
 
 
 @pytest.mark.parametrize("when", ["first-index-read", "during-backup", "final-file-check"])

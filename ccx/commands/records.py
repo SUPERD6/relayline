@@ -100,9 +100,7 @@ def cmd_undo(a) -> int:
         return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
-    if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
-        return 2
-    if a.apply and a.wrong:
+    if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
     return workspace.undo_exit(out) if a.apply else 0

@@ -48,7 +48,7 @@ def copy_fails_for(monkeypatch, name):
 
 
 def move_fails_for(monkeypatch, name):
-    """In use by another program just then: that new file of the run is not moved aside, when the rest is done already."""
+    """In use by another program just then: that new file of the run cannot be moved aside, when the rest is done already."""
     real = workspace._move_new
 
     def held(repo, src, dst):
@@ -58,7 +58,7 @@ def move_fails_for(monkeypatch, name):
     monkeypatch.setattr(workspace, "_move_new", held)
 
 
-def test_a_file_that_was_not_moved_is_recorded_and_the_page_says_partly(env, monkeypatch):
+def test_a_file_that_cannot_be_moved_puts_the_rest_back_as_it_was(env, monkeypatch):
     repo, p, run_dir = env
     start(repo, run_dir)
     (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
@@ -67,11 +67,21 @@ def test_a_file_that_was_not_moved_is_recorded_and_the_page_says_partly(env, mon
     move_fails_for(monkeypatch, "new.txt")
     out = undo(p, RID, apply=True)
     assert out["not_moved"] == ["new.txt"] and workspace.undo_exit(out) == 2
-    assert (repo / "new.txt").exists() and (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
-    assert record(p)["not_moved"] == ["new.txt"]
+    assert (repo / "new.txt").exists() and (repo / "mine.py").read_text(encoding="utf-8") == "by agent\n"
+    assert "new.txt" in out["refused"] and "every file is as it was" in out["refused"] and not (run_dir / "undone.json").exists()
+    assert offers_undo(piece(p, run_dir))
+
+
+def test_a_file_that_git_hides_is_recorded_and_the_page_says_partly(env, monkeypatch):
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    (repo / "mine.py").write_text("by agent\n", encoding="utf-8")
+    end(repo, p, run_dir, ["mine.py"])
+    monkeypatch.setattr(workspace.lineends, "hidden", lambda *_: ["other.txt"])
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and out["hidden_from_git"] == ["other.txt"] and workspace.undo_exit(out) == 2
     pc = piece(p, run_dir)
-    assert pc["undone"] and pc["undo_left"] == {"not_moved": ["new.txt"], "not_moved_n": 1}
-    assert not offers_undo(pc)
+    assert pc["undone"] and pc["undo_left"] == {"not_restored": ["other.txt"], "not_restored_n": 1} and not offers_undo(pc)
 
 
 def test_a_file_whose_copy_failed_keeps_the_rest_as_it_is_too(env, monkeypatch):
@@ -141,11 +151,11 @@ def test_the_records_of_runs_undone_together_get_the_new_lists_too(tmp_path, mon
     gap.first_run(repo, p)
     gap.cache(repo)
     gap.resume(repo, p, gap.SECOND, gap.FIRST)
-    move_fails_for(monkeypatch, "resume_b.py")                         # a new file of the run taken along
+    monkeypatch.setattr(workspace.lineends, "hidden", lambda *_: ["other.txt"])
     assert undo(p, gap.FIRST, apply=True)["also_undone"] == [gap.SECOND]
     first, second = record(p, gap.FIRST), record(p, gap.SECOND)
     for done in (first, second):
-        assert done["not_moved"] == ["resume_b.py"]
+        assert done["not_restored"] == ["other.txt"]
     assert "lists_scope" not in first and second["lists_scope"] == "group"
 
 

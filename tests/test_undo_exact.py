@@ -335,16 +335,17 @@ def test_a_link(proj):  # noqa: F811
 
 
 def test_a_file_that_cannot_be_written(proj, monkeypatch):  # noqa: F811
-    """In use by another program, on Windows: it is as the run left it, and that is what is said."""
+    """In use by another program, on Windows: nothing is undone, every file is as the run left it, and that is what is said."""
     start(proj)
     run = write(proj, FLIP + "; open('new.txt', 'w').write('n')")
 
     def busy(*_):
         raise PermissionError(13, "in use")
     monkeypatch.setattr(lineends, "_write", busy)
+    left = everything_of(proj)
     out = workspace.undo(Paths(proj.hub), run, True)
     assert set(out["not_restored"]) == {"index.html", "win.txt", "mixed.txt"} and "not_compared" not in out
-    assert "could not be read or written" in out["warning"] and "safe copy" not in out["warning"]
+    assert not out["applied"] and "every file is as it was" in out["refused"] and everything_of(proj) == left
 
 
 def test_an_undo_that_was_cut_off_does_not_say_so_the_next_time(proj):  # noqa: F811
