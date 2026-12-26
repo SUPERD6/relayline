@@ -2149,7 +2149,7 @@ class Doing(NotNow):
 
     def __init__(self, e):
         super().__init__({"ok": False, "skipped": f"{e}; it was not given out a second time: `" +
-                    (f"ccx show {e.run_id} --wait`" if e.run_id else "ccx now` lists it"),
+                    (f"ccx show {e.run_id} --wait`" if e.run_id else "ccx now` lists it") + "; `ccx run --again` runs it all the same",
                     **({"same_task": e.run_id} if e.run_id else {})})
 
 

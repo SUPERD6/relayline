@@ -188,7 +188,7 @@ class Outcome:
         """Of the program itself, for the attempt's row in the record; only what there is to say."""
         r = self.result if isinstance(self.result, dict) else {}
         return {**({"stalled": True} if self.stalled else {}),
-                **({"said": {"status": r["status"], "summary": str(r.get("summary") or "")[:400]}}
+                **({"said": {"status": r["status"], "summary": str(r.get("summary") or "")[:4000]}}
                    if r.get("status") in ("blocked", "failed") else {}),
                 **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
                 **({"left_running": left_rows(self.left_running)} if self.left_running else {}),

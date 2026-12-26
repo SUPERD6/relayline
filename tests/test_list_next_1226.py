@@ -12,7 +12,7 @@ from test_list_judged import SUITE, ListEnv, wrote
 from test_same_job import CHECKPOINT
 from test_same_task_1588 import Busy
 
-from ccx import cli, delegate, folderhold, ledger, nod, plan as plan_mod, queue as wq, queueruns, same_task
+from ccx import cli, delegate, folderhold, learn, ledger, nod, plan as plan_mod, queue as wq, queueruns, same_task
 from ccx.commands import delegation
 from ccx.config import load_config, paths
 
@@ -67,11 +67,45 @@ class TestEachStartIsATry(ListEnv):
         self.assertEqual([delegate.fix_request(replace(req, escalate=n), rec).escalate for n in (2, 1, True, False, None)], [1, 0, True, False, None])
         yes, cfg = object(), {"defaults": {"max_escalations": 2, "queue_failure_limit": 3}}
         kw = {"to": "claude", "model": "a", "effort": "low", "route": {"rung": "claude:a:low", "ladder": ["claude:b:low", "claude:c:high"]}}
-        self.assertEqual(nod.last_start(yes, {}, kw, cfg), {**kw, "escalate": 2})
-        now = nod.last_start(yes, {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
+        self.assertEqual(nod.last_start(paths(), yes, {}, kw, cfg), {**kw, "escalate": 2})
+        now = nod.last_start(paths(), yes, {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
         self.assertEqual((now["model"], now["escalate"]), ("b", 1))
         plan = plan_mod._plan(delegate.Request(brief="b", **now), paths(), load_config(paths()), 1)
         self.assertEqual([x["rung"] for x in plan], ["claude:b:low", "claude:c:high"])      # as a fix round and an answer go on, too
+
+    def test_one_that_climbed_past_its_first_ladder_does_not_go_down_again(self):
+        self.as_shipped()
+        cfg, low = load_config(paths()), "claude:haiku:low"
+        up = learn.ladder_after(paths(), low, 9)
+        route = {"rung": low, "ladder": up[:1]}
+        for n, rung in enumerate(up[:-1]):
+            _, model, effort = rung.split(":")
+            req = delegate.Request(brief="b", to="claude", model=model, effort=effort, route={**route})
+            self.assertEqual([x["rung"] for x in plan_mod._plan(req, paths(), cfg, 1)], up[n:n + 2])
+        kw = {"to": "claude", "model": "haiku", "effort": "low", "route": route}
+        now = nod.last_start(paths(), object(), {"failures": 2, "tries": [{"rung": up[1]}]}, kw, cfg)
+        self.assertEqual((f"claude:{now['model']}:{now['effort']}", now["escalate"]), (up[1], 0))
+        self.assertEqual(nod.last_start(paths(), object(), {"failures": 2, "tries": [{"rung": "codex:x:low"}]}, kw, cfg), {**kw, "escalate": 0})
+
+    def test_a_limit_after_a_try_does_not_wipe_it_out(self):
+        for said, starts in ((lambda n: "the same", 2), (lambda n: f"broken {'abcdefgh'[n]}", 3)):
+            with self.subTest(starts=starts):
+                self.as_shipped()
+                (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\ncrash_fallback = []\n", encoding="utf-8")
+                self.nobody_else()
+                word = f"w{starts}"
+                self.answers(**{word: [x for n in range(8) for x in ({**FAILED, "summary": said(n)}, {"quota": 1})]})
+                i = self.add(word)
+                self.q("nod")
+                for _ in range(5):
+                    self.ccx("q", "run", *KEEP)
+                    time.sleep(1.2)                                 # the limit is over
+                it = self.item(i)
+                self.assertEqual((it["status"], len(it["tries"])), ("failed", starts), it)
+
+    def test_a_long_word_of_the_same_end_is_the_same(self):
+        n, it = self.tried([{**FAILED, "summary": "it does not build " * 60}] * 9)
+        self.assertEqual((n, it["status"]), (2, "failed"), it)
 
     def test_what_is_no_try_and_what_belongs_to_one(self):
         yes, it, cfg = object(), {"id": "q1", "failures": 0}, load_config(paths())
@@ -281,9 +315,27 @@ class TestWritersTakeTurns(ListEnv):
     def test_a_folder_in_it_is_the_same_place(self):
         self.project(**{"a.py": "x = 1\n"})
         (self.work / "sub").mkdir()
-        turns = folderhold.Turns()
-        self.assertIs(turns.of(self.work), turns.of(self.work / "sub"))
-        self.assertIsNot(turns.of(self.work), turns.of(self.hub))
+        self.assertFalse(self.at_once(self.work, self.work / "sub"))
+        self.assertTrue(self.at_once(self.work, self.hub))
+
+    def test_nor_do_two_work_in_one_folder_and_the_one_around_it_without_git(self):
+        (one := self.hub / "plain" / "in").mkdir(parents=True)
+        self.assertFalse(self.at_once(one.parent, one))
+        self.assertFalse(self.at_once(one, one.parent))
+
+    def at_once(self, one, two):
+        turns, came = folderhold.Turns(), threading.Event()
+
+        def other():
+            with turns.of(two):
+                came.set()
+        t = threading.Thread(target=other)
+        with turns.of(one):
+            t.start()
+            both = came.wait(0.5)
+        t.join(20)
+        self.assertTrue(came.is_set())
+        return both
 
 
 class TestARecordThatCannotBeRead(ListEnv):

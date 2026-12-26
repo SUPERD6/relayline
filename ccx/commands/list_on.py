@@ -57,6 +57,14 @@ def news(root: Path, **more: str) -> bool:
     return False
 
 
+def allowed(root: Path) -> bool:
+    """The person lets AIs change files in that project: does its list, which may have stopped for that, go on by itself?"""
+    with contextlib.suppress(Exception):
+        if listwake.begun(paths(), root):
+            nod.look_again(root)
+    return news(root)
+
+
 def afterwards(root: Path) -> bool:
     """A `ccx q run` is over: did something come meanwhile that it has not taken up? Then that is news now."""
     with contextlib.suppress(OSError):

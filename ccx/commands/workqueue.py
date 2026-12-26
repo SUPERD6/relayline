@@ -950,7 +950,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
-        kw = nod.last_start(standing, it, kw, cfg)
+        kw = nod.last_start(p, standing, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"])):
             warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
@@ -960,7 +960,10 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         live = ledger.new_run_id(p)
         from .delegation import Doing, done_before
         name = same_task.key_of({**it, "mode": m["mode"], "mode_source": m["source"]}, root)
-        before = None if it.get("run") or it.get("tries") else done_before(p, same_task.last(p, name))
+        last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
+        if last and any(x.get("run") == last[0] and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
+            last = None                    # another piece of this list, in the same words: it is meant
+        before = done_before(p, last)
         try:
             held.enter_context(same_task.hold_here(p, name, live))
         except same_task.Going as e:

@@ -15,6 +15,7 @@ import os
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger, nested, recover, relay_lock, sessionguard
@@ -36,14 +37,24 @@ def tree(cwd: Path) -> tuple[Path, bool]:
 
 
 class Turns:
-    """For the tasks of one command that run side by side: those that change files in the same folder take turns."""
+    """For the tasks of one command that run side by side: those that change files in the same folder, or in one below it
+    outside a repository, take turns."""
 
     def __init__(self):
-        self.locks, self.new = {}, threading.Lock()
+        self.at, self.free = [], threading.Condition()
 
-    def of(self, cwd: Path) -> threading.Lock:
-        with self.new:
-            return self.locks.setdefault(os.path.normcase(tree(cwd)[0]), threading.Lock())
+    @contextmanager
+    def of(self, cwd: Path):
+        mine = tree(cwd)
+        with self.free:
+            self.free.wait_for(lambda: not any(shared(mine, x) for x in self.at))
+            self.at.append(mine)
+        try:
+            yield
+        finally:
+            with self.free:
+                self.at.remove(mine)
+                self.free.notify_all()
 
 
 def shared(one: tuple[Path, bool], two: tuple[Path, bool]) -> bool:

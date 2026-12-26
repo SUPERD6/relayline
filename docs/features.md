@@ -921,7 +921,7 @@ again without it; within an hour of that end a line on stderr (and `done_before`
 ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that); it is not held back for that. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before. `ccx batch` and `ccx q run` ask in the same way: a piece that
 somebody else is doing right now is not started, its row has `skipped` and `same_task`, and a piece of a list stays open
-for the next `ccx q run`. The same task twice in one plan is meant, and both run. `ccx task resume` starts nothing while that
+for the next `ccx q run` (the one at work does not look at it again; under a yes the next starts by itself where `run.go_on` is on). The same task twice in one plan is meant, and both run. `ccx task resume` starts nothing while that
 step is being done.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every

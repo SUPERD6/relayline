@@ -11,6 +11,7 @@ from .. import repofiles  # noqa: F401  fills holds.fingerprints and holds.now_t
 from ..lang import LANGS, current, say
 from ..lead import a_person
 from .common import _out
+from .list_on import allowed
 
 
 def _clean(x):
@@ -51,7 +52,7 @@ def _content(h: dict, a) -> list[str | None]:
 
 def _may_change(a, folders: list[str]) -> int:
     """The person says whether AIs may change files in these projects (ccx/firstchange.py), one by one."""
-    asked, yes = list(dict.fromkeys(str(firstchange.project(x)) for x in folders)), []
+    asked, yes, on = list(dict.fromkeys(str(firstchange.project(x)) for x in folders)), [], []
     for folder in asked:
         said = firstchange.window(folder)
         if said:
@@ -61,8 +62,9 @@ def _may_change(a, folders: list[str]) -> int:
         if said == "" or firstchange.yes_typed(folder):
             firstchange.settle(folder)
             yes.append(folder)
+            on += [folder] if allowed(Path(folder)) else []
     _out({"may_change": [holds.plain(x) for x in yes], "not_agreed": [holds.plain(x) for x in asked if x not in yes],
-          "next": "send the job again" if yes else "nothing changed"})
+          "next": "nothing to do: the list goes on by itself" if on and on == yes else "send the job again" if yes else "nothing changed"})
     return 0 if len(yes) == len(asked) else 2
 
 
