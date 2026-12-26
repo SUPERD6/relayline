@@ -1383,15 +1383,16 @@ def left_as_it_was(cwd: Path, snap: dict | None) -> bool | None:
         if not after:
             return None
         now = tree_state(cwd) or {}
-        had, has = _names_of(after.get("untracked")) or set(), _names_of(now.get("untracked")) or set()
-        if had - has and after.get("tree") and now.get("tree"):              # git tracks them now: a commit alone changes no file
+        was, had, has = (_names_of(s.get("untracked")) or set() for s in (snap, after, now))
+        gone = had - has
+        if gone and has <= had and not gone & was and after.get("tree") and now.get("tree"):       # new files of the run that git
+            # tracks now: a commit alone changes no file. One that was there before the run is not compared below
             rc, names = _git_z(cwd, "diff-tree", "-r", "--no-renames", "--name-only", after["tree"], now["tree"])
-            if rc == 0 and set(names) == had - has:
+            if rc == 0 and set(names) == gone:
                 now = {**now, "tree": after["tree"], "untracked": after["untracked"]}
         if {**now, "head": after.get("head")} != after or _written_since(snap):       # of a new file git has only the name
             return False
-        made = had - (_names_of(snap.get("untracked")) or set())
-        return None if made and "end_blobs" not in snap and "end_ts" not in snap else True             # an older ccx kept neither
+        return None if had - was and "end_blobs" not in snap and "end_ts" not in snap else True             # an older ccx kept neither
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
 

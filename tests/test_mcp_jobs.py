@@ -1775,6 +1775,33 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
 
+    def test_what_is_committed_after_the_job_hides_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        git("add", "half.py")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())                          # as the job left it
+        (self.repo / "mine.py").write_text("y = 2\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        (self.repo / "mine.py").unlink()
+        self.assertNotIn("edited after", diff())
+        git("add", "notes.txt")                                            # it was there before the job
+        git("commit", "-qm", "mine")
+        self.assertIn("edited after this job", diff())
+
+    def test_a_diff_that_git_could_not_give_whole_is_not_shown_as_whole(self):
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.done(c, rid)
+        rec = Paths(self.hub).runs / rid / "undo.json"
+        snap = json.loads(rec.read_text(encoding="utf-8"))
+        rec.write_text(json.dumps({**snap, "base": "0" * 40}), encoding="utf-8")
+        self.assertIn("not read: ", c.call("show", id=rid, part="diff")["diff"])
+
     def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
         """#1558: in the diff when the job changed it; not when only the person did, after the job."""
         (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
