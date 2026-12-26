@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging, wholejob
 from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -179,7 +179,7 @@ def evidence(record: dict) -> dict:
 
 def left_behind(record: dict) -> list[str]:
     """What still ran after an agent of this run had ended (cliparts.left_of), or of the work it was asked about (wholejob.carried)."""
-    left = left_of([*ledger.attempts_of(record), *(record.get("work_left") or [])])
+    left = left_of(wholejob.left_in(record))
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
 
