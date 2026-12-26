@@ -145,7 +145,7 @@ def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list
             if dirs and dirs != before.get(place) and _git_takes(*dirs) and not here(*dirs)]
 
 
-def _key(path: Path | str) -> str:
+def key_of(path: Path | str) -> str:
     """Two names for one folder on a disk that takes them for the same (macOS keeps the case it was asked with)."""
     return unicodedata.normalize("NFC", str(path)).casefold()
 
@@ -275,10 +275,10 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
             taken = taken or _git_takes(*dirs)
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
-    here, ids = {_key(x) for x in (at, *at.parents, *git)}, ids_of(git)
-    inside = tuple(_key(x) + os.sep for x in git)
+    here, ids = {key_of(x) for x in (at, *at.parents, *git)}, ids_of(git)
+    inside = tuple(key_of(x) + os.sep for x in git)
     return [h for h in found if h["places"] is None or ids & set(h["ids"])
-            or any(k in here or k.startswith(inside) for k in map(_key, h["places"]))]
+            or any(k in here or k.startswith(inside) for k in map(key_of, h["places"]))]
 
 
 def held(cwd: Path | str | None = None, kind: str | None = None) -> dict | None:
@@ -357,7 +357,7 @@ def let_go(h: dict, shown: str | None = None) -> bool:
 
 
 def _looked(kind: str, cwd: Path | str, fingerprint: str) -> Path:
-    return _record("looked", kind, _key(_home(cwd)), fingerprint)
+    return _record("looked", kind, key_of(_home(cwd)), fingerprint)
 
 
 def looked(kind: str, cwd: Path | str) -> bool:

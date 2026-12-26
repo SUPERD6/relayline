@@ -789,6 +789,7 @@ ccx 认识的一个项目。
 | `quota_low` | 你要的那家额度不多了 |
 | `quota_out` | 你要的那家没额度了 |
 | `signed_out` | 要干活的那家在这台电脑上没登录 |
+| `first_change` | 这个项目还没让 AI 改过；你点开工就是同意，以后这个项目不再问 |
 | `no_undo` | 做完撤不回 |
 | `cost_unknown` | 说不准要花多少 |
 | `not_split` | 你要拆开做：ccx 还不会拆，由一家全做 |

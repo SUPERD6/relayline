@@ -503,7 +503,7 @@ class Reads:
         for x in asks:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
-                need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
+                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
                      project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:

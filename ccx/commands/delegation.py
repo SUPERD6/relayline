@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage, wholejob
+from .. import (allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, personcheck, plan_check,
+               quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
@@ -115,7 +116,9 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     log = p.runs / run_id / "bg.log"
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
-    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"})
+    word = personcheck.hand_on(p, [onlyperson.CAP_BG])
+    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+                                             **({onlyperson.CAP_BG: word} if word != "1" else {})})
     if run_id == given:
         if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
@@ -760,6 +763,19 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         return True, None
 
 
+def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False) -> None:
+    """What only the person decides about this run, asked here, where they may be, and not by its detached half: the first change
+    of a project (ccx/firstchange.py) and, `cap`, a raised cap. Raises without a yes, and leaves a finished record under `--bg`."""
+    try:
+        if mode == "write":
+            onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
+        if cap:
+            jobcost.look(p, before, caps(a, cfg), ask=True)
+    except (holds.Held, ValueError) as e:
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="tell the person; after their yes run it again")
+        raise
+
+
 def _run_task(a, admission, held) -> int:
     from . import after, carry_on
     carry_on.check(a)
@@ -890,6 +906,7 @@ def _run_task(a, admission, held) -> int:
             _preauth_for_run(p, cfg, a.proposal, _run_spec(a, _brief(a)))
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
+        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     text = _brief(a)
@@ -961,6 +978,7 @@ def _run_task(a, admission, held) -> int:
                      fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
                      risk=a.risk, given=given, **kw)
         if not dry_run:
+            _ask_the_person(p, a, cfg, before, mode["mode"])
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
@@ -1025,6 +1043,7 @@ def _run_task(a, admission, held) -> int:
             return 0
     if a.bg:
         _look_at_words(a)
+        jobcost.look(p, before, caps(a, cfg), ask=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     lead = lead_session_id(caller)
@@ -1706,6 +1725,7 @@ def _cmd_resume(a, admission=None) -> int:
         jobcost.look(p, prev, caps(a, load_config(p)))
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
+        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
@@ -1724,7 +1744,8 @@ def _cmd_resume(a, admission=None) -> int:
     from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
     from . import carry_on
     try:
-        with carry_on.resumed(p, a, _resumed(p, a)):
+        with carry_on.resumed(p, a, before := _resumed(p, a)):
+            _ask_the_person(p, a, load_config(p), before, before.get("mode"))
             rec = run(req, p)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))

@@ -83,23 +83,29 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 ### 只有你能定的事
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
-这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`；`ccx discuss --confirmed`（等于替你
+这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`，或给一件活写得比它原来的高（`ccx resume`、`ccx run --after`）、比 `[run]` 里设的高（`ccx run`、`ccx way`）；`ccx discuss --confirmed`（等于替你
 答应花费）；`ccx roles set`、`ccx roles unset`、`ccx models use`、`ccx models back`（决定谁来做、谁来审）；`ccx relay continue --launch` 和 `ccx fresh --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
 `ccx ui --chat --icon`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、`ccx ui` 的网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
+- **第一次改一个项目**，在 AI 动那里的文件之前先问你一次：`ccx run`、`ccx resume`、`ccx way`、`ccx q run`、`ccx relay`、网页和 MCP 工具都要等它
+  （`ccx/firstchange.py`）。在终端里，ccx 当场问坐在那里的人；在网页上，开工前的说明会写出来，你点开工就是同意；别的情况都不开工，「等你处理」里给出要敲的那一行：
+  `ccx held "文件夹" --kind first --ok`。开了本人验证的，这几处都改在 Windows 的窗口里问。AI 不能替你答，你用来主导的那个也不行（以 ccx 认得出为限，见下）；`--approved`、L2、
+  同意过这个项目的 git 设置，都不算。答应以后，这个项目和它的 worktree 不再问。**已经在用的项目不会问：**ccx 第一次查的时候，账本里有过能改文件的活的项目，
+  都算你同意过。只读的活从来不问。同意记在你 hub 的 `ccx/may-change/`；删掉里面那个文件，就会重新问。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
   **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令再用 ccx 派活，那件活会被拒绝。
-- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
+- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以除了上面的第一次改，都不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。
   Windows 11 上可以让 ccx 在办这几件之前（换谁来做、谁来审的除外）先核对 PIN、指纹或人脸（[本人验证](grants.zh.md#本人验证windows-hello)，实验功能，默认关闭）。
+  那个窗口没人理的，AI 想做的事照上面那样列进「等你处理」。
 - **命令行里的「同意」只是记一笔，不证明是你本人。**「只有你」的意思是 ccx 认得出是 AI 就不办。
 - **跟着仓库来的：** 它的 `.ccx/roles.toml` 里的 `mode`、`review`、`worktree`、`check` 不会让一次运行比你设的更松；角色用哪家、
   哪个模型仍可以由它定。用它的 `.ccx/briefs/templates/` 时，你的任务一定在简报里；指到项目外面的模板不读（`ccx/roles.py`）。

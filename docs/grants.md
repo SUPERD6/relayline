@@ -35,12 +35,13 @@ window whether it is you:
   its buttons do not ask, except one that raises a queue's limit: that is a command as above.
 
 No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
-nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but not valid TOML do not count as that: one
-of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
-ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
+nothing is done (exit 2, `refused: person check`). A settings file that is UTF-8 but not valid TOML does not count as that when it does
+not name `hello_verifier`. When the per-user file that says where your hub is cannot be read, nothing is done and no AI is started, until you
+put it right or set `CCX_HUB`. Everyday settings and landing work in an ordinary branch do not ask.
 A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, though the next start does not tell of it.
-`ccx q confirm` and a higher cap for a job that goes on do not ask either: whether more can be spent is known only
-afterwards, and the next start says so.
+A higher cap for a job that goes on, or for a new one above your `[run]` caps (`ccx run`, `ccx resume`, `ccx way`), asks before the job starts,
+and so does the [first change of a project](threat-model.md#what-only-you-decide). `ccx q confirm` does not ask: whether more
+can be spent is known only afterwards, and the next start says so.
 
 A yes counts for one minute, once. The one exception is the `--max-usd` of a list that [goes on by itself](go-on.md): it holds
 again each time, for the pieces that were in the list when that run began, and the window says so. After that minute

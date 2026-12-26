@@ -96,8 +96,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 
 Four things are yours: landing work in the project's branch, raising what may be spent, letting AIs change a project's
 files, and clearing files or records away (`ccx/onlyperson.py`). These count too: `ccx config set`, `ccx setup` and
-`ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`) or for a pipeline that goes
-on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
+`ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`), for a pipeline that goes
+on (`ccx resume w-...`), above what a job had (`ccx resume`, `ccx run --after`) or above your `[run]` caps (`ccx run`, `ccx way`); `ccx discuss --confirmed`, a yes to what it costs;
 `ccx roles set`, `ccx roles unset`, `ccx models use` and `ccx models back`, which say who does the work and who reviews it;
 `ccx relay continue --launch` and `ccx fresh --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
 desktop.
@@ -107,6 +107,14 @@ desktop.
   with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. When ccx cannot tell
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
+- **The first change of a project** is asked about once, before an AI changes files there: `ccx run`, `ccx resume`, `ccx way`,
+  `ccx q run`, `ccx relay`, a page and the MCP tools all wait for it (`ccx/firstchange.py`). At a terminal ccx asks whoever sits there; on a page the
+  plan says it, and starting it is the yes; everywhere else nothing starts, and "waiting for you" shows the line to type:
+  `ccx held "FOLDER" --kind first --ok`. With the person check on, each of these asks in the Windows window. No AI can answer it, the one you lead
+  with included, as far as ccx can tell (below), and `--approved`, L2 or a yes to the project's git settings do not count. After that the project, with its worktrees, is
+  not asked about again. **Projects you use already are not asked about:** the first time ccx looks, every project where the ledger has a
+  job that could change files counts as agreed. Only reading never asks. The yes is kept in `ccx/may-change/` in your hub; delete
+  its file there to be asked again.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
   `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
@@ -115,14 +123,15 @@ desktop.
 - **A page that such an AI opened** (`ccx ui`, `--workbench`, `--chat`) only shows: nothing pressed there is done (a word on a
   finished job is noted as that AI's view). Open one of your own. **What a check starts** counts as such an AI's, too, whoever had
   ccx run the check: a ccx job that a check tries to start is refused.
-- **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
-  changes what may be spent (a higher cap for a job that goes on, or one above your `[run]` caps for a new one, too), what AIs may do or start, a setting
+- **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped, but
+  for a first change (above). When it changes what may be spent (a higher cap for a job that goes on, or one above your `[run]` caps for a new one, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
   (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), names another AI or model for the work or its review
   (`ccx roles set`, `ccx models use`), or lands work in a protected branch, the next
   session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or face before these, but
   for naming another AI or model
-  ([person check](grants.md#person-check-windows-hello), experimental, off by default).
+  ([person check](grants.md#person-check-windows-hello), experimental, off by default). When nobody answers that window, what the AI
+  asked for is listed under "waiting for you" as above.
 - **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
   recognizes.
 - **What a repository brings:** the `mode`, `review`, `worktree` and `check` in its `.ccx/roles.toml` never make a run looser

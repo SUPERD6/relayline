@@ -1,0 +1,164 @@
+"""A higher cap for a job, above what it had or above the usual one, is asked about in the Windows Hello window where that is
+switched on, whichever command names it (ccx/onlyperson.py ask_cap). The window is made up: no case shows one."""
+import json
+import subprocess
+import sys
+
+import pytest
+
+from ccx import cli, jobcost, onlyperson, personcheck
+from ccx.commands import common
+from ccx.config import paths
+from ccx.delegate import Request
+from test_ccx import FAKES
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(personcheck, "_passed", [])
+    f = paths().user_tiers
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("[run]\nmax_usd = 2\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def window(monkeypatch):
+    """What it answers, and what it was asked."""
+    seen, says = [], ["ok"]
+    monkeypatch.setattr(personcheck, "check", lambda what, argv, folder, *more: seen.append(" ".join(argv)) or (says[0], "why not"))
+    return seen, says
+
+
+def before():
+    prev = {"run_id": "r1", "state": "finished", "agent": "codex", "to": "codex", "caps_given": ["max_usd"], "caps_named": ["max_usd"],
+            "max_usd_cap": 2}
+    (paths().runs / "r1").mkdir(parents=True, exist_ok=True)
+    (paths().runs / "r1" / "run.json").write_text(json.dumps(prev), encoding="utf-8")
+    return prev
+
+
+def begin(prev, usd, **more):
+    jobcost.take_over(paths(), Request(to="codex", brief="x", resume_run=prev and "r1", max_usd=usd, caps_given=("max_usd",),
+                                       caps_named=("max_usd",), **more), prev)
+
+
+@pytest.mark.parametrize("answer", ["ok", "no", "unavailable", "off"])
+@pytest.mark.parametrize("prev, more, line", [
+    (None, {}, "run --max-usd 9"), (before, {}, "resume r1 --max-usd 9"), (before, {"handover": True}, "run --after r1 --max-usd 9")])
+def test_a_raise_waits_for_the_person(root, window, answer, prev, more, line):
+    seen, says = window
+    says[0] = answer
+    prev = prev and prev()
+    if answer in ("ok", "off"):
+        begin(prev, 9, **more)
+    else:
+        with pytest.raises(ValueError, match="nothing was started: .*why not"):
+            begin(prev, 9, **more)
+    assert seen == [line]
+
+
+def test_what_is_no_raise_is_not_asked_about(root, window):
+    prev = before()
+    begin(prev, 1.5), begin(prev, 2), begin(None, 2), begin(None, 80, usual_cap=True)
+    assert window[0] == []
+
+
+@pytest.mark.parametrize("answer", ["no", "ok"])
+def test_the_command_for_a_way_of_working_asks_too(root, window, monkeypatch, answer):
+    """`ccx way --preset` counts its cap over all its stages: none of them would ask."""
+    window[1][0] = answer
+    for name in ("codex", "claude"):
+        monkeypatch.setenv(f"CCX_{name.upper()}_BIN", str(FAKES / f"fake_{name}.py"))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], cwd=root, check=True)
+    began = []
+
+    def far_enough(*a, **k):
+        began.append("after the window")
+        raise ValueError("far enough")
+    monkeypatch.setattr("ccx.pipeline.run", far_enough)
+    code = cli.main(["way", "--preset", "code", "--yes", "--max-usd", "9", "--from", "claude", "add a line to a.py"])
+    assert code != 0 and [x.split("--")[-1] for x in window[0]] == ["max-usd 9.0"]
+    assert began == ([] if answer == "no" else ["after the window"])
+
+
+# -- `--bg`: the half the person sees asks, and the other one goes by that
+
+def test_a_look_asks_only_where_it_is_the_last_one(root, window):
+    prev = before()
+    caps = {"max_usd": 9, "caps_given": ("max_usd",), "caps_named": ("max_usd",)}
+    jobcost.look(paths(), prev, caps)
+    assert window[0] == []
+    jobcost.look(paths(), prev, caps, ask=True)
+    jobcost.look(paths(), None, caps, ask=True)
+    assert window[0] == ["resume r1 --max-usd 9", "run --max-usd 9"]
+
+
+@pytest.mark.parametrize("usd, asked", [(9, 0), (90, 1)])
+def test_the_half_that_works_does_not_ask_again_for_the_same_amount(root, window, monkeypatch, usd, asked):
+    prev = before()
+    jobcost.look(paths(), prev, {"max_usd": 9, "caps_given": ("max_usd",), "caps_named": ("max_usd",)}, ask=True)
+    word = personcheck.hand_on(paths(), [onlyperson.CAP_BG])
+    assert len(word) == 32
+    window[0].clear()
+    monkeypatch.setenv(onlyperson.CAP_BG, word)
+    begin(prev, usd)
+    assert len(window[0]) == asked
+
+
+@pytest.mark.parametrize("word", ["", "1", "0" * 32, "../x"])
+def test_a_made_up_word_is_none(root, window, monkeypatch, word):
+    monkeypatch.setenv(onlyperson.CAP_BG, word)
+    begin(before(), 9)
+    assert window[0] == ["resume r1 --max-usd 9"]
+
+
+def test_the_word_goes_to_the_detached_half_alone_and_only_after_a_yes(root, window, monkeypatch):
+    from ccx.commands import delegation
+    given = []
+    monkeypatch.setattr(common, "detach", lambda argv, log, env: given.append(env) or subprocess.Popen([sys.executable, "-c", ""]))
+    delegation._background(["run", "--bg", "x"], paths())
+    jobcost.look(paths(), None, {"max_usd": 9, "caps_given": ("max_usd",), "caps_named": ("max_usd",)}, ask=True)
+    delegation._background(["run", "--bg", "x"], paths())
+    assert [onlyperson.CAP_BG in e for e in given] == [False, True]
+
+
+# -- it waits for the person where they were not there
+
+@pytest.mark.parametrize("answer, waits", [("unavailable", 1), ("no", 0), ("ok", 0), ("off", 0)])
+@pytest.mark.parametrize("argv", [["run", "--max-usd", "9", "--cwd", ".", "look at it"], ["resume", "r1", "--max-usd", "9", "go on"],
+                                  ["config", "set", "run.max_usd", "9"], ["run", "--carry-on", "claude", "--max-usd", "9"]])
+def test_what_an_ai_asked_for_and_nobody_answered_is_listed(root, window, monkeypatch, argv, answer, waits):
+    before()
+    window[1][0] = answer
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    a = cli.parse(argv)
+
+    def run(_):
+        onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 9", "--max-usd 9")
+        return 0
+    try:
+        onlyperson.through(a, argv, run)
+    except ValueError:
+        assert answer not in ("ok", "off")
+    rows = onlyperson.waiting(paths())[0]
+    assert [(x["what"], x["who"], x["line"].startswith(f"ccx {argv[0]}")) for x in rows] == [("cap", "claude", True)] * waits
+    monkeypatch.setenv("CCX_LEAD", "user")
+    window[1][0] = "ok"
+    onlyperson.through(a, argv, lambda _: 0)                              # the person does it themselves
+    assert onlyperson.waiting(paths())[0] == []
+
+
+@pytest.mark.parametrize("argv, over", [
+    (["run", "--max-usd", "9", "x"], True), (["run", "--max-usd", "0", "x"], True), (["run", "--max-usd", "2", "x"], False), (["run", "x"], False),
+    (["resume", "r1", "--max-usd", "9", "x"], True), (["resume", "r1", "--max-usd", "1", "x"], False), (["resume", "r1", "x"], False),
+    (["run", "--after", "r1", "--max-usd", "9", "x"], True), (["resume", "gone", "--max-usd", "9", "x"], False),
+    (["way", "--preset", "code", "--max-usd", "9", "x"], True), (["way", "--preset", "code", "x"], False)])
+def test_a_sub_agent_that_asks_for_more_leaves_it_to_the_person(root, window, monkeypatch, capsys, argv, over):
+    before()
+    monkeypatch.setattr("ccx.nested.inside_job", lambda *a, **k: "this runs inside ccx job r1")
+    ran = []
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: ran.append(1) or 0) == (2 if over else 0)
+    assert (len(onlyperson.waiting(paths())[0]), len(ran), window[0]) == ((1, 0, []) if over else (0, 1, []))

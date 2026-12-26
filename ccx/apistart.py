@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from statistics import quantiles
 
-from . import handoff_store, holds, lead, learn, pipeline, projects, review_tests, viewdata
+from . import firstchange, handoff_store, holds, lead, learn, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
@@ -63,12 +63,15 @@ def in_folder(p, root: Path, checks: dict, cap: float) -> dict:
 
 class Starts(Jobs):
     """Jobs asked for at the page or the command line: starting a plan that was shown is the yes which the project's level and
-    its own rules ask for (`--approved` puts it on record). A repository whose git settings wait for a look still waits."""
+    its own rules ask for (`--approved` puts it on record). A repository whose git settings wait for a look still waits, and
+    so does one that no AI has changed yet, unless the plan said so and the person started it (`Plans.start`)."""
 
     def _consent(self, mode, last):
         for folder in dict.fromkeys((self.project, *([Path(last["cwd"]).resolve()] if last else []))):
             if hold := holds.held(folder, "git"):
                 return _held(holds.said(hold, "git"))
+            if mode == "write" and firstchange.needed(folder):
+                return _held(firstchange.stop(folder))
         return None
 
     def _behind(self) -> str:
@@ -280,8 +283,10 @@ class Plans:
         reviewer, why_review = self._reviewer(a, out, wish, barred, cfg)
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
+        # also where it only says first what it means to do: it goes on from there
+        new = (mode == "write" or first and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write") and firstchange.needed(root)
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
-        for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
+        for name, applies in (("first_change", new), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
             if applies:
@@ -298,7 +303,7 @@ class Plans:
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
-                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred]})))
+                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "first": new})))
         return plan
 
     def _costs(self, by: dict, mode: str, usd) -> dict:
@@ -363,6 +368,13 @@ class Plans:
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
             if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg())) != shown["review"]:       # switched off, or it is another now
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
+            if caller.kind == "person" and firstchange.needed(root):
+                if shown.get("first"):                     # what they started said so: that is the yes
+                    if said := firstchange.window(root):
+                        raise Refused("cannot", say("api_no_window", self.p, lang=lang, why=said))
+                    firstchange.settle(root)
+                elif args["mode"] == "write":
+                    raise Refused("changed", say("api_plan_old", self.p, lang=lang))
         return self.begin(jobs, args | {"request_id": request(a)}, still)
 
     @staticmethod

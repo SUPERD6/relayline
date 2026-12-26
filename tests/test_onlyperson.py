@@ -35,7 +35,7 @@ MAY = {
     "shows; refused in its own code when it is to start the reviews (owed.cmd_owed)": "owed",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "task resume | batch | route | bench | way | stop",
+        "task resume | batch | route | bench | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
     "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
@@ -363,7 +363,7 @@ def test_a_raised_cap_is_told_whatever_the_environment_says(repo, monkeypatch, w
     monkeypatch.setenv("CCX_QUEUE_BG", word)
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
     onlyperson.did("ccx q confirm")
-    onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 3")
+    onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 3", "--max-usd 3")
     assert [x["who"] for x in onlyperson.to_tell(paths())] == ["claude"] * 3
 
 

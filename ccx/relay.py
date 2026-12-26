@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-from .config import codex_write_reach, load_config, paths, relay_enabled
+from .config import codex_write_reach, load_config, paths, relay_enabled, require_hub
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
@@ -256,6 +256,7 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
 
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
     from .stop import dispatch_guard
+    require_hub()
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
@@ -268,7 +269,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     from .available import why_not_paid
     if why := why_not_paid(paths(), cfg, target):       # as `ccx run` asks before a start
         raise ValueError(why)
-    from . import repofiles
+    from . import onlyperson, repofiles
+    onlyperson.first_change(cwd)
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
         raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
     if line := repofiles.notice(target, cwd):
