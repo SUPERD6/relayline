@@ -16,10 +16,11 @@ import inspect
 import math
 import os
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 
@@ -1002,19 +1003,29 @@ def record_builtin(p: Paths, rung: str, b: float, ok: bool, cost: float | None) 
 
 
 # ------------------------------------------------------------------ checkpoint
+_ONE_ROOT = threading.Lock()
+
+
 def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
-    """Best effort: run a task-checkpoint command in the project at cwd."""
+    """Best effort: run a task-checkpoint command in the project at cwd. Runs of several projects may do so at the same time
+    in one ccx (`ccx batch`), so the project is handed over, not put into the environment; an older copy of the script in
+    the hub knows only that, and is asked by one after another."""
     cp = module(p, "checkpoint")
-    old = os.environ.get("CHECKPOINT_ROOT")
-    try:
-        if not old:
-            os.environ["CHECKPOINT_ROOT"] = str(cp_root(cwd))
-        cp.main(list(args))
-    except SystemExit:
-        pass
-    finally:
-        if old is None:
-            os.environ.pop("CHECKPOINT_ROOT", None)
+    said = os.environ.get("CHECKPOINT_ROOT")
+    root = said or str(cp_root(cwd))
+    with suppress(SystemExit):
+        if "root" in inspect.signature(cp.main).parameters:
+            cp.main(list(args), root=root, folder=str(cwd))
+            return
+        with _ONE_ROOT:
+            try:
+                os.environ["CHECKPOINT_ROOT"] = root
+                cp.main(list(args))
+            finally:
+                if said is None:
+                    os.environ.pop("CHECKPOINT_ROOT", None)
+                else:
+                    os.environ["CHECKPOINT_ROOT"] = said
 
 
 def cp_root(cwd: Path) -> Path:

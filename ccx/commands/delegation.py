@@ -22,6 +22,7 @@ from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
                         require_installed, require_space, run)
+from ..gitpaths import worktree_repo
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -1381,6 +1382,24 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
+def _of_project(root: Path):
+    """Is this row or record a run in the project whose tasks are at `root`? A ccx worktree, also one that is gone, belongs to
+    its project; of another folder that is gone nobody can tell, so no."""
+    asked: dict[str, bool] = {}
+
+    def one(row: dict) -> bool:
+        cwd = row.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            return False
+        if cwd not in asked:
+            try:
+                asked[cwd] = canonical(learn.cp_root(Path(worktree_repo(cwd) or cwd))) == canonical(root)
+            except (OSError, ValueError, RuntimeError):
+                asked[cwd] = False
+        return asked[cwd]
+    return one
+
+
 def cmd_task(a) -> int:
     """Long tasks (task-checkpoint): status, or continue an interrupted one with a single command."""
     p = paths()
@@ -1390,24 +1409,28 @@ def cmd_task(a) -> int:
     if a.task_cmd == "status":
         return int(cp.main(["status", *([a.task] if a.task else [])]) or 0)
     t = cp.Task(a.task, root)
-    t.save()
     steps = t.plan["steps"]
     nxt = next((s for s in steps if s["status"] in ("doing", "failed")), None) or \
         next((s for s in steps if s["status"] == "todo"), None)
     if nxt is None:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
-    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+    here, elsewhere = _of_project(root), {}
+
+    def its(rows) -> list[dict]:
+        found = [r for r in rows if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+        elsewhere.update({r.get("run_id"): r.get("cwd") for r in found if not here(r)})
+        return [r for r in found if here(r)]
+    runs = its(ledger.rows(p))
     unread: list[str] = []
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        started = sorted((r for r in _run_records(p, unread) if r.get("task") == a.task and r.get("step") == nxt["n"]),
-                         key=lambda r: r.get("ts") or 0)
+        started = sorted(its(_run_records(p, unread)), key=lambda r: r.get("ts") or 0)
         runs = [r for r in started if r.get("session_id")]
         if unread and started:
             print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
                   f"{', '.join(unread)} cannot be read", file=sys.stderr, flush=True)
-    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
+    brief = cp.render_brief(t)
     if not runs and started:
         # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
         # resume, so start the step again from the person's brief instead of only printing advice
@@ -1416,6 +1439,7 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
                   "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
+              **({"not_of_this_project": elsewhere} if elsewhere else {}),
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} --brief-file FILE",
               "brief": brief})
         return 0

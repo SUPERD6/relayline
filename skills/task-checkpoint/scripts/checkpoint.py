@@ -12,7 +12,11 @@ Codex, Gemini CLI, ...) can pick a task up where it stopped:
 
 Code state: at `done` (and `snap`) the working tree is snapshotted with
 `git stash create` + `git update-ref refs/checkpoints/<task>/<step>` — a commit object
-that does NOT touch your branch, index or files. Resume compares against it.
+that does NOT touch your branch, index or files. Resume compares against it. It is taken of the folder you are in when
+that is a worktree of the task's repository, not of the main one that holds the task folder.
+
+Every change of a task is read, made and written under one lock (`.write.lock`), so two windows lose nothing of each other.
+`status` and `brief` only read.
 
 Commands:
   init   --title T --step "first" --step "second" ...      -> prints task id
@@ -30,6 +34,7 @@ Root = $CHECKPOINT_ROOT, else the git top-level of the cwd, else the cwd.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -37,10 +42,16 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 
+# (the folder with the tasks, the folder of the work) of this call of `main`, when a program says them: several threads of
+# it may be at tasks of different projects at the same time, and the environment is one for all of them
+_SAID: ContextVar[tuple] = ContextVar("said", default=(None, None))
 STALE_SECONDS = int(os.environ.get("CHECKPOINT_STALE_SECONDS", "600"))
 
 
@@ -72,6 +83,8 @@ def _git(*args, cwd: Path) -> tuple[int, str]:
 
 
 def root() -> Path:
+    if _SAID.get()[0]:
+        return Path(_SAID.get()[0]).resolve()
     if os.environ.get("CHECKPOINT_ROOT"):
         return Path(os.environ["CHECKPOINT_ROOT"]).expanduser().resolve()
     # all git worktrees of one repo share the MAIN worktree's task folder
@@ -80,6 +93,18 @@ def root() -> Path:
         return Path(common).parent
     rc, top = _git("rev-parse", "--show-toplevel", cwd=Path.cwd())
     return Path(top) if rc == 0 and top else Path.cwd().resolve()
+
+
+def work_folder(r: Path) -> Path:
+    """Where the code of the task is worked on: the folder we are in, when it is of the same repository as `r` (another
+    worktree of it), else `r`."""
+    here = Path(_SAID.get()[1] or Path.cwd())
+
+    def common(d: Path) -> str:
+        rc, out = _git("rev-parse", "--git-common-dir", cwd=d)
+        return os.path.normcase(os.path.realpath(d / out)) if rc == 0 and out else ""
+    there = common(here)
+    return here if there and there == common(r) else r
 
 
 def tasks_dir(r: Path | None = None) -> Path:
@@ -96,6 +121,55 @@ def slug(text: str) -> str:
 
 
 # ------------------------------------------------------------------ io
+def _patient(do):
+    """Windows refuses a file for the moment another process has it open or puts it in place."""
+    end = time.monotonic() + (2 if os.name == "nt" else 0)
+    while True:
+        try:
+            return do()
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.02)
+
+
+def _os_lock(f, unlock: bool = False) -> None:
+    f.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextmanager
+def changing(tid: str, wait: float = 10.0):
+    """The task as it is now, and nobody else changes it until this is over. The system lets go of the lock when its holder
+    dies. Where the file system refuses locks, said on stderr, it goes on without."""
+    before = Task(tid)                          # says so when there is no such task
+    held = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+    with open(before.dir / ".write.lock", "a+b") as f:
+        end, locked = time.monotonic() + wait, False
+        while not locked:
+            try:
+                _os_lock(f)
+                locked = True
+            except OSError as e:
+                if e.errno not in held:
+                    print(f"task-checkpoint: this file system refuses locks ({type(e).__name__}); going on without one",
+                          file=sys.stderr)
+                    break
+                if time.monotonic() >= end:
+                    raise SystemExit(f"task {tid} is being changed by another process; nothing was written, try again") from None
+                time.sleep(0.02)
+        try:
+            yield Task(tid, before.r)
+        finally:
+            if locked:
+                _os_lock(f, unlock=True)
+
+
 class Task:
     def __init__(self, tid: str, r: Path | None = None):
         self.r = r or root()
@@ -103,13 +177,17 @@ class Task:
         self.dir = tasks_dir(self.r) / tid
         if not (self.dir / "plan.json").exists():
             raise SystemExit(f"no task {tid!r} under {tasks_dir(self.r)}")
-        self.plan = json.loads((self.dir / "plan.json").read_text(encoding="utf-8"))
+        self.plan = json.loads(_patient(lambda: (self.dir / "plan.json").read_text(encoding="utf-8")))
 
     # writes are atomic (temp + replace) so a crash mid-write never corrupts state
     def _write(self, name: str, text: str) -> None:
-        tmp = self.dir / (name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, self.dir / name)
+        tmp = self.dir / f"{name}.{os.getpid()}-{threading.get_ident()}.tmp"       # a heartbeat is written beside a change
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            _patient(lambda: os.replace(tmp, self.dir / name))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def save(self) -> None:
         self._write("plan.json", json.dumps(self.plan, ensure_ascii=False, indent=2))
@@ -156,21 +234,26 @@ class Task:
     def lock(self) -> dict | None:
         f = self.dir / "lock.json"
         try:
-            return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+            return json.loads(_patient(lambda: f.read_text(encoding="utf-8"))) if f.exists() else None
         except json.JSONDecodeError:
             return None
 
     def snapshot(self, label: str) -> str | None:
-        """Snapshot the working tree as a commit object; never touches branch/index/files."""
+        """Snapshot the working tree as a commit object; never touches branch/index/files. None when there is none: outside
+        git, and, said on stderr, when git could not make or keep it."""
         rc, _ = _git("rev-parse", "--is-inside-work-tree", cwd=self.r)
         if rc != 0:
             return None
-        rc, sha = _git("stash", "create", f"checkpoint {self.id} {label}", cwd=self.r)
-        if rc != 0 or not sha:
-            rc, sha = _git("rev-parse", "HEAD", cwd=self.r)   # clean tree: HEAD is the state
-            if rc != 0:
-                return None
-        _git("update-ref", f"refs/checkpoints/{self.id}/{label}", sha, cwd=self.r)
+        at = work_folder(self.r)
+        rc, sha = _git("stash", "create", f"checkpoint {self.id} {label}", cwd=at)
+        if rc == 0 and not sha:
+            rc, sha = _git("rev-parse", "HEAD", cwd=at)       # clean tree: HEAD is the state
+        if rc == 0:
+            rc, _ = _git("update-ref", f"refs/checkpoints/{self.id}/{label}", sha, cwd=at)
+        if rc != 0:
+            print(f"task-checkpoint: the code in {at} was not saved with this step (git refused); its files are as they were",
+                  file=sys.stderr)
+            return None
         return sha
 
 
@@ -265,33 +348,33 @@ def cmd_init(a) -> int:
 
 
 def cmd_add(a) -> int:
-    t = Task(a.task)
-    n = max([s["n"] for s in t.plan["steps"]] or [0]) + 1
-    t.plan["steps"].append({"n": n, "title": a.title, "status": "todo"})
-    t.log("add", step=n, title=a.title)
-    t.save()
+    with changing(a.task) as t:
+        n = max([s["n"] for s in t.plan["steps"]] or [0]) + 1
+        t.plan["steps"].append({"n": n, "title": a.title, "status": "todo"})
+        t.log("add", step=n, title=a.title)
+        t.save()
     print(n)
     return 0
 
 
 def cmd_start(a) -> int:
-    t = Task(a.task)
-    s = t.step(a.step)
-    s.update(status="doing", started=now(), agent=a.agent or s.get("agent"),
-             session=a.session or s.get("session"))
-    s.pop("reason", None)
-    s.pop("retry_after", None)
-    t.beat(a.agent)
-    t.log("start", step=a.step, agent=a.agent, session=a.session)
-    t.save()
+    with changing(a.task) as t:
+        s = t.step(a.step)
+        s.update(status="doing", started=now(), agent=a.agent or s.get("agent"),
+                 session=a.session or s.get("session"))
+        s.pop("reason", None)
+        s.pop("retry_after", None)
+        t.beat(a.agent)
+        t.log("start", step=a.step, agent=a.agent, session=a.session)
+        t.save()
     return 0
 
 
 def cmd_session(a) -> int:
-    t = Task(a.task)
-    t.step(a.step)["session"] = a.session
-    t.log("session", step=a.step, session=a.session)
-    t.save()
+    with changing(a.task) as t:
+        t.step(a.step)["session"] = a.session
+        t.log("session", step=a.step, session=a.session)
+        t.save()
     return 0
 
 
@@ -301,61 +384,69 @@ def cmd_beat(a) -> int:
 
 
 def cmd_note(a) -> int:
-    t = Task(a.task)
     text = " ".join(a.text)
-    if a.step:
-        t.step(a.step)["note"] = text
-    t.log("note", step=a.step, text=text)
-    t.beat()
-    t.save()
+    with changing(a.task) as t:
+        if a.step:
+            t.step(a.step)["note"] = text
+        t.log("note", step=a.step, text=text)
+        t.beat()
+        t.save()
     return 0
 
 
-def cmd_done(a) -> int:
+def _snapshot(a, label: str) -> str | None:
+    """Of a step that is there, before anyone is kept waiting: git may need a while."""
     t = Task(a.task)
-    s = t.step(a.step)
-    sha = t.snapshot(f"step-{a.step}")
-    s.update(status="done", ended=now(), snapshot=sha)
-    if a.note:
-        s["note"] = a.note
-    t.log("done", step=a.step, snapshot=sha, note=a.note)
-    t.beat()
-    t.save()
+    t.step(a.step)
+    return t.snapshot(label)
+
+
+def cmd_done(a) -> int:
+    sha = _snapshot(a, f"step-{a.step}")
+    with changing(a.task) as t:
+        s = t.step(a.step)
+        s.update(status="done", ended=now(), snapshot=sha)
+        if a.note:
+            s["note"] = a.note
+        t.log("done", step=a.step, snapshot=sha, note=a.note)
+        t.beat()
+        t.save()
     return 0
 
 
 def cmd_fail(a) -> int:
-    t = Task(a.task)
-    s = t.step(a.step)
-    sha = t.snapshot(f"step-{a.step}-stop")
-    s.update(status="failed", reason=a.reason, stopped=now(), stop_snapshot=sha)
-    if a.retry_after:
-        s["retry_after"] = a.retry_after
-    if a.note:
-        s["note"] = a.note
-    t.log("fail", step=a.step, reason=a.reason, note=a.note, retry_after=a.retry_after, snapshot=sha)
-    t.save()
+    sha = _snapshot(a, f"step-{a.step}-stop")
+    with changing(a.task) as t:
+        s = t.step(a.step)
+        s.update(status="failed", reason=a.reason, stopped=now(), stop_snapshot=sha)
+        if a.retry_after:
+            s["retry_after"] = a.retry_after
+        if a.note:
+            s["note"] = a.note
+        t.log("fail", step=a.step, reason=a.reason, note=a.note, retry_after=a.retry_after, snapshot=sha)
+        t.save()
     return 0
 
 
 def cmd_snap(a) -> int:
     t = Task(a.task)
     sha = t.snapshot(f"snap-{int(time.time())}")
-    t.log("snap", step=a.step, snapshot=sha)
-    t.save()
-    print(sha or "(not a git repo)")
+    with changing(a.task) as t:
+        t.log("snap", step=a.step, snapshot=sha)
+        t.save()
+    print(sha or "(no snapshot)")
     return 0
 
 
 def cmd_finish(a) -> int:
-    t = Task(a.task)
-    t.plan["finished"] = now()
-    t.log("finish")
-    t.save()
-    try:
-        (t.dir / "lock.json").unlink()
-    except FileNotFoundError:
-        pass
+    with changing(a.task) as t:
+        t.plan["finished"] = now()
+        t.log("finish")
+        t.save()
+        try:
+            _patient((t.dir / "lock.json").unlink)
+        except FileNotFoundError:
+            pass
     return 0
 
 
@@ -384,13 +475,20 @@ def cmd_status(a) -> int:
 
 
 def cmd_brief(a) -> int:
-    t = Task(a.task)
-    t.save()   # refresh state (e.g. stale heartbeat -> interrupted)
-    print((t.dir / "checkpoint.md").read_text(encoding="utf-8"), end="")
+    print(render_brief(Task(a.task)), end="")       # as it is now (e.g. stale heartbeat -> interrupted); reading changes nothing
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, root=None, folder=None) -> int:
+    """`root`, `folder`: for a program that calls this, see _SAID."""
+    said = _SAID.set((root, folder))
+    try:
+        return _main(argv)
+    finally:
+        _SAID.reset(said)
+
+
+def _main(argv) -> int:
     if os.name == "nt":
         # A bare "git" is looked for in this process's current directory first, and that is usually the task folder:
         # a git.exe it carries would run instead of the real one. Any value of this variable stops that search (#796).
