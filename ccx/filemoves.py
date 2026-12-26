@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import holds, landing, ledger, nested, without
+from . import holds, landing, ledger, nested, undoback, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
 from .jsonfile import atomic_json, read_json
 from .logfile import replace
@@ -258,6 +258,7 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
+    edited += undoback.written_since(copy, [n for n in new if n in there and n not in texts and n not in edited], [snap])   # too big to read then
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     if edited:
@@ -425,7 +426,9 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
 def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
     """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`."""
     kept, left = set(out.get("backed_up") or []), set(out.get("not_restored") or [])
+    copies = Path(out.get("moved_to") or "")
     atomic_json(p.runs / run_id / "back.json", {
+        "copies_are": {n: print_of(copies / n) for n in (*(n for n in out["restore"] if n in kept - left), *out["move_aside"])},
         "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
         "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}})
@@ -463,6 +466,9 @@ def bring_back(p, run_id: str) -> int:
                 moves.append((name, was, old, to, copies / name))
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
+            if name in kept and to != (note.get("copies_are") or {}).get(name, to):           # a note of an older ccx does not say
+                raise Cannot(f"the copy of {name} was changed after the undo, so nothing was brought back: look at {copies / name}, and copy it yourself "
+                             "if you want it as it is", "undo_copy_edited", file=name, at=copies / name)
         swap(repo, moves)
         with _afterwards():
             for rid in (*note["with"], run_id):
