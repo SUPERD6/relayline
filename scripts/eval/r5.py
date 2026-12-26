@@ -174,7 +174,7 @@ import r3  # noqa: E402
 import r4  # noqa: E402
 import preflight as PF  # noqa: E402
 import seven_ab as S  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, ccx_verify, completion_cost_summary, git, read_jsonl  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, ccx_verify, completion_cost_summary, git, may_change, read_jsonl  # noqa: E402
 from ccx.prompts import KEEP_TESTS, WIRING  # noqa: E402
 import ext_repo  # noqa: E402
 import r5_timeline as TL  # noqa: E402
@@ -1732,6 +1732,7 @@ def run_unit(u: dict, a, work: Path) -> dict:
             row["ext"] = {"repo": task["repo"], "commit": task["commit"], "date": _EXT[_ext_key(task)]["date"],
                           **(getattr(a, "ext_info", None) or {"python": ext_python(a)})}
         hinfo = r3.make_hub(hub)
+        may_change(repo, hub)
         hinfo["memory_empty"] = PF.hub_memory_empty(hub)
         row["hub"] = hinfo
         if u["arm"] in ("ccx2small", "ccx2cand", "ccx3cand"):

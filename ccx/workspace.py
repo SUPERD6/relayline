@@ -1027,7 +1027,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        out.update(_check_doubt(cmd, cwd))
+        from .coverage import NONE_RAN_NOTE, none_ran
+        nothing = none_ran(cmd, stdout + "\n" + stderr)
+        out.update({"none_ran": nothing, "weak": nothing, "note": NONE_RAN_NOTE} if nothing else _check_doubt(cmd, cwd))
     return out
 
 
@@ -1412,6 +1414,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["after"] = tree_state(cwd)
                 snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
                 snap["end_ts"] = time.time()
+                if not snap.get("store"):                       # there the branch is one of ccx's own copy
+                    snap["end_branch"] = _git(cwd, "symbolic-ref", "-q", "HEAD")[1]             # "": on none
                 snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
                 # to tell a staged-then-deleted entry of the run from one made after it ended

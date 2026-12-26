@@ -1,5 +1,6 @@
 """v0.2 part 4: usage accounting, dashboard, settings knob, A/B self-run samples, publishing."""
 import json
+import os
 import subprocess
 import time
 import unittest
@@ -216,7 +217,7 @@ class TestAB(ReportEnv):
         site.mkdir(exist_ok=True)
         (site / "sitecustomize.py").write_text(f"import random\nrandom.random = lambda: {draw}\n", encoding="utf-8")
         return self.j("run", "--from", "claude", "--b", "4", "implement",
-                      env={"CCX_AB_RATE": "", "PYTHONPATH": str(site)})
+                      env={"CCX_AB_RATE": "", "PYTHONPATH": os.pathsep.join([os.environ["PYTHONPATH"], str(site)])})
 
     def test_off_by_default_and_back_on_when_set(self):
         out = self.routed(0.0)                                   # the lowest draw: any rate above 0 would sample it

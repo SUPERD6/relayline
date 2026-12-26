@@ -26,7 +26,7 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 | 待办队列文件 | 在项目文件夹里干活的任何一方：`.ccx/queue/queue.jsonl` 就在里面 | 低到中 | ccx 往队列写的每一行，都在项目外自己的状态目录里另存一份（`queues/`，`ccx/queuecopy.py`），以那一份为准：有哪些块、给过什么结论、花费上限。只有项目那份文件里才有的行（智能体写的、随克隆带来的、旧版 ccx 写的）不起作用，要你认下才算：`ccx q ls` 会点名，`ccx q confirm` 先列出来，再给一条只对列出的这几行有效的命令；ccx 派出去的活不能认（`ccx/commands/workqueue.py::_confirm`）。项目那份里少了或被改过的行，仍按 ccx 写的算；整个队列文件被删，队列也照旧算数（下次写入时补回文件；真想要一个新的空队列，用 `ccx q confirm deleted`）。这个版本以前就有的队列，对 ccx 知道的每个项目原样接过来一次（`ccx/queuecopy.py::begin`）；项目文件夹搬走、改名或和别的互换名字后，各自的队列还跟着自己：ccx 先看文件夹在磁盘上的编号，再看路径（`copy_of`、`_moved`）；ccx 拿不准是不是同一个文件夹，或者少了东西，就先当没有队列，等你答（有的网络盘每次挂载都给文件夹换编号，那里可能会再问）。项目里通到外面的链接，ccx 不会顺着它写队列（`own_folder`） | 能写 ccx 自己状态目录（hub）的智能体也能写那一份。能敲 `ccx q` 命令、又够得到 ccx 状态目录的（主导）和你一样能改队列；`ccx q confirm` 分不出是你还是它，只记 `by: line`。ccx 认得出是 AI 敲的、而且认完能花得更多，或定了搬过家的队列归谁，下次开工会告诉你。这个版本第一次运行时队列文件里已有的内容照旧算数 |
 | 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、AWS（`AKIA` 一类、写明是 access key 的）、`xox*`、`hf_`、`npm_`、`gsk_`、`xai-`、`glpat-`、`ya29.`、`GOCSPX-`、`rt_`、Z.ai 的密钥、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py::turn_delta`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`ccx/context_share.py::summary`）和交接文件（`ccx/transcript.py::build`/`from_model`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
 | relay 接力包（`ccx relay`，实验性，默认关） | 另一家额度用完的会话：由主导填写或捕获的目标、进度、下一步，以及 ccx 自己读的 Git 信息 | 低到中 | 只存在本机 `.ccx/relay/`，由本地 `.gitignore` 挡在 Git 之外；不读私有 transcript，不存完整 diff（文件清单和 diffstat 有上限）；包里的文字会进新主导的提示，所以被带偏的旧会话可以往里放指令：`ccx relay continue` 不带 `--launch` 和 `--old-stopped` 就什么都不启动，也不会自己启动另一家，并且告诉新主导先检查半成品。包里存的验收命令除非你传 `--use-packet-check` 否则不运行（它放在工作区里）；你自己给的 `--check` 才会运行。见 [relay](relay.zh.md) |
-| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。原生子智能体启动时按固定名单去掉别家的登录，保留自家的和地址、路由变量（`ccx/childenv.py::for_native`）；原生 Codex 另拿到你自己的 Codex 配置里 `env_key` / `env_http_headers` 指到的变量，任务目录里的配置不算（`ccx/childenv.py::codex_names`）。接第三方模型（如 DeepSeek）的运行，启动时先按这份名单去掉登录变量（`ccx/childenv.py::for_provider`），再给它配置里写的那些（`ccx/config.py::provider_env`，以及它自己 `args` 里的 `env_key` / `env_http_headers`）；主导跑在第三方模型上时起的 Claude 子智能体一个都不给，前提是 ccx 认得出主导的地址是某个已配置 provider 的（`ccx/childenv.py::subscription_env`）。`[security] env_pass` 可以放行名字，后两种情况放不回 Claude / OpenAI 的登录和地址。扣下的变量只记名字、不记值（`env_withheld`）。`ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理（启动记录里有 `env_rule`、`env_withheld`）；没有 `env` 表的自定义 provider 在环境变量上和其他接第三方模型的运行一样清理（走 Claude CLI 时不加 `--bare`，Claude 磁盘上的登录不受这层保护，[#954](https://github.com/SUPERD6/relayline/issues/954)）。ccx 跑的验收命令同样拿不到这份名单上的登录（`ccx/childenv.py::for_check`）。文件名像密钥或密码文件的（`ccx/keyfiles.py`），ccx 不提交，也只告诉审查者它变了、不给内容（`ccx/changed.py`）；验收输出里像密钥的字，保存前先遮掉。这些只看名字和样子，能读这个文件夹的子智能体和审查者照样读得到文件。别的文件和名单外的变量不在覆盖范围，系统本来就会给你任何程序的东西也不在：设在 Windows 用户环境变量里的，能跑命令的子智能体仍然读得到；`[security] env_scrub = false` 恢复原来的继承方式（旧主导的收件箱变量无论开关都不给接力进程） |
+| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。原生子智能体启动时按固定名单去掉别家的登录，保留自家的和地址、路由变量（`ccx/childenv.py::for_native`）；原生 Codex 另拿到你自己的 Codex 配置里 `env_key` / `env_http_headers` 指到的变量，任务目录里的配置不算（`ccx/childenv.py::codex_names`）。接第三方模型（如 DeepSeek）的运行，启动时先按这份名单去掉登录变量（`ccx/childenv.py::for_provider`），再给它配置里写的那些（`ccx/config.py::provider_env`，以及它自己 `args` 里的 `env_key` / `env_http_headers`）；主导跑在第三方模型上时起的 Claude 子智能体一个都不给，前提是 ccx 认得出主导的地址是某个已配置 provider 的（`ccx/childenv.py::subscription_env`）。`[security] env_pass` 可以放行名字，后两种情况放不回 Claude / OpenAI 的登录和地址。扣下的变量只记名字、不记值（`env_withheld`）。`ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理（启动记录里有 `env_rule`、`env_withheld`）；没有 `env` 表的自定义 provider 在环境变量上和其他接第三方模型的运行一样清理（走 Claude CLI 时不加 `--bare`，Claude 磁盘上的登录不受这层保护，[#954](https://github.com/SUPERD6/relayline/issues/954)）。ccx 跑的验收命令同样拿不到这份名单上的登录（`ccx/childenv.py::for_check`）。文件名像密钥或密码文件的（`ccx/keyfiles.py`），新文件 ccx 不提交，git 里已经有的照常提交；两种都只告诉审查者它变了、不给内容（`ccx/changed.py`）；验收输出里像密钥的字，保存前先遮掉。这些只看名字和样子，能读这个文件夹的子智能体和审查者照样读得到文件。别的文件和名单外的变量不在覆盖范围，系统本来就会给你任何程序的东西也不在：设在 Windows 用户环境变量里的，能跑命令的子智能体仍然读得到；`[security] env_scrub = false` 恢复原来的继承方式（旧主导的收件箱变量无论开关都不给接力进程） |
 
 子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，写任务还有
 `[codex_subagent] write_reach = "project"`（`ccx/agents/codex.py::reach_args`）：命令只能改任务所在的文件夹和临时文件夹、不能联网，
@@ -83,23 +83,30 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 ### 只有你能定的事
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
-这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`；`ccx discuss --confirmed`（等于替你
+这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`，或给一件活写得比它原来的高（`ccx resume`、`ccx run --after`）、比 `[run]` 里设的高（`ccx run`、`ccx way`）；`ccx discuss --confirmed`（等于替你
 答应花费）；`ccx roles set`、`ccx roles unset`、`ccx models use`、`ccx models back`（决定谁来做、谁来审）；`ccx relay continue --launch` 和 `ccx fresh --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
 `ccx ui --chat --icon`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、`ccx ui` 的网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
+- **第一次改一个项目**，在 AI 动那里的文件之前先问你一次：`ccx run`、`ccx resume`、`ccx way`、`ccx q run`、`ccx relay`、网页和 MCP 工具都要等它
+  （`ccx/firstchange.py`）。在终端里，ccx 当场问坐在那里的人；在网页上，开工前的说明会写出来，你点开工就是同意（页面是 AI 打开的、又没开本人验证，就不算）；别的情况都不开工，「等你处理」里给出要敲的那一行：
+  `ccx held "文件夹" --kind first --ok`。开了本人验证的，这几处都改在 Windows 的窗口里问。AI 不能替你答，你用来主导的那个也不行（以 ccx 认得出为限，见下）；`--approved`、L2、
+  同意过这个项目的 git 设置，都不算。答应以后，这个项目和它的 worktree 不再问。不在 git 里的文件夹，连同它下面的文件夹一起算，终端里的问题和拦下时那句话都会写明；
+  主目录、整个盘和放临时文件的文件夹只算它自己。**已经在用的项目不会问：**ccx 第一次查的时候，账本里有过能改文件的活的项目，
+  都算你同意过。只读的活从来不问，你自己开的对话（`ccx fresh --launch`）也不问。同意记在你 hub 的 `ccx/may-change/`；删掉里面那个文件，就会重新问。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
   **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令再用 ccx 派活，那件活会被拒绝。
-- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
+- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以除了上面的第一次改，都不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。
   Windows 11 上可以让 ccx 在办这几件之前（换谁来做、谁来审的除外）先核对 PIN、指纹或人脸（[本人验证](grants.zh.md#本人验证windows-hello)，实验功能，默认关闭）。
+  那个窗口没人理的，AI 想做的事照上面那样列进「等你处理」。
 - **命令行里的「同意」只是记一笔，不证明是你本人。**「只有你」的意思是 ccx 认得出是 AI 就不办。
 - **跟着仓库来的：** 它的 `.ccx/roles.toml` 里的 `mode`、`review`、`worktree`、`check` 不会让一次运行比你设的更松；角色用哪家、
   哪个模型仍可以由它定。用它的 `.ccx/briefs/templates/` 时，你的任务一定在简报里；指到项目外面的模板不读（`ccx/roles.py`）。

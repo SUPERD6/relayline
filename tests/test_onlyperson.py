@@ -35,7 +35,7 @@ MAY = {
     "shows; refused in its own code when it is to start the reviews (owed.cmd_owed)": "owed",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "task resume | batch | route | bench | way | stop",
+        "task resume | batch | route | bench | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
     "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
@@ -363,7 +363,7 @@ def test_a_raised_cap_is_told_whatever_the_environment_says(repo, monkeypatch, w
     monkeypatch.setenv("CCX_QUEUE_BG", word)
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
     onlyperson.did("ccx q confirm")
-    onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 3")
+    onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 3", "--max-usd 3")
     assert [x["who"] for x in onlyperson.to_tell(paths())] == ["claude"] * 3
 
 
@@ -413,6 +413,15 @@ def test_when_ccx_cannot_tell_it_is_refused_unless_a_person_sits_there(repo, mon
 
 def start(capsys, *more):
     return ask(capsys, "mem", "delta", "--as", "claude", *more)[1]
+
+
+def test_nobody_sits_at_the_empty_device():
+    """Windows says that it is a terminal."""
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "USERPROFILE")}
+    env["PYTHONPATH"] = str(Path(cli.__file__).resolve().parents[1])
+    r = subprocess.run([sys.executable, "-c", "from ccx import lead; print(lead.lead_identity(), lead.a_person())"], env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["user", "False"], r.stderr
 
 
 def test_a_leading_ai_is_let_through_and_the_next_start_tells_the_person_once(repo, monkeypatch, capsys):
@@ -589,6 +598,31 @@ def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
     for usd, told in (("5", 0), ("3", 0), ("8", 1)):
         assert ask(capsys, "q", "budget", usd)[0] == 0
         assert len(onlyperson.to_tell(paths())) == told
+
+
+@pytest.mark.parametrize("usd", ["inf", "nan"])
+def test_a_limit_is_an_amount(repo, capsys, usd):
+    queue.add(repo, "one", "one")
+    code, out = ask(capsys, "q", "budget", usd)
+    assert code and "amount in dollars" in out and queue.current_budget(repo) is None
+
+
+@pytest.mark.parametrize("first", [None, 9])
+def test_a_limit_that_changes_meanwhile_is_not_raised_unasked(repo, monkeypatch, capsys, first):
+    """Looked at before the list is locked, and again when it is."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    queue.add(repo, "one", "one")
+    if first:
+        queue.set_budget(repo, first)
+    looked = onlyperson._raises
+
+    def then_they_lower_it(a):
+        said = looked(a)
+        queue.set_budget(repo, 3)
+        return said
+    monkeypatch.setattr(onlyperson, "_raises", then_they_lower_it)
+    code, out = ask(capsys, "q", "budget", "8")
+    assert code and "changed" in out and queue.current_budget(repo) == 3
 
 
 def test_what_is_taken_over_is_told_when_more_can_be_spent(repo, monkeypatch, capsys):

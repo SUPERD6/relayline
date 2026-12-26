@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, queue, ui
+from ccx import board, cli, ledger, queue, ui
 from ccx.workbench_actions import Invalid
 from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 — desk and clerk are fixtures
 
@@ -121,6 +121,22 @@ def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, cler
         return $("preview").textContent;""", prepare=[[200, preview]])
     assert "这条命令这里不会运行" in out and "确认在 2 分钟内有效" in out
     assert ("要另外写" in out) is bool(note)
+
+
+def test_a_part_of_the_usage_is_called_at_least(tmp_path, desk):
+    """#2084, for the run and for the attempt."""
+    read = {"agent": "codex", "started_at": 1, "seconds": 2, "ae_usd": .02, "usage": {"input_tokens": 1500, "output_tokens": 10}}
+    rec = _run(desk.p, tmp_path / "work")
+    unseen = {"usage_partial": True, "ae_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}}
+    for more, tokens, cost in (({"usage_partial": True}, "至少 1,510", "至少 $0.02"), ({}, "1,510", "$0.02"), (unseen, "未知", "未知")):
+        ledger.write_record(desk.p.runs / "receipt", {**rec, "attempts": [{**read, **more}]})
+        row = _find(desk, run_id="receipt")
+        texts = _page(_records(desk), f"""
+            await open("{row['key']}");
+            await click([...$("detail").all()].find(e => e.dataset.tab === "usage"));
+            return [...$("detail").all()].filter(e => e.tag === "div" && e.kids.length === 2).map(e => e.textContent);""")
+        assert "Tokens" + tokens in texts and "API 等价费用" + cost in texts, texts
+        assert any(x.startswith("Codex") and x.endswith("2 s" if more is unseen else " · " + cost) for x in texts), texts
 
 
 def test_the_receipt_follows_the_language(tmp_path, desk, clerk):

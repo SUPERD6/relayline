@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, append_jsonl, archive_hub, lead_env, make_repo, run_tree, score  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, lead_env, make_repo, may_change, run_tree, score  # noqa: E402
 from seven_func import last_json, tree_hash  # noqa: E402
 from tasks import by_id  # noqa: E402
 
@@ -99,6 +99,7 @@ class Preflight:
     def delegate(self) -> dict:
         task = by_id("slugify")
         repo = make_repo(task, self.work / "delegate")
+        may_change(repo, self.hub)
         self.state.update(repo=repo, task=task, h0=tree_hash(repo))
         rc, res, err = self.ccx("run", "--from", "claude", *CHEAP, "--mode", "write", "--new", "--no-ab", "--force",
                                 "--review", "off", "--label", "eval-preflight:delegate", "--check", ACCEPT,
@@ -164,6 +165,7 @@ class Preflight:
 
     def handoff(self) -> dict:
         repo = self.state.get("repo") or make_repo(by_id("slugify"), self.work / "handoff")
+        may_change(repo, self.hub)
         rc, out, err = self.ccx("handoff", "--by", "claude", "--to", "codex",
                               "Done: slugify works. Decided: keep it in textutil.py. "
                               "Next: write a test for strings that are only punctuation.", cwd=repo)
@@ -194,6 +196,7 @@ class Preflight:
     def review(self) -> dict:
         task = by_id("roman")
         repo = make_repo(task, self.work / "review")
+        may_change(repo, self.hub)
         rc, res, err = self.ccx("run", "--from", "claude", *CHEAP, "--mode", "write", "--new", "--no-ab", "--force",
                                 "--review", "on", "--label", "eval-preflight:review", "--check", ACCEPT,
                                 task["brief"], cwd=repo)
@@ -204,6 +207,7 @@ class Preflight:
     def reverse(self) -> dict:
         task = by_id("paginate")
         repo = make_repo(task, self.work / "reverse")
+        may_change(repo, self.hub)
         rc, res, err = self.ccx("run", "--from", "codex", "--to", "claude", "--model", "haiku", "--effort", "low",
                                 "--mode", "write", "--new", "--no-ab", "--force", "--review", "off",
                                 "--label", "eval-preflight:reverse", "--check", ACCEPT, task["brief"], cwd=repo)

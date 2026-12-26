@@ -95,7 +95,7 @@ def _live_tokens(state, line):
 
 def _children(session, cwd, since, home=None, kids=None, unread=None):
     from .codex import _add_children
-    usage = _add_children({}, session, since, {} if kids is None else kids, unread)
+    usage = _add_children({}, session, since, {} if kids is None else kids, unread, home)
     return [(None, usage, None)] if any(usage.values()) else []
 
 
