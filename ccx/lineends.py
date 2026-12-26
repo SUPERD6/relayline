@@ -360,8 +360,8 @@ def _write(f: Path, data: bytes, was: os.stat_result, now: bytes) -> None:
         os.chmod(tmp, stat.S_IMODE(was.st_mode))
         try:
             swap.switch(Path(tmp), f, hashlib.sha256(now).hexdigest() + ("+x" if os.name != "nt" and was.st_mode & 0o100 else ""))
-        except swap.Saved as exc:
-            raise OSError("somebody wrote it meanwhile") from exc
+        except swap.Cannot as exc:
+            raise OSError(str(exc)) from exc
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp)

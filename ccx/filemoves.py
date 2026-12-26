@@ -17,7 +17,7 @@ from . import holds, landing, ledger, nested, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
 from .jsonfile import atomic_json, read_json
 from .runners import git_exe, real_objects
-from .swap import Cannot, Halfway, copy_file, few, print_of, swap
+from .swap import Cannot, Halfway, copy_file, few, print_of, recover, swap
 from .untracked import untracked_by_run
 from .workspace import _names_of, full_tree, git_base, run_snapshot
 
@@ -180,6 +180,14 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     with_it = [r["run_id"] for r in older] if older is not None and not cut else state.get("rounds") or []
     others = [(p.runs / r, _json(p.runs / r / TAKEN)) for r in with_it]
     joined = set(state.get("moving_joined") or [])
+    known = {}                                             # before anybody looks: a file may be beside its place
+    for n, was, to in [*((n, was, to) for note in (state, *(x for _, x in others)) for n, was, to in note.get("items") or []),
+                       *((n, was, to) for n, was, _, to, _ in state.get("moves") or [])]:
+        known[n] = (*known.get(n, ()), was, to)
+    try:
+        recover(top, known)
+    except OSError as exc:
+        raise Cannot(f"{exc.strerror or type(exc).__name__}: {exc.filename}") from exc
     if "moves" in state:                                   # it was cut off before, and these say how far it may have come
         moves = [(n, *a, *b) for n, a, b in ((n, *((was, p.runs / old), (to, p.runs / new))[::1 if state["to"] is into else -1])
                                              for n, was, old, to, new in state["moves"])]

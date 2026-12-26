@@ -8,7 +8,16 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import lineends, swap  # noqa: E402
+import subprocess  # noqa: E402
+
+from ccx import filemoves, lineends, swap, undoback, workspace  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from test_accept_run import proj  # noqa: E402,F401
+from test_filemoves import LINES as TEXT  # noqa: E402
+from test_filemoves import Copy, several  # noqa: E402
+from test_undo_exact import everything_of, write  # noqa: E402
+from test_undo_middle import LINES, sets  # noqa: E402
+from test_undo_whole import undo  # noqa: E402
 
 MINE = b"saved by the person\n"
 
@@ -132,9 +141,126 @@ def test_as_its_line_ends_go_back(tmp_path, save):
     def replace(src, dst):
         save(src)
         real(src, dst)
-    with mock.patch.object(swap, "replace", replace), pytest.raises(OSError, match="somebody wrote it"):
+    with mock.patch.object(swap, "replace", replace), pytest.raises(OSError, match="changed since"):
         lineends._write(f, b"1\r\n2\r\n", st, b"1\n2\n")
     assert files(tmp_path) == {"a.txt": MINE}
     f.write_bytes(b"1\n2\n")
     lineends._write(f, b"1\r\n2\r\n", os.lstat(f), b"1\n2\n")
     assert files(tmp_path) == {"a.txt": b"1\r\n2\r\n"}
+
+
+@pytest.mark.parametrize("save", [in_place, beside_and_renamed])
+def test_saved_again_just_as_it_goes(tmp_path, save):
+    """It is moved away, and an editor makes one of that name: that one stays, and is not passed over."""
+    top, todo = moves(tmp_path, to=False)
+    real = swap.print_of
+
+    def look(f):
+        if f.name == swap.aside(top / "b").name and not (top / "b").exists():
+            save(top / "b")
+        return real(f)
+    with mock.patch.object(swap, "print_of", look), pytest.raises(swap.Cannot, match="changed since: b"):
+        swap.swap(top, todo)
+    assert files(top) == {"a": b"was a", "b": MINE, "c": b"was c"}
+
+
+def test_what_an_earlier_call_left_is_not_written_over(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"1\n2\n")
+    swap.aside(f).write_bytes(MINE)
+    with pytest.raises(OSError, match="move it away first"):
+        lineends._write(f, b"1\r\n2\r\n", os.lstat(f), b"1\n2\n")
+    assert files(tmp_path) == {"a.txt": b"1\n2\n", swap.aside(f).name: MINE}
+
+
+@pytest.mark.parametrize("busy", [1, 5])
+def test_a_program_that_looks_at_the_file_for_a_moment(tmp_path, busy, monkeypatch):
+    top, todo = moves(tmp_path)
+    monkeypatch.setattr(swap.time, "sleep", lambda s: None)
+    real, left = swap._put, [busy]
+
+    def put(new, target):
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "in use")
+        real(new, target)
+    monkeypatch.setattr(swap, "_put", put)
+    swap.swap(top, todo)
+    assert files(top) == {x: b"to " + x.encode() for x in "abc"}
+
+
+DIES = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from ccx import filemoves, swap, workspace
+from ccx.config import Paths
+n = []
+def dies(f):
+    def g(*a):
+        out = f(*a)
+        n.append(1)
+        if len(n) == int(sys.argv[3]):
+            os._exit(9)
+        return out
+    return g
+for name in ("replace", "put", "_gone"):
+    setattr(swap, name, dies(getattr(swap, name)))
+p = Paths(Path(sys.argv[2]))
+"""
+
+
+def dies_at(at, hub, then):
+    r = subprocess.run([sys.executable, "-c", DIES + then, str(Path(swap.__file__).parents[1]), str(hub), str(at)], capture_output=True, text=True)
+    assert r.returncode in (0, 9), r.stderr
+    return r.returncode == 9
+
+
+@pytest.mark.parametrize("then", [True, False], ids=["in", "out"])
+@pytest.mark.parametrize("at", [1, 2, 3, 4, 5, 6])
+def test_a_kill_at_any_step_of_what_the_page_takes_in(tmp_path, at, then):
+    def job(c):
+        several(c)
+        (c / "b.txt").unlink()
+    x = Copy(tmp_path, job, lambda w: (w / "b.txt").write_text("b"))
+    before = x.files()
+    assert dies_at(at, x.p.hub, f"filemoves.take(p, {x.runs!r})")
+    x.move(then)
+    after = {"a.txt": TEXT.replace("line 3\n", "LINE 3\n").encode(), **{f"n{i}.txt": f"{i}\n".encode() for i in range(6)}}
+    assert x.files() == (after if then else before)
+    assert "left" not in filemoves.taken(x.p, x.runs[-1])
+
+
+@pytest.mark.parametrize("looks", [False, True])
+@pytest.mark.parametrize("at", [1, 2, 3, 4])
+def test_a_kill_at_any_step_of_an_undo(proj, at, looks):  # noqa: F811
+    proj.put({"notes.txt": LINES, "b.txt": b"b"})
+    before = everything_of(proj)
+    run = write(proj, sets("notes.txt", 10, b"two\n") + "; import os; os.remove('b.txt'); open('a.txt','w').write('two\\n')")
+    if not dies_at(at, proj.hub, f"workspace.undo(p, {run!r}, True)"):
+        assert at > 3
+        return
+    if looks:                                              # the page looks first
+        code, out = undo(proj, run)
+        assert code == 0 and "apply_blocked" not in out, out
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "refused" not in out, out
+    assert everything_of(proj) == before
+
+
+@pytest.mark.parametrize("name", ["a.txt", "notes.txt"])
+def test_what_a_killed_call_left_beside_its_place_is_found_first(proj, name):  # noqa: F811
+    proj.put({"notes.txt": LINES})
+    before = everything_of(proj)
+    run = write(proj, sets("notes.txt", 10, b"two\n") + "; open('a.txt','w').write('two\\n')")
+    os.replace(proj.work / name, swap.aside(proj.work / name))
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and everything_of(proj) == before, out
+
+
+def test_what_nobody_else_has_is_not_taken_away(proj):  # noqa: F811
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    (at := swap.aside(proj.work / "a.txt")).write_bytes(MINE)
+    assert not (undoback._has(proj.work, MINE)) and undoback._has(proj.work, b"one\n")
+    code, out = undo(proj, run, "--apply")
+    assert at.read_bytes() == MINE and (proj.work / "a.txt").read_bytes() in (b"one\n", b"two\n"), out

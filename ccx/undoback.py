@@ -34,6 +34,35 @@ def far(repo: Path) -> Path:
     return Path("\\\\?\\" + str(repo.absolute()))
 
 
+def recover(repo: Path, base: str, names: list[str], untracked: list[str]) -> bool:
+    """Whether something was left there by an undo or an accept that was killed as it changed a file (ccx/swap.py), and is where it
+    belongs again. `names`: files that git does not track, `untracked`: what lies about now. The project's lock is held."""
+    left, moved = {n for n in untracked if swap.LEFT.fullmatch(Path(n).name)}, False
+    if not left:
+        return False
+    folders = {Path(n).parent for n in left}
+    with suppress(OSError, subprocess.CalledProcessError):
+        for said in (["ls-files", "-z", "--full-name"], ["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]):
+            names = [*names, *map(os.fsdecode, _git(repo, *said).split(b"\0"))]
+    for n in dict.fromkeys(n for n in names if n and Path(n).parent in folders):
+        if (old := swap.aside(Path(n))).as_posix() not in left:
+            continue
+        with suppress(OSError):
+            text = b"" if (far(repo) / old).is_symlink() else (far(repo) / old).read_bytes()
+            had = any(_has(repo, x) for x in {text, text.replace(b"\r\n", b"\n")}) if text else False
+            swap.recover(far(repo), {n: (swap.print_of(far(repo) / old),) if had else ()}, strict=False)
+            moved = True
+    return moved
+
+
+def _has(repo: Path, text: bytes) -> bool:
+    """Whether git keeps this text, so that it is no loss."""
+    try:
+        return _git(repo, "cat-file", "-t", _git(repo, "hash-object", "--stdin", data=text).decode().strip()).strip() == b"blob"
+    except subprocess.CalledProcessError:
+        return False
+
+
 # ---- files the run made ----
 
 def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
@@ -477,7 +506,7 @@ class Steps:
                     swap.place(copies / n, f, now)
                 else:
                     left.append(n)
-            except (OSError, swap.Saved):
+            except (OSError, swap.Cannot):
                 left.append(n)
         if self.loose and self.loose.done:
             left += swap.put_back(repo, self.loose.moves)

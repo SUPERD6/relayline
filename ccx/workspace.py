@@ -3197,6 +3197,17 @@ def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
         return _undo_in(p, run_id, *args, **kwargs)
 
 
+def _recovered(p: Paths, repo: Path, base: str, names: list[str], untracked: list[str], locked: bool) -> bool:
+    """A file that a killed undo or accept had moved away for a moment is put back before anybody looks (`undoback.recover`), by a dry
+    run too: it would call the file gone. Not while another call may be at that very step."""
+    if locked:
+        return undoback.recover(repo, base, names, untracked)
+    from . import landing
+    with suppress(landing.Busy, OSError), landing.landing(p, repo, "a look at an undo") as not_locked:
+        return not not_locked and undoback.recover(repo, base, names, untracked)
+    return False
+
+
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
@@ -3242,6 +3253,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     rc_d, changed, added = (128, [], set()) if blind else _added_since(repo, base, snap.get("head"),
                                                                        snap.get("start_index"))
     rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
+    if any(swap.LEFT.fullmatch(Path(n).name) for n in untracked) and _recovered(p, repo, base, sorted(at_start), untracked, apply):
+        rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
+        rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
     git_failed = rc_d != 0 or rc_u != 0
     # #890: runs that went on from this one and broke the chain only because untracked files were added are undone
     # with it (not with --piece); the files added in between are treated as there before the run: left as they are

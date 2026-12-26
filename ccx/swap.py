@@ -7,13 +7,15 @@ import errno
 import filecmp
 import hashlib
 import os
+import re
 import shutil
 import signal
 import stat
 import threading
+import time
 from pathlib import Path
 
-from .logfile import replace
+from .logfile import replace, to_disk
 from .untracked import behind_link
 
 
@@ -78,12 +80,26 @@ def beside(target: Path) -> Path:
     return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
 
 
+LEFT = re.compile(r"\.ccx-[0-9a-f]{16}-was")
+
+
 def aside(target: Path) -> Path:
     return target.with_name(beside(target).name + "-was")
 
 
 def put(new: Path, target: Path) -> None:
-    """Give the file `new` this name. FileExistsError when there is something of that name; nothing is written over."""
+    """Give the file `new` this name. FileExistsError when there is something of that name; nothing is written over. As `replace`,
+    it waits for a program that looks at a file (Windows)."""
+    for i in range(60):
+        try:
+            return _put(new, target)
+        except PermissionError:
+            if i == 59:
+                raise
+            time.sleep(0.05)
+
+
+def _put(new: Path, target: Path) -> None:
     if os.name != "nt":                                    # there a rename does that by itself
         try:
             os.link(new, target, follow_symlinks=False)
@@ -104,7 +120,9 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
     """The file `new` (None: nothing) in the place of `target`, which is `was`. What is there is moved away first and looked at
     then: whatever an editor saved up to that moment is seen, and goes back. One that writes in the file it has open writes in
     the one that was moved, so that is looked at once more."""
-    old, to = aside(target), print_of(new) if new else None
+    old, to, also = aside(target), print_of(new) if new else None, ""
+    if os.path.lexists(old):
+        raise Cannot(_holds(old, target.name))
     try:
         if was is None:
             return put(new, target)
@@ -112,7 +130,7 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
         if print_of(old) == was:
             if new:
                 put(new, target)
-            if print_of(old) == was:
+            if print_of(old) == was and (new or not os.path.lexists(target)):
                 return _gone(old)
         raise Saved("changed since: " + target.name)
     except BaseException as exc:
@@ -125,19 +143,39 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
                 _gone(old)
             elif print_of(target) == to:
                 replace(old, target)
-        if isinstance(exc, (FileExistsError, FileNotFoundError)):
-            raise Saved("changed since: " + target.name) from exc
+            else:                                          # saved in both
+                also = f" (what was saved in it before that is in {old})"
+        if also or isinstance(exc, (FileExistsError, FileNotFoundError)):
+            raise Saved("changed since: " + target.name + also) from exc
         raise
 
 
+def _holds(old: Path, name: str) -> str:
+    return f"{old} holds what was in {name} as an earlier call was stopped: look at it and move it away first"
+
+
 def _gone(old: Path) -> None:
-    try:
-        old.unlink()
-    except OSError:
-        with contextlib.suppress(OSError):                 # in use, on Windows: the next call takes it away
-            if not old.is_symlink():                       # it does not delete one that is only for reading
-                old.chmod(stat.S_IWRITE)
-                old.unlink()
+    for _ in range(60 if os.name == "nt" else 2):          # in use there, for a moment: the next call takes away what stays
+        try:
+            return old.unlink(missing_ok=True)
+        except OSError:
+            with contextlib.suppress(OSError):
+                if not old.is_symlink():                   # Windows does not delete one that is only for reading
+                    old.chmod(stat.S_IWRITE)
+            time.sleep(0.05)
+
+
+def recover(top: Path, names: dict[str, tuple], strict: bool = True) -> None:
+    """What a call that was killed inside `switch` left beside these files: {name: the prints of what may go, because there is a
+    copy of it}. A file whose place is empty is put back. To do before anybody looks at the files: one of them may seem gone."""
+    for name, known in names.items():
+        if os.path.lexists(old := aside(top / name)):
+            if not os.path.lexists(top / name):
+                put(old, top / name)
+            elif (held := print_of(old)) in known or held == print_of(top / name):
+                _gone(old)
+            elif strict:
+                raise Cannot(_holds(old, name))
 
 
 def place(src: Path, target: Path, was: str | None) -> None:
@@ -150,6 +188,9 @@ def place(src: Path, target: Path, was: str | None) -> None:
         copy_file(src, new)
         if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
             raise OSError(errno.EIO, "what was written is not what was kept")
+        if os.name != "nt" and not src.is_symlink():       # a power cut: a file that gets a new name may be empty else
+            with new.open("rb") as text:
+                to_disk(text)
         switch(new, target, was)
     finally:
         with contextlib.suppress(OSError):
@@ -170,14 +211,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                                                 for at, folders, files in os.walk(top / name)
                                                 for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
     gone = {n for n, _, _, to, _ in moves if to is None}
-    for name, was, _, to, _ in moves:                      # one that was killed between two steps left this
-        if os.path.lexists(old := aside(top / name)):
-            if not os.path.lexists(top / name):
-                put(old, top / name)
-            elif print_of(old) in (was, to):
-                _gone(old)
-            else:
-                raise Cannot(f"{old} holds what was saved in {name} as an earlier call was stopped: move it away first")
+    recover(top, {name: (was, to) for name, was, _, to, _ in moves})
     now = {n: print_of(top / n) or None for n, *_ in moves}
     linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
     if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
@@ -222,6 +256,6 @@ def put_back(top: Path, moves: list[tuple]) -> list[str]:
                 left.append(name)
             else:
                 place(old, top / name, there) if was else remove(top, top / name, there)
-        except (OSError, Saved):
+        except (OSError, Cannot):
             left.append(name)
     return left
