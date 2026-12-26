@@ -322,7 +322,7 @@ def test_a_run_that_stopped_with_a_question_asks_it_in_every_list(project):
     items = {r["run_id"]: r for r in now(project, "--json")["items"]}
     assert (items["zone"]["group"], items["zone"]["status"], items["broke"]["group"]) == ("waiting", "asks", "stuck")
     line = next(x for x in now(project).splitlines() if "zone" in x and x.startswith("- "))
-    assert "Which zone? Keep the old one?" in line and 'ccx resume zone "..."' in line
+    assert "Which zone? Keep the old one?" in line and 'ccx resume zone --brief-file FILE' in line
     rows = {r["run_id"]: r for r in workbench.Desk(p, project, 7).snapshot()["tasks"]}
     assert (rows["zone"]["status"], rows["zone"]["question"], rows["broke"]["status"]) == ("asks", "Which zone? Keep the old one?", "blocked")
     event = desk_events._decision(SimpleNamespace(row=rows["zone"], parent=None), "x")
@@ -330,7 +330,7 @@ def test_a_run_that_stopped_with_a_question_asks_it_in_every_list(project):
     rec = ledger.load_run(p, "zone")
     act = needsyou._asks(rec, None, time.time(), None)
     assert (act["what"], act["why"][1]["s"]) == ("a_asks", "Which zone? Keep the old one?")
-    assert [b["cmd"] for b in act["buttons"] if b["label"] == "b_answer"] == ['ccx resume zone "..."']
+    assert [b["cmd"] for b in act["buttons"] if b["label"] == "b_answer"] == ['ccx resume zone --brief-file FILE']
     assert "b_retry" not in [b["label"] for b in act["buttons"]]
     assert needsyou._asks(ledger.load_run(p, "broke"), None, time.time(), None)["what"] == "a_failed"
     _run(p, project, "answered", resumed_from="zone")
@@ -358,11 +358,11 @@ def test_the_line_that_answers_raises_a_cap_that_is_used_up(project):
     rec = _run(p, project, "poor", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
                max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
     flag, usd = jobcost.raised(rec)
-    line = f'ccx resume poor "..." {flag} {usd}'
+    line = f"ccx resume poor --brief-file FILE {flag} {usd}"
     assert needsyou._act(rec, None, time.time(), None)["buttons"][0]["cmd"] == line
     row, = workbench.Desk(p, project, 7).snapshot()["tasks"]
     assert row["answer_with"] == line
-    assert desk_events._decision(SimpleNamespace(row=row, parent=None), "x")["answer_command"] == line.replace('"..."', "<text>")
+    assert desk_events._decision(SimpleNamespace(row=row, parent=None), "x")["answer_command"] == f"ccx resume poor <text> {flag} {usd}"
 
 
 def test_linked_checkout_sees_main_project_board_and_tasks(project):
