@@ -59,9 +59,18 @@ if argv[:2] == ["plugin", "install"]:
     sj = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
     sj.write_text(json.dumps({"enabledPlugins": {"relayline@relayline": True}}), encoding="utf-8")
     print(json.dumps({"success": True, "plugin": "relayline@relayline"})); sys.exit(0)
-if argv[:2] == ["mcp", "get"]:
-    sys.exit(1)
-if argv[:2] == ["mcp", "add-json"]:
+if argv[:1] == ["mcp"]:       # .claude.json as claude 2.1 keeps it (checked 2026-12-26): add-json, get, remove
+    f = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    there = data.setdefault("mcpServers", {})
+    if argv[1] == "add-json":
+        there[argv[-2]] = json.loads(argv[-1])
+    elif argv[-1] not in there or os.environ.get("FAKE_MCP_FAILS"):
+        print(f'No MCP server named "{argv[-1]}" in user scope', file=sys.stderr); sys.exit(1)
+    elif argv[1] == "remove":
+        del there[argv[-1]]
+    if argv[1] != "get":
+        f.write_text(json.dumps(data, indent=2), encoding="utf-8")
     sys.exit(0)
 
 mode = os.environ.get("FAKE_STATUS_CLAUDE") or os.environ.get("FAKE_STATUS", "done")

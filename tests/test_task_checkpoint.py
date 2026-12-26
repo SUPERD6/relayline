@@ -1,4 +1,5 @@
 """Tests for the standalone task-checkpoint skill: interrupt, detect, resume."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "task-checkpoint" / "scripts" / "checkpoint.py"
@@ -118,6 +120,89 @@ class TestWorktrees(TestCheckpoint):  # reuses setUp; only its own test is new
                            cwd=wt, env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.repo / ".ccx" / "tasks" / r.stdout.strip()).exists())
+
+    def test_the_code_saved_is_that_of_the_worktree_you_are_in(self):
+        wt = Path(self.tmp.name) / "wt"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "side", str(wt)], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "a.py").write_text("x = 'main'\n", newline="")
+        (wt / "a.py").write_text("x = 'side'\n", newline="")
+        (wt / "sub").mkdir()
+        other = Path(self.tmp.name) / "other"                       # not of this repository: the task's own folder it is
+        other.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True)
+        tid = self.cp("init", "--title", "apart", "--step", "1", "--step", "2", "--step", "3", "--step", "4")
+        for n, (folder, want) in enumerate(((wt, "side"), (self.repo, "main"), (wt / "sub", "side"), (other, "main")), 1):
+            for env in (self.env, {k: v for k, v in self.env.items() if k != "CHECKPOINT_ROOT"})[:1 if folder == other else 2]:
+                r = subprocess.run([sys.executable, str(SCRIPT), "done", tid, str(n)], cwd=folder, env=env, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                got = subprocess.run(["git", "show", f"refs/checkpoints/{tid}/step-{n}:a.py"], cwd=self.repo, capture_output=True, text=True)
+                self.assertEqual(got.stdout.strip(), f"x = '{want}'", (n, got.stderr))
+        self.assertEqual((wt / "a.py").read_text(), "x = 'side'\n")
+
+    def test_code_that_git_did_not_save_is_said(self):
+        tid = self.cp("init", "--title", "refused", "--step", "x", "--step", "y")
+        (self.repo / "a.py").write_text("x = 5\n")
+        lock = self.repo / ".git" / "refs" / "checkpoints" / tid / "step-1.lock"       # another git is at that name
+        lock.parent.mkdir(parents=True)
+        lock.write_text("")
+        r = subprocess.run([sys.executable, str(SCRIPT), "done", tid, "1"], cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("was not saved", r.stderr)
+        self.assertEqual((self.plan(tid)["steps"][0]["status"], self.plan(tid)["steps"][0]["snapshot"]), ("done", None))
+        # nothing uncommitted: the commit is the state, whether or not it gets a name
+        subprocess.run(["git", "checkout", "-q", "a.py"], cwd=self.repo, check=True)
+        lock.with_name("step-2.lock").write_text("")
+        self.cp("done", tid, "2")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.plan(tid)["steps"][1]["snapshot"], head)
+
+    def test_a_worktree_of_a_bare_repository(self):
+        top = Path(self.tmp.name) / "top"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(top / "repo.git")], check=True, capture_output=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "side", str(top / "wt")], cwd=top / "repo.git", check=True, capture_output=True)
+        (top / "wt" / "a.py").write_text("x = 'side'\n")
+        env = {**self.env, "CHECKPOINT_ROOT": str(top)}
+        run = lambda *a: subprocess.run([sys.executable, str(SCRIPT), *a], cwd=top / "wt", env=env, capture_output=True, text=True)  # noqa: E731
+        tid = run("init", "--title", "bare", "--step", "x").stdout.strip()
+        r = run("done", tid, "1")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        got = subprocess.run(["git", "show", f"refs/checkpoints/{tid}/step-1:a.py"], cwd=top / "wt", capture_output=True, text=True)
+        self.assertEqual(got.stdout, "x = 'side'\n")
+
+
+class TestTwoAtOnce(TestCheckpoint):
+    def test_steps_done_at_the_same_time_all_count(self):
+        n = 12
+        (self.repo / "a.py").write_text("x = 7\n")              # git takes the index for a moment to save that
+        tid = self.cp("init", "--title", "many", *[x for i in range(n) for x in ("--step", f"s{i}")])
+        said = [subprocess.Popen([sys.executable, str(SCRIPT), "done", tid, str(i + 1), "--note", f"n{i}"], cwd=self.repo, env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(n)]
+        for x in said:
+            self.assertEqual((x.communicate(timeout=60)[1], x.returncode), ("", 0))
+        self.assertEqual([(s["status"], s["note"]) for s in self.plan(tid)["steps"]], [("done", f"n{i}") for i in range(n)])
+        self.assertTrue(all(s["snapshot"] for s in self.plan(tid)["steps"]))
+        self.assertEqual([f for f in os.listdir(self.repo / ".ccx" / "tasks" / tid) if f.endswith(".tmp")], [])
+
+    def test_reading_writes_nothing(self):
+        """A brief that was being read put the plan back as it was before a step that was done meanwhile."""
+        tid = self.cp("init", "--title", "read", "--step", "a")
+        d = self.repo / ".ccx" / "tasks" / tid
+        before = {f.name: (f.read_bytes(), f.stat().st_mtime_ns) for f in d.iterdir()}
+        self.assertIn("[ ] 1. a", self.cp("brief", tid))
+        self.cp("status", tid)
+        self.assertEqual({f.name: (f.read_bytes(), f.stat().st_mtime_ns) for f in d.iterdir()}, before)
+
+    def test_one_who_waits_too_long_writes_nothing_and_says_so(self):
+        spec = importlib.util.spec_from_file_location("checkpoint_two_at_once", SCRIPT)
+        cp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cp)
+        tid = self.cp("init", "--title", "busy", "--step", "a")
+        with mock.patch.object(cp, "root", return_value=self.repo), cp.changing(tid) as t:
+            t.step(1)["note"] = "mine"
+            with self.assertRaisesRegex(SystemExit, "nothing was written"), cp.changing(tid, wait=0.1):
+                self.fail("two at once")
+            t.save()
+        self.assertEqual(self.plan(tid)["steps"][0]["note"], "mine")
 
 
 if __name__ == "__main__":

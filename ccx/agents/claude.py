@@ -375,10 +375,23 @@ def paid_overflow(info: dict) -> bool | None:
 # set there is not read, nor one in --agents JSON or in an environment variable.
 MODEL_ARGS = finder(long=("--model",), listy=("--fallback-model",))
 
+def mcp_servers() -> dict:
+    """What `claude mcp add-json -s user` writes to (claude 2.1, seen 2026-12-26)."""
+    home = claude_home()
+    old = home / ".config.json"             # an old version's place, still used where it exists
+    f = old if old.exists() else (home if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home()) / ".claude.json"
+    try:
+        got = json.loads(f.read_text(encoding="utf-8")).get("mcpServers")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
 ADAPTER = Adapter(
     name="claude", vendor="anthropic", support="official", tested_version="2.1.309",
     build=claude_invocation, parse=parse_claude,
     login_argv=("auth", "status"), home=claude_home,
+    mcp_servers=mcp_servers, mcp_remove=("mcp", "remove", "-s", "user"),
     session_files="<CLAUDE_CONFIG_DIR>/projects/<folder slug>/<session>.jsonl; its own sub-agents in "
                   "<session>/subagents/agent-*.jsonl",
     context="ccx.context_share:CLAUDE",
