@@ -81,14 +81,20 @@ def _written_inside(folder: Path, ts: float) -> bool:
 
 # ---- files that were there before the run, which git does not track ----
 
-def keep_ends(repo: Path, run_dir: Path, snap: dict) -> dict[str, str]:
-    """{name: git's id of its text} of the untracked files that the run, which ends now, changed: git keeps what it left there, so
-    that a later change can be told from it (`Join`). Only where the files were copied at its start; never of one that may hold a key."""
+def keep_ends(repo: Path, run_dir: Path, snap: dict) -> dict:
+    """{end_texts: {name: git's id of its text}} of the untracked files that the run, which ends now, changed: git keeps what it left
+    there, so that a later change can be told from it (`Join`); end_texts_tree: a tree of them all, by which ccx/snapshots.py keeps them
+    from being cleaned up. Only where the files were copied at its start; never of one that may hold a key."""
     if not (notkept.copies(run_dir)[0] or {}).get("tree"):
         return {}
     ended = snap["end_marks"]
-    return blobs(repo, [n for n, mark in snap["untracked_marks"].items() if mark is not None and ended.get(n) not in (None, mark)
+    kept = blobs(repo, [n for n, mark in snap["untracked_marks"].items() if mark is not None and ended.get(n) not in (None, mark)
                         and not is_key(unquoted(n))], keep=True)
+    rows = "".join(f"100644 blob {x}\t{i}\n" for i, x in enumerate(sorted({*kept.values()})))
+    try:
+        return {"end_texts": kept, **({"end_texts_tree": _git(repo, "mktree", data=rows.encode()).decode().strip()} if kept else {})}
+    except subprocess.CalledProcessError:           # then git may clean them up in some weeks, and undo refuses where it needs them
+        return {"end_texts": kept}
 
 
 def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, str | list]], list[str], dict[str, tuple]]:

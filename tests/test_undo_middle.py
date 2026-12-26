@@ -162,6 +162,18 @@ def test_who_made_it_a_program(proj, who):  # noqa: F811
     assert code == 0 and bool((proj.work / "a.txt").stat().st_mode & 0o100) is (who == "person"), out
 
 
+def test_git_cleaned_up_in_between(proj):  # noqa: F811
+    """What a run left in a file that git does not track is kept from `git gc` like the copy from its start."""
+    proj.put({"notes.txt": LINES})
+    run = write(proj, sets("notes.txt", 5, b"by the run\n"))
+    proj.git("gc", "-q", "--prune=now")
+    person(proj.work, "notes.txt", 40, b"mine\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"], out
+    rows = LINES.splitlines(True)
+    assert (proj.work / "notes.txt").read_bytes() == b"".join([*rows[:40], b"mine\n", *rows[41:]])
+
+
 def test_a_picture_is_not_guessed_at(proj):  # noqa: F811
     proj.put({"p.bin": bytes(range(256)) * 9})
     proj.git("add", "p.bin"), proj.git("commit", "-qm", "start")

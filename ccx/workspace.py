@@ -1397,7 +1397,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
                 if isinstance(snap.get("untracked_marks"), dict):
                     snap["end_marks"] = marks_of(Path(str(snap["repo"])), snap["untracked_marks"])
-                    snap["end_texts"] = undoback.keep_ends(Path(str(snap["repo"])), run_dir, snap)
+                    snap.update(undoback.keep_ends(Path(str(snap["repo"])), run_dir, snap))
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
                 first = snap.get("began_in") or (snap.get("chain_gap") or {}).get("after") or run_dir.name
@@ -1551,7 +1551,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_texts", "end_ts", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_texts", "end_texts_tree", "end_ts", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
