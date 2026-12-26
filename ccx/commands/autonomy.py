@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
-from .. import autonomy, projects
+from .. import autonomy, ledger, onlyperson, project, projects
 from ..config import load_config, paths
 from .common import _out
 from .delegation import merge_asking
@@ -29,6 +30,25 @@ def _which(a) -> None:
     a.project = before if a.project is None else a.project
 
 
+def _for_the_person(p, cfg: dict, run_id: str, out: dict) -> dict:
+    """A merge into a protected branch goes to the person: when `ccx q accept` would do it with their yes, its line is put on their
+    list (an AI in the lead typed this) or said; else what it says is in the way."""
+    from ..accept import accept
+    repo, into = out.get("repo"), out.get("into")
+    if not repo or not into or not autonomy.protected(Path(repo), into, autonomy.settings(cfg)["protected"]):
+        return {}
+    given = Path(ledger.load_run(p, run_id).get("asked_in") or repo)
+    root = project.find_root(given if given.is_dir() else Path(repo)) or Path(repo)
+    seen, _ = accept(p, cfg, root, [run_id], dry_run=True, into_protected=True)
+    if not seen.get("plan"):
+        said = "; ".join(str(x.get("why")) for x in seen.get("refused") or []) or str(seen.get("error") or "it does not say why")
+        return {"next": f"the person can not take it in yet either: {said}"}
+    line, kept = onlyperson.leave(p, "merge", root, ["q", "accept", run_id, "--into-protected"])
+    how = f"`{line}`" if line else f"`ccx q accept {run_id} --into-protected`, typed in the project"
+    return {"kept_for_the_person": True, "next": "do not try another way: say in your answer that this waits for the person; `ccx now` "
+            f"shows it to them, and {how} does it once they agree"} if kept else {"next": f"when you agree: {how}"}
+
+
 def cmd_autonomy(a) -> int:
     _which(a)
     p = paths()
@@ -48,6 +68,8 @@ def cmd_autonomy(a) -> int:
             raise ValueError(f"no single project named {a.project!r} in the list of projects; nothing was merged. "
                              "`ccx projects` shows them")
         info, out = merge_asking(p, a.run_id, cfg, e, apply=a.apply)
+        if a.apply and not out.get("merged"):
+            out |= _for_the_person(p, cfg, a.run_id, out)
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2
     _out(autonomy.overview(p, cfg, a.project))

@@ -2440,6 +2440,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `unfinished.queue` and `next` name the folder to settle it in (#1290).
   `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
   cannot tell which one that was, it merges nothing and says so (#1289).
+  Into a protected branch it never merges. With `--apply`, typed by an AI that leads, the request goes on the person's list
+  (`ccx now`, `kept_for_the_person`) with the line `ccx q accept RUN --into-protected`, which does it once they typed it; what that
+  accept would refuse now is not put there, and `next` says what is in the way.
   It goes by the strictest of every project from the folder the run was given in (`asked_in` in its record where that is not its `cwd`) up to the top
   of that working tree (in its main checkout too, when it is a linked worktree): level, leave to merge, rules on approval.
   `--project NAME` asks NAME as well, never instead. A submodule that is not listed itself goes by the nearest project

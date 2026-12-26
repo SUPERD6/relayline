@@ -327,6 +327,14 @@ def _through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
+def leave(p, what: str, folder, argv: list[str]) -> tuple[str | None, bool]:
+    """For a command that only the person's own one does, `ccx *argv` in this folder: it is put on their list when an AI in the
+    lead typed this. -> (the line to type, is it on the list)."""
+    from types import SimpleNamespace
+    row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
+    return row["line"], _keep(p, row, "", who_types())
+
+
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths

@@ -2,6 +2,7 @@
 at each level, and the conditions of the L2 merge. Fake CLIs only, git in temp folders."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -13,7 +14,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import automerge, autonomy, cli, delegate, events, jsonfile, ledger, oslock  # noqa: E402
+from ccx import automerge, autonomy, cli, delegate, events, jsonfile, ledger, onlyperson, oslock, queue as wq, waiting  # noqa: E402
+from ccx.agents import all_adapters  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
@@ -794,3 +796,62 @@ def test_a_refusal_for_content_says_what_to_do_next(tmp_path):
     (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
     why = " ".join(automerge.merge(paths(), run_id, L2)["why_not"])
     assert f'git -C "{wt}" status' in why and f"ccx resume {run_id}" in why and "#1071" in why, why
+
+
+def typed(capsys, *argv):
+    code = cli.main([str(x) for x in argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def nobody_leads(monkeypatch):
+    for var in {v for ad in all_adapters() for v in ad.lead_env}:
+        monkeypatch.delenv(var, raising=False)
+
+
+def protected_run(tmp_path, **kw):
+    repo, run_id = repo_with_run(tmp_path, branch="main", **kw)
+    f = paths().runs / run_id / "run.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "mode": "write", "asked_in": str(repo)}), encoding="utf-8")
+    return repo, run_id
+
+
+def test_a_merge_into_a_protected_branch_that_an_ai_in_the_lead_typed_waits_for_the_person(tmp_path, monkeypatch, capsys):
+    """And the line on their list does it once they typed it."""
+    repo, run_id = protected_run(tmp_path)
+    before = git(repo, "rev-parse", "HEAD")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id)
+    assert code == 2 and "kept_for_the_person" not in out and onlyperson.waiting(paths()) == ([], 0)       # it only looked
+    for _ in range(2):                                                       # asked again: still one
+        code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+        assert code == 2 and not out["merged"] and out["kept_for_the_person"] is True and any("is protected" in x for x in out["why_not"])
+        (row,), _ = onlyperson.waiting(paths())
+    assert row["what"] == "merge" and row["who"] == "claude" and row["line"] in out["next"]
+    assert git(repo, "rev-parse", "HEAD") == before and not wq.load(repo)["items"]
+    assert any(row["line"] in str(x) for x in waiting.asks(paths())[0])
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, *shlex.split(row["line"])[1:])
+    assert code == 0 and [x["run"] for x in out["accepted"]] == [run_id], out
+    assert "y2 = 2" in git(repo, "show", "main:a.py") and onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_who_else_types_a_merge_into_a_protected_branch(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path)
+    nobody_leads(monkeypatch)
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")        # the person: told the line, no need to keep it
+    assert code == 2 and f"q accept {run_id} --into-protected" in out["next"] and "kept_for_the_person" not in out
+    assert onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_what_the_person_could_not_take_in_either_is_not_put_on_their_list(tmp_path, monkeypatch, capsys):
+    repo, run_id = protected_run(tmp_path, check=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and "did not end well" in out["next"] and onlyperson.waiting(paths()) == ([], 0), out
+
+
+def test_a_refusal_for_another_reason_stays_as_it_was(tmp_path, monkeypatch, capsys):
+    repo, run_id = repo_with_run(tmp_path, lines=300)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    code, out = typed(capsys, "autonomy", "merge", run_id, "--apply")
+    assert code == 2 and "next" not in out and onlyperson.waiting(paths()) == ([], 0), out
