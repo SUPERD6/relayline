@@ -128,6 +128,11 @@ def about_open_work(p, rec: dict) -> bool:
     return work is not None and said(work) is None and not work.get("dismissed")
 
 
+def left_in(rec: dict) -> list[dict]:
+    """What the receipt of a later run of the same work names as well (`work_left`): what this one's agents left running."""
+    return [*({"left_running": a["left_running"]} for a in ledger.attempts_of(rec) if a.get("left_running")), *(rec.get("work_left") or [])]
+
+
 def carried(rec: dict, work: dict) -> dict:
     """`rec`, which only read, with what `work` came to. `work_run` names that one. Never written back."""
     out = {k: v for k, v in rec.items() if k not in OF_THE_WORK}
@@ -148,7 +153,7 @@ def carried(rec: dict, work: dict) -> dict:
         for k in OF_THE_CHECK:
             out.pop(k, None)
         out |= {k: work[k] for k in OF_THE_CHECK if k in work}
-    left = [{"left_running": a["left_running"]} for a in ledger.attempts_of(work) if a.get("left_running")]
+    left = left_in(work)
     return {**out, "work_run": work.get("run_id"), **({"work_left": left} if left else {})}     # `attempts` stay its own
 
 
