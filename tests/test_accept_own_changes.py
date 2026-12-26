@@ -710,6 +710,19 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
                 self.tearDown()
                 self.setUp()
 
+    def test_gone_on_with_many_times(self):
+        """Its own runs, however many: none of them is another piece's."""
+        q, wt = self.one()
+        last = self.item(q)["run"]
+        for n in range(23):
+            rid = f"{self.item(q)['run']}-r{n:02}"
+            d = self.p.runs / rid
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"run_id": rid, "resumed_from": last, "cwd": str(wt), "mode": "write", "to": "codex", "ok": True, "kind": "ok",
+                                                    "state": "finished"}), encoding="utf-8")
+            last = rid
+        self.assertEqual(acc.own_end(self.p, self.work, self.item(q)), (None, None, None))
+
     def test_a_permission_given_beforehand(self):
         q, q2 = self.two()
         op = {"kind": "merge", "project": str(self.work), "payload": {"ids": [q], "check": "x"}}

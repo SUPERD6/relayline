@@ -1151,20 +1151,26 @@ def _is_ignore_file(name: str) -> bool:
 
 
 def _rules_in(repo: Path, name: str) -> str:
-    """The lines that say something in this .gitignore, or in `.git/info/exclude` (""); "" when there are none."""
+    """The lines that say something in this .gitignore, or in `.git/info/exclude` (""), each byte as one character; "" when there
+    are none. An OSError when it is there and cannot be read."""
     rc, at = (0, name) if name else _git(repo, "rev-parse", "--git-path", "info/exclude")
     try:
-        text = (repo / at).read_bytes().decode("utf-8", "surrogateescape") if rc == 0 and at else ""
-    except OSError:
+        text = (repo / at).read_bytes().decode("latin-1") if rc == 0 and at and not (name and (repo / at).is_symlink()) else ""
+    except (FileNotFoundError, NotADirectoryError):
         return ""
-    return "".join(x + "\n" for x in text.split("\n") if x.strip() and not x.startswith("#"))
+    return "".join(x + "\n" for x in text.split("\n") if x.strip(" \t\r") and not x.startswith("#"))
 
 
 def _unlisted_rules(repo: Path) -> dict[str, str] | None:
     """{file: its rules} of what tells git to ignore files and is in no list of git's: `.git/info/exclude` ("") and each .gitignore that
     is ignored itself (`.venv/.gitignore` holds `*`), but in no folder that is ignored as a whole. None: git cannot tell."""
     rc, there = _git_z(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--", ":(glob,icase)**/.gitignore")
-    return {n: x for n in ("", *(n for n in there if _is_ignore_file(n) and not n.endswith("/"))) if (x := _rules_in(repo, n))} if rc == 0 else None
+    if rc != 0:
+        return None
+    try:
+        return {n: x for n in ("", *(n for n in there if _is_ignore_file(n) and not n.endswith("/"))) if (x := _rules_in(repo, n))}
+    except OSError:
+        return None
 
 
 def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str], edited: dict, own: dict | None) -> set[str]:
@@ -1213,7 +1219,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str],
         for n, text in {"": _rules_in(repo, ""), **own}.items():                # an older ccx did not note them
             at = work / (n or ".git/info/exclude")
             at.parent.mkdir(parents=True, exist_ok=True)
-            at.write_bytes(text.encode("utf-8", "surrogateescape"))
+            at.write_bytes(text.encode("latin-1"))
         r = subprocess.run([git_exe(work), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
                            env=clean)

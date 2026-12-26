@@ -227,7 +227,7 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     wt, run = Path(it["worktree"]), it.get("run")
     if not run:
         return None, None, None
-    chain = autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run, hops=9999) or [run]
     began = next((n for n, i in enumerate(chain, 1) if (_rec(p, i) or {}).get("continued")), None)
     mine = {*chain[:began], *stillthere.own_runs(it)}                   # not the piece that it went on from in this worktree
     items = [x for i, x in wq.load(root)["items"].items() if i != it["id"]]
@@ -236,10 +236,11 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     if runs is None and any(x.get("worktree") and canonical(x["worktree"]) == canonical(wt) for x in items):
         return None, None, ("ccx cannot read the record of every run here, so another piece may have changed this worktree since "
                             f"(有一次运行的记录读不出来): look for a damaged run.json in {p.runs}, then accept this again")
-    after, back, unclear = [], False, False
+    after, back, unclear = [], False, []
     for r in sorted(r for r in runs or () if r > run and notin.stands(Path(p.runs) / r, _rec(p, r) or {})):
-        line = autonomy.run_chain(p, _rec(p, r) or {}, r)
-        unclear = unclear or not line                       # whose it is cannot be told: the records before it break off
+        line = autonomy.run_chain(p, _rec(p, r) or {}, r, hops=9999)
+        if not line:                                        # whose it is cannot be told: the records before it break off
+            unclear.append(r)
         other = r if not line else next((x for x in line if x in mine or x in theirs or (_rec(p, x) or {}).get("continued")), None)
         if other is None or other in mine:                  # one that somebody ran there for this piece, or beside both
             back = back or bool(after)
@@ -261,7 +262,7 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     if not after:
         return None, None, None
     return None, after, (f"run {after} worked in the same worktree after it, and "
-                         + ("its records do not say for which piece" if unclear else "this piece was worked on again after that" if there
+                         + ("its records do not say for which piece" if after in unclear else "this piece was worked on again after that" if there
                             else "what this piece had left there was not committed by then")
                          + ", so ccx cannot take in the one without the other (同一个副本里后来又做过别的活，分不开): look at that run's changes too. When they "
                          f"are right, `ccx verify {after} --ok 1`, and accept this again; else merge what you want by hand, and then `{_by_hand_said(it)}`")
@@ -1383,7 +1384,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if err:                                                     # it could be told a moment ago
         ledger.append_event(p, {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target, "branch": branch,
                                 "result": "refused", "error": err, "ts": time.time()})
-        return {**row, "key": "refused", "why": err}
+        return {**{k: v for k, v in row.items() if k != "not_with_it"}, "key": "refused", "why": err}
     if not sha:
         sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left)
     if left:

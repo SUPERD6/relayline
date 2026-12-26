@@ -21,7 +21,7 @@ def record(p, run_id: str | None) -> dict | None:
 
 def names(root: Path, *args) -> set[str]:
     rc, out = autonomy._git(root, "-c", "core.quotepath=false", *args)
-    return set(out.splitlines()) if rc == 0 else set()
+    return {x for x in out.split("\n") if x} if rc == 0 else set()       # git quotes a "\n" in a name, and no other line end
 
 
 def merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
@@ -157,8 +157,12 @@ def out_again(root: Path, base: str, work: str, tip: str) -> tuple[bool | None, 
                     for at in (work, tip))                                      # {file: the id of its text, zeros when it is gone}
     texts = {x for x in brought.values() if x.strip("0")}
     files = {*brought} & {*now} | {n for n, x in now.items() if x in texts}     # by its text too: it may have another name by now
-    if not files and None not in (_apart(root, base, work), _apart(root, base, tip)):
-        return True, files
+    if not files:                                                               # under another name and edited there
+        moved = (x.split("\t") for x in names(root, "diff-tree", "-r", "-M", "--diff-filter=R", "--no-abbrev", work, tip))
+        files = {new for _, old, new in moved if old in brought}
+    if not files:
+        known = _apart(root, base, tip) is not None and _apart(root, base, work) == bool(brought)
+        return True if known else None, files
     tree = merge_tree(root, tip, base, f"--merge-base={work}")          # would taking it out change nothing?
     return _is_tree(root, tree, tip) if tree else None, files
 
