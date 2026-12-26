@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, lead, ledger, notin, own_files, plan_check,
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
                queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
@@ -1038,6 +1038,8 @@ def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple
     held = None if here else _held(root, target, ref)
     if held or now != head:
         return held or f"{target} is not at {head[:12]} any more", _moved(root, target, ref, head)
+    if here and (there := inway.by_tree(root, head, prev)) != []:     # made since, where the merge had removed a file
+        return autonomy.in_way(there), _moved(root, target, ref, head)
     rc, msg = autonomy._git(root, "update-ref", "-m", f"ccx q accept: take {head[:12]} back", ref, prev, head)
     if rc != 0:
         return msg[-300:], _moved(root, target, ref, head)
@@ -1399,6 +1401,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     "not checked, not accepted")}
             if moved:
                 return refused(changed(moved))
+            if "in_way" in m:
+                return refused(m["error"])
             files = m["conflicts"]
             why = (f"conflict in {', '.join(map(autonomy.shown, files))} with what is already on {target}; merge "
                    "aborted, nothing changed"

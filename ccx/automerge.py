@@ -257,7 +257,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                      f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
     # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
-    # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
+    # the last look, so that only merge_branch's own look at the files in the way runs between that look and `git merge`.
     # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
     had = autonomy.already_in(repo, sha, target, head0)
     if had:
