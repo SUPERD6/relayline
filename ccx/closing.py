@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
-from .transcript import claude_project_dirs
+from .transcript import claude_project_dirs, of_another_folder
 
 SCHEMA = "ccx.tidy.v1"
 _NAMED_MAX = 20
@@ -253,7 +253,8 @@ def _chats(p: Paths, root: Path, here: list[dict], going_on: set[str]) -> tuple[
             count[agent or "?"] = count.get(agent or "?", 0) + 1
     known = {sid for pairs in said.values() for _, sid in pairs}
     out = [{"tool": a, "whose": "ccx", "count": n, "action": "archive"} for a, n in sorted(count.items())]
-    own = len({f.stem for d in claude_project_dirs(root) for f in d.glob("*.jsonl")} - known)
+    own = len({f.stem for d in claude_project_dirs(root) for f in d.glob("*.jsonl")
+               if f.stem not in known and not of_another_folder(f, root)})
     out.append({"tool": "claude", "whose": "you", "count": own, "action": "by_hand",
                 "how": "in the desktop app: Archive, on the conversation. Claude Code itself deletes conversations of its "
                        "command line that were not used for 30 days (its setting cleanupPeriodDays)"})

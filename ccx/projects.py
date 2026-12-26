@@ -912,6 +912,8 @@ def _is_absolute(words: str) -> bool:
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one. A whole path names the project in that very folder or none."""
+    if os.name == "nt":                     # Git Bash writes D:\\x as /d/x
+        words = re.sub(r"^\s*/([A-Za-z])(?=/|$)", r"\1:/", words)
     e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")

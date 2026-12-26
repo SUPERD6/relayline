@@ -1262,11 +1262,12 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
+        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+        brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
 
         def _tell():
             try:
-                # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-                proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
+                proc.stdin.write(brief)
                 proc.stdin.close()
             except (BrokenPipeError, OSError):
                 pass

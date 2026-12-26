@@ -32,13 +32,14 @@ from pathlib import Path
 
 from .jsonfile import atomic_json
 from . import tailread, zstdlines
-from .agents.dsh import _dsh_sessions
+from .agents.dsh import _dsh_sessions, elsewhere
 from .memory import log_lines
 from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
 NEWEST_ASK = 3000                # the person's latest request, kept nearly whole
 TURN_CHARS = 400                 # one hook turn: a line or two per other tool
+PLACES_KEPT = 50                 # sessions a reader remembers the project of
 RECENT_SEC = 2 * 3600            # "open" session: written to in the last two hours
 FIRST_LOOK_SEC = 30 * 60         # a reader's first look shows the last half hour, not the whole history
 HEADER = ("[ccx shared work context: {what}. Extracted by code from the session file, so it can miss or misread "
@@ -335,7 +336,7 @@ class Reader:
     events(path, skip_sub) -> [{"ts", "who", "kind": ask|decision|said|plan|file, "text"}], oldest first; None = the file
         cannot be decoded on this machine (`cannot_decode` says why). skip_sub: give [] for a ccx sub-run's session,
         when its file says so.
-    find(root, exclude, session, since_mtime, known) -> Path | None: its newest main session in that folder, or the one
+    find(root, exclude, session, since_mtime, places) -> Path | None: its newest main session in that folder, or the one
         named; None = the adapter's `sessions` reader finds it.
     session_id(path) -> str: the id shown for that file.
     tail(text) -> events: the same from a piece of the file, when it is JSON lines only ever appended to: the per-turn
@@ -347,27 +348,30 @@ class Reader:
     cannot_decode: str = "its session file cannot be read here"
 
 
-def _dsh_elsewhere(f: Path, root: Path) -> bool:
+def _dsh_here(f: Path, root: Path, places: dict) -> bool:
     """dsh's folder name leaves out what is no letter or digit, so two projects can share one: the session's first line
-    says where it was opened. One that does not say, or cannot be read here, is taken as this project's."""
-    try:
-        cwd = json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd")
-        return isinstance(cwd, str) and Path(cwd).resolve() != root.resolve()
-    except (ValueError, AttributeError, OSError, RuntimeError):
-        return False
+    says where it was opened. To read that starts a program, so `places` keeps the answer, or, when there is none (it
+    then counts as this project's), when the file was last written."""
+    key, at = str(f), f.stat().st_mtime
+    if not isinstance(places.get(key), bool) and places.get(key) != at:
+        try:
+            other = elsewhere(json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd"), root)
+        except (ValueError, AttributeError):
+            other = None
+        places[key] = at if other is None else not other
+    return places[key] is not False
 
 
 def _find_dsh(root: Path, exclude: set[str], session: str | None = None, since_mtime: float | None = None,
-              known: str | None = None) -> Path | None:
-    """`known`: a file found here before. To see where one belongs a program is started, so that one is not opened again
-    and one last written before `since_mtime`, which the caller drops, not at all."""
+              places: dict | None = None) -> Path | None:
+    places = {} if places is None else places
     for f in _dsh_sessions(root):
         sid = f.parent.name
-        if since_mtime and f.stat().st_mtime < since_mtime:
-            return None
         if session and session not in sid:
             continue
-        if session or sid not in exclude and (str(f) == known or not _dsh_elsewhere(f, root)):
+        if since_mtime and f.stat().st_mtime < since_mtime:
+            return None
+        if session or sid not in exclude and _dsh_here(f, root, places):
             return f
     return None
 
@@ -415,16 +419,16 @@ def not_supported(agent: str) -> str:
 
 # ------------------------------------------------------------------ finding a session
 def find(agent: str, root: Path, session: str | None = None, exclude: set[str] | None = None,
-         since_mtime: float | None = None, known: str | None = None) -> Path | None:
+         since_mtime: float | None = None, places: dict | None = None) -> Path | None:
     """`agent`'s newest main session in this project (or the given one). Not a ccx sub-run, not `exclude`; None also
-    for a tool ccx has no reader for. `since_mtime`: sessions of Codex and dsh last written before it are not looked at (nor
-    their first line read). `known`: the file this returned before, for a reader that must start a program to look into one."""
+    for a tool ccx has no reader for. `since_mtime`: sessions last written before it are not looked at (nor their
+    first line read). `places`: what a reader found out about where its files belong, kept from one look to the next."""
     from . import sessions
     from .config import lead_name
     r = reader_of(agent)
     exclude = set(exclude or ())
     if r and r.find:
-        return r.find(root, exclude, session, since_mtime, known)
+        return r.find(root, exclude, session, since_mtime, places)
     s = sessions.of(lead_name(agent))
     if session and s and s.session_file:           # by id: wherever its folder is (a worktree, a subfolder)
         return s.session_file(session)
@@ -746,7 +750,12 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
             continue
         subs = _sub_sessions(p) if subs is None else subs
         seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
-        f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, known=seen.get("file"))   # an older one is dropped just below
+        places = dict(seen["places"]) if isinstance(seen.get("places"), dict) else {}
+        before = dict(places)
+        f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, places=places)   # an older file is dropped just below anyway
+        kept = {"places": dict(list(places.items())[-PLACES_KEPT:])} if places else {}
+        if places != before:
+            cur[agent] = seen = {**seen, **kept}
         if f is None or now - f.stat().st_mtime > RECENT_SEC:
             continue
         if seen.get("file") == str(f) and seen.get("mtime", 0) >= f.stat().st_mtime:
@@ -763,7 +772,7 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         if got is None:
             evs = read_events(agent, f) or []
             new = [e for e in evs if e["ts"] > (since or 0)]
-            cur[agent] = {"file": str(f), "mtime": f.stat().st_mtime, "ts": max([e["ts"] for e in evs] or [now])}
+            cur[agent] = {"file": str(f), "mtime": f.stat().st_mtime, "ts": max([e["ts"] for e in evs] or [now]), **kept}
         else:
             new, cur[agent] = got
         bits = []

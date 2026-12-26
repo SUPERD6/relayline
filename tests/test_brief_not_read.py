@@ -4,6 +4,8 @@ import sys
 import threading
 import time
 
+import pytest
+
 from ccx.cliparts import Invocation
 from ccx.runners import execute
 
@@ -32,6 +34,14 @@ def test_stop_counts(tmp_path):
     (oc, _, _), took = run(tmp_path, 300, stop=stop)
     assert oc.kind == "user_stopped", oc.error
     assert took < 25
+
+
+def test_a_task_that_cannot_be_written_ends_at_once(tmp_path):
+    inv = Invocation(argv=[sys.executable, "-c", "import time; time.sleep(60)"], stdin="\udcff", cwd=tmp_path)
+    began = time.monotonic()
+    with pytest.raises(UnicodeEncodeError):
+        execute("claude", inv, 50, dict(os.environ))
+    assert time.monotonic() - began < 25
 
 
 def test_one_that_answers_before_it_reads_is_read(tmp_path):

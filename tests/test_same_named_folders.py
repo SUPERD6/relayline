@@ -3,6 +3,7 @@ so two projects can share one: a conversation counts for the folder it says it w
 import json
 import os
 import re
+import time
 
 import pytest
 
@@ -57,7 +58,9 @@ def test_none_of_its_own_is_none(two):
     lambda here, away: [said("a", away), said("b", here)],               # begun elsewhere, gone on with here
     lambda here, away: [said("a", away)],
     lambda here, away: [said("a", here), said("b", here / "sub")],
-], ids=["says nothing", "gone on here", "brought here", "went into a subfolder"])
+    lambda here, away: [said("a", here.with_name("项目丙"))],
+    lambda here, away: [said("a", "no\0folder"), said("b", ["x"]), said("c", here)],
+], ids=["says nothing", "gone on here", "brought here", "went into a subfolder", "renamed since", "no folder's name"])
 def test_what_was_found_before_is_still_found(two, tmp_path, records):
     home, here, _ = two
     claude(home, here, "mine", 1000, *records(here, tmp_path / "quite-another-name"))
@@ -95,10 +98,46 @@ def test_dsh_says_it_in_its_first_line(two, monkeypatch):
         return f and f.parent.name
     assert (found(here), found(there)) == ("session-1", "session-2")
     assert found(here, session="session-2") == "session-2"
+    away = here.parent / "quite-another-name"
+    away.mkdir()
+    for moved in (away, here.with_name("项目丙")):                        # brought here; renamed since
+        where[next(f for f in where if "session-2" in f)] = moved
+        assert found(here) == "session-2"
     opened.clear()
-    last = next(f for f in where if "session-2" in f)
-    assert found(there, known=last) == "session-2" and opened == []      # looking into one starts a program: not each turn
     assert found(there, since_mtime=3000) is None and opened == []
     for unread in (None, [], ["no record"], ["[]"], ['{"type": "session"}']):
         monkeypatch.setattr(context_share, "dsh_lines", lambda f, got=unread: got)
         assert found(here) == "session-2"                                # cannot be told: as before
+
+
+def test_a_turn_does_not_look_into_it_again(two, monkeypatch):
+    """To read a dsh file starts a program, and the hook of a turn has two seconds."""
+    from ccx.config import Paths
+    home, here, there = two
+    now = time.time()
+    f = dsh(there, "session-2", now)
+    opened = []
+
+    def lines(path):
+        opened.append(path)
+        return [json.dumps({"type": "session", "cwd": str(there)}), json.dumps(
+            {"type": "user/message", "time": int(now * 1000), "data": {"content": [{"type": "text", "text": "their words"}]}})]
+    monkeypatch.setattr(context_share, "dsh_lines", lines)
+    cursor = here / ".ccx" / "seen" / "others.claude.json"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text(json.dumps({"deepseek": {"file": str(f), "mtime": 1, "ts": 1}}), encoding="utf-8")     # an earlier ccx took it
+
+    def turn(folder):
+        return context_share.turn_delta(Paths(home), folder, "claude", others=["deepseek"])
+    assert (turn(here), len(opened)) == ("", 1)
+    os.utime(f, (now + 5, now + 5))                                      # it is still being written to
+    assert (turn(here), len(opened)) == ("", 1)
+    assert "their words" in turn(there)
+    opened.clear()
+    assert (turn(there), opened) == ("", [])
+
+
+def test_an_old_conversation_is_not_opened_for_a_turn(two):
+    home, here, _ = two
+    claude(home, here, "mine", 1000, said("a", here))
+    assert (newest(home, here, since_mtime=999), newest(home, here, since_mtime=1001)) == ("mine", None)
