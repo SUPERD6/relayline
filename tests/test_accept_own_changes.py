@@ -660,7 +660,7 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
                     self.resume(q, lambda wt: (Path(wt) / "fix.txt").write_text("1\n", encoding="utf-8"), "zz")
                 run = self.item(q2)["run"]
                 why = self.stops(q, f"run {run} worked in the same worktree", f"ccx verify {run} --ok 1")
-                self.assertIn("again after that" if how == "worked on again" else "not committed by then", why)
+                self.assertIn("again after that" if how == "worked on again" else "not there as a commit of its own", why)
                 f = self.p.runs / run / "run.json"
                 f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}), encoding="utf-8")
                 self.lands(q)
