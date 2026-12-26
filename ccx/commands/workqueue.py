@@ -10,11 +10,13 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, waitcount, waitlist, wholejob
+    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
+    waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
@@ -74,9 +76,9 @@ def _cmd_q(a) -> int:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd == "hold":
-        _out(decisions.hold(root, a.id, a.question, a.options))
+        _out(decisions.shown(decisions.hold(root, a.id, a.question, a.options)))
     elif a.q_cmd == "decide":
-        said = decisions.decide(root, a.id, a.answer)
+        said = decisions.shown(decisions.decide(root, a.id, a.answer))
         if news(root):
             said["next"] = "nothing to do: the list goes on by itself with this answer"
         elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
@@ -100,7 +102,7 @@ def _cmd_q(a) -> int:
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
-                out["held"] = questions
+                out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
             if yes:
                 out["nod"] = list(yes.covered)
             if on:
@@ -221,7 +223,7 @@ def _start(a, root: Path) -> int:
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
-        ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+        ready = [{"id": x["id"], "title": viewdata.said(x.get("title")), **({"to": x["to"]} if x.get("to") else {})}
                  for x in wq.ready(view, bool(getattr(a, "gate", False)))]
         plan = {"queue": str(root), "ready": ready}
         if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
@@ -524,7 +526,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += "; question " + decisions.describe(pending)
         if i in previous:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
-        title = str(it.get("title") or "")
+        title = viewdata.said(it.get("title"))
         lines.append(row + (f"  {title[:30]}{'...' if len(title) > 30 else ''}" if title else ""))
     spent = f"${wq.spent(q):.3f}"
     if wq.cost_open(q):                 # not $0.000 for a cost nobody knows (#1564)
@@ -869,7 +871,28 @@ def _none_here(a, p, root: Path) -> dict | None:
     return {"refused": refused, "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
-def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
+def _fixed(p, rec: dict) -> dict | None:
+    """The run whose review this one answers (a fix round)."""
+    try:
+        return ledger.load_run(p, rec["review_of"]) if rec.get("review_of") else None
+    except (OSError, ValueError):
+        return None                              # only how often it climbed there is not counted then
+
+
+def _first_run(p, it: dict) -> str | None:
+    """Of a piece whose last run was the round after a review: the one that did the work."""
+    try:
+        return ledger.load_run(p, it["run"]).get("review_of") if it.get("run") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _one(*a, **k) -> dict:
+    with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
+        return _one_held(held, *a, **k)
+
+
+def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
          cap_since: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
@@ -936,6 +959,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
+        kw = nod.last_start(p, standing, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"])):
             warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
@@ -943,6 +967,18 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
+        from .delegation import Doing, done_before
+        # its `worktree` is where its last run was, not a wish as in a plan: a later try is the same task
+        name = same_task.key_of({**it, "worktree": None, "mode": m["mode"], "mode_source": m["source"]}, root)
+        last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
+        if last and any(last[0] in (x.get("run"), x.get("live"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
+            last = None                    # another piece of this list, in the same words: it is meant
+        before = done_before(p, last)
+        try:
+            held.enter_context(same_task.hold_here(p, name, live))
+        except same_task.Going as e:
+            _dropped_empty_run(p, live)
+            return {"id": it["id"], "status": it["status"], **{k: v for k, v in Doing(e).row.items() if k != "ok"}}
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
@@ -1066,13 +1102,14 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if why:
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec))
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
         if fields["status"] == "todo":
             fields.pop("why", None)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
+               **({"done_before": before} if before else {}),
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
@@ -1819,7 +1856,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
            "spent_usd": wq.spent(q), **wq.spent_unknown(q), "tree": wq.tree(q)}
     questions = decisions.held(q)
     if questions:
-        out["held"] = questions
+        out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
     if no_use := nod.given_up(q):
         out["given_up"] = no_use         # {piece: how often it was tried, and why the last try came to nothing}
     if waits := wq.to_confirm(root):
@@ -2062,7 +2099,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
-                                          pressure=_held_up(last))}
+                                          pressure=_held_up(last), fixed=_fixed(p, last))}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],

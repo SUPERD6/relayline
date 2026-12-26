@@ -44,12 +44,16 @@ def decide(root: Path, question_id: str, answer: str) -> dict:
         question = next((q for q in questions if q["id"] == question_id), None)
         if not question:
             raise ValueError(f"unknown question {question_id}")
+        as_shown = shown(question)["options"]
+        if answer not in question["options"] and as_shown.count(answer) == 1:         # taken from where secrets are masked
+            answer = question["options"][as_shown.index(answer)]
         if "answer" in question:
             if question["answer"] != answer:
                 raise ValueError("answer_conflict")
             return {**question, "already_answered": True}
         if question["options"] and answer not in question["options"]:
-            raise ValueError("answer must be one of: " + ", ".join(question["options"]))
+            raise ValueError("answer must be one of: " + ", ".join(as_shown)
+                             + (" (several are shown as that: give the whole text of the one)" if answer in as_shown else ""))
         question["answer"] = _line(answer)
         queue._append(root, {"ev": "update", "id": i, "questions": questions})
         return question
@@ -65,7 +69,15 @@ def held(q: dict) -> dict:
     return {i: pending for i, it in q["items"].items() if (pending := queue.open_question(it))}
 
 
+def shown(question: dict) -> dict:
+    """The question as a list or a page has it: like the record, with secrets masked."""
+    from .transcript import redact_words
+    return {**question, **{k: redact_words(question[k], commits=True) for k in ("question", "answer") if k in question},
+            "options": [redact_words(x, commits=True) for x in question.get("options") or []]}
+
+
 def describe(question: dict) -> str:
+    question = shown(question)
     choices = f" ({', '.join(question['options'])})" if question["options"] else ""
     return f"{question['id']}: {question['question']}{choices}"
 

@@ -298,7 +298,7 @@ you send:
 | `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
 | `to` | `worker`, may be missing | Another AI or model; missing: the same one in the same conversation |
 | `reviewer` | `worker`, may be missing | Another reviewer |
-| `mode` | `word:mode`, may be missing | Another mode: read first, then write |
+| `mode` | `word:mode`, may be missing | Another mode: read first, then write; missing: as the last round when that waits for an answer, or broke off and `say` is missing too; else as the work |
 | `check` | `text`, may be missing | Another check, by its name |
 | `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
@@ -492,7 +492,7 @@ API-equivalent dollars: an estimate, never a bill.
 | Field | Type | Meaning |
 |---|---|---|
 | `usd` | `usd`, may be missing | Missing: not known, never 0 |
-| `unpriced` | `number`, may be missing | Steps whose cost is not known and not in `usd` |
+| `unpriced` | `number`, may be missing | Steps whose cost is not known, or not all of it: `usd` has only the part that is |
 
 ### `quota`
 

@@ -8,10 +8,11 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from ccx import board, ledger, memory, queue
+from ccx import board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
 from ccx.config import paths
 from ccx.settings import set_setting
 from test_workbench import _linked, _run
@@ -310,6 +311,58 @@ def test_refresh_excludes_closed_work(project):
     board.post(project, "user", "codex", "Yes", reply_to=question["id"])
     queue.update(project, "q1", status="done", verdict=True)
     assert now(project, "--json")["items"] == []
+
+
+def test_a_run_that_stopped_with_a_question_asks_it_in_every_list(project):
+    """`ccx now`, the workbench and the pages called it blocked, and offered "try again" without the question."""
+    p = paths()
+    asked = {"status": "blocked", "summary": "stopped", "open_questions": ["Which zone?", "Keep the old one?"]}
+    _run(p, project, "zone", ok=False, result=asked)
+    _run(p, project, "broke", ok=False, result={"status": "blocked", "summary": "no compiler"})
+    items = {r["run_id"]: r for r in now(project, "--json")["items"]}
+    assert (items["zone"]["group"], items["zone"]["status"], items["broke"]["group"]) == ("waiting", "asks", "stuck")
+    line = next(x for x in now(project).splitlines() if "zone" in x and x.startswith("- "))
+    assert "Which zone? Keep the old one?" in line and 'ccx resume zone "..."' in line
+    rows = {r["run_id"]: r for r in workbench.Desk(p, project, 7).snapshot()["tasks"]}
+    assert (rows["zone"]["status"], rows["zone"]["question"], rows["broke"]["status"]) == ("asks", "Which zone? Keep the old one?", "blocked")
+    event = desk_events._decision(SimpleNamespace(row=rows["zone"], parent=None), "x")
+    assert (event["question"], event["answer_command"]) == ("Which zone? Keep the old one?", "ccx resume zone <text>")
+    rec = ledger.load_run(p, "zone")
+    act = needsyou._asks(rec, None, time.time(), None)
+    assert (act["what"], act["why"][1]["s"]) == ("a_asks", "Which zone? Keep the old one?")
+    assert [b["cmd"] for b in act["buttons"] if b["label"] == "b_answer"] == ['ccx resume zone "..."']
+    assert "b_retry" not in [b["label"] for b in act["buttons"]]
+    assert needsyou._asks(ledger.load_run(p, "broke"), None, time.time(), None)["what"] == "a_failed"
+    _run(p, project, "answered", resumed_from="zone")
+    _run(p, project, "key", ok=False, result={**asked, "open_questions": ['Is --password "hunter2 and more" still right?']})
+    shown = [{r["run_id"]: r for r in workbench.Desk(p, project, 7).snapshot()["tasks"]}["key"]["question"],
+             needsyou._asks(ledger.load_run(p, "key"), None, time.time(), None)["why"][1]["s"], str(now(project, "--json"))]
+    assert not [x for x in shown if "hunter2" in x] and all("still right?" in x for x in shown)          # wherever it is shown
+    assert "zone" not in [r["run_id"] for r in now(project, "--json")["items"]]           # it went on, once
+
+
+@pytest.mark.parametrize("more, what", [
+    ({"kind": "env", "env_error": "CreateProcess failed"}, "a_env"), ({"kind": "check_broken", "check": {"cmd": "x", "broken": "no tests"}}, "a_check_broken"),
+    ({"kind": "needs_write"}, "a_needs_write"), ({"kind": "env", "git_held": ["core.hooksPath"]}, "a_git_held")])
+def test_what_no_answer_helps_is_no_question(project, more, what):
+    """The machine, the check, a permission: that comes first, whatever the AI asked beside it."""
+    p = paths()
+    rec = _run(p, project, "stuck", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Shall I go on?"]}, **more)
+    assert needsyou._asks(rec, None, time.time(), None)["what"] == what
+    row, = workbench.Desk(p, project, 7).snapshot()["tasks"]
+    assert (row["status"], "question" in row) == ("blocked", False)
+
+
+def test_the_line_that_answers_raises_a_cap_that_is_used_up(project):
+    p = paths()
+    rec = _run(p, project, "poor", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
+               max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
+    flag, usd = jobcost.raised(rec)
+    line = f'ccx resume poor "..." {flag} {usd}'
+    assert needsyou._act(rec, None, time.time(), None)["buttons"][0]["cmd"] == line
+    row, = workbench.Desk(p, project, 7).snapshot()["tasks"]
+    assert row["answer_with"] == line
+    assert desk_events._decision(SimpleNamespace(row=row, parent=None), "x")["answer_command"] == line.replace('"..."', "<text>")
 
 
 def test_linked_checkout_sees_main_project_board_and_tasks(project):

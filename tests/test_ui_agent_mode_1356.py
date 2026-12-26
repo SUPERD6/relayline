@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, config, queue, settings, ui, workspace
+from ccx import cli, config, holds, onlyperson, queue, settings, ui, workspace
 from test_ccx import Env
 from test_ui import EVIL, get, put_run
 from test_ui_conv import machine_six
@@ -365,5 +365,53 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
         monkeypatch.setattr(ui, "_agent_strings", original)   # not undo(): that would also drop the test hub
         evaluate("refresh.click(); true")
         browser.wait_for("!!document.querySelector('#tasks article')")
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_waits_and_what_is_left_are_told_in_a_browser(server, tmp_path, monkeypatch):
+    """What waits for the person and is no run (#1198), and a budget of which something spent is not known (#1778)."""
+    root = tmp_path / "project"
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ui, "scratch_roots", lambda p: [])
+    put_run(server.p.hub, "one", root, verdict={"ok": True})
+    queue.add(root, "Known", "task")
+    queue.update(root, "q1", status="done", verdict=True, cost_usd=0.2)
+    queue.set_budget(root, 5)
+    settings.set_setting(server.p, "ui.lang", "en")
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
+    table = agent_words()["en"]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
+
+    def shows(part):
+        browser.evaluate("document.querySelector('#refresh').click(); true")
+        return browser.evaluate(f"document.querySelector('#{part}').innerText")
+    try:
+        browser.call("Page.navigate", {"url": server.url})
+        browser.wait_for("!!document.querySelector('#budget p')")
+        assert table["af_clear"] in shows("decisions") and "$4.80" in shows("budget") and "at most" not in shows("budget")
+        queue.add(root, "Not known", "task")
+        queue.update(root, "q2", status="done", verdict=True, cost_unknown=1)
+        f = server.p.state / "intake.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"issues": {"me/tasks#7": {"number": 7, "title": "Export", "url": "https://github.com/me/tasks/issues/7",
+                                                           "status": "waiting", "question": "Which format?"}}}), encoding="utf-8")
+        onlyperson.leave(server.p, "merge", root, ["q", "accept", "r1", "--into-protected"], ["r1"], ["the check failed"])
+        holds.hold("git", root, look_at=root / ".git" / "config", names=["core.pager"], why="a run changed it", run_id="r1")
+        browser.evaluate("document.querySelector('#refresh').click(); true")
+        browser.wait_for("document.querySelector('#decisions').innerText.includes('Which format?')")
+        said = browser.evaluate("document.querySelector('#decisions').innerText")
+        assert table["ask_t_issue"] in said and "https://github.com/me/tasks/issues/7" in said and table["af_clear"] not in said
+        assert table["ask_t_held"] in said and "--kind git --ok" in said and "{" not in said
+        assert table["ask_against"].replace("{what}", "the check failed") in said
+        assert "at most $4.80" in browser.evaluate("document.querySelector('#budget').innerText")
+        f.write_text("{", encoding="utf-8")                                    # what waits is not known: not called nothing
+        for h in holds.held_all(root):
+            os.unlink(h["file"])
+        browser.evaluate("document.querySelector('#refresh').click(); true")
+        browser.wait_for("!document.querySelector('#decisions').innerText.includes('Which format?')")
+        said = browser.evaluate("document.querySelector('#decisions').innerText")
+        assert table["af_clear"] not in said and "could not be read" in said
     finally:
         browser.close()

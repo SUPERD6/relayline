@@ -251,6 +251,8 @@ def _with_late_reviews(a, run) -> int:
             if a.cmd != "owed" and not (a.cmd == "setup" and a.restore) and ids(p := paths()):       # it waits for no work to run
                 from .latereview import kick
                 kick(p)
+    if a.cmd == "demo" or getattr(a, "demo", False):       # nothing real is started, nor the real hub read
+        return run()
     look()
     try:
         return run()

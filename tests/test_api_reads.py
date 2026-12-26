@@ -9,11 +9,12 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, runroot, viewdata
+from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger, mcp_jobs, projects, queue, queuecopy, runroot, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -112,6 +113,124 @@ class TestReads(AdapterEnv):
         row, = self.ask("look")["jobs"]
         self.assertEqual(row["id"], rid)
         self.assertEqual(self.row(again)["id"], rid)
+
+    def test_what_others_changed_later_is_not_in_the_jobs_change(self):
+        (self.work / "tests").mkdir()
+        (self.work / "tests" / "old.txt").write_text("not in git\n", encoding="utf-8")
+        (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "a.py"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("add x to a.py", FAKE_WRITE="new file.py=x = 1")
+        diff = lambda **more: self.ask("text", {"id": rid, "what": "diff"}, **more)["text"]
+        whole = diff()
+        self.assertTrue(whole.lstrip().startswith("--- /dev/null"), whole)
+        (self.work / "a.py").write_text("somebody = 2\n", encoding="utf-8")                  # git has it
+        (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")                 # git does not
+        (self.work / "tests" / "old.txt").write_text("other text\n", encoding="utf-8")
+        text = diff()
+        self.assertIn("+x = 1", text)
+        for theirs in ("somebody", "a.py", "theirs", "mine.py", "old.txt"):
+            self.assertNotIn(theirs, text)
+        self.assertIn("edited after", text.splitlines()[0])                                  # the same file may be among what was edited
+        self.assertIn("改过", diff(lang="zh").splitlines()[0])
+
+    def test_a_new_file_of_the_job_that_was_edited_later_is_told(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="new.py=x = 1")
+        self.assertNotIn("edited", self.ask("text", {"id": rid, "what": "diff"})["text"])
+        (self.work / "new.py").write_text("x = 1\nsomebody = 2\n", encoding="utf-8")            # git has only its name, before and after
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("edited after", text.splitlines()[0])
+
+    def test_a_commit_is_no_edit(self):
+        (self.work / "a.py").write_text("x = 0\n", encoding="utf-8")
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        git("add", "a.py")
+        git("commit", "-qm", "a")
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        git("commit", "-qam", "taken")
+        self.assertTrue(self.ask("text", {"id": rid, "what": "diff"})["text"].startswith("diff --git"))
+
+    def test_a_commit_of_a_new_file_is_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("add x to a.py", FAKE_WRITE="new file.py=x = 1")
+        git("add", "new file.py")
+        git("commit", "-qm", "taken")
+        text = lambda: self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("+x = 1", text())
+        self.assertTrue(text().lstrip().startswith("diff --git"), text())
+        (self.work / "new file.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertIn("edited after", text().splitlines()[0])
+        git("commit", "-qam", "more")
+        self.assertIn("edited after", text().splitlines()[0])
+
+    def test_a_new_file_of_an_older_ccx_that_kept_no_text_of_it(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="new.py=x = 1")
+        file = self.p.runs / rid / "undo.json"
+        snap = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_blobs", "end_ts", "end_stamps")}), encoding="utf-8")
+        self.assertIn("not known how the job left", self.ask("text", {"id": rid, "what": "diff"})["text"].splitlines()[0])
+
+    def test_a_new_file_outside_the_jobs_folder_is_named(self):
+        for d in ("sub", "shared"):
+            (self.work / d).mkdir()
+            (self.work / d / "old.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "sub", "shared"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--cwd", str(self.work / "sub"), "add x", FAKE_WRITE="../shared/new.py=x = 1")
+        (self.work / "shared" / "theirs.py").write_text("somebody = 3\n", encoding="utf-8")
+        text = lambda **more: self.ask("text", {"id": rid, "what": "diff"}, **more)["text"]
+        self.assertIn("shared/new.py", text().splitlines()[0])                      # not an empty change
+        self.assertNotIn("+x = 1", text())                                          # whose it is nobody can say for certain
+        self.assertNotIn("theirs", text())
+        self.assertIn("没进 Git", text(lang="zh"))
+        self.assertIn("shared/new.py", self.for_an_ai(rid))
+
+    def for_an_ai(self, rid):
+        jobs = SimpleNamespace(p=self.p, _later_edits=lambda rec: "", _apart=mcp_jobs.Jobs._apart)
+        return mcp_jobs.Jobs._part(jobs, rid, ledger.load_run(self.p, rid), "diff")
+
+    def test_a_new_file_outside_the_folder_in_a_copy_of_its_own_is_shown(self):
+        for d in ("sub", "shared"):
+            (self.work / d).mkdir()
+            (self.work / d / "old.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "sub", "shared"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        copy = Path(ledger.load_run(self.p, self.go("--worktree", "add z", FAKE_WRITE="z.py=z = 1"))["cwd"])
+        rid = self.go("--cwd", str(copy / "sub"), "add x", FAKE_WRITE="../shared/new.py=x = 1")
+        for text in (self.ask("text", {"id": rid, "what": "diff"})["text"], self.for_an_ai(rid)):
+            self.assertIn("+x = 1", text)
+            self.assertFalse(text.startswith("("), text)
+
+    def test_an_edit_between_two_rounds_is_told(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        (self.work / "a.py").write_text("x = 1\nsomebody = 2\n", encoding="utf-8")
+        self.ccx("resume", rid, "and y", env={"FAKE_WRITE": "b.py=y = 1"})
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("+y = 1", text)
+        self.assertTrue(text.startswith("("), text[:200])
+
+    def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
+        rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
+                          max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
+        need, = [n for n in self.ask("look")["needs"] if n["kind"] == "question"]
+        self.assertNotIn("in_words", need)                               # it would be refused
+        self.assertIn("--max-usd", need["yourself"])
+        self.assertIn(rid, need["yourself"])
+
+    def test_a_job_that_changed_nothing_has_no_change_of_others(self):
+        rid = self.go("look at a.py", code=2)
+        (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")
+        self.assertEqual(self.ask("text", {"id": rid, "what": "diff"})["text"], "")
+
+    def test_a_change_of_which_the_end_is_not_known_says_so(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        file = self.p.runs / rid / "undo.json"
+        snap = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({k: v for k, v in snap.items() if k != "after"}), encoding="utf-8")
+        (self.work / "mine.py").write_text("later = 3\n", encoding="utf-8")
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("not known how the job left", text.splitlines()[0])
+        self.assertIn("+x = 1", text)
 
     def test_rounds_that_began_in_the_same_second(self):
         for n in range(6):                                              # an id says nothing about which came first
@@ -360,6 +479,14 @@ class TestReads(AdapterEnv):
                                          enumerate([(now - 600, now + 1, 3), (now + 1, now - 5, 5)])), encoding="utf-8")
         self.assertEqual(self.ask("look")["spend"]["spent"], {"usd": 3})
 
+    def test_the_known_part_of_a_cut_off_step_is_counted(self):
+        """What a stopped step surely cost is a part of what the job cost; that there is more is said beside it."""
+        steps = [{"agent": "codex", "ae_usd": 0.5}, {"agent": "codex", "ae_usd": 0.25, "usage_partial": True, "started_at": time.time() - 60}]
+        rid = self.record(attempts=steps)
+        self.assertEqual(self.row(rid)["spent"], {"usd": 0.75, "unpriced": 1})
+        self.record(attempts=steps, state="running", ok=False, result=None, ccx_pid=os.getpid(), ts=max(ledger.midnight() + 1, time.time() - 90))
+        self.assertEqual(self.ask("look")["spend"]["spent"], {"usd": 0.75, "unpriced": 2})             # and the step it is at
+
     def test_a_review_under_way(self):
         rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
         self.record(state="running", label=f"review:{rid}", caller="ccx-review", ephemeral=True, to="claude", first_rung="claude:sonnet:medium",
@@ -374,19 +501,25 @@ class TestReads(AdapterEnv):
     def test_what_waits_for_the_person(self):
         asks = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
         cap = self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, ts=time.time() - 50)
-        self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, ts=time.time() - 30 * 86400)
+        long_ago = {"ts": time.time() - 30 * 86400}
+        old = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, **long_ago)
+        others = [self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, **long_ago),
+                  self.record(result={"status": "blocked", "summary": "x", "open_questions": ["where?"]}, cwd=str(self.work / "gone"), **long_ago)]
         look = self.ask("look")
         needs = {n.get("job"): n for n in look["needs"]}
         self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
+        self.assertEqual((needs[old]["ask"], needs[old]["in_words"]), ("old", True))           # it waits until somebody answers, however long
+        self.assertEqual([x for x in others if x in needs], [])                                 # nothing asked, or nowhere to go on: not for ever
         rows = {j["id"]: j for j in look["jobs"]}
         self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs_you", needs[asks]["id"], "blocked"))
         self.assertEqual([("answer" in rows[x]["can"], needs[x].get("in_words")) for x in (asks, cap)], [(True, True), (False, None)])
         self.no("cannot", "answer", {"need": needs[cap]["id"], "say": "go on", "request_id": "1"})
         self.assertNotIn("answer", self.row(asks, Caller("ai", "claude", self.work))["can"])
-        self.assertEqual(look["counts"]["needs_you"], 2)
+        self.assertEqual(look["counts"]["needs_you"], 3)
         self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
-        self.assertNotIn(asks, {n.get("job") for n in self.ask("look")["needs"]})
+        self.ccx("verify", old, "--ok", "0", "--reason", "other")
+        self.assertEqual([n.get("job") for n in self.ask("look")["needs"]], [cap])
 
     def test_what_is_no_run_waits_too(self):
         r = self.ccx("config", "set", "autonomy.level", "L4", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.record()})

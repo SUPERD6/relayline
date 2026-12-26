@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
-from .transcript import claude_project_dirs, of_another_folder
+from .transcript import claude_project_dirs, of_another_folder, redact_words
 
 SCHEMA = "ccx.tidy.v1"
 _NAMED_MAX = 20
@@ -171,14 +171,15 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
         raise ValueError(f"an entry in it has a form this ccx does not know ({type(e).__name__}: {e})") from e
     for i in q["order"]:
         it = q["items"][i]
+        title = redact_words(str(it.get("title") or ""), commits=True)
         if ask := queue.open_question(it):
-            out.append((i, "decision", f"asks: {ask.get('text') or it.get('title')}"))
+            out.append((i, "decision", f"asks: {ask.get('text') or title}"))
         elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
-            out.append((i, "queue", f"{it.get('title') or i}: is {it.get('status')}"))
+            out.append((i, "queue", f"{title or i}: is {it.get('status')}"))
         elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
             state = "was rejected" if it.get("rejected") else (
                 "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
-            out.append((i, "queue", f"{it.get('title') or i}: {state}"))
+            out.append((i, "queue", f"{title or i}: {state}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):

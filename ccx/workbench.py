@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import notin, waiting, wholejob, workbench_history, workspace
-from .assessment import assess, review_of
+from .assessment import asks, assess, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
 
@@ -45,7 +45,7 @@ def _dict(x) -> dict:
 
 
 def _text(x, limit=2000) -> str:
-    return viewdata._clip(str(x or ""), limit)
+    return viewdata._clip(viewdata.said(x), limit)
 
 
 def _modified(path):
@@ -129,6 +129,8 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
+    if asks(rec) and rec.get("kind") != "needs_write" and not rec.get("git_held") and facts["execution"] == "finished" and item.get("status") not in ("doing", "todo", "split", "dep_blocked"):
+        return "asks", []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
         return "quota", []
     if (facts["execution"] != "finished" or rec.get("stop_requested")
@@ -157,6 +159,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
+    own = rec
     rec = (earlier or wholejob.Earlier(rd.p, load=rd.json_file))(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
@@ -208,6 +211,11 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
         apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
     status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
+    # a question that waits or broke off, about work that was judged since: that dropped it, and the work speaks for itself
+    dropped = (status in ("asks", "quota", "blocked", "partial", "stale", "rework") and not queue.open_question(item) and item.get("status") not in ("todo", "doing", "dep_blocked")
+               and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own))
+    if dropped:
+        status, actions = "history", []
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
@@ -226,11 +234,15 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
            "model": _text(worker.get("model") or rec.get("model"), 128), "mode": rec.get("mode") or item.get("mode"),
            "facts": facts}
     if pending := queue.open_question(item):
+        pending = queue_decisions.shown(pending)
         # A new question is news even when the person has seen this piece before.
         row.update(key=_digest(pid, "question", pending["id"]),
                    status=status if status in ("conflict", "rework") else "asks", actions=[],
-                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
-    return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
+                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending,
+                   answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
+    elif status == "asks":
+        row.update(key=_digest(pid, "question", rid), question=viewdata.said(" ".join(asks(rec))), answer_with=needsyou.answer_line(rec))
+    return Entry(root, row, rec, item, dropped=dropped, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
 
@@ -292,6 +304,7 @@ class Entry:
     after: dict | None = None
     messages: list | None = None
     parent: dict | None = None
+    dropped: bool = False                # a question about work that was judged since
 
     def to_land(self) -> str | None:
         """The command that merges a finished piece whose files are still only on its own branch, as far as the queue
@@ -319,6 +332,8 @@ class Entry:
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
         result, review = _dict(rec.get("result")), review_of(rec)
+        check = _dict(rec.get("check"))
+        check = viewdata.check_view(check and {**check, "tail": viewdata.said(check.get("tail"))})         # before it is cut there
         verdict = self.verdict or {}
         related = []
         for other in entries.values():
@@ -334,8 +349,9 @@ class Entry:
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
                 "files": (result.get("files_changed") or [])[:viewdata.JUDGE_FILES_MAX],
-                "verification": _text(result.get("verification")), "check": viewdata.check_view(_dict(rec.get("check"))),
-                "reviewer": _text(review.get("by")), "issues": (review.get("issues") or [])[:50],
+                "verification": _text(result.get("verification")),
+                "check": check and {k: viewdata.said(v) if isinstance(v, str) else v for k, v in check.items()},
+                "reviewer": _text(review.get("by")), "issues": [viewdata.said(x) if isinstance(x, str) else x for x in (review.get("issues") or [])[:50]],
                 "note": _text(verdict.get("note")), "reason": verdict.get("reason"),
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),

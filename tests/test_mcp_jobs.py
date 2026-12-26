@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import socket
@@ -307,6 +308,23 @@ class TestJobs(JobsEnv):
             codex.call("note", to="claude", text=f"n{i}")
         self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
         self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
+
+    def test_the_end_of_a_long_note_can_be_read(self):
+        c, codex = self.client("look"), self.client("look", actor="codex")
+        since = codex.call("show")["upto"]
+        text = "Look at half.py first.\n" + "x" * 280 + "TAIL"
+        c.call("note", to="codex", text=text)
+        c.call("note", to="codex", text="and then rest")
+        self.assertEqual(codex.call("show", since=since)["notes"], ["claude: " + text, "claude: and then rest"])        # told once: in full
+        short = next(n for n in codex.call("show")["notes"] if "half.py" in n)             # told each time: its beginning, and how to read on
+        self.assertNotIn("TAIL", short)
+        self.assertLess(len(short), 320)
+        again = codex.call("show", since=re.search(r'since "([\d.]+)"', short).group(1))
+        self.assertEqual((again["notes"][0], "jobs" in again), ("claude: " + text, False))
+        c.call("note", to="codex", text='run it with --password "hunter2 and more", then stop')
+        told = codex.call("show", since=again["upto"])["notes"]                         # in full, but no password
+        self.assertNotIn("hunter2", str(told))
+        self.assertIn("then stop", str(told))
 
     def test_an_ai_can_ask_who_can_take_work_now(self):
         c = self.client("look")
@@ -1798,6 +1816,71 @@ class TestJobs(JobsEnv):
         out = c.call("show", id=rid)
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+
+    def test_what_is_committed_after_the_job_hides_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        git("add", "half.py")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())                          # as the job left it
+        (self.repo / "mine.py").write_text("y = 2\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        (self.repo / "mine.py").unlink()
+        self.assertNotIn("edited after", diff())
+        git("add", "notes.txt")                                            # it was there before the job
+        git("commit", "-qm", "mine")
+        self.assertIn("edited after this job", diff())
+
+    def test_what_ccx_writes_down_and_line_ends_of_git_are_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        git("config", "core.autocrlf", "true")                              # as on Windows: git writes a file anew with other line ends
+        own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
+        own.parent.mkdir(parents=True, exist_ok=True)
+        (own.parent / "tracked.md").write_text("one\n", encoding="utf-8")
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
+        git("add", "-f", ".ccx/handoffs/tracked.md", "kept.py")
+        git("commit", "-qm", "ccx's notes")
+        self.env["FAKE_WRITE"] = "half.py=x = 1\n"
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        own.write_text("handed on\n", encoding="utf-8")
+        self.assertIn(".ccx/handoffs/x.md", subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.repo, capture_output=True, text=True).stdout)
+        self.assertNotIn("edited after", diff())
+        (own.parent / "tracked.md").write_text("two\n", encoding="utf-8")
+        self.assertNotIn("edited after", diff())
+        (self.repo / "kept.py").write_text("k = 2\n", encoding="utf-8")      # with one of the project's own, it is told
+        self.assertIn("edited after this job", diff())
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
+        git("add", "half.py", ".ccx/handoffs/x.md")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())
+        (self.repo / "half.py").unlink()
+        git("checkout", "--", "half.py")
+        self.assertIn(b"\r\n", (self.repo / "half.py").read_bytes())
+        self.assertNotIn("edited after", diff())
+        (self.repo / "half.py").write_text("x = 3\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        git("checkout", "--", "half.py")
+        self.assertNotIn("edited after", diff())
+        below = self.repo / "app" / ".ccx" / "x.md"                         # the diff shows this one, so it is told
+        below.parent.mkdir(parents=True)
+        below.write_text("a\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+
+    def test_a_diff_that_git_could_not_give_whole_is_not_shown_as_whole(self):
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.done(c, rid)
+        rec = Paths(self.hub).runs / rid / "undo.json"
+        snap = json.loads(rec.read_text(encoding="utf-8"))
+        rec.write_text(json.dumps({**snap, "base": "0" * 40}), encoding="utf-8")
+        self.assertIn("not read: ", c.call("show", id=rid, part="diff")["diff"])
 
     def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
         """#1558: in the diff when the job changed it; not when only the person did, after the job."""

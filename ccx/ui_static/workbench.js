@@ -600,6 +600,8 @@
   };
   // Finished work not merged yet, as far as ccx knows (the server says which): what is missing, and how.
   function guide(r) {
+    if (r.answer_with && r.status!=="history") return t("它停下来问：","It stopped to ask: ")+(r.question || r.title)+
+      t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: ")+r.answer_with;
     if (!r.to_land) return t(...guidance[r.status]);
     return r.facts.decision==="accepted" ?
       t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",

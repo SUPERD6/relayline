@@ -323,3 +323,51 @@ def test_a_button_that_fails_shows_the_error_not_the_note(tmp_path, monkeypatch)
         a[0], 3, '{"ok": false, "error": "no room"}', "ccx: note: nothing in its own handoffs yet\nreal trouble\n"))
     out = ui.execute(p, ["ccx", "verify", "r1", "--ok", "1"], background=False)
     assert out["err"] == "real trouble\n" and "no room" in out["out"] and out["ok"] is False
+
+
+def every_layout(tmp_path: Path, outer: Path) -> list[Path]:
+    """One folder of each kind of checkout git knows, and folders without one."""
+    source, home, plain = repo(tmp_path / "source"), tmp_path / "home", tmp_path / "plain"
+    (outer / "src").mkdir()
+    plain.mkdir()
+    inner = repo(outer / "inner")
+    git(outer, "worktree", "add", "-q", str(tmp_path / "wt"))
+    git(inner, "worktree", "add", "-q", str(outer / "inner-wt"))
+    git(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'meta'}", str(tmp_path / "apart"))
+    git(tmp_path, "clone", "-q", "--bare", str(source), str(home / "all.git"))
+    git(home / "all.git", "worktree", "add", "-q", "-b", "one", str(home / "one"))
+    git(source, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub")
+    git(source / "sub", "worktree", "add", "-q", str(tmp_path / "sub-wt"))
+    return [outer, outer / "src", outer / ".git", inner, inner / ".git", outer / "inner-wt", tmp_path / "wt", plain,
+            tmp_path / "apart", home / "all.git", home / "one", source / "sub", tmp_path / "sub-wt"]
+
+
+@pytest.mark.parametrize("older_git", [False, True])
+def test_the_folder_found_with_one_git_process_is_the_one_found_with_two(tmp_path, outer, monkeypatch, older_git):
+    dirs = every_layout(tmp_path, outer)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    real, asked = subprocess.run, []
+
+    def spy(cmd, *a, **k):
+        asked.append(cmd)
+        if not older_git:
+            return real(cmd, *a, **k)
+        fmt = "--path-format=absolute"                       # git before 2.31 does not know it and prints it back
+        r = real([x for x in cmd if x != fmt], *a, **k)
+        if fmt in cmd:
+            r.stdout = f"{fmt}\n{r.stdout}"
+        return r
+    monkeypatch.setattr(subprocess, "run", spy)
+    for d in dirs:
+        want = project.find_root(d) or learn.cp_root(d)
+        asked.clear()
+        assert learn.root_of(d) == want, d
+        if not older_git:
+            assert len(asked) == 1, (d, asked)
+
+
+def test_a_git_that_could_not_be_run_is_asked_again(outer):
+    src = repo(outer / "inner") / "src"
+    src.mkdir()
+    said = project.GitDirs(src.resolve(), None, None, FileNotFoundError("git"))
+    assert learn.cp_root(src, said=said).resolve() == src.parent.resolve()

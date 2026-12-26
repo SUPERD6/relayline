@@ -126,6 +126,12 @@ def _short(text: str) -> str:
     return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + "…"
 
 
+def said(text) -> str:
+    """What a person or an AI wrote, as it may be shown or handed on: secrets are masked, which comes before any cut."""
+    from .transcript import redact_words
+    return redact_words(str(text or ""), commits=True)
+
+
 def _clip(s, n: int) -> str:
     s = str(s or "")
     return s if len(s) <= n else s[:n] + "…"

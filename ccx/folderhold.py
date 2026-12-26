@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger, nested, recover, relay_lock, sessionguard
@@ -32,6 +34,27 @@ def tree(cwd: Path) -> tuple[Path, bool]:
         if os.path.lexists(d / ".git"):
             return d, True
     return here, False
+
+
+class Turns:
+    """For the tasks of one command that run side by side: those that change files in the same folder, or in one below it
+    outside a repository, take turns."""
+
+    def __init__(self):
+        self.at, self.free = [], threading.Condition()
+
+    @contextmanager
+    def of(self, cwd: Path):
+        mine = tree(cwd)
+        with self.free:
+            self.free.wait_for(lambda: not any(shared(mine, x) for x in self.at))
+            self.at.append(mine)
+        try:
+            yield
+        finally:
+            with self.free:
+                self.at.remove(mine)
+                self.free.notify_all()
 
 
 def shared(one: tuple[Path, bool], two: tuple[Path, bool]) -> bool:

@@ -67,6 +67,22 @@ def test_a_tracked_file_outside_the_folder_is_in_what_the_reviewer_reads(repo, t
     assert "+x = 2" in text and "+x = 333" in text and "--- a/shared/c.py" in text
 
 
+def test_only_the_files_asked_for_wherever_they_are(repo):
+    """What others changed since is left out, inside the run's folder and outside; the run's own is there in both, its folder first."""
+    snap = undo_snapshot(repo / "sub")
+    for name in ("sub/a.py", "shared/b.py", "shared/c.py", "sub/new.py", "sub/theirs.py"):
+        put(repo, name, "x = 2\n")
+    mine = ["shared/b.py", "sub/a.py", "sub/new.py"]
+    names, text = changed.changes(repo / "sub", snap, failed := [], only=mine)
+    assert (sorted(names), failed) == (mine, [])
+    assert [n for n in ("sub/a.py", "sub/new.py", "shared/b.py") if f"+++ b/{n}" in text] == ["sub/a.py", "sub/new.py", "shared/b.py"]
+    assert text.index("b/sub/a.py") < text.index("b/shared/b.py") and "c.py" not in text and "theirs" not in text
+    assert changed.changes(repo / "sub", snap, only=[]) == ([], "")
+    git(repo, "mv", "shared/c.py", "sub/moved.py")                          # out of one half into the other: once, as a move or as both
+    text = changed.changes(repo / "sub", snap, only=["sub/moved.py", "shared/c.py"])[1]
+    assert text.count("+++ b/sub/moved.py") + text.count("rename to sub/moved.py") >= 1 and text.count("diff --git a/shared/c.py") == 1
+
+
 def test_every_name_of_the_change_has_its_text(repo):
     """The two halves of one answer: a list of names that is longer than the diff says more was read than was."""
     snap = undo_snapshot(repo / "sub")

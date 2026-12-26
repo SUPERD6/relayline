@@ -42,8 +42,6 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser"),
     ("Claude 写，不用审。照附上的截图加一个按钮，别的不改。", {"to": "claude", "no_review": True}, "照附上的截图加一个按钮，别的不改。"),
     ("修好导出按钮，不用审了，这次要快", {"no_review": True, "pace": "fast"}, "修好导出按钮，这次要快"),
-    ("新用户发帖，不用审，直接发出去", {"no_review": True}, "新用户发帖，不用审，直接发出去"),        # perhaps what is to be built
-    ("1. 新用户发帖\n2. 不用审\n3. 直接发出去", {"no_review": True}, "1. 新用户发帖\n2. 不用审\n3. 直接发出去"),
     ("改首页标题，不用审。再改页脚", {"no_review": True}, "改首页标题，再改页脚"),
     ("让 Codex 审一下 app.py", {"to": "codex"}, "让 Codex 审一下 app.py"),
     ("让 Codex 改登录页，谢谢", {"to": "codex"}, "让 Codex 改登录页，谢谢"),
@@ -58,6 +56,7 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("让 Claude 把把关，改首页标题", {"reviewer": "claude"}, "改首页标题"),
     ("用 astra 改首页标题", {"to": "codex", "model": "astra"}, "用 astra 改首页标题"),
     ("别用 CC，改首页标题", {"not_these": ["claude"]}, "改首页标题"),
+    ("改首页标题，不用审，谢谢", {"no_review": True}, "改首页标题，谢谢"),
     # nobody named
     ("分工做：把支付模块换成新接口", {"split": True}, "分工做：把支付模块换成新接口"),
     ("这次要快，修一下首页报错", {"pace": "fast"}, "这次要快，修一下首页报错"),
@@ -65,6 +64,15 @@ BOTH = {"to": "codex", "reviewer": "claude"}
 ])
 def test_an_order_is_heard_and_the_rest_is_the_task(text, heard, task):
     assert _said(text) == heard and hear(text)["wish"]["task"] == task
+
+
+@pytest.mark.parametrize("text", ["新用户发帖，不用审，直接发出去", "1. 新用户发帖\n2. 不用审\n3. 直接发出去", "- 改标题\n- 不用审", "New users post, no review, it goes out at once"])
+def test_no_review_in_the_middle_of_the_task_is_asked_about(text):
+    got = understand(text)
+    assert got["wish"] == {"task": text} and got["ask"]["about"] == "no_review"
+    assert understand(text, got["wish"], got["ask"]["n"] + "/no_review") == {"wish": {"task": text, "no_review": True}, "ask": None}
+    assert understand(text, got["wish"], got["ask"]["n"] + "/as_said") == {"wish": {"task": text}, "ask": None}
+    assert understand(text, {"reviewer": {"agent": "claude"}})["ask"] is None                      # clicked: nothing to ask
 
 
 @pytest.mark.parametrize("text", [

@@ -19,10 +19,11 @@ from pathlib import Path
 
 from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
-from .decisions import describe
+from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
+from .needsyou import answer_line, raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
@@ -31,7 +32,7 @@ KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", 
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
-NEED_DAYS = 7                   # an older job waits for nobody any more, as in `ccx ui`
+NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something
 POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
@@ -445,9 +446,10 @@ class Reads:
                 if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
                         x = a.get("ae_usd")
-                        if ledger.is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                        number = ledger.is_finite_num(x) and x >= 0
+                        if number:
                             usd = (usd or 0) + x
-                        elif x is not None or cost_unknown(a):
+                        if cost_unknown(a) or x is not None and not number:
                             unpriced += 1
                     unpriced += 1                          # the step it is at
         if usd is not None and not math.isfinite(usd):
@@ -475,7 +477,7 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS):
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
@@ -485,7 +487,8 @@ class Reads:
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
-                goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
+                goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
+                           and not any(holds.held(x, "git") for x in f.folders))
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
                 need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
@@ -496,7 +499,7 @@ class Reads:
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
+                         options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
         # what is no run and no piece: `ccx now` and the workbench list the same
@@ -517,7 +520,7 @@ class Reads:
             return say("api_no_folder", self.p, lang=lang)
         rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
         if what == "answer":
-            return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
+            return say("api_do_answer", self.p, lang=lang, cmd=answer_line(rec))
         if what == "go_on":
             return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
