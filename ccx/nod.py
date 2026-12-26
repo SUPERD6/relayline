@@ -319,6 +319,17 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
     return fields
 
 
+def not_begun(nod: Nod | None, it: dict, rec: dict, cfg: dict, error: str) -> dict | None:
+    """The fields of a piece that was to go on in its conversation when its start failed before an AI was asked (#2145).
+    It is a try, but the conversation is as good as it was: the next one goes on in it. Once: where it is the conversation
+    that cannot go on, the one after that begins anew, so `kept` is said and this error is not the same as the next."""
+    if not (it.get("resume") and it.get("run")) or it.get("failures") and (it.get("tries") or [{}])[-1].get("kept"):
+        return None
+    fields = after(nod, it, rec, "failed", None, cfg, error=f"{error} (no AI was asked)")
+    fields["tries"][-1]["kept"] = True
+    return fields | ({"resume": it["resume"]} if fields["status"] == "todo" else {})
+
+
 def _count(nod: Nod | None, it: dict, new: list[dict], cfg: dict) -> dict:
     """The fields that `new`, tries which came to nothing, leave on their piece."""
     old = it.get("tries") or []

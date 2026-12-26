@@ -1231,10 +1231,14 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
         try:
-            fields = nod.after(standing, it, {**ran, **(rec if isinstance(rec, dict) else {})}, "failed", None, cfg, error=why)
+            tried = {**ran, **(rec if isinstance(rec, dict) else {})}
+            fields = None if isinstance(rec, dict) else nod.not_begun(standing, it, tried, cfg, why)
+            if fields and "resume" in fields:             # its session is that of the run before
+                ran = earlier
+            fields = {"resume": False, **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why))}
             # Reserving a run folder does not make it the queue's live dispatch if publication failed.
             if not _write_back(p, root, it["id"], live if published else None,
-                               **fields, summary=why, live=None, resume=False, **ran):
+                               **fields, summary=why, live=None, **ran):
                 return stale()
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again))
