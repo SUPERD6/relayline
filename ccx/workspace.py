@@ -2028,7 +2028,7 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
                 broken.pop(name, None)
     ended = {name: s for name, s in snaps.items() if _has_end(s)}
     last = max((name[:15] for name in ended), default="")                    # YYYYMMDD-HHMMSS, not a file time
-    names = [name for name in ended if name[:15] == last]                    # (same second: all of them)
+    names = sorted(name for name in ended if name[:15] == last)              # (same second: all of them, the later one last)
     if of is not None:
         of[:] = names
     return [ended[name]["after"] for name in names]

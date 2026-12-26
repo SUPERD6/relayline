@@ -211,6 +211,7 @@ class Facts:
         if self.copy and not self.copy.get("in") and "to" not in self.copy and self.work["run_id"] in merged:
             self.copy = {}                                 # taken out here, and then git merged it: that is what counts
         self.came_in = []                                  # the rounds whose files are in the project, None when git merged one of them
+        self.under, self.half_in = [], False               # the rounds before it that are there while this one is not
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -224,8 +225,12 @@ class Facts:
         self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
-            self.came_in = filemoves.in_project(self.p, job.runs[:job.runs.index(self.work) + 1], landed) if self.copy.get("in") else []
-            self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off
+            its = job.runs[:job.runs.index(self.work) + 1]
+            self.came_in = filemoves.in_project(self.p, its, landed) if self.copy.get("in") else []
+            self.under = [] if not self.copy or self.copy.get("in") else filemoves.in_project(self.p, its[:-1], landed) or []
+            # it was cut off on its way in, over rounds that are there: they go out together, once all of it is in
+            self.half_in = bool(self.copy.get("to") and (self.under or self.copy.get("rounds")))
+            self.can_undo = bool(self.came_in and filemoves.names_in(self.p, self.came_in)) or self.cut_off and not self.half_in
             self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None,
                                "as_before": None if self.copy.get("left") or self.copy.get("joined") else True}) if out else {}
             if self.taken_from:
@@ -384,7 +389,7 @@ class Facts:
     @property
     def stays(self) -> bool:
         """Do changes of earlier rounds, of another AI for one, stay in the folder when the last round is undone?"""
-        return bool(self.by_git) if self.apart else any(
+        return bool(self.by_git or self.under) if self.apart else any(
             r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists() for r in self.parts[:-1])
 
     @property
@@ -517,7 +522,7 @@ class Facts:
         if self.running:
             return ["stop"]
         if self.cut_off:
-            return ["accept", "undo"]
+            return ["accept"] if self.half_in else ["accept", "undo"]
         out = []
         if self.state not in NOT_BEGUN:
             if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:

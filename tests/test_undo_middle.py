@@ -152,6 +152,37 @@ def test_a_line_that_comes_back_has_the_line_end_it_had(proj, auto):  # noqa: F8
     assert code == 0 and (proj.work / "a.txt").read_bytes() == was.replace(b"line 30\r\n", b"mine\r\n"), out
 
 
+def test_a_file_with_both_line_ends_of_which_the_run_made_one_is_not_guessed_at(proj):  # noqa: F811
+    was = LINES.replace(b"line 20\n", b"line 20\r\n")
+    proj.git("config", "core.autocrlf", "false")
+    proj.put({"a.txt": was})
+    proj.git("commit", "-qam", "start")
+    run = write(proj, "b = open('a.txt','rb').read(); open('a.txt','wb').write(b.replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n').replace(b'line 10', b'two'))")
+    person(proj.work, "a.txt", 30, b"mine\r\n")
+    refused(proj, run, "a.txt")
+
+
+def test_two_rounds_go_from_the_lines_of_others(proj):  # noqa: F811
+    """Both changed the same file, and the later one its line ends: how it was after the last one counts."""
+    proj.git("config", "core.autocrlf", "true")
+    proj.put({"a.txt": LINES})
+    proj.git("commit", "-qam", "start")
+    first = write(proj, sets("a.txt", 10, b"two\n"))
+    run = write(proj, sets("a.txt", 40, b"four\n") + "; f.write_bytes(f.read_bytes().replace(b'\\n', b'\\r\\n'))", "resume", first, "--review", "off", "again")
+    person(proj.work, "a.txt", 25, b"mine\r\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["joined"] == ["a.txt"] and (proj.work / "a.txt").read_bytes() == LINES.replace(b"line 25\n", b"mine\n"), out
+
+
+def test_a_file_that_somebody_deleted_since_is_in_the_way(proj):  # noqa: F811
+    proj.put({"a.txt": LINES, "b.txt": LINES})
+    proj.git("add", "b.txt")
+    proj.git("commit", "-qam", "start")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "\n" + sets("b.txt", 10, b"two\n"))
+    (proj.work / "a.txt").unlink()
+    refused(proj, run, "a.txt")
+
+
 def test_the_right_to_run_goes_back_and_from_the_index_too(proj):  # noqa: F811
     if os.name == "nt":
         pytest.skip("no such right")
@@ -351,6 +382,73 @@ def test_the_page_gives_the_line_ends_back_too(tmp_path, only_ends):
     assert not (x.p.runs / x.runs[-1]["run_id"] / filemoves.MOVING).exists()
 
 
+def test_the_page_does_not_guess_at_both_line_ends(tmp_path):
+    def job(d):
+        (d / "a.txt").write_bytes((d / "a.txt").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    x = Jobs(tmp_path, job, lambda d: person(d, "a.txt", 5, b"line 5\r\n"))
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\r\n")
+    now = x.files()
+    with pytest.raises(swap.Cannot, match="a.txt"):
+        x.move(False)
+    assert x.files() == now
+
+
+def killed(monkeypatch, do):
+    """It dies when the files are in place and that is to be written down."""
+    real = filemoves.atomic_json
+
+    def note(f, what, **more):
+        if f.name == filemoves.TAKEN and "to" not in what:
+            raise KeyboardInterrupt
+        real(f, what, **more)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(filemoves, "atomic_json", note)
+        do()
+
+
+def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    before = x.files()
+    x.take()
+    person(x.work, "a.txt", 4, b"right below\n")
+    x.round(lambda d: (edits(12, b"two\n")(d), (d / "b.txt").unlink(), (d / "c.txt").write_text("c")))
+    killed(monkeypatch, x.take)
+    (x.work / "c.txt").unlink()                            # as if it had not come so far
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    with pytest.raises(swap.Cannot, match="cut off"):
+        filemoves.move_taken(x.p, x.runs[-1], False, filemoves.in_project(x.p, x.runs[:-1]))
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+    x.take()
+    person(x.work, "a.txt", 4, b"line 4\n")
+    assert x.all_out() == 3 and x.files() == before
+
+
+def test_turned_round_and_killed_again_it_goes_where_it_was_sent_last(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\n")
+    killed(monkeypatch, lambda: x.move(False))
+    person(x.work, "a.txt", 28, b"mine\n")                # so that nothing of others' is moved with it any more
+    killed(monkeypatch, lambda: x.move(True))
+    assert (x.work / "b.txt").exists()
+    x.move(False)
+    said = filemoves.taken(x.p, x.runs[-1])
+    assert (said["in"], said["left"], (x.work / "b.txt").exists()) == (False, ["a.txt"], False)
+
+
+def test_what_stayed_is_still_known_after_a_second_kill(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    x.take()
+    person(x.work, "a.txt", 25, b"mine\n")
+    for i in range(2):
+        killed(monkeypatch, lambda: x.move(False))
+        person(x.work, "a.txt", 28, b"mine\n")
+    x.move(False)
+    said = filemoves.taken(x.p, x.runs[-1])
+    assert (said["in"], said["left"], said.get("joined")) == (False, ["a.txt"], None) and not (x.work / "b.txt").exists()
+
+
 def test_the_page_does_not_guess_either_where_the_project_merges_in_its_own_way(tmp_path):
     x = Jobs(tmp_path, edits(3, b"one\n"))
     x.take()
@@ -383,7 +481,19 @@ def test_git_merged_the_first_round(tmp_path):
     (b"a\r\nB\r\nc\r\nd\r\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n", b"a\nb\nc\nD\n"),    # it gave all of them other ends
     (b"a\nB\nc\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n", b"a\r\nb\r\nc\r\nD\r\n"),    # somebody else did
     (b"a\nB\nc\nd\n", b"a\nB\nc\nD\r\n", b"a\r\nb\r\nc\r\nd\r\n", None),                     # both did, not the same
+    (b"a\r\nB\r\nc\r\nd\r\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                 # it gave all of them one, that had both
+    (b"a\r\nb\r\nc\r\nd\r\n", b"a\r\nb\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                 # and did nothing else
+    (b"a\nB\nc\r\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\r\nd\n", None),                   # somebody else did
+    (b"a\r\nB\r\nc\nd\r\n", b"a\r\nB\r\nD\r\n", b"a\nb\nc\nd\n", None),                        # it gave most of them other ends
+    (b"a\r\nB\nc\nd\n", b"a\r\nB\nc\nD\n", b"a\r\nb\nc\nd\n", b"a\r\nb\nc\nD\n"),
     (b"a\nB\n", b"a\nb\n", b"a\nb\n", b"a\nb\n"),                                        # out already
     (b"a\0B\n", b"a\0B\nc\n", b"a\0b\n", None)])
 def test_the_join(left, now, before, want):
     assert without.join(left, now, before) == want
+
+
+def test_nobody_knows_who_gave_the_lines_other_ends():
+    left, now, before = b"a\nB\nc\nd\n", b"a\r\nB\r\nc\r\nD\r\n", b"a\nb\nc\nd\n"
+    assert without.join(left, now, before, None) is None
+    assert without.join(left, now, before, len(left)) == b"a\r\nb\r\nc\r\nD\r\n"
+    assert without.join(left, now, before, len(left) + 4) == b"a\nb\nc\nD\n"

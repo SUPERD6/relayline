@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import holds, landing, ledger, nested, without
-from .gitpaths import unquoted, worktree_repo
+from .gitpaths import remove_tree, unquoted, worktree_repo
 from .jsonfile import atomic_json
 from .runners import git_exe, real_objects
 from .swap import Cannot, Halfway, copy_file, few, print_of, swap
@@ -106,8 +106,8 @@ def also_changed(p, rec: dict, older: list[dict]) -> list[str]:
     """What others changed since in the files that `move_taken` would take out: of these only this job's part goes. Cannot when one
     does not fit. Nothing is moved."""
     state, d = taken(p, rec), p.runs / rec["run_id"]
-    if "to" in state:                                      # cut off: that is finished first
-        return []
+    if "to" in state:                                      # cut off: that is finished
+        return state.get("moving_joined") or []
     rounds = [(d, state.get("items") or []), *((p.runs / r["run_id"], taken(p, r).get("items") or []) for r in older)]
     with tempfile.TemporaryDirectory(prefix="ccx-look-") as work:
         return sorted(_planned(Path(work), _top(Path(worktree_repo(rec["cwd"]) or "")), rounds, False, set(state.get("left") or []), False)[1])
@@ -136,7 +136,7 @@ def _planned(work: Path, top: Path, rounds: list[tuple], into: bool, leave: set[
                 elif cut or n in leave:
                     stay.add(n)
                 else:
-                    raise Cannot("changed since in the same place, or in the way: " + n)
+                    raise Cannot("changed since in the same place or in a way that ccx does not take apart (line ends, no text, rules of its own in .gitattributes), or in the way: " + n)
     return [m for n, m in moves.items() if n not in stay], joined - stay, stay
 
 
@@ -158,17 +158,17 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
     if "moves" in state:                                   # it was cut off before, and these say how far it may have come
         moves = [(n, *a, *b) for n, a, b in ((n, *((was, p.runs / old), (to, p.runs / new))[::1 if state["to"] is into else -1])
                                              for n, was, old, to, new in state["moves"])]
-        stay = {n for n, was, _, to, _ in moves if (print_of(top / n) or None) not in (was, to)}
-        moves = [m for m in moves if m[0] not in stay]
+        stay = {n for n, was, _, to, _ in moves if (print_of(top / n) or None) not in (was, to)} | set(state.get("left") or [])
+        moves, joined = [m for m in moves if m[0] not in stay], joined - stay
     else:
         rounds = [(d, state["items"]), *((at, note["items"]) for at, note in others)]
-        shutil.rmtree(d / MOVING, ignore_errors=True)
+        remove_tree(d / MOVING)
         moves, joined, stay = _planned(d / MOVING, top, rounds[::-1] if into else rounds, into, set(state.get("left") or []), cut)
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],
             "moving_joined": sorted(joined)} if joined or with_it else {}
-    atomic_json(d / TAKEN, {**state, **kept, **told, "to": into})
+    atomic_json(d / TAKEN, {**kept, **told, **({"left": left} if left else {}), "to": into})         # no moves that went the other way
     try:
         swap(top, moves)
     except (Cannot, OSError):                              # an OSError here is one from before any file was moved
@@ -183,7 +183,7 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
             atomic_json(at / TAKEN, {**note, "in": into, "moved": time.time()})
         atomic_json(d / TAKEN, {**kept, "in": into, **({"left": left} if left else {}), **({"joined": sorted(joined)} if joined else {}),
                                 **({"moved": time.time()} if "moved" in state or not into else {})})
-        shutil.rmtree(d / MOVING, ignore_errors=True)
+        remove_tree(d / MOVING)
 
 
 @contextlib.contextmanager
@@ -350,6 +350,8 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
     top = _top(Path(worktree_repo(rec["cwd"]) or ""))
     with _alone(p, top, f"moving what {rec['run_id']} made"):
         state = taken(p, rec)
+        if older and not into and state.get("to") is True:
+            raise Cannot("bringing in its last round was cut off; finish that first")
         if state["in"] is not into or "to" in state:
             _move(p, rec, top, state, into, older)
             state = taken(p, rec)
