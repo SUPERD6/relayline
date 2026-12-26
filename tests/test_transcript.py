@@ -410,13 +410,15 @@ class TestFresh(Env):
                                                    "usd_per_turn": 0.1}))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def test_a_password_in_a_tag_of_the_person_s_own_is_masked():
     from ccx.transcript import redact_words
     for tag in ("password", "db-password", "API_KEY", "token"):
         assert redact_words(f"log in with <{tag}>\n hunter2 x\n</{tag}> please") == f"log in with <{tag}>\n [redacted]\n</{tag}> please"
-    for text in ("give it <token> and <b>go</b>", "<token></token>", "<spec>keep the password field</spec>"):
+    assert redact_words("<password>a>b<c</password>") == "<password>[redacted]</password>"
+    for text in ("give it <token> and <b>go</b>", "<token></token>", "<spec>keep the password field</spec>",
+                 "reset at /reset/<token>, and the footer lacks a </div>", "<bypass>false</bypass>"):
         assert redact_words(text) == text
+
+
+if __name__ == "__main__":
+    unittest.main()

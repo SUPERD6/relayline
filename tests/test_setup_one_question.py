@@ -68,7 +68,7 @@ class SetupQuestions(Env):
         self.assertFalse(mine.exists())
         f.unlink()
         self.assertEqual(self.run_setup([], yes=True, hub=str(mine))[0], 0)              # named: kept
-        self.assertIn(str(mine), f.read_text(encoding="utf-8"))
+        self.assertIn(str(mine.resolve()), f.read_text(encoding="utf-8"))
 
     def test_relay_stays_off_by_default(self):
         rc, _, out = self.run_setup(["y"])
