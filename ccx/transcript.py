@@ -112,6 +112,8 @@ def _in_words() -> tuple[re.Pattern, ...]:
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
+        # in a tag of the person's own, which stays
+        r"<[\w.-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?)>\s*(?P<v>[^<>\s](?:[^<>]*[^<>\s])?)\s*</",
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
 
 
