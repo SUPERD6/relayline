@@ -688,7 +688,7 @@ def load_registry(p: Paths) -> dict:
         return {"servers": {}}
     raw = json.loads(p.mcp_registry.read_text(encoding="utf-8"))
     if "mcpServers" in raw:                      # common {"mcpServers": {...}} format
-        return {"servers": {k: {**v, "targets": v.get("targets", ["claude", "codex"])}
+        return {"servers": {k: {**v, "targets": v.get("targets", BOTH)}
                             for k, v in raw["mcpServers"].items()}, "_format": "mcpServers"}
     raw.setdefault("servers", {})
     raw["_format"] = "ccx"
@@ -718,7 +718,7 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
         env = s.get("env")
         env_keys = sorted(env) if isinstance(env, dict) else []
         reg["servers"][name] = {"command": s["command"], "args": s.get("args", []),
-                                "env": {}, "targets": ["claude", "codex"]}
+                                "env": {}, "targets": BOTH}
         if env_keys:
             skipped_env[name] = env_keys
         added.append(name)
@@ -739,7 +739,7 @@ def _keep_apart(s: dict, targets) -> str:
     if backup.key_in_command(s["command"], args):
         return "its command seems to hold a key or a password"
     if any("mcp_handoff" in str(x) for x in (s["command"], *args)) and (
-            targets not in ("claude", "codex") if isinstance(targets, str) else len(targets) > 1):
+            targets not in BOTH if isinstance(targets, str) else len(targets) > 1):
         return "a connection to ccx is made for one tool, under its name and with its rights"
     return ""
 
@@ -790,7 +790,7 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
     for name, s in reg.get("servers", {}).items():
         if name in held:
             continue
-        targets = s.get("targets", ["claude", "codex"])
+        targets = s.get("targets", BOTH)
         if "codex" in targets and name not in have_codex:
             if not s.get("command"):
                 plan.warnings.append(by_hand.format(name=name, tool="Codex"))
