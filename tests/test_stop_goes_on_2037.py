@@ -98,8 +98,7 @@ def test_it_is_asked_first_and_can_end_its_own_commands(work, before):
 
 
 @posix
-def test_one_that_does_not_listen_is_killed(work, monkeypatch):
-    monkeypatch.setattr(runners, "END_GRACE_SEC", 0.5)
+def test_one_that_does_not_listen_is_killed(work):
     started = []
     stop = work.parent / "stop.request"
     inv = Invocation(argv=[sys.executable, "agent.py", "deaf", "group"], stdin="x", cwd=work)
@@ -193,12 +192,12 @@ def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(wo
         if pid == last.pid:
             stuck.wait(30)
         return words_of(pid)
-    monkeypatch.setattr(runners, "LEFT_SCAN_SEC", 0.5)
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={**os.environ, "CCX_PARENT_RUN": RUN},
                          start_new_session=True)
     last = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     try:
-        monkeypatch.setattr(runners, "_programs", lambda: {n: programs()[n] for n in (p.pid, last.pid)})
+        listed = programs()                    # before the time runs: on a slow machine this alone can take half a second (#2072)
+        monkeypatch.setattr(runners, "_programs", lambda: {n: listed[n] for n in (p.pid, last.pid)})
         monkeypatch.setattr(runners, "_words_of", words)
         left, whole = runners.still_at_work(RUN)
         assert whole is False and [n for n, _, _ in left] == [p.pid]
@@ -313,7 +312,7 @@ class TestStopSaysSo(StopEnv):
     def test_one_that_tidies_up_is_stopped(self):
         rid, pid = self.begin("tidies")
         out = self.said(rid, code=0)
-        self.assertEqual((out["stopped"], out["killed"], out.get("status")), (True, True, None))
+        self.assertEqual((out["stopped"], out["kind"], out.get("status")), (True, "user_stopped", None))
         self.assertFalse(pid_alive(pid))
 
     def test_stop_all_names_it_too(self):
