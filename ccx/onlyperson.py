@@ -184,9 +184,10 @@ def first_change(cwd) -> None:
         return
     here = a_person()
     said = None if not here and nested.inside_job(paths()) else firstchange.window(cwd)
-    if said is None and not here:
+    typed = firstchange.yes_typed(cwd) if said is None and here else None
+    if said is None and typed is None:
         raise holds.Held(firstchange.stop(cwd))
-    if said is None and not firstchange.yes_typed(cwd):
+    if typed is False:
         raise holds.Held("nothing was started: you did not agree that AIs change files in this project")
     if said:
         raise holds.Held(f"{firstchange.stop(cwd)}. The Windows Hello window gave no yes: {said}")
