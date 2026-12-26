@@ -126,6 +126,14 @@ class Invocation:
     mcp_off: list[str] | None = None     # MCP servers of the user's own settings this launch turned off (the receipt names them)
 
 
+def left_of(attempts: list[dict]) -> list[tuple[int, str, str]]:
+    """What stops of these attempts did not reach (`Outcome.left_running`), as `how_it_went` wrote it into the record; what
+    has another shape is passed over."""
+    rows = [x for a in attempts if isinstance(a.get("left_running"), list) for x in a["left_running"] if isinstance(x, dict)]
+    return [(x["pid"], x["name"], x["started"]) for x in rows
+            if type(x.get("pid")) is int and isinstance(x.get("name"), str) and isinstance(x.get("started"), str)]
+
+
 @dataclass
 class Outcome:
     ok: bool

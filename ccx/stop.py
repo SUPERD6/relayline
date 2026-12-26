@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
 from .assessment import review_word, task_program
+from .cliparts import left_of
 from .config import Paths
 from .jsonfile import atomic_json
 from .runners import ccx_alive, end_tree, kill_tree, same_process
@@ -296,7 +297,8 @@ def _unconfirmed(rec: dict, deadline: float) -> recover.Left | None:
     return recover.Left(pid, False, others)
 
 
-OWNER_SEC = runners.END_GRACE_SEC + 2       # until then the run's own ccx, which looks for the request every second, ends it
+# until then the run's own ccx ends it: it looks for the request every second, and at what runs before it asks
+OWNER_SEC = runners.END_GRACE_SEC + runners.LEFT_SCAN_SEC + 1.5
 
 
 def _end(rec: dict) -> bool:
@@ -305,11 +307,14 @@ def _end(rec: dict) -> bool:
     pid, start = rec.get("pid"), rec.get("pid_start")
     if not pid or not same_process(pid, start):
         return False
-    if os.name != "nt" and not _gone(pid, start):
+
+    def ended() -> bool:
+        return _gone(pid, start) and not runners.group_left(pid)
+    if os.name != "nt" and not ended():
         late = time.monotonic() + OWNER_SEC
         while time.monotonic() < late:
             time.sleep(0.05)
-            if _gone(pid, start):
+            if ended():
                 return True
     return same_process(pid, start) and kill_tree(pid)
 
@@ -339,28 +344,28 @@ def _with_what_goes_on(p: Paths, out: dict, below: dict[int, tuple]) -> dict:
         return out
     try:
         rec = ledger.read_record(p.runs / rid / "run.json")
-        told = [(x["pid"], x["name"], x["started"]) for a in ledger.attempts_of(rec) for x in a.get("left_running") or ()]
-    except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError):
+        told = left_of(ledger.attempts_of(rec))
+    except (OSError, ValueError, RecursionError, TypeError, AttributeError):
         return out
-    if rec.get("host") != socket.gethostname():             # its own ccx looked, there
+    away = rec.get("host") != socket.gethostname()
+    if away:                                                # its own ccx looked, there
         left, whole = told, True
     else:
         left, whole = runners.still_at_work(rid, below, told, wait=runners.LEFT_GRACE_SEC if out.get("stopped") else 0)
     before = f"{out['why'].rstrip('.')}. " if out.get("why") else ""
     if left:
-        return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left),
+        return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left, away),
                 "hint": _unknown(rid, {}, left=recover.Left(0, False, left))["hint"],
                 "left_running": {"sub_agent_ended": True, "ended": False,
                                  "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
-    if not whole and out.get("stopped"):
-        out["why"] = before + "ccx could not look at all programs it may have left running."
-    return out
+    return out if whole else {**out, "note": "ccx could not look at all programs it may have left running"}
 
 
-def going_on(left: list[tuple[int, str, str]]) -> str:
+def going_on(left: list[tuple[int, str, str]], away: bool = False) -> str:
     shown = ", ".join(f"{n} ({name or '?'}{', started ' + at if at else ''})" for n, name, at in left[:recover.SHOWN_LEFT])
     more = f" (+{len(left) - recover.SHOWN_LEFT} more)" if len(left) > recover.SHOWN_LEFT else ""
-    return (f"The sub-agent has ended, but {len(left)} program(s) it started still run: {shown}{more}. ccx does not end them, "
+    return (f"The sub-agent has ended, but {len(left)} program(s) it started "
+            + ("still ran on its computer when that was written down" if away else "still run") + f": {shown}{more}. ccx does not end them, "
             "and they may go on changing files. Look at them (`ps -p <number> -o pid,lstart,command`) and end the ones you do "
             "not want (`kill <number>`) before the work goes on.")
 
@@ -539,12 +544,16 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
     results = []
     selected, queues = _targets(p, root, results)
     selected = [rid for rid in selected if rid != done]
+    below = {rid: _under(p, rid) for rid in selected if rid not in queues}
+    for rid in below:                       # all of them first: each is then waited for in turn
+        with suppress(OSError, ValueError, RecursionError):
+            if ledger.read_record(p.runs / rid / "run.json").get("state") == "running" and not (p.runs / rid / "stop.request").exists():
+                _request(p.runs / rid, socket.gethostname())
     # Let every piece close its record before waiting for the queue that owns it.
     for rid in sorted(selected, key=queues.__contains__):
         try:
-            below = {} if rid in queues else _under(p, rid)
             row = (_queue_result(p, queues[rid], wait) if rid in queues else
-                   _with_what_goes_on(p, _single(p, rid, wait), below))
+                   _with_what_goes_on(p, _single(p, rid, wait), below[rid]))
             if not row.get("stopped") and row.get("status") != "stop_unknown":
                 if row.get("state") in ("finished", "stopped") and not row.get("requested"):
                     row.update(stopped=True, closed_by="already closed during stop")
@@ -638,7 +647,9 @@ def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     if unknown:
         out.setdefault("status", "stop_unknown")
         out.setdefault("hint", unknown["hint"])
-    return {**_with_what_goes_on(p, out, {}), **({"children": rows} if rows else {})}
+    if "followed_from" in out:              # else what was stopped is the review, and what the run left was so before
+        out = _with_what_goes_on(p, out, {})
+    return {**out, **({"children": rows} if rows else {})}
 
 
 def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,

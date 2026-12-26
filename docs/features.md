@@ -644,10 +644,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      limit, a cap or a stop they are in `left_running` of that attempt in the run record, and the receipt's `needs_lead`
      says so. For a run of another computer, `ccx stop` passes on what that record says. `ccx resume` does not wait for
      them. A tool that keeps a helper running for the next time (a build daemon) is named as well: nobody can tell from
-     here that it does no harm. A `ccx run` the agent began is not among them, it is stopped as a run of its own. Not
+     here that it does no harm. A `ccx run` the agent began is not among them: `ccx stop` stops it as a run of its own, a
+     time limit, a cap or Ctrl-C does not (its own `ccx stop` does). Not
      found: a program that was given another environment and whose parent had already ended, and one of another user.
      macOS hides the environment of its own programs (`/bin/bash`), so those are found only when they ran under the
-     sub-agent at that moment. When ccx could not look at everything, `why` says so, and `tree_job` of that attempt does.
+     sub-agent at that moment. When ccx could not look at everything, `note` says so, and `tree_job` of that attempt does.
      A program that still holds the sub-agent's own output keeps the run from closing until it ends. Tried with stand-in
      agents only; how the real CLIs act on `SIGTERM` has not been measured.
 

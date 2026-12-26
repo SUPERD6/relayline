@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
+from .cliparts import left_of
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
@@ -363,11 +364,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
-    if left := [x for a in ledger.attempts_of(record) for x in a.get("left_running") or []]:
+    if left := left_of(ledger.attempts_of(record)):
         # it was stopped, and these were out of reach (runners.still_at_work)
         out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
             "programs it started were still running after it was stopped, ccx does not end them: "
-            + ", ".join(f"{x.get('pid')} ({x.get('name') or '?'})" for x in left[:3]) + (" ..." if left[3:] else "")
+            + ", ".join(f"{n} ({name or '?'})" for n, name, _ in left[:3]) + (" ..." if left[3:] else "")
             + ". Look at them first: they may still change files")
     if record.get("agent_not_proven"):
         out["agent_not_proven"] = record["agent_not_proven"]
