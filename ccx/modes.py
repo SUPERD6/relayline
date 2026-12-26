@@ -6,7 +6,8 @@ analysis verbs mean read; with no clear signal we keep the old default (write) a
 
 "Change the title, don't touch anything else" is no read-only phrase but a limit on a change (#1888). Two things have to
 hold for that: what it spares is the rest or a named part, never everything; and a clause begins with the order to change
-something ("fix …", "把 …"), not a question, not "how to", not a summary or a plan. In doubt it stays read-only."""
+something ("fix …", "把 …"), not a question, not "how to", not a summary or a plan. And where the text asks to look, tell or
+run besides, only "find it and fix it" is such an order. In doubt it stays read-only."""
 from __future__ import annotations
 
 import re
@@ -18,7 +19,7 @@ _READ_ONLY = re.compile(
     r"|(?:不要|别|不得|禁止)(?:修改|改动)|不要改|别改|不改动|不修改|(?:不要|别)动(?![手画态词])|不动(?=代码|文件)", re.I)
 
 # Said of a part, these are the usual limits of a brief ("Make total() faster. Never touch the tests"): they decide only when they spare all.
-_ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|动$|任何)", re.I)
+_ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|(?<!改)动$|任何)", re.I)
 
 # What such a phrase spares. More verbs may come first ("modify or create any files", "修改或删除任何文件").
 _VERBS = re.compile(
@@ -34,7 +35,7 @@ _ALL = re.compile(
     r"\s*(?:(?:to|in|on)\s+)?(?:(?:the|any|a|an|one|my|our|your|this|that|these|those|all|every|each|of|existing|original|current|local|tracked|production|source|single|whole|entire|actual|project|repo)\s+)*"
     r"(?:" + _WHOLE + r"|(?:code|sources?|files?|lines?|anything|a?thing|nothing|something|everything|stuff|things?|bits?|places?|parts?|contents?)\b"
     r"(?!\s+(?:styles?|names?|formats?|formatting|comments?|paths?|coverage)\b|\.\w|/)"
-    r"(?!\s+(?:in|of|under|inside|within|from|outside)\s+(?!(?:(?:the|this|that|my|our|your|whole|entire|it|them)\s*)*(?:" + _WHOLE + r"|here\b|it\b|them\b|$)))"
+    r"(?!\s+(?:in|of|under|inside|within|from|outside)\s+(?!(?:(?:the|this|that|my|our|your|whole|entire|it|them)\s*)*(?:" + _WHOLE + r"|code\b(?!\s+\w|/|\.\w)|here\b|it\b|them\b|$)))"
     r"|(?:it|them|yet|now|here|please|at all|either|this|that|these|those)\b(?!\s+(?!(?:until|before|because|since|for|if|unless|as|in|at|on|yet|now|please|without|even|again|here|either|when|while|directly|yourself|anyway|right|just)\b)\w)|\W*$)"
     r"|\s*(?:任何|所有|全部|整个|我的|这个|这些|那些|这里|现有|原来|原有|当前|本地|一个|一[行处点]|哪怕|原|半|源|的|到|里|[个行处点])*"
     r"(?:(?:代码|文件|源码)(?!名|夹|风格|格式|注释|路径|[里中]的?(?!任何|所有|全部))|地方|东西|内容|项目|仓库|工程|它们?|[了啊哦吧呢呀啦嘛哈\s]*$)", re.I)
@@ -61,14 +62,22 @@ _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
 _ORDER = re.compile(
-    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make|build)\b(?!\s+(?:on|log|me|us)\b)"
+    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s+(?:on|log|me|us)\b)"
     r"|" + _POLITE + r"write\b(?!\s+(?:it|this|that|them|up|down|me|us)\b)"
-    r"|" + _PLEASE + r"(?:修改(?!历史|记录)|(?:改|修)(?![进养法辞动了天日改]|不[改修])|改动|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
-    r"|把.{1,40}?(?:[改修删换]|加(?![载密速]))|[^\s,，]{1,10}?(?:[改换][成为]|改[大小快慢长短]))(?![^,，]{0,2}[的过])", re.I)
+    r"|" + _PLEASE + r"(?:修改(?!历史|记录)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
+    r"|把.{1,40}?(?:[改修删换]|加(?![载密速]))|[^\s,，]{1,10}?(?:[改换][成为]|改[大小快慢长短]))(?!了|[^,，]{0,2}[的过])", re.I)
 _WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
 # "the delete button is broken", "删除功能坏了": what goes wrong, not what to do, unless it is to be fixed
-_WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|异常", re.I)
+_WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|没用|没刷新|无法|无效|空白|异常|\bdo(?:es)? nothing\b|\bno longer\b|\bcan(?:'t|not)\b", re.I)
 _REPAIR = re.compile(r"\b(?:fix|patch)$|[修把]|改[成为]", re.I)
+# The text asks to look, to tell or to run something: then "refactored the login, please review" and "PR 12: fix the login" are only what is
+# looked at. "Find the bug and fix it" still orders a change.
+_LOOKS = re.compile(
+    _POLITE + r"(?:review|explain|find|look|compare|inspect|read|summari[sz]e|assess|evaluate|investigate|diagnose|list|report|audit|check|analy[sz]e|tell|show|give|let me|"
+    r"propose|suggest|describe|run|test|build|try|see|debug|reproduce)\b"
+    r"|" + _PLEASE + r"(?:查|看|瞧|审|检查|分析|解释|说|讲|告诉|评|对比|比较|总结|列|想|调查|诊断|跑|运行|测|试|找|给我|出个|出一)", re.I)
+_WONDERS = re.compile(r"\bwhy\b|\b(?:tell|show|give) me\b|\blet me know\b|\bfind out\b|\breproduc|\bdo you think\b|\bhow to\b|为什么|怎么|如何|原因|复现|怎样", re.I)
+_MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?\s*$", re.I)
 # "make a page", "做个网页": something that is built can only be meant as a change; "做个网站安全检查" is to look
 _BUILD = re.compile(
     _POLITE + r"(?:make|build)\s+(?:me\s+|us\s+)?(?:an?|one)\s+(?:[\w-]+\s+){0,4}?"
@@ -105,6 +114,7 @@ def _built(t: str):
 
 def _orders(t: str) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
+    looks = _WONDERS.search(t) or any(_LOOKS.match(c) for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
     for s in _SENTENCE.findall(t):
         if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s):
             continue
@@ -116,7 +126,7 @@ def _orders(t: str) -> bool:
             m = _ORDER.match(c) or _BUILD.match(c)
             told = _TELLS.search(c, m.start() if m else 0)
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            if m and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
+            if m and (not looks or _MENDS.match(c.rstrip(" .。;；!！\n"))) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
                 return True
             talk = talk or bool(told or _HOW.search(c))
     return False
