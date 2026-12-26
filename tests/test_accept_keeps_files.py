@@ -334,7 +334,22 @@ def test_the_way_out_of_a_merge_that_somebody_amended_names_it_too(tmp_path):
     (repo / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
     put(repo, "out/notes.txt")
     said = accept._by_hand(repo, "work", head, prev)
-    assert "revert" in said and "out/notes.txt: move them away first" in said
+    assert said.index("out/notes.txt: move them away first") < said.index("revert"), said
+
+
+def test_what_git_left_over_is_only_to_be_deleted(tmp_path):
+    """The same bytes are in a commit; another file of that name is moved away."""
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    (repo / "gone").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "before")
+    side(repo, lambda: (repo / "gone").unlink())
+    prev = git(repo, "rev-parse", "HEAD")
+    head = autonomy.merge_branch(repo, "side", "m")["head"]
+    for text, says, not_that in (("1", "delete what git left over: gone (", "move them away"), ("2", "gone: move them away first", "left over")):
+        (repo / "gone").write_text(text, encoding="utf-8")
+        said = accept._by_hand(repo, "work", head, prev)
+        assert says in said and not_that not in said, said
 
 
 def test_two_that_share_no_history_are_gits_to_refuse(tmp_path):
