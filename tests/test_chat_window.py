@@ -75,7 +75,7 @@ def test_the_browser_is_given_an_address_that_works_once(tmp_path, monkeypatch):
     code = cli.main(["ui", "--chat", "--window"])
     sys.stderr.close()
     said = (tmp_path / "hub" / "ccx" / "ui-window.log").read_text(encoding="utf-8")
-    assert code == 0 and len(opened) == 2 and all("/open/" in x and keys[0] not in x for x in opened) and "#" not in said and "ccx ui --chat" in said
+    assert code == 0 and len(opened) == 2 and all("/?once=" in x and keys[0] not in x for x in opened) and "#" not in said and "ccx ui --chat" in said
 
 
 @pytest.fixture
@@ -95,7 +95,7 @@ KINDS = pytest.mark.parametrize("page", [{}, {"workbench": True}, {"chat": True}
 def test_that_address_leads_to_the_page_the_first_time_only(page):
     def ask(address, how="GET", host=None):
         c = http.client.HTTPConnection("127.0.0.1", page.port, timeout=30)
-        c.request(how, urlsplit(address).path, headers={"Host": host or f"127.0.0.1:{page.port}"})
+        c.request(how, "/?" + urlsplit(address).query, headers={"Host": host or f"127.0.0.1:{page.port}"})
         r = c.getresponse()
         return r.status, r.getheader("Location"), r.read().decode()
     one, other = page.once(), page.once()
@@ -104,7 +104,10 @@ def test_that_address_leads_to_the_page_the_first_time_only(page):
     assert ask(one) == (303, page.url, "")
     status, where, said = ask(one)
     assert (status, where) == (410, None) and "ccx ui" in said and page.token not in said
-    assert ask(f"http://127.0.0.1:{page.port}/open/")[0] == 410 and ask(other)[:2] == (303, page.url)
+    assert ask(f"http://127.0.0.1:{page.port}/?once=")[0] == 410 and ask(other)[:2] == (303, page.url)
+    later = page.once()
+    page.beat()                                             # a page is open: nobody waits for that one any more
+    assert ask(later)[0] == 410
 
 
 @KINDS
@@ -114,8 +117,9 @@ def test_a_browser_that_opens_it_has_the_page(page, tmp_path):
     try:
         b.call("Page.navigate", {"url": page.once()})
         b.wait_for(f"Object.values(sessionStorage).includes('{page.token}') && !location.href.includes('{page.token}')")
+        b.evaluate("window.before = 1")
         b.evaluate("location.reload()")                      # and keeps it
-        b.wait_for("document.readyState === 'complete' && !document.body.innerText.includes('opened already')")
+        b.wait_for("!window.before && document.readyState === 'complete' && location.search === '' && !document.body.innerText.includes('opened already')")
         assert page.token in b.evaluate("Object.values(sessionStorage).join(' ')")
     finally:
         b.close()

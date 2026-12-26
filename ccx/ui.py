@@ -117,7 +117,8 @@ STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
 USED = ('<!doctype html><meta charset="utf-8"><title>ccx ui</title><p>This address opens the page once, and it was opened already. '
-        'Type <code>ccx ui</code> again, or click the icon again.</p><p lang="zh">这个地址只能打开一次，已经打开过了。请再输入一次 <code>ccx ui</code>，或再点一次图标。</p>')
+        'Use the address <code>ccx ui</code> printed in the terminal, or start it again as you did before.</p>'
+        '<p lang="zh">这个地址只能打开一次，已经打开过了。请用 <code>ccx ui</code> 在终端里写出的那个地址，或照刚才的办法再开一次。</p>')
 SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
@@ -2475,8 +2476,8 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
-                if path.startswith("/open/"):
-                    return self._first(path.removeprefix("/open/"))
+                if urlsplit(self.path).query.startswith("once="):
+                    return self._first(urlsplit(self.path).query.removeprefix("once="))
                 if ui.chat:
                     return self._chat_page(path)
                 if ui.workbench:
@@ -3550,7 +3551,7 @@ class UI:
         """The page's address for a program that ccx starts to show it: it opens the page one time."""
         word = secrets.token_urlsafe(24)
         self.unused.add(word)
-        return f"http://127.0.0.1:{self.port}/open/{word}"
+        return f"http://127.0.0.1:{self.port}/?once={word}"          # the same path as ever: a browser keeps a window's size by it
 
     def judge(self, run_id: str) -> dict:
         """judge(), kept while the run's record is unchanged (the page asks again on every redraw of the card)."""
@@ -3594,6 +3595,7 @@ class UI:
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""
         self.last_beat = now or time.time()
+        self.unused.clear()                       # the page is open
         self.hidden = bool(hidden)
 
     def woke(self, slept: float) -> None:

@@ -49,8 +49,8 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
-_OPTION, _SCRIPT = re.compile(r"--?\w[\w-]*"), re.compile(r"-\w*[ce]|/[ck]|--?(?:eval|command)", re.I)
-_NAMED_VALUE = re.compile(r"((?:--?)?\w[\w.-]*[ \t]*[=:][ \t]*)\S")
+_OPTION, _APART = re.compile(r"--?\w[\w-]*"), re.compile(r"""[\s"',;|&]""")
+_VALUE_AFTER = {"--env", "-H", "--header", "-u", "--user", "-U", "--proxy-user", "-p"}
 _LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
 
 
@@ -191,40 +191,49 @@ def _plain(key) -> str:
 
 
 def _keyless(words: list[str]) -> list[str]:
-    """The words of a command that a settings file lists one by one, without a key: here it is known where a value with
-    spaces ends. What is one line for a shell stays whole, `shown` reads it as a line."""
-    def names(text: str) -> bool:
-        return redact(text, *COMMAND_SECRETS) != text
+    """The words of a command that a settings file lists one by one. Here it is known where a value ends that has spaces or quotes
+    in it: when `shown` would take the begin of it for a key, all of it goes. Only for an option's value: a word that may be
+    a line for a shell stays as it is, so that a person sees what it starts."""
     out: list[str] = []
-    for before, w in zip(["", *words], words):
-        named = _NAMED_VALUE.match(w)
-        if _OPTION.fullmatch(before) and names(f" {before} x"):
-            w = "[redacted]"
-        elif _OPTION.fullmatch(before) and ":" in w and names(f" {before} a:x") and not names(f" {before} x"):
-            w = w.partition(":")[0] + ":[redacted]"
-        elif named and names(f" {named[1]}x") and not (_SCRIPT.fullmatch(before) and re.search(r"[;&|\n]", w)):
-            w = named[1] + "[redacted]"
+    before, seen = "", 0
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""
+    for w in words:
+        flat = _APART.sub("_", w)
+        if flat != w and seen < 500 and (_takes_value(before, program) or w.startswith("-") and _takes_value(w.partition("=")[0], program)):
+            line = redact(" ".join([*out, flat]), *COMMAND_SECRETS)
+            kept, found, _ = line.rpartition(" ")[2].partition("[redacted]")
+            if found:
+                w = f'"{w[:len(kept)]}[redacted]"' if kept else "[redacted]"
+        before = w
+        seen += len("".join(w.split()))            # what comes later is not shown
         out.append(w)
     return out
 
 
-def _commands(value, out: list[str], written: bool) -> None:
+def _takes_value(option: str, program: str) -> bool:
+    """Whether the word after it is a value, never something to run."""
+    return (option in _VALUE_AFTER or option == "-e" and program in ("docker", "podman")
+            or _OPTION.fullmatch(option) is not None and redact(f" {option} x", *COMMAND_SECRETS) != f" {option} x")
+
+
+def _commands(value, out: list[tuple[str, str]]) -> None:
+    """(as written, for `shown`)"""
     if isinstance(value, dict):
         args = [x for k, v in value.items() if _plain(k) == "args" and isinstance(v, list) for x in v]
         for k, v in value.items():
             key = _plain(k)
             if key in COMMAND_KEYS and (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
                 words = [*map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])]
-                out.append(" ".join(words if written or len(words) == 1 else _keyless(words)))
+                out.append((" ".join(words), " ".join(_keyless(words))))
             elif key in SERVER_KEYS and isinstance(v, str):
-                out.append(v.split("?")[0])
+                out.append((v.split("?")[0],) * 2)
             elif key in ("bash", "powershell") and isinstance(v, str) and value.get("type") == "command":
-                out.append(v)                       # a hook of Copilot CLI
+                out.append((v, v))                  # a hook of Copilot CLI
             elif key != "args":
-                _commands(v, out, written)
+                _commands(v, out)
     elif isinstance(value, list):
         for v in value:
-            _commands(v, out, written)
+            _commands(v, out)
 
 
 CODE = (".mjs", ".js", ".cjs", ".ts")
@@ -246,12 +255,12 @@ def commands(path: Path, written: bool = False) -> list[str] | None:
     cannot read it as settings."""
     if path.suffix not in (".json", ".toml"):       # .env can send the program, and its key, to another address
         return None if path.suffix in (".rules", *CODE) or path.name.startswith(".env") else []
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     try:
-        _commands(settings(path), out, written)
+        _commands(settings(path), out)
     except (OSError, ValueError, RecursionError):
         return None
-    return [x for x in dict.fromkeys(out) if x.strip()]
+    return [x if written else safe for x, safe in dict(out).items() if x.strip()]
 
 
 def _named(item: Item, root: Path, cwd: Path, there: bool = True) -> list[Path]:

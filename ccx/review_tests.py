@@ -131,6 +131,7 @@ expectedFailure, whether it failed or succeeded: unittest prints OK for one that
 Read checks/ and source. First check each failing test (including a test method that raised) against the quoted task words:
 only explicitly requested behaviour counts. Check the test itself is correct (imports,
 fixtures, expectations and assumptions). Environment errors are Unknown, not issues.
+`[redacted]` in the output stands for text that looks like a key; two of them may have been different.
 Do not edit anything. For a genuine implementation failure, put one item in
 open_questions as a JSON object encoded as a string:
 {{"file":"test_name.py","task_quote":"exact task words","test_correct":true}}.
