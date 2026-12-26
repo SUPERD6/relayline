@@ -454,6 +454,7 @@ class TestSevenPiecesAsShipped(ListEnv):
 
     def test_seven_pieces_one_yes(self):
         self.as_shipped()
+        self.env["PYTHONDONTWRITEBYTECODE"] = "1"        # versions of one length in one second: a .pyc would pass for the next (#2066)
         self.project(**{"conftest.py": ""})
         good = "from {0} import f\n\n\ndef test():\n    assert f() == 1\n"
 

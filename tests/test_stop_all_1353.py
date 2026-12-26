@@ -51,7 +51,7 @@ class TestStopAll(StopEnv):
             self.assertTrue(row["stopped"] and row["closed_by"], row)
             self.assertFalse(runners.pid_alive(agents[row["run_id"]]))
             self.assertNotIn("nothing to stop", row.get("why") or "")
-            self.assertEqual((row["kind"], row["killed"]), ("user_stopped", True), row)
+            self.assertEqual(row["kind"], "user_stopped", row)     # `killed`: whether this stop or the run's ccx was first (#2068)
             self.assertIn(row["run_id"], row["resume"])
         rid = next(iter(agents))
         self.assertEqual(self.ccx("show", rid).returncode, 0)

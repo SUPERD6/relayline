@@ -104,9 +104,9 @@ class Env(unittest.TestCase):
                 time.sleep(0.25)
 
     def _still_closing(self):
-        """The --bg runs (bg.log) whose record has ended while their process has not: it still writes the ledger row and
-        more, and a file written while the hub is being removed fails the test ("Directory not empty"). One refused before
-        a sub-agent started notes no process number and is not seen here."""
+        """The --bg runs (bg.log) whose record has ended, or that were asked to stop, while their process has not ended: it
+        still writes the ledger row and more, and a file written while the hub is being removed fails the test ("Directory
+        not empty"). One stopped before its sub-agent started has the number in `started_by` alone (#2067)."""
         out = []
         for log in self.hub.glob("ccx/runs/*/bg.log"):
             try:
@@ -116,8 +116,9 @@ class Env(unittest.TestCase):
             except OSError:                          # caught mid-replace by the run writing it (Windows)
                 out.append(log.parent.name)
                 continue
-            pid, start = rec.get("ccx_pid"), rec.get("ccx_start")
-            if (rec.get("state") != "running" and start and pid != os.getpid() and pid_alive(pid)
+            by = {"pid": rec["ccx_pid"], "start": rec.get("ccx_start")} if rec.get("ccx_pid") else rec.get("started_by") or {}
+            pid, start = by.get("pid"), by.get("start")
+            if ((rec.get("state") != "running" or (log.parent / "stop.request").exists()) and start and pid != os.getpid() and pid_alive(pid)
                     and same_process(pid, start) and not unreaped(pid)):
                 out.append(log.parent.name)
         return out
