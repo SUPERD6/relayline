@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -205,8 +204,9 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
         if "moves" in state and state.get("left"):
             raise Cannot("these were left as you have them the last time; undo the job first (先撤回这件活): " + few(sorted(stay)))
         n, was, old, to, new = next(m for m in every if m[0] in stay)
-        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now (断了以后你存过，这次什么都没动). Keep your version somewhere else, "
-                     f"make that file one of these two again, and ask again. {n} without the job: {old if was else NO_FILE}; with it: {new if to else NO_FILE}")
+        raise Cannot(f"saved since it was cut off: {few(sorted(stay))}. Nothing was moved now. Keep your version somewhere else, make that file one of these two "
+                     "again, and ask again (断了以后你存过，这次什么都没动：先把你那份另存，把这个文件换成下面两份之一，再点一次). "
+                     f"{n} without the job (没有这件活时): {old if was else NO_FILE}; with it (有这件活时): {new if to else NO_FILE}")
     left = sorted(stay)                                    # the person's by now, and stays
     kept = {k: v for k, v in state.items() if k not in ("to", "left", "moves", "moving_joined", "joined", "rounds")} | ({"rounds": with_it} if with_it else {})
     told = {"moves": [[n, was, old.relative_to(p.runs).as_posix(), to, new.relative_to(p.runs).as_posix()] for n, was, old, to, new in moves],

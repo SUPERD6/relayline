@@ -373,7 +373,7 @@ def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
     (x.work / "a.txt").write_text(LINES.replace("line 20\n", "MINE\n"), encoding="utf-8", newline="")
     now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
     for _ in "12":
-        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt") as said:
+        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt"):
             x.take()
         assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
     x.move(False)

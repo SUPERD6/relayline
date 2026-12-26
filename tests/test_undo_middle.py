@@ -443,7 +443,7 @@ def test_what_it_says_of_a_file_saved_since_is_enough_to_go_on(tmp_path, monkeyp
     with pytest.raises(swap.Cannot, match="saved since it was cut off: " + saved) as said:
         x.take()
     assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
-    without, there = re.search("without the job: (.*); with it: (.*)$", str(said.value)).groups()
+    without, there = re.search(r"without the job \([^)]*\): (.*); with it \([^)]*\): (.*)$", str(said.value)).groups()
     at = without if which == "without" else there
     if at == filemoves.NO_FILE:
         (x.work / saved).unlink()
@@ -451,6 +451,25 @@ def test_what_it_says_of_a_file_saved_since_is_enough_to_go_on(tmp_path, monkeyp
         (x.work / saved).write_bytes(Path(at).read_bytes())
     x.take()
     assert x.files() == both and [filemoves.taken(x.p, r)["in"] for r in x.runs] == [True, True]
+
+
+def test_a_record_of_before_that_left_a_file_out_can_be_undone(tmp_path, monkeypatch):
+    x = Jobs(tmp_path, lambda d: (edits(3, b"one\n")(d), (d / "b.txt").write_text("b")))
+    x.take()
+    x.round(edits(12, b"two\n"))
+    x.take()
+    x.all_out()
+    killed(monkeypatch, lambda: x.move(True))
+    at = x.p.runs / x.runs[-1]["run_id"] / filemoves.TAKEN                 # as ccx wrote it before: b.txt was the person's
+    note = json.loads(at.read_text(encoding="utf-8"))
+    at.write_text(json.dumps({**note, "left": ["b.txt"], "moves": [m for m in note["moves"] if m[0] != "b.txt"]}), encoding="utf-8")
+    (x.work / "b.txt").write_text("mine")
+    now = x.files()
+    with pytest.raises(swap.Cannot, match="undo the job first.*b.txt"):
+        x.take()
+    assert x.files() == now
+    x.move(False)
+    assert (x.files()["b.txt"], x.files()["a.txt"]) == (b"mine", (x.copy / "a.txt").read_bytes().replace(b"one\n", b"line 3\n").replace(b"two\n", b"line 12\n"))
 
 
 def test_turned_round_with_something_saved_it_stays_where_it_was_going(tmp_path, monkeypatch):
