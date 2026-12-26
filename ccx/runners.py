@@ -810,6 +810,22 @@ def still_at_work(run_id: str | None, before: Mapping[int, tuple] | None = None,
     return left
 
 
+def runs_at_work() -> tuple[set[str], bool]:
+    """The runs that a program of now was started under (CCX_PARENT_RUN), itself aside: which of them to ask `still_at_work`
+    about, in one look at all programs; and whether it could look at all of them. Nothing on Windows, as there."""
+    mark = b"CCX_PARENT_RUN="
+
+    def look():
+        for pid in _programs():
+            with contextlib.suppress(OSError, ValueError):
+                if pid != os.getpid():
+                    yield from (x[len(mark):].decode("ascii", "replace") for x in _words_of(pid)[1] if x.startswith(mark))
+    if os.name == "nt":
+        return set(), True
+    found, whole = _looked(look)
+    return set(found), whole
+
+
 def _carries(environ: bytes, token: str) -> bool:
     """Does this environ (NUL-separated, as /proc gives it) hold `token` as one whole item of CCX_CHECK_TREE?"""
     key = CHECK_TREE_VAR.encode() + b"="
