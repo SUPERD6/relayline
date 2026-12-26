@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from .agents import codex_log
-from .agents.rollout_codex import RolloutFolder, _ts, codex_headless, codex_parent, in_gap
+from .agents.rollout_codex import RolloutFolder, _ts, codex_headless, codex_parent, codex_spawned, in_gap
 from .config import claude_home, codex_home, load_config, loads_deep_safe
 from .cliparts import usage_dict
 

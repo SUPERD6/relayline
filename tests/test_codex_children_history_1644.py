@@ -1,4 +1,6 @@
 """#1644: a Codex sub-agent started with its parent's history counts only what it used itself."""
+import json
+import os
 import time
 
 import pytest
@@ -125,3 +127,15 @@ def test_another_session_with_an_odd_header_costs_nothing(fake, first):
     assert _write((10, 125, 15, 23)) == {CHILD: {"input": 125, "cached": 15, "output": 23}}
     events, _ = usage.codex_events(time.time() - 90, set())
     assert sorted(e["usage"]["input_tokens"] for e in events) == [7, 110]
+
+
+def test_a_handoff_is_not_written_from_codex_own_review(tmp_path):
+    from ccx.transcript import find_codex_session
+    day = tmp_path / "sessions" / "2026" / "12" / "26"
+    day.mkdir(parents=True)
+    for name, age, source in (("talk", 60, "cli"), ("review", 5, {"subagent": "review"})):
+        f = day / f"rollout-2026-12-26T10-00-00-{name}.jsonl"
+        f.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": name, "cwd": str(tmp_path), "source": source}}) + "\n", encoding="utf-8")
+        os.utime(f, (time.time() - age,) * 2)
+    assert "talk" in find_codex_session(tmp_path, set(), home=tmp_path).name

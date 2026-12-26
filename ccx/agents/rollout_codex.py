@@ -33,6 +33,13 @@ def codex_parent(meta: dict) -> str | None:
     return at if isinstance(at, str) else None
 
 
+def codex_spawned(meta: dict) -> bool:
+    """A session Codex opened itself (a sub-agent, its own review), not one a person talks in; `codex_parent` says
+    whose it is, where the header does."""
+    source = meta.get("source")
+    return isinstance(source, dict) and bool(source.get("subagent"))
+
+
 class RolloutFolder:
     """One Codex session file, fed line by line (plain and compressed files alike): `events` as (ts, session,
     parent, model, fresh, cached, out) and `quota` as (ts, window, window_minutes, used_percent, resets_at).
