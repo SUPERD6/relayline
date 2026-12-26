@@ -104,7 +104,8 @@ def stands(run_dir: Path, rec: dict) -> bool:
 
 def undo_group(run_dir: Path) -> str:
     """`ccx undo` of a run takes back all the runs of its chain at once: the first of them (workspace.chain_snapshot)."""
-    first = snapshot(run_dir).get("chain_from")
+    snap = snapshot(run_dir)
+    first = snap.get("began_in") or snap.get("chain_from")       # the second may be one in between that only read
     return first if isinstance(first, str) else run_dir.name
 
 

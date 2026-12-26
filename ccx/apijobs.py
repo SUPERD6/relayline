@@ -596,7 +596,8 @@ class Facts:
         for i, rec in enumerate(runs):
             review = _dict(rec.get("review"))
             later = [r for r in runs[i + 1:] if r.get("mode") == "write"]                      # a question corrects nothing
-            fixed = "yes" if any(review_status(r) == "passed" and (r.get("review_round") or self._joined(rec, r)) for r in later) else "unknown" if later else "no"
+            fixed = "yes" if any(review_status(r) == "passed" and (r.get("review_round") and r.get("resumed_from") == rec["run_id"]
+                                                                            or self._joined(rec, r)) for r in later) else "unknown" if later else "no"
             for text in _list(review.get("issues_full")) or _list(review.get("issues")):
                 said = clean(text)
                 mark, _, rest = said.partition("]")

@@ -60,10 +60,6 @@ def checkpoint(rec):
         return ("", "unknown", "")
 
 
-def _began(rec):
-    return rec["ts"] if ledger.is_finite_num(rec.get("ts")) else 0.0
-
-
 def same_work(observed):
     """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
     checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
@@ -120,8 +116,10 @@ def same_work(observed):
             if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         if latest:                       # a question asked after the work does not speak for it
-            before = [i for i in group if i not in active_side and _began(observed[i][1]) < _began(observed[latest][1])]
-            work = speaks([observed[i][1] for i in sorted(before, key=lambda i: _began(observed[i][1]))] + [observed[latest][1]])
+            asked = [latest]             # and what it goes on from: another run of the same step is not what it is about
+            while isinstance(before := parent(observed[asked[-1]][1]), str) and before in observed and before not in asked:
+                asked.append(before)
+            work = speaks([observed[i][1] for i in reversed(asked)])
             latest = work["run_id"] if work else latest
         found.append((group, latest))
     return derived, found

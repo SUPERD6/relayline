@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import assessment, coverage, handoff_store, needsyou, review_task, ui, wholejob
+from ccx import apijobs, assessment, coverage, handoff_store, needsyou, review_task, ui, wholejob
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
 
@@ -191,6 +191,29 @@ class TestEditedInBetween(Whole):
         self.assertIn("only the last part", said)
         self.assertEqual(self.ask("look")["jobs"][0]["taken"], "unreviewed")
 
+    def test_gone_on_with_by_the_first_name(self):
+        """ccx prints the first run's id; the fix it sent itself, which passed, is what is there."""
+        fix = self.work_with_problems(review="issues,pass")["run_id"]
+        self.edited(fix)
+        got = self.run_it("resume", self.rec(fix)["review_of"], "and y in b.py", write="b.py=y = 1", review="pass")
+        self.assertNotIn("open_issues", got)
+        self.assertNotIn("files_before", got)
+        self.assertEqual((got["headline"], got["ok"], got["assessment"]["review"]), ("DONE", True, "passed"))
+
+    def test_a_question_in_between_breaks_no_chain(self):
+        with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
+            f.write("[review]\nfix_rounds = 0\n")
+        first = self.work_with_problems(review="issues")["run_id"]
+        asked = self.ask_about(first)["run_id"]
+        got = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, "--new", "--after", asked, "start at 2", write="a.py=x = 2", review="issues,issues")
+        last = got["run_id"]
+        self.assertEqual({f["fixed"] for f in self.ask("job", id=self.ask("look")["jobs"][0]["id"])["findings"]}, {"no", "unknown"})
+        self.ccx("undo", last, "--apply")
+        self.assertFalse((self.work / "a.py").exists())
+        got = self.run_it("resume", last, "another way", write="b.py=y = 1", review="pass")
+        self.assertNotIn("open_issues", got)
+        self.assertEqual(got["headline"], "DONE")
+
     def test_a_check_alone_was_no_review_of_the_first_part(self):
         """The first part was DONE by a real check, with no review; the second has one. Nor does it count a part later."""
         (self.work / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
@@ -217,8 +240,8 @@ class TestEditedInBetween(Whole):
     def test_what_was_taken_back_has_no_problems(self):
         for undo_the_fix in (True, False):                 # `ccx undo` takes back both, and notes it at the one it was told
             with self.subTest(undo_the_fix=undo_the_fix):
-                first = self.work_with_problems()["run_id"]
-                fix = max((r for r in map(self.rec, self.rounds()) if r["mode"] == "write"), key=lambda r: r["ts"])["run_id"]
+                fix = self.work_with_problems()["run_id"]
+                first = self.rec(fix)["review_of"]
                 self.ccx("undo", fix if undo_the_fix else first, "--apply")
                 self.assertFalse((self.work / "a.py").exists())
                 asked = self.ask_about(fix)
@@ -336,6 +359,26 @@ def test_a_damaged_record_before_it_fails_no_run():
     wholejob.note_before(P, record, {**_rec(), "run_id": None, "review": BAD}, {}, None)
     assert record["files_before_error"]
     assert assessment.review_status({**_rec("r2", review=PASS), **record}) != "passed"
+
+
+@pytest.mark.parametrize("more, joined", [({}, True), ({"attempts": [{"agent": "codex"}]}, False)])
+def test_a_run_without_a_snapshot_breaks_the_chain_only_if_it_worked(tmp_path, more, joined):
+    records = {"r1": _rec("r1", review=BAD), "r2": {**_rec("r2", resumed_from="r1", kind="error", ok=False), **more}}
+    record = {"run_id": "r3"}
+    with mock.patch.object(wholejob.ledger, "load_run", side_effect=lambda p, rid: records[rid]), \
+            mock.patch.object(wholejob, "last_that_ran", side_effect=lambda p, r: r):
+        wholejob.note_before(mock.Mock(runs=tmp_path), record, records["r2"], {"chain_from": "r1"}, None)
+    assert record["open_before"]["joined"] is joined
+
+
+@pytest.mark.parametrize("later, fixed", [
+    ({"review_round": 1, "resumed_from": "r1"}, "yes"), ({"review_round": 1, "resumed_from": "r9"}, "unknown"), ({}, "unknown")])
+def test_what_is_called_fixed(tmp_path, later, fixed):
+    """Only by a review that had that change before it: of its own fix, or of a run whose change begins where it did."""
+    runs = [_rec("r1", review=BAD), _rec("r2", review=PASS, ts=2.0, **later)]
+    facts = mock.Mock(p=mock.Mock(runs=tmp_path), job=mock.Mock(runs=runs), check="passed")
+    facts._joined = lambda *a: apijobs.Facts._joined(facts, *a)
+    assert [f["fixed"] for f in apijobs.Facts.findings(facts)] == [fixed]
 
 
 def test_a_message_answered_in_the_session_is_no_part_of_the_work(tmp_path):

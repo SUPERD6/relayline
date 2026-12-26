@@ -89,6 +89,8 @@ def _earlier(p, rec: dict):
             run = ledger.load_run(p, before)
         except (OSError, ValueError, RecursionError):
             return
+        if not isinstance(run, dict):
+            return
         yield run
         before = parent(run)
 
@@ -183,6 +185,11 @@ def found_in(work: dict) -> dict | None:
     return {"run": work.get("run_id"), "by": review.get("by"), "issues": found if isinstance(found, list) else [], "joined": True}
 
 
+def went_on_from(p, record: dict, prev: dict) -> dict:
+    """What `record` finds in the folder when it goes on from `prev`: the fix rounds of that one too, unless it is one itself."""
+    return prev if record.get("review_round") else last_that_ran(p, prev)
+
+
 def _open_before(p, prev: dict, joined: bool, fix: bool, snapshot_of) -> dict | None:
     """The problems a review found in the work before a run that goes on from `prev`, when nobody has settled them. `joined`: does
     the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the review of
@@ -211,7 +218,7 @@ def note_before(p, record: dict, prev: dict | None, snap: dict, snapshot_of) -> 
     try:
         stage = record.get("pipeline") or {}               # a preset pipeline sends its own fix, and has it reviewed next
         fix = record.get("review_round") or stage.get("stage") == "build (fix)" and stage.get("run") == record["run_id"]
-        if left := _open_before(p, prev, bool(snap.get("chain_from")), bool(fix), snapshot_of):
+        if left := _open_before(p, prev and went_on_from(p, record, prev), bool(snap.get("chain_from")), bool(fix), snapshot_of):
             record["open_before"] = left
     except Exception as e:  # noqa: BLE001 — as said above
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

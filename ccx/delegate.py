@@ -2031,7 +2031,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
             if prev and not cont:
                 try:
-                    record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
+                    record["files_before"] = _left_by_the_ones_before(p, wholejob.went_on_from(p, record, prev), snap) or {}
                 except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
                     record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
                 wholejob.note_before(p, record, None if req.side_message else prev, snap, run_snapshot)
