@@ -100,6 +100,36 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_files_that_were_not_sent_are_there_after_a_reload(served, tmp_path):  # noqa: F811
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    ready = "window.old===undefined && !!document.querySelector('#agents li') && document.getElementById('project').value!==''"
+    free = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+    give = "(()=>{const d=new DataTransfer();d.items.add(new File(['text %s'],'%s'));document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()"
+    files, toast = "document.getElementById('files').innerText", "document.getElementById('toast').innerText"
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for(ready)
+        b.evaluate("document.documentElement.lang==='en' || document.getElementById('lang').click()")
+        b.evaluate("document.getElementById('say').value='fix the button'")
+        b.evaluate(give % ("a", "a.txt"))
+        b.wait_for("document.querySelectorAll('#files li').length===1 && !document.querySelector('#files .wait')")
+        b.evaluate("window.fetch=()=>new Promise(()=>{})")                                             # b.txt never arrives
+        b.evaluate(give % ("b", "b.txt"))
+        b.evaluate("window.old=1;location.reload()")
+        b.wait_for(f"{ready} && document.querySelectorAll('#files li').length===1")
+        assert "a.txt" in b.evaluate(files) and "b.txt did not come along" in b.evaluate(toast)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {free}")
+        # ccx was started anew meanwhile, or let go of it: the page has only its name, and says so
+        served.api.files.kept.clear()
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"({toast}).includes('a.txt did not come along') && {free}")
+        assert b.evaluate(files) == "" and b.evaluate("document.getElementById('say').value") == "fix the button"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_a_plan_made_with_other_files_does_not_start(served, tmp_path):  # noqa: F811
     b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
     try:
