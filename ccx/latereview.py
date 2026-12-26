@@ -26,7 +26,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
+from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
@@ -353,9 +353,10 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap. `hidden`: _Copy.unseen."""
-    from .delegate import all_asked, run
+    from .delegate import all_asked, asked_here, run
     from .request import Request
     from .review import Saved, review_run
+    from .workspace import run_snapshot
     shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
     shadow["kind"] = None
     spent = [rec["review"], *before]
@@ -364,7 +365,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    req = Request(to=rec["to"], brief=all_asked(p, rec), cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
+    asked = all_asked(p, rec)
+    req = Request(to=rec["to"], brief=asked, whole_task=asked_here(p, rec, run_snapshot(p, rec)) or asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
     jobcost.later(p, req, rec, shadow)
@@ -530,11 +532,11 @@ class _Copy:
 
     def unseen(self, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
-        that leaves out ignored files added by force, what is outside the run's folder, and large untracked files that changed.
+        that leaves out ignored files added by force, new ones outside the run's folder, and large untracked files that changed.
         The files of `end` are in the folder (`show`)."""
         from .changed import diff_base
         from .untracked import untracked_changed
-        there = self.old.union(n for n in shown if n.startswith(self.inside))
+        there = self.old.union(shown)
         left = set(self.git("ls-tree", "-r", "-z", "--name-only", "--full-tree", end).split("\0")) if self.moved else set()
         old = [n for n in untracked_changed(self.snap) if not n.startswith(self.inside)]
         old += [n for n in self.moved if n not in left]           # gone; git's diff has none of these
@@ -609,7 +611,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
         owed.drop(p, rid)
         try:
             from . import archive, queuerules
-            queuerules.late_review(rec)
+            queuerules.late_review(wholejob.Earlier(p)(rec))
             archive.after_run(p, rec)
         except Exception:  # noqa: BLE001 — housekeeping: the review stands
             pass

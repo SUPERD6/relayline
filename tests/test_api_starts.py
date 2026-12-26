@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import apiread, apispec, apistart, config, ledger, modules, projects, quota, viewdata
+from ccx import apiread, apispec, apistart, config, folders, ledger, modules, projects, quota, viewdata
 from ccx.api import Caller
 from ccx.commands.ui import _opened_in
 from ccx.config import Paths
@@ -265,6 +265,15 @@ class TestPlan(Calls):
         got = self.ask("plan", wish=got["wish"], picked=pid)
         self.assertEqual((got["project"], got["plan"]["can_undo"]), (pid, "no"))            # it is no git repository
         self.assertIn("no_undo", got["plan"]["notes"])
+        for wish in (got["wish"], {**got["wish"], "reviewer": {"agent": "claude"}}):
+            plan = self.ask("plan", wish=wish, picked=pid)["plan"]
+            self.assertEqual(("reviewer" in plan, plan["why_review"]), (False, "no_git"))         # nobody could see what changed
+        (other / "part").mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)                             # and a folder in a repository is in git
+        self.assertTrue(folders.in_git(other / "part"))
+        self.assertNotEqual(self.ask("plan", wish=got["wish"], picked=pid)["plan"]["why_review"], "no_git")
+        plan = self.ask("plan", wish={"task": "what is in the pager?"}, picked=pid)["plan"]
+        self.assertEqual(plan["why_review"], "read")
         self.no("not_found", "plan", wish={"task": "fix the pager"}, project="p-000000")
 
     def folder(self, *names, mark="AGENTS.md"):

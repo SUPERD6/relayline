@@ -707,7 +707,7 @@ def _done_before(p, before: tuple[str, float | None] | None) -> None:
     try:
         rec, rid = follow_chain(p, rec)          # a fix round's end is its end
         at = ended or max(f.stat().st_mtime for f in (p.runs / rid).iterdir())
-        left, said = left_running(rec, p.runs / rid), record_headline(rec)
+        left, said = left_running(rec, p.runs / rid), record_headline(wholejob.Earlier(p)(rec))
         busy = rec.get("state") == "running" and ccx_alive(rec)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):     # a damaged record: a remark costs no run
         return

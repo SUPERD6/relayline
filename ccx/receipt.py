@@ -161,15 +161,15 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in
-              ("unknown", "partial", "filtered", "basis_changed", "added_to", "written", "edited"))):
+              ("unknown", "partial", "filtered", "may_leave_out", "basis_changed", "added_to", "written", "edited"))):
             level, scope = "independent_verified", covers["files"]
     if (review.get("review_mode") == "tests" and review.get("independent") is True
             and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
-            and not review.get("unknown_reasons")):
+            and not review.get("unknown_reasons") and review.get("status", "done") == "done"):
         level = "independent_verified"
         scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
     return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],

@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from . import decisions, holds, ledger, notin, project, queue as wq, staging
+from . import decisions, holds, ledger, notin, project, queue as wq, staging, wholejob
 from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
@@ -144,7 +144,7 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
         own = [n.partition(":")[2].strip() for n in notes if _note_for(n, i, items)]
         run_id = items[i].get("latest_run") or items[i].get("run")
         rec = _run_record(p, run_id) if run_id else None
-        ev = evidence(rec) if rec else None
+        ev = evidence(wholejob.Earlier(p)(rec)) if rec else None
         if ok and not own and not ev:
             lacking.append(i)
         out[i] = "; ".join(own) or (ev or "")

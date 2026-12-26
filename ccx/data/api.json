@@ -26,7 +26,7 @@
     "small": {"en": "a small change gets no review", "zh": "小改动不另请人审"},
     "told_not_to": {"en": "you asked for no review", "zh": "你说不用审"},
     "read": {"en": "nothing is changed", "zh": "不改文件"},
-    "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
+    "no_git": {"en": "the project is not in git, so ccx cannot show a reviewer what changed", "zh": "项目没用 Git，ccx 没法把改了什么拿给别家审"}, "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
     "same_company": {"en": "only the same company can: does not count as reviewed", "zh": "只有同一家能审，不算审过"}
    }
   },
@@ -80,7 +80,7 @@
    "words": {
     "running": {"en": "in progress", "zh": "正在做"},
     "needs_the_person": {"en": "not started: something needs you first", "zh": "还没开始，要你先点头"},
-    "done": {"en": "over, and `proof` is `checked`", "zh": "做完了，而且 `proof` 是 `checked`"},
+    "done": {"en": "over, and `proof` is `reviewed`", "zh": "做完了，而且 `proof` 是 `reviewed`"},
     "said_done": {"en": "the AI at work calls it done, and that is not proven: `proof` says what is missing", "zh": "干活的 AI 说做完了，凭据还不够；缺什么看 proof"},
     "partial": {"en": "the AI says it did part of it", "zh": "它自己说只做了一部分"},
     "blocked": {"en": "it could not go on, or it waits for your answer (see `need`)", "zh": "做不下去，或者在等你回答（看 need）"},
@@ -113,8 +113,17 @@
     "unfinished": {"en": "it ended without being finished: stopped, broke off, blocked, partial or failed", "zh": "没做完就结束了：被停、断了、卡住、只做了一部分、没做成"},
     "failed": {"en": "a check or a review found a problem that is not corrected", "zh": "检查或审查查出问题，还没改好"},
     "not_reviewed": {"en": "a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says", "zh": "这样的改动该由别家审，还没有算数的审查；检查过了、或者是你说不用审的，也算这个"},
-    "checked": {"en": "another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself", "zh": "检查过了：别家审过并通过；或者 ccx 自己跑的检查过了，而且确实跑到了改的那几行，又不是干活的 AI 这次自己写的"},
-    "own_word": {"en": "only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet)", "zh": "只是它自己说做完。检查是它自己写的，或者不知道有没有跑到改的那几行（ccx 现在还不记这个），也算这个"}
+    "reviewed": {"en": "another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran", "zh": "别家审过并通过。测试跑没跑过它不管，看 `check`"},
+    "own_word": {"en": "no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed", "zh": "没有别家审过，是它自己说做完。检查过没过看 `check`，有没有测到改的地方看 `reached`"}
+   }
+  },
+  "reached": {
+   "en": "Did the check that passed run what was changed? ccx takes the change out in a copy and runs it once more",
+   "zh": "过了的检查有没有测到改的地方。ccx 在副本里把改动拿掉，再跑一遍看",
+   "words": {
+    "yes": {"en": "yes: without the change it fails", "zh": "测到了：拿掉改动它就不过"},
+    "no": {"en": "no: it passes without the change too", "zh": "没测到：拿掉改动它照样过"},
+    "unknown": {"en": "ccx could not tell", "zh": "没看出来"}
    }
   },
   "check": {
@@ -679,6 +688,7 @@
     "files": {"type": "list:file", "optional": true, "en": "At most 200, `job.files` has the number; missing: not known, not none", "zh": "最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」"},
     "files_from": {"type": "word:files_from", "optional": true, "en": "Where that list comes from", "zh": "文件清单从哪来"},
     "check_ran": {"type": "text", "optional": true, "en": "The check that ran", "zh": "跑的是哪个检查"},
+    "reached": {"type": "word:reached", "optional": true, "en": "Whether that check ran what was changed; missing when nobody looked (`[check] sensitivity = \"reach\"` has ccx look)", "zh": "那个检查有没有测到改的地方；没去看就没有（`[check] sensitivity = \"reach\"` 打开后才看）"},
     "findings": {"type": "list:finding", "en": "Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked", "zh": "查出的问题，改好没改好都列。空的是看过、没查出；没有这一项是没人看过", "optional": true},
     "reviewer_said": {"type": "text", "optional": true, "en": "What the reviewer says", "zh": "审的人怎么说"},
     "views": {"type": "list:view", "en": "What other AIs said to it", "zh": "别的 AI 的看法", "optional": true},
@@ -747,8 +757,8 @@
    "stage": "trial",
    "kind": "write",
    "who": "anyone",
-   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
-   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
+   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
+   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。开工时说好的，整件活都算数：不用谁、指定谁审、用什么检查。现在另说的优先；在 to 里点名让谁接着做，它就又参加了。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
    "confirm": ["person"],
    "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
    "in": {
@@ -783,7 +793,7 @@
    "out": {
     "stopped": {"type": "list:id", "en": "Have stopped", "zh": "已经停了的"},
     "stopping": {"type": "list:id", "en": "Asked, not ended yet", "zh": "叫停了，还没停下来的"},
-    "failed": {"type": "list:cannot_stop", "en": "Were not stopped, or the one you named was over already", "zh": "没停成的；你点名的那件本来就结束了，也写在这里"}
+    "failed": {"type": "list:cannot_stop", "en": "Were not stopped, or the one you named was over already; when everything is stopped, also those that were over before and of which a program still runs", "zh": "没停成的；你点名的那件本来就结束了，也写在这里；全部停的时候，早先结束了、但它启动的程序还在跑的，也写在这里"}
    }
   },
   "accept": {

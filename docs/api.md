@@ -26,7 +26,7 @@ breaks or gets old is replaced; the interface stays.
 1. **Missing means not known.** A field marked "may be missing" that is not there is unknown or does not apply: never 0, "no" or "fine".
    `look` names in `unread` the parts in which something could not be read: there a job or a sum may be missing.
 2. **Pass over fields you do not know; take a word you do not know as "cannot tell".** More will be added. An unknown `proof` or
-   `review` is never shown as checked. The other way round ccx is strict: it turns down an argument it does not know.
+   `review` is never shown as reviewed. The other way round ccx is strict: it turns down an argument it does not know.
 3. **`lane`, `can` and `proof` are all a list needs**: where a row goes, which buttons it has, how sure the result is. ccx worked them out
    from its records, for the one who asks. Only `proof` may turn a row green; `state`, `check` and `review` are there to explain it. A `check`
    that passed may never have touched the lines that changed, and a job that only its own AI calls finished is `said_done`, not `done`.
@@ -110,7 +110,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 | [`text`](#text) | asks | anyone | trial | A long text of a job, a part at a time |
 | [`plan`](#plan) | asks | anyone | trial | From what you want to what would happen. Nothing starts |
 | [`start`](#start) | does | anyone | trial | Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need` |
-| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
+| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
 | [`stop`](#stop) | does | anyone | trial | Stop a job, a project's jobs, or all; those that wait for another job too, and lists (`ccx q`) with their project. What was stopped does not go on by itself later either. Never asks for a check of the person. Every job meant is in exactly one of the three lists |
 | [`accept`](#accept) | does | anyone | trial | Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved |
 | [`undo`](#undo) | does | only you | trial | Take a job's changes back. They are kept aside first; `back` brings them back |
@@ -200,6 +200,7 @@ you get:
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
+| `reached` | `word:reached`, may be missing | Whether that check ran what was changed; missing when nobody looked (`[check] sensitivity = "reach"` has ccx look) |
 | `findings` | `list:finding`, may be missing | Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked |
 | `reviewer_said` | `text`, may be missing | What the reviewer says |
 | `views` | `list:view`, may be missing | What other AIs said to it |
@@ -284,7 +285,7 @@ It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_bui
 
 ### go_on
 
-Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
+Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
 
 you send:
 
@@ -329,7 +330,7 @@ you get:
 |---|---|---|
 | `stopped` | `list:id` | Have stopped |
 | `stopping` | `list:id` | Asked, not ended yet |
-| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already |
+| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already; when everything is stopped, also those that were over before and of which a program still runs |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
@@ -786,6 +787,7 @@ Why this reviewer, or why nobody. Words may be added.
 | `small` | a small change gets no review |
 | `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
+| `no_git` | the project is not in git, so ccx cannot show a reviewer what changed |
 | `none_free` | nobody else can review it now |
 | `same_company` | only the same company can: does not count as reviewed |
 
@@ -845,7 +847,7 @@ What became of a job. Words may be added.
 |---|---|
 | `running` | in progress |
 | `needs_the_person` | not started: something needs you first |
-| `done` | over, and `proof` is `checked` |
+| `done` | over, and `proof` is `reviewed` |
 | `said_done` | the AI at work calls it done, and that is not proven: `proof` says what is missing |
 | `partial` | the AI says it did part of it |
 | `blocked` | it could not go on, or it waits for your answer (see `need`) |
@@ -879,8 +881,18 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
-| `checked` | another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself |
-| `own_word` | only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet) |
+| `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
+| `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |
+
+### `word:reached`
+
+Did the check that passed run what was changed? ccx takes the change out in a copy and runs it once more. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `yes` | yes: without the change it fails |
+| `no` | no: it passes without the change too |
+| `unknown` | ccx could not tell |
 
 ### `word:check`
 
