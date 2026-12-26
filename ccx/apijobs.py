@@ -15,11 +15,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
+from . import filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
 from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
-from .lang import say
+from .lang import current, say
 from .mcp_jobs import Jobs, _moved
 from .metering import cost_unknown
 from .printed import one_line
@@ -43,6 +43,20 @@ def clean(value) -> str:
 
 def line(value, size: int) -> str:
     return one_line(clean(value), size)
+
+
+def told(what, p, lang: str | None) -> str:
+    """What the rest of ccx says, an error or a line of text, for the person: in the words of the interface where it has a key for
+    them (`lang.Keyed`), else as it stands, and called ccx's own words where the reader's language is another one."""
+    if key := getattr(what, "key", None):
+        return say("api_" + key, p, lang=lang, **{k: clean(v) for k, v in what.words.items()})
+    text = clean(what)
+    return say("api_own_words", p, lang=lang, text=text) if text and (lang or current(p)) == "zh" and _english(text) else text
+
+
+def _english(text: str) -> bool:
+    """No Chinese in it, or none but a name: some lines of ccx say it in both, the Chinese in brackets."""
+    return not re.search("[\u4e00-\u9fff]", text) or bool(re.search(r"[A-Za-z]+(?: [A-Za-z]+){3}", text)) and not re.search("[(（][^()（）]*[\u4e00-\u9fff]", text)
 
 
 def word(said: str) -> str:
@@ -285,6 +299,9 @@ class Facts:
     def say(self, key: str, **params) -> str:
         return say("api_" + key, self.p, lang=self.lang, **params)
 
+    def told(self, what) -> str:
+        return told(what, self.p, self.lang)
+
     def who(self, call: str, at) -> str:
         """Where the word for this came from: the last call that asked for it before it was on record."""
         return next((who for asked, who in reversed(self.came.get(call, [])) if asked - 2 <= (when(at) or 0) <= asked + 900), "unknown")
@@ -461,7 +478,7 @@ class Facts:
                     out.pop(key, None)
                     out[key] = kept({"from": who(tried, old, True), "to": who(tried, new, False), "at": at,
                                      "named": True if rec.get("model_named") or rec.get("pinned") else None,
-                                     "why": self.say("left_" + end) if end in LEFT else line(last.get("why"), 200)})
+                                     "why": self.say("left_" + end) if end in LEFT else self.told(line(last.get("why"), 200))})
         return list(out.values())
 
     def moved(self) -> dict | None:
@@ -689,21 +706,27 @@ class Facts:
         out = []
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
-                out.append(self.say("heed_paid", why=line(why, 400)))
-            out += [line(x, 300) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
+                out.append(self.say("heed_paid", why=self.told(line(why, 400))))
+            out += [self.told(line(x, 300)) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
             if rec.get("stay_in_folder", "on") != "on":
-                out.append("stay_in_folder is " + line(rec["stay_in_folder"], 300))
+                out.append(self.told("stay_in_folder is " + line(rec["stay_in_folder"], 300)))
         return "\n".join(dict.fromkeys(out))
 
     def detail(self) -> dict:
         rec, res = self.rec, _dict(self.rec.get("result"))
         files, source = self.changed_files() if self.work.get("mode") == "write" and not self.running else (None, None)
-        problem = None if self.running or self.state in ("done", "said_done") else clean(rec.get("error"))
+        problem = None if self.running or self.state in ("done", "said_done") or not rec.get("error") else (
+            self.told(rec["error"]) if self.state != "interrupted" or not str(rec["error"]).startswith(recover.BROKE_OFF) else self._broke_off(str(rec["error"])))
         return kept({
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
             "reviewer_said": clean(review_of(rec).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
             "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})
+
+    def _broke_off(self, error: str) -> str:
+        """Without the command that goes on with it, which is a button here; what it says of an AI that is still at work stays."""
+        rest = error.removeprefix(recover.BROKE_OFF)
+        return self.say("broke_off") + ("" if rest.startswith("continue with ") else "\n" + self.told(rest))
 
     def text(self, what: str) -> str:
         """One long text in full, keys blacked out."""
@@ -723,7 +746,7 @@ class Facts:
         if not cwd.is_dir():
             raise LookupError(self.say("no_folder"))
         if hold := holds.held(cwd, "git"):
-            raise LookupError(holds.said(hold, "git"))
+            raise LookupError(self.told(holds.said(hold, "git")))
         try:
             snap = run_snapshot(self.p, first, stored=True)
             with keptgit.kept(snap):
