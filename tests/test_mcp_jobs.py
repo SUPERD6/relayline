@@ -233,6 +233,12 @@ class TestJobs(JobsEnv):
                 self.assertEqual((out["state"], "moved" in out), ("failed", False))
                 self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
 
+    def test_what_a_stopped_job_left_behind_is_named(self):
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",
+               "kind": "user_stopped", "attempts": [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}]}
+        self.assertEqual(self._jobs()._short("r1", rec, False)["left_running"], ["4242 (server)"])
+        self.assertNotIn("left_running", self._jobs()._short("r1", {**rec, "attempts": []}, False))
+
     def test_who_went_on_when_a_model_was_at_capacity_or_why_nobody_did(self):
         c = self.client("read", CCX_CODEX_BIN=str(Path(__file__).parent / "fakes" / "fake_capacity.py"), FAKE_CAPACITY_MODELS="all", FAKE_WRITE="",
                         FAKE_STATUS_CLAUDE="trickle", FAKE_HANG_S="6")

@@ -261,6 +261,8 @@ class TestStopSaysSo(StopEnv):
         self.assertIn(f"{pid} (", failed["needs_lead"])
         p = Paths(self.hub)
         self.assertTrue(guardrails._at_work(p, rec, p.runs / rid))
+        with mock.patch.object(runners, "still_at_work", return_value=([], False)):        # it could not look at all of them
+            self.assertTrue(guardrails._at_work(p, rec, p.runs / rid))
         rec["attempts"][-1].pop("left_running")
         self.assertNotIn("still running after it was stopped", compact(rec).get("needs_lead") or "")
         # asked again it does not say that there is nothing, until that is so
@@ -346,4 +348,9 @@ class TestStopSaysSo(StopEnv):
         out = self.said(rid, code=2)
         self.assertEqual((out["status"], [x["pid"] for x in out["left_running"]["others"]]), ("stop_unknown", [pid]))
         self.assertFalse(pid_alive(rec["pid"]))
-        self.assertEqual(self.record(rid)["kind"], "user_stopped")
+        p, rec = Paths(self.hub), self.record(rid)
+        self.assertEqual(rec["kind"], "user_stopped")
+        # the record does not name them, and the folder still is not cleared away under them
+        self.assertTrue(guardrails._at_work(p, rec, p.runs / rid))
+        clean_up(self.work / "late.pid")
+        self.assertTrue(wait_for(lambda: not guardrails._at_work(p, rec, p.runs / rid)))

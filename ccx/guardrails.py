@@ -497,8 +497,14 @@ def _at_work(p: Paths, rec: dict, d: Path) -> bool:
     """The run, a late review of it with what comes of that, or a program that it left behind when it was stopped."""
     if recover.may_be_at_work(rec, d) or owed.being_made(p, d.name):
         return True
-    told = left_of(ledger.attempts_of(rec)) if rec.get("host") in (None, socket.gethostname()) else []
-    return bool(told and runners.still_at_work(d.name, told=told)[0])
+    if rec.get("host") not in (None, socket.gethostname()):
+        return False
+    told = left_of(ledger.attempts_of(rec))
+    # (a stop that closed the record because the run's ccx was gone names them in its answer only)
+    if not told and (rec.get("kind") != "user_stopped" or (ledger.final_holder(d) or (d, {"by": "run"}))[1].get("by") == "run"):
+        return False
+    left, whole = runners.still_at_work(d.name, told=told)
+    return bool(left) or not whole and any(runners.pid_alive(n) for n, _, _ in told)
 
 
 def belongs(cwd: Path, root: Path) -> bool:
