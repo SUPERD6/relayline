@@ -19,8 +19,8 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, review_shown, task_program
-from .testrules import edited_before, files_before
+from .assessment import assess, files_before, open_issues, review_shown, task_program
+from .testrules import edited_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
@@ -311,7 +311,7 @@ def receipt_headline(res: dict) -> str:
         return "WAITING_FOR_YOU"
     if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
         return "STOPPED"
-    if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
+    if (res.get("review") or {}).get("verdict") in ("issues", "fail") or res.get("open_issues"):
         return "REVIEW_ISSUES"
     status = receipt_status(res)
     if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
@@ -355,7 +355,7 @@ def record_headline(record: dict) -> str:
     if check.get("unchanged_tree") and check.get("passed"):
         check["passed"] = None
     return receipt_headline({**record, "check": check, "edited_tests_before": edited_before(record),
-                             "files_before": files_before(record),
+                             "files_before": files_before(record), "open_issues": open_issues(record),
                              "ok": receipt_ok({"ok": False, **record}),
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
@@ -403,7 +403,7 @@ def line(res: dict) -> dict:
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
-              "not_read_only", "paid_overflow", "passed_over"):
+              "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

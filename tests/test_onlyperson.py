@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every other command, by why a sub-agent may give it. A new command goes here or into onlyperson.TABLE.
 MAY = {
     "only shows or only writes the project's own notes and lists": """advanced | dev | namecheck | plan | propose
-        task status | fresh | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
-        mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
+        task status | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
+        mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
         q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
@@ -88,7 +88,7 @@ def ask(capsys, *argv):
 
 BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.avoid_above 0.95"),
        ("write", "relay continue r1 --to codex --budget-seconds 60 --launch"), ("publish", "report --publish"),
-       ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
+       ("write", "fresh --as codex --launch"), ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
        ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
        ("cap", "q run --max-usd 50"), ("cap", "q run --retry q1 --max-usd 0"), ("cap", "q resume --max-usd 50"),
        ("cap", "resume w-1 --max-usd 50"),

@@ -27,6 +27,7 @@ from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, l
 from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, unquoted, canonical, worktree_repo, z_names
 from .jsonfile import atomic_json
+from .keyfiles import is_key
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
@@ -837,6 +838,14 @@ def _left_hint(e) -> str:
     return "; some of its processes may still be running" if getattr(e, "gave_up", False) else ""
 
 
+def printed_end(text: str, size: int) -> str:
+    """The last `size` characters of what a check printed, without what looks like a key: this goes to the AI that did the
+    work, to its reviewer, into the record and onto the page."""
+    from .check_baseline import LOG_BYTES
+    from .transcript import without_keys
+    return without_keys(text[-LOG_BYTES:])[-size:]
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
               stop_file: Path | None = None, watch_git: bool = True, base=None) -> dict:
@@ -851,7 +860,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     While the repository is held, whoever caused that, the command is not started and does not pass either.
     `base` (#774): a commit, tree or check_programs.Start from before the work, when that is not (or is earlier than)
     what undo.json in `log_dir` says."""
-    from . import check_programs, gitconfig
+    from . import check_programs, gitconfig, nested
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
@@ -908,9 +917,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             code, tail, stderr = -1, broken[-tail_chars:], broken
         else:
             invocation = [bash, "--noprofile", "--norc", "-c", ran] if bash else ran
-            r = run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env, awake=awake,
-                          **({} if stop_file is None else {"stop_file": stop_file}))
+            with nested.checking(hub, check_env := dict(check_env)):
+                r = run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                             stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env, awake=awake,
+                             **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
             tree_job = getattr(r, "tree_job", None)
             code = r.returncode
@@ -924,7 +934,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             hint, login_hint = childenv.check_hint(withheld, stdout + stderr, None if unread else cfg, code == 0)
-            tail = (stdout + stderr)[-tail_chars:]
+            tail = printed_end(stdout + stderr, tail_chars)
             if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
                 tail = f"{hint}\n{tail}"
                 stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
@@ -1285,6 +1295,8 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         snap["programs"] = programs_in(cwd)
     if marks and untracked:
         snap["untracked_marks"], snap["taken"] = untracked_marks(Path(top), untracked), time.time()
+        if held := _key_blobs(Path(top), untracked):
+            snap["key_blobs"] = held
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
     # one of the tracked files as they are now, so that what the run changes can still be told (changed.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
@@ -1294,6 +1306,13 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         if idx := _index_tree(Path(top)):
             snap["start_index"] = idx
     return snap
+
+
+def _key_blobs(top: Path, untracked: list[str]) -> list[str]:
+    """Git's ids of what the untracked files that look like they hold a key have in them, to know such a text again
+    under another name (changed.py). The text itself is not kept."""
+    keys = [n for n in untracked if is_key(n.strip('"'))]
+    return sorted(set(blobs(top, keys).values())) if keys else []
 
 
 def _dirty_commit(cwd: Path, head: str) -> str | None:
@@ -1494,8 +1513,10 @@ def write_end_tree(run_dir: Path, cwd: Path) -> None:
 
 
 def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None) -> str | None:
-    """`git diff` from the tree run prev_id left (its end.json) to the working tree now, new files included; None
-    when there is no end.json or git can't answer. `attrs`: as for real_objects."""
+    """`git diff` from the tree run prev_id left (its end.json) to the working tree now, new files included, the text of
+    files that look like they hold a key left out (changed.KEY_FILE); None when there is no end.json or git can't answer.
+    `attrs`: as for real_objects."""
+    from .changed import key_file_notes, key_files, left_out
     if not prev_id:
         return None
     try:
@@ -1506,13 +1527,17 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
     if not now or not end.get("tree"):
         return None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
+    top = Path(top) if rc == 0 and top else cwd
     try:
-        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now],
-                           cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
+        keys = key_files(top, end["tree"], now)
+        if keys is None:
+            return None
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now, "--", ":(top)", *left_out(keys)],
+                           cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
         return None
-    return r.stdout if r.returncode == 0 else None
+    return key_file_notes(keys) + r.stdout if r.returncode == 0 else None
 
 
 def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> dict | None:
@@ -1552,6 +1577,8 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
                                                             "end_marks", "end_blobs", "end_ts", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
+    if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
+        snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
 
