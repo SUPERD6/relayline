@@ -422,7 +422,7 @@ def test_a_second_apply_does_not_move_a_file_through_a_link_an_earlier_one_moved
 
 
 def test_a_second_apply_with_a_nested_repository_where_an_earlier_link_went(env):
-    """The new entry is `lnk/` (a nested repository) and the trash already holds the link `lnk`."""
+    """The new entry is `lnk/` (a nested repository, which is never moved) and the trash already holds the link `lnk`."""
     repo, p, run_dir = env
     target = repo.parent / "target902"
     target.mkdir()
@@ -435,8 +435,8 @@ def test_a_second_apply_with_a_nested_repository_where_an_earlier_link_went(env)
     _git(repo / "lnk", "init", "-q")
     (repo / "lnk" / "f.txt").write_text("a new file\n", encoding="utf-8")
     out = undo(p, RID, apply=True)
-    assert out["move_aside"] == ["lnk/"] and out["moved_to"] == str(trash / "apply-2")
-    assert text(trash / "apply-2" / "lnk" / "f.txt") == "a new file\n"
+    assert out["move_aside"] == [] and out["left_ignored"] == ["lnk/"] and not (trash / "apply-2").exists()
+    assert text(repo / "lnk" / "f.txt") == "a new file\n" and not (repo / "lnk").is_symlink()
     assert sorted(f.name for f in target.iterdir()) == [".git", "x.txt"]
 
 

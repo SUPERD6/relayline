@@ -20,5 +20,5 @@
 - A new file of the run that git ignores by now stays and is named (exit code 2): nobody can tell for sure whether it was there before, or who wrote it
   last.
 - A git repository inside the project is never moved, also when the run made it: git does not say what is in it, and that may be yours. It stays
-  and is named (exit code 2). It used to be moved away, with what you had in that folder or wrote there since.
+  and is named (exit code 2, unless it surely came after the run). It used to be moved away, with what you had in that folder or wrote there since.
 - Line ends that a run changed go back also when the file was only saved again since.
