@@ -23,8 +23,10 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import random
 import re
+import sys
 import threading
 import time
 import uuid
@@ -437,7 +439,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -909,11 +911,12 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
             continue
         o = q["items"][j]
         st = o["status"]
+        first = before and it["id"] not in prerequisites(q, j)       # not one that waits for this very piece (a part of a split)
         if overlaps(it, o):
-            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
+            if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
                     or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
                 out.append(j)
-        elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
+        elif (st == "doing" or (first and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
     return out
 
@@ -1476,6 +1479,35 @@ def named_cap(it: dict, typed: float | None, alone: bool, since: float | None = 
     return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
 
 
+def _cost(q: dict, it: dict) -> float:
+    """What this piece and its parts have cost."""
+    return float(it.get("cost_usd") or 0) + sum(_cost(q, k) for k in children(q, it["id"]))
+
+
+def share_now(q: dict, it: dict, usual: float | None) -> float | None:
+    """The parts of a split piece use one cap together: what this one may cost in all if it starts now. None: no limit.
+    What the others have cost is gone, one that is at work keeps what it was started with, and what is left is divided
+    among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
+    what this one leaves. `usual`: `[run] max_usd`, for a piece that was given no cap."""
+    up = q["items"].get(it.get("parent") or "")
+    if not it.get("part") or not up:
+        return None
+    whole = up.get("cap_now") if up.get("part") else up.get("max_usd")
+    if not (whole := usual if whole is None else whole):
+        return None
+    own, others = float(it.get("cost_usd") or 0), [k for k in children(q, up["id"]) if k["id"] != it["id"]]
+    left = whole - float(up.get("cost_usd") or 0)
+    even = max(0.0, left) / (len(others) + 1)
+    for k in others:
+        used = _cost(q, k)
+        if k["status"] in ("doing", "split"):
+            used = max(used, k.get("cap_now") or 0)
+        left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
+    beside = [k for k in others if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
+              and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]
+    return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))
+
+
 def _share(amount, spent, n: int) -> float | None:
     """What each of a piece's `n` parts gets of a budget or a cap: an equal share of what the piece has left of it."""
     if amount is None:
@@ -1511,7 +1543,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
-                           to=parent.get("to"), budget_usd=share)
+                           to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"))
             it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {}),
                                            **({"cap_at": parent["cap_at"]} if parent.get("cap_at") else {})}
             ids.append(it["id"])
@@ -1645,8 +1677,13 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
 
 def overlaps(a: dict, b: dict) -> bool:
     """Two items that name a common file (`files`, from task-split) must not run side by side."""
-    fa = {f.replace("\\", "/").removeprefix("./") for f in a.get("files") or []}
-    return bool(fa & {f.replace("\\", "/").removeprefix("./") for f in b.get("files") or []})
+    return bool(_file_names(a) & _file_names(b))
+
+
+def _file_names(it: dict) -> set[str]:
+    """Its files, each under one name: `./A.py` and `a.py` are one file where the system makes no difference of case."""
+    names = {posixpath.normpath(f.replace("\\", "/")) for f in it.get("files") or []}
+    return {n.lower() for n in names} if os.name == "nt" or sys.platform == "darwin" else names
 
 
 def shared_uses(a: dict, b: dict, root=None) -> list[str]:

@@ -875,7 +875,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return {"id": it["id"], "status": "blocked", "why": "budget"}
         if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
             max_usd = None                                   # it keeps the cap it has
-        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it, since=cap_since)
+        own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
+        together = None if own else wq.share_now(wq.load(root), it, jobcost.from_settings(cfg))
+        capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
+            None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
+        named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
@@ -923,8 +927,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}),
+            note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
+                                          "_retry_reason" in it else {}),
+                        **({"cap_own": True} if own and it.get("part") else {}),
                         **({"cap_at": time.time()} if cap_since is None else {}))
+        if it.get("part"):
+            note["cap_now"] = cap or 0
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -971,7 +979,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          **({} if named is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          **({} if named is None or together and it.get("max_usd") is None and max_usd is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):

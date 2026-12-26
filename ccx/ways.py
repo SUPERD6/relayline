@@ -502,11 +502,13 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                              f"{', '.join(words) or 'no result'}")
         return True
 
+    last = None                     # the run whose work this gives you
     if way == "solo":
         rec = step("build", runner(to=roles["builder"], brief=brief, mode="write", check=check, risk=risk, label=label,
                                    **common))
         out.update(result=_brief_result(rec), run_id=rec["run_id"])
         unfinished("build", rec)
+        last = rec
     elif way == "plan_build":
         plan = step("plan", runner(to=roles["planner"], brief=PLAN.format(wid=wid, task=brief), mode="read",
                                    review="off", allow_subagents=False, fallback=False, label=f"way:{wid}:plan",
@@ -571,6 +573,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             build["review_of"], build["first_review"] = first["run_id"], first["review"]
             _save_record(p, build)
         out.update(result=_brief_result(build), run_id=build["run_id"])
+        last = build
     else:
         recs = {}
         for slot, agent in (("A", roles["builder"]), ("B", roles["second"])):
@@ -604,6 +607,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items() if r.get("run_id")}
+        last = recs.get(slot)
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
         out["next"] = ("nothing is picked or merged; first see `needs_lead`, then look at the worktrees in `versions`"
@@ -613,6 +617,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                        "no version was picked, compare the worktrees in `versions` yourself" if not slot else
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
+    if not out.get("state") and last and (last.get("check") or {}).get("passed") is False:
+        out.update(state="failed", error=f"its last run ({last['run_id']}, {last.get('to')}) did not pass the check: "
+                                         f"{_check_words(last['check'])}",
+                   next=f"ccx resume {last['run_id']} --brief-file FILE")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
     return _done(p, out, ids)
 
