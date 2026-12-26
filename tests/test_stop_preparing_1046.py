@@ -58,6 +58,12 @@ def test_a_preparing_run_is_asked_to_stop_not_closed(hub):
     assert rows(hub, RID) == [] and not (d / "final.lock").exists()   # nothing closed it, so its own ccx still can
 
 
+def test_a_stop_of_everything_says_the_same_of_it(hub):
+    put(hub)
+    row, = stop_mod.stop_all(hub, 0)["stop_unknown"]                  # what the page goes by (apidoes._will_stop, #2055)
+    assert (row["requested"], row["stopped"], "host" in row) == (True, False, False) and "preparing" in row["why"]
+
+
 def test_a_fresh_heartbeat_keeps_an_old_looking_record_alive(hub):
     d = put(hub)
     age(d / "run.json", recover.STALE_SEC + 60)
