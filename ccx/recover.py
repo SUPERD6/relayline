@@ -504,6 +504,7 @@ def held_by_me(run_dir: Path) -> bool:
     return bool(held) and held[1].get("pid") == os.getpid() and held[1].get("host") == socket.gethostname()
 
 
+BROKE_OFF = "its ccx process ended before the run finished (closed window, crash or kill); "
 STUCK_NOTE = ("closing this run failed at least {n} times after its ccx process ended (its run.json may have a field of "
               "an unexpected shape); ccx no longer retries it, and the record stays `running`. To let ccx try once more: "
               "fix that field in {dir}/run.json, delete {dir}/final.lock.{n}, then run `ccx show` or `ccx stats`")
@@ -570,7 +571,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
         if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
                     (f"the disk was full when it ended ({diskroom.FULL}): what the sub-agent answered could not be written "
                      "down, its files are where it left them; " if diskroom.marked(d) else
-                     "its ccx process ended before the run finished (closed window, crash or kill); ")
+                     BROKE_OFF)
                     + (left_note(left, d.name) if left else f"continue with `ccx resume {d.name}`"),
                     "sweep", attempt_kind="killed"):
             out.append(d.name)
