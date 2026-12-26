@@ -1413,23 +1413,26 @@ def tree_state(cwd: Path) -> dict | None:
 
 
 def left_as_it_was(cwd: Path, snap: dict | None) -> bool | None:
-    """Is the folder still as the run of this snapshot left it? None: how it left it is not known."""
+    """Is the folder still as the run of this snapshot left it? None: how it left it is not known. ccx's own folder at the
+    top is left out, as `changed.changes` leaves it out of the diff that this is said about."""
+    def shown(state):
+        return {**state, "untracked": [n for n in state.get("untracked") or [] if not str(n).lstrip('"').startswith(".ccx/")]}
     try:
-        after, new_in_git = _but_own((snap or {}).get("after")), set()
+        after, new_in_git = (snap or {}).get("after"), set()
         if not after:
             return None
-        now = _but_own(tree_state(cwd)) or {}
+        after, now = shown(after), shown(tree_state(cwd) or {})
         was, had, has = (_known(s.get("untracked")) for s in (snap, after, now))
         gone = had - has
-        if gone and has <= had and not gone & was and after.get("tree") and now.get("tree"):       # new files of the run that git
-            # tracks now: a commit alone changes no file. One that was there before the run is not compared below
+        if has <= had and not gone & was and after.get("tree") and now.get("tree") and after["tree"] != now["tree"]:
+            # new files of the run that git tracks now: a commit alone changes no file. One that was there before the run is not compared below
             rc, names = _git_z(cwd, "diff-tree", "-r", "--no-renames", "--name-only", after["tree"], now["tree"])
-            if rc == 0 and set(names) == gone:
+            if rc == 0 and {n for n in names if not n.startswith(".ccx/")} == gone:
                 now, new_in_git = {**now, "tree": after["tree"], "untracked": after["untracked"]}, gone
         if {**now, "head": after.get("head")} != after or _written_since(snap, new_in_git):       # of a new file git has only the name
             return False
         return None if had - was and "end_blobs" not in snap and "end_ts" not in snap else True             # an older ccx kept neither
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         return None
 
 
@@ -1655,7 +1658,7 @@ def _but_own(state: dict | None) -> dict | None:
 def _written_since(snap: dict, tracked=()) -> bool:
     """Did anybody write in a file that this run made or changed, and that git does not track, since the run ended? git's
     lists have only their names. `tracked`: those of them that git tracks by now."""
-    was, now = _names_of(snap.get("untracked")) or set(), _names_of((snap.get("after") or {}).get("untracked")) or set()
+    was, now = _known(snap.get("untracked")), _known((snap.get("after") or {}).get("untracked"))
     made = sorted(n for n in now - was if not n.startswith(".ccx/"))
     later = [undoback.written_since(Path(snap["repo"]), [n for n in made if (n in tracked) is its], [snap], in_git=its) for its in (False, True)]
     return any(later) or not all(untracked_by_run(snap).values())

@@ -1837,26 +1837,36 @@ class TestJobs(JobsEnv):
 
     def test_what_ccx_writes_down_and_line_ends_of_git_are_no_edit(self):
         git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
-        git("config", "core.autocrlf", "false")
+        git("config", "core.autocrlf", "true")                              # as on Windows: git writes a file anew with other line ends
+        own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
+        own.parent.mkdir(parents=True, exist_ok=True)
+        (own.parent / "tracked.md").write_text("one\n", encoding="utf-8")
+        git("add", "-f", ".ccx/handoffs/tracked.md")
+        git("commit", "-qm", "ccx's notes")
         self.env["FAKE_WRITE"] = "half.py=x = 1\n"
         c = self.client()
         rid = c.call("run", task="add half.py", to="codex")["id"]
         self.assertEqual(self.done(c, rid)["files"], ["half.py"])
         diff = lambda: c.call("show", id=rid, part="diff")["diff"]
-        own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
-        own.parent.mkdir(parents=True, exist_ok=True)
         own.write_text("handed on\n", encoding="utf-8")
         self.assertIn(".ccx/handoffs/x.md", subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.repo, capture_output=True, text=True).stdout)
         self.assertNotIn("edited after", diff())
-        git("add", "half.py")
+        (own.parent / "tracked.md").write_text("two\n", encoding="utf-8")
+        self.assertNotIn("edited after", diff())
+        git("add", "half.py", ".ccx/handoffs/x.md")
         git("commit", "-qm", "taken")
         self.assertNotIn("edited after", diff())
-        git("config", "core.autocrlf", "true")                              # as on Windows: git writes the file anew
         (self.repo / "half.py").unlink()
         git("checkout", "--", "half.py")
         self.assertIn(b"\r\n", (self.repo / "half.py").read_bytes())
         self.assertNotIn("edited after", diff())
         (self.repo / "half.py").write_text("x = 3\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        git("checkout", "--", "half.py")
+        self.assertNotIn("edited after", diff())
+        below = self.repo / "app" / ".ccx" / "x.md"                         # the diff shows this one, so it is told
+        below.parent.mkdir(parents=True)
+        below.write_text("a\n", encoding="utf-8")
         self.assertIn("edited after this job", diff())
 
     def test_a_diff_that_git_could_not_give_whole_is_not_shown_as_whole(self):
