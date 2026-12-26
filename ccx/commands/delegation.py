@@ -1382,20 +1382,26 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
-def _of_project(root: Path):
-    """Is this row or record a run in the project whose tasks are at `root`? A ccx worktree, also one that is gone, belongs to
-    its project; of another folder that is gone nobody can tell, so no."""
+def _of_project(root: Path, session: str | None = None):
+    """Is this row or record a run in the project whose tasks are at `root`? The one whose session is noted with the step is. A
+    ccx worktree, also one that is gone, belongs to its project; of another folder that is gone nobody can tell, so no."""
     asked: dict[str, bool] = {}
+    home = canonical(root)
+
+    def ours(cwd: str) -> bool:
+        with suppress(OSError, ValueError, RuntimeError):
+            at = canonical(worktree_repo(cwd) or cwd)
+            return canonical(learn.cp_root(at)) == home or home in at.parents and not in_git(home) and not in_git(at)
+        return False
 
     def one(row: dict) -> bool:
         cwd = row.get("cwd")
+        if session and row.get("session_id") == session:
+            return True
         if not isinstance(cwd, str) or not cwd:
             return False
         if cwd not in asked:
-            try:
-                asked[cwd] = canonical(learn.cp_root(Path(worktree_repo(cwd) or cwd))) == canonical(root)
-            except (OSError, ValueError, RuntimeError):
-                asked[cwd] = False
+            asked[cwd] = ours(cwd)
         return asked[cwd]
     return one
 
@@ -1415,7 +1421,7 @@ def cmd_task(a) -> int:
     if nxt is None:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
-    here, elsewhere = _of_project(root), {}
+    here, elsewhere = _of_project(root, nxt.get("session")), {}
 
     def its(rows) -> list[dict]:
         found = [r for r in rows if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]

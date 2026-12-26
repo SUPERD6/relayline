@@ -7,6 +7,7 @@ import os
 import subprocess
 import threading
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -44,28 +45,49 @@ def test_two_projects_at_the_same_time(tmp_path, monkeypatch, old):
     script.write_text(text, encoding="utf-8", newline="")
     a, b = project(tmp_path / "a"), project(tmp_path / "b")
     cp = learn.module(p, "checkpoint")
-    both, plain = threading.Barrier(2), cp._main
+    inside, go_on, plain = threading.Event(), threading.Event(), cp._main
 
     def main(argv):
-        if not old:
-            both.wait(20)              # each has said where it is before either looks
+        if argv[-1] == "a":                 # the first one is at work, with its place said, when the second one begins
+            inside.set()
+            assert go_on.wait(20)
         return plain(argv)
     monkeypatch.setattr(cp, "_main", main)
-    went = [threading.Thread(target=learn.checkpoint, args=(p, d, "session", "t-1", "1", d.name)) for d in (a, b)]
-    for t in went:
-        t.start()
-    for t in went:
-        t.join(30)
+    one, two = (threading.Thread(target=learn.checkpoint, args=(p, d, "session", "t-1", "1", d.name)) for d in (a, b))
+    one.start()
+    assert inside.wait(20)
+    two.start()
+    two.join(1 if old else 30)
+    assert two.is_alive() == old
+    go_on.set()
+    one.join(30)
+    two.join(30)
     assert (step(a).get("session"), step(b).get("session")) == ("a", "b")
     assert "CHECKPOINT_ROOT" not in os.environ
 
 
-def test_a_folder_the_person_named_is_kept(tmp_path, monkeypatch):
+@pytest.mark.parametrize("home", [False, True])
+def test_a_folder_the_person_named_is_kept(tmp_path, monkeypatch, home):
     a, b = project(tmp_path / "a"), project(tmp_path / "b")
-    monkeypatch.setenv("CHECKPOINT_ROOT", str(b))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    named = "~/b" if home else str(b)
+    monkeypatch.setenv("CHECKPOINT_ROOT", named)
     learn.checkpoint(Paths(tmp_path / "hub"), a, "session", "t-1", "1", "s")
     assert (step(a).get("session"), step(b).get("session")) == (None, "s")
-    assert os.environ["CHECKPOINT_ROOT"] == str(b)
+    assert os.environ["CHECKPOINT_ROOT"] == named
+
+
+def test_one_that_could_not_be_noted_is_said(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CHECKPOINT_ROOT", raising=False)
+    a, p = project(tmp_path / "a"), Paths(tmp_path / "hub")
+    cp = learn.module(p, "checkpoint")
+    monkeypatch.setattr(cp, "_main", mock.Mock(side_effect=cp.Busy("task t-1 is being changed")))
+    learn.checkpoint(p, a, "session", "t-1", "1", "s")
+    assert "t-1 is being changed" in capsys.readouterr().err
+    monkeypatch.undo()
+    learn.checkpoint(p, a, "session", "not-there", "1", "s")
+    assert capsys.readouterr().err == ""
 
 
 def test_whose_run_it_is(tmp_path):
@@ -78,3 +100,9 @@ def test_whose_run_it_is(tmp_path):
         assert here({"cwd": str(cwd)}), cwd
     for cwd in (str(b), str(tmp_path / "gone"), "", None, 5):
         assert not here({"cwd": cwd}), cwd
+    assert delegation._of_project(learn.cp_root(a), "s-1")({"cwd": str(b), "session_id": "s-1"})       # noted with the step
+    plain = tmp_path / "plain"                      # no git: a folder in it is of it, a repository in it is not
+    (plain / "sub").mkdir(parents=True)
+    project(plain / "repo")
+    here = delegation._of_project(learn.cp_root(plain))
+    assert [here({"cwd": str(plain / d)}) for d in ("", "sub", "repo")] == [True, True, False]
