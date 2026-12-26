@@ -1064,6 +1064,26 @@ class TestUndo(Writes):
                 self.assertIn(name, str(got))
                 self.assertEqual({x.name: x.read_bytes() for x in self.work.iterdir() if x.is_file()}, now)
                 copy.write_bytes(was)
+        for copy in copies.values():
+            copy.write_bytes(b"x = 7")
+        got = str(self.no("cannot", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="all"))
+        self.assertTrue("a.py" in got and "b.py" in got, got)
+        for name, copy in copies.items():
+            copy.write_bytes(b"x = 1" if name == "a.py" else b"y = 1")
+        self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("x = 1", "y = 1"))
+
+    def test_a_copy_that_cannot_be_read_just_then_comes_back_all_the_same(self):
+        """As one of an older ccx, whose note says nothing about the copies."""
+        row, real = self.made("a.py=x = 1;b.py=y = 1"), filemoves.print_of
+
+        def busy(f):
+            if ".ccx" in f.parts and "undo" in f.parts:
+                raise PermissionError(13, "in use", str(f))
+            return real(f)
+        with mock.patch.object(filemoves, "print_of", busy):
+            done = self.undone(row)[1]()
+        self.assertEqual(json.loads((self.p.runs / row["id"] / "back.json").read_text(encoding="utf-8"))["copies_are"], {})
         self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
         self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("x = 1", "y = 1"))
 
