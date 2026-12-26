@@ -173,3 +173,49 @@ def test_suggestion_writers_cannot_interleave(monkeypatch, competing):
     assert memsuggest.decide(p, 1, False)["status"] == "rejected"
     assert memsuggest.add(p, [{"text": "third"}])[0]["id"] == 3
     assert [i["id"] for i in memsuggest.pending(p)] == [2, 3]
+
+
+@pytest.mark.parametrize("fold", [False, True])
+def test_replacing_with_words_already_in_force_still_replaces(fold):
+    """Both wishes were noted, then the person settles on the first: the second has to go."""
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.add(p, "prefer beta", by="claude")
+    if fold:
+        memory.compact(p)
+    memory.add(p, "prefer alpha", by="claude", supersedes=2)
+    memory.compact(p)
+    text = p.memory_index.read_text(encoding="utf-8")
+    assert "prefer beta" not in text and text.count("prefer alpha") == 1
+
+
+@pytest.mark.parametrize("number", [1, 2])
+@pytest.mark.parametrize("fold_last", [False, True])
+def test_replacing_one_of_two_equal_notes_ends_both(number, fold_last):
+    """Older versions wrote the same words again once the first copy was folded in."""
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+    first = memory.archived_entries(p)[0]
+    with memory.open_append(memory._journal(p)) as f:
+        f.write(json.dumps({**first, "seq": 2}) + "\n")
+    if fold_last:
+        memory.compact(p)
+    memory.add(p, "prefer beta", by="claude", supersedes=number)
+    assert [e["text"] for e in memory.delta(p, "codex")] == ["prefer beta"]
+    memory.compact(p)
+    text = p.memory_index.read_text(encoding="utf-8")
+    assert "prefer beta" in text and "prefer alpha" not in text
+
+
+class TestReplacingTouchesOnlyConnectedTools(Env):
+    def test_a_file_without_the_block_stays_as_it_is(self):
+        def mem(*args):
+            r = self.ccx("mem", *args, stdin="")
+            assert r.returncode == 0, (r.stdout, r.stderr)
+        mem("add", "prefer alpha", "--by", "claude")
+        mem("compact")
+        copy = self.home_codex / "AGENTS.md"
+        copy.write_text("my own rules\n", encoding="utf-8")      # as after `ccx uninstall`
+        mem("add", "prefer beta", "--by", "claude", "--supersedes", "1")
+        assert copy.read_text(encoding="utf-8") == "my own rules\n"
