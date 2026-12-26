@@ -154,6 +154,37 @@ class TestTrial(ReportEnv):
             s = report.summarize(p, report.collect(p, days=1, include_lead=False))
         self.assertEqual((s["totals"]["saving"], s["totals"]["saving_n"]), (-1.0, 1))
 
+    def test_the_report_compares_whole_tasks_and_leaves_no_one_out_of_the_total(self):
+        """The A/B card, the cost per task and the estimated saving left the review out; the total the lead's helpers."""
+        from unittest import mock
+        from ccx import ledger, report, usage
+        p, now = Paths(self.hub), time.time()
+        row = {"caller": "claude", "to": "codex", "status": "done", "ts": now - 60, "ae_usd": 1.0, "b": 4,
+               "session_id": "x", "sessions": ["x"], "usage4": {"input_tokens": 5, "output_tokens": 100_000}}
+        ledger.append_event(p, {"type": "selfrun", "ts": now - 50, "agent": "claude", "ok": True, "b": 4, "ae_usd": 2.0})
+        def summary(events=()):
+            with mock.patch.object(usage, "lead_events", return_value=(list(events), [])):
+                return report.summarize(p, report.collect(p, days=1))
+        ledger.append_event(p, {**row, "run_id": "r1"})
+        alone = summary()["totals"]["saving"]
+        ledger.append_event(p, {**row, "run_id": "r2", "label": "review:r1", "ae_usd": 2.0, "session_id": "y",
+                                "sessions": ["y"]})
+        ledger.append_event(p, {**row, "run_id": "r3", "resume_chain": 1, "status": "failed", "ae_usd": 0.5,
+                                "ts": now - 45})
+        ledger.append_event(p, {"type": "verify", "ts": now - 40, "run_id": "r1", "ok": True})
+        s = summary()
+        self.assertEqual([(a["self_mean"], a["delegated_n"], a["delegated_mean"]) for a in s["ab"]], [(2.0, 1, 3.5)])
+        self.assertEqual([(c["tasks"], c["mean_ae"]) for c in s["compare"]], [(1, 3.5)])
+        self.assertAlmostEqual(s["totals"]["saving"], alone - 2.5, places=3)       # the same work, for more
+        self.assertEqual([r["saving"] is None for r in sorted(s["runs"], key=lambda r: r["run_id"])], [False, True, True])
+        said = {"ts": now - 30, "agent": "claude", "session": "s", "model": "claude-opus-5-5",
+                "usage": usage.usage_dict(fresh=10_000, out=10_000)}
+        t = summary([{**said, "role": "lead"}, {**said, "role": "builtin"}])
+        one, t = t["totals"]["lead_ae"], t["totals"]
+        self.assertGreater(one, 0)
+        self.assertEqual((t["builtin_ae"], t["ae"]), (one, round(3.5 + 2 * one, 4)))
+        self.assertAlmostEqual(t["quota_units"], t["sub_quota_units"] + 2 * t["lead_quota_units"], places=5)
+
     def test_a_lead_model_without_a_price_is_not_free(self):
         self.claude_transcript("lead-2", n=1, ts=time.time(), model="claude-unheard-of-9")
         got = trial._lead(Paths(self.hub), "claude", time.time() - 60, time.time() + 5, "lead-2", set())
