@@ -15,9 +15,10 @@
   time.
 - `ccx q run`, not on Windows: when a piece that changes files was ended before its AI had answered (its time limit, a
   crash) and a program that the AI had begun still runs, the piece is not tried again until that program has ended.
-  Under `ccx q nod` the other pieces that write in the same folder wait too. The answer names the program. Before,
-  both wrote in one folder at the same time. So a server left by an AI that was cut off holds them up until
-  somebody ends it; one left by an AI that had answered does not, nor does a usage limit or a missing login.
+  Under `ccx q nod` the other pieces that write in the same folder wait too, unless a later attempt finished the piece.
+  The answer names the program. Before, both wrote in one folder at the same time. So a server left by an AI that was
+  cut off holds them up until somebody ends it; one left by an AI that had answered does not, nor does a usage limit or
+  a missing login.
 - `ccx q nod`: a question goes to the person also when the piece's check did not pass or the AI had done a part;
   before, a stronger model went on first. Where nobody was asked for a yes, the next model is told the question.
 - `ccx q run --retry ID --force`: the one more try is not used up by a usage limit or a restart.

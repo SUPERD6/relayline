@@ -1322,11 +1322,22 @@ def _at_work(p, rec: dict) -> str | None:
         return str(e)
 
 
-def _cut_short(rec: dict | None) -> bool:
-    """Was it, or one of its attempts, ended before the AI had answered? What the AI had begun may still write then. What one that
-    answered left is meant to stay (a server), and a limit or a missing login holds nobody up (takeover_run.note_left)."""
-    return bool(rec) and (not rec.get("result") and rec.get("kind") not in PRESSURE_KINDS
-                          or any(x.get("kind") in ("timeout", "error") for x in ledger.attempts_of(rec)))
+def _cut_short(rec: dict | None) -> str | None:
+    """Was it, or one of its attempts, ended before the AI had answered? What the AI had begun until then (this time, "~": also
+    later) may still write. What one that answered left is meant to stay (a server), and a limit or a missing login holds nobody
+    up (takeover_run.note_left)."""
+    if not rec:
+        return None
+    if not rec.get("result") and rec.get("kind") not in PRESSURE_KINDS:
+        return "~"
+    tries = ledger.attempts_of(rec)
+    return next((str(after.get("started_at") or "~") for x, after in zip(tries[-2::-1], tries[:0:-1]) if x.get("kind") in ("timeout", "error")), None)
+
+
+def _left_by(rec: dict) -> list[tuple[int, str, str]]:
+    if not (until := _cut_short(rec)):
+        return []
+    return [x for x in still_at_work(rec["run_id"], told=cliparts.left_of(ledger.attempts_of(rec)))[0] if x[2][:19] <= until[:19]]           # to the second
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
@@ -1340,7 +1351,7 @@ def _left_inside(p, st: dict, root: Path) -> list[str]:
     busy = {}
     looked = list(st["left"].items())                      # with --lanes another piece may be noted meanwhile
     for i, rec in looked:
-        if at := _at_work(p, rec) or _cut_short(rec) and still_at_work(rec["run_id"], told=cliparts.left_of(ledger.attempts_of(rec)))[0]:
+        if at := _at_work(p, rec) or _left_by(rec):
             busy[i] = at
         else:
             st["left"].pop(i, None)
@@ -2043,7 +2054,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
                     batch.recovered(it, progress)
     q = wq.load(root)
-    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] not in ("done", "split")       # see _left_inside
+    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run"))) and (it["status"] == "doing" or _cut_short(rec))}
     if getattr(a, "retry", None) is not None:
         left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
