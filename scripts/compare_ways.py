@@ -39,13 +39,18 @@ SETTLE_S = 5.0                 # how long its processes get to be gone
 
 
 def family(pid: int) -> dict[int, str | None]:
-    """{pid: start} of the run's process and everything below it (its process group; on Windows by parent)."""
+    """{pid: start} of the run's process and everything below it (its process group; on Windows by parent, and only what
+    began after that parent did: a process goes on naming one that has ended, whose number another can have by now)."""
     if os.name != "nt":
         pids = [pid, *runners.group_left(pid)]
     else:
-        table, pids = runners._win_table() or {}, [pid]
+        table, pids, began = runners._win_table() or {}, [pid], {pid: runners._win_start_int(pid)}
         for p in pids:
-            pids += [c for c, (parent, _) in table.items() if parent == p and c not in pids]
+            for c, (parent, _) in table.items():
+                if parent == p and c not in began and began[p] is not None:
+                    began[c] = runners._win_start_int(c)
+                    if began[c] is not None and began[c] >= began[p]:
+                        pids.append(c)
     return {p: runners.proc_start(p) for p in pids}
 
 
