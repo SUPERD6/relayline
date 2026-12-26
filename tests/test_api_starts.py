@@ -315,6 +315,7 @@ class TestPlan(Calls):
         self.known(self.folder("elsewhere", "client", "shop"), "shop")
         names = [x["name"] for x in self.ask("look")["projects"] if x["name"].endswith("shop")]
         self.assertEqual(len(set(names)), 3, names)
+        self.assertEqual({x["say"] for x in self.ask("plan", wish={"task": "fix the pager of shop"}, open=self.pid)["ask"]["options"][:3]}, set(names))
 
     def test_a_folder_that_was_left_out_or_is_a_worktree_is_no_new_project(self):
         secret = self.folder("roots", "secret")

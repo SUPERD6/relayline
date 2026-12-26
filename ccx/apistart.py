@@ -99,7 +99,7 @@ class Starts(Jobs):
 def _called(row: dict) -> set[str]:
     """What people call a project: "shop" also where the list says "client/shop", because another one has that name too."""
     folder = Path(row["folder"]).name
-    return {row["name"], *([folder] if row["name"].endswith("/" + folder) else [])}
+    return {row["name"], *([folder] if Path(row["name"]).name == folder else [])}
 
 
 class Plans:
