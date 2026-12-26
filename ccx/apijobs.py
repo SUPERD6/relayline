@@ -212,6 +212,8 @@ class Facts:
             self.copy = {}                                 # taken out here, and then git merged it: that is what counts
         self.came_in = []                                  # the rounds whose files are in the project, None when git merged one of them
         self.under, self.half_in = [], False               # the rounds before it that are there while this one is not
+        its = job.runs[:job.runs.index(self.work) + 1]
+        self.unread = filemoves.unread(self.p, its) if self.apart else None        # the note of a round, which nobody can read
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -225,7 +227,6 @@ class Facts:
         self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
-            its = job.runs[:job.runs.index(self.work) + 1]
             self.came_in = filemoves.in_project(self.p, its, landed) if self.copy.get("in") else []
             self.under = [] if not self.copy or self.copy.get("in") else filemoves.in_project(self.p, its[:-1], landed) or []
             # it was cut off on its way in, over rounds that are there: they go out together, once all of it is in
@@ -384,7 +385,7 @@ class Facts:
 
     @property
     def can_back(self) -> bool:
-        return self.taken_out if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
+        return self.taken_out and not self.unread if self.copy else "undone" in self.undo and bool(filemoves.can_bring_back(self.p, self.work["run_id"]))
 
     @property
     def stays(self) -> bool:
@@ -410,7 +411,7 @@ class Facts:
     def in_folder(self) -> str | None:
         if self.work.get("mode") != "write" or self.state in NOT_BEGUN:
             return None
-        if self.cut_off or self.undo.get("undo_unreadable"):
+        if self.cut_off or self.unread or self.undo.get("undo_unreadable"):
             return "unknown"
         if self.taken_out:
             return "yes" if self.stays else "no"
@@ -522,15 +523,15 @@ class Facts:
         if self.running:
             return ["stop"]
         if self.cut_off:
-            return ["accept"] if self.half_in else ["accept", "undo"]
+            return [] if self.unread else ["accept"] if self.half_in else ["accept", "undo"]
         out = []
         if self.state not in NOT_BEGUN:
             if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:
-                if self.state not in ("interrupted", "stopped") and self.taken != "no":
+                if self.state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
                     out.append("accept")
             if not self.no_folder and not self.listed:     # both would do the work twice
                 out.append("go_on")
-            if self.can_undo and not self.undo:
+            if self.can_undo and not self.undo and not self.unread:
                 out.append("undo")
             elif self.can_back:
                 out.append("bring_back")

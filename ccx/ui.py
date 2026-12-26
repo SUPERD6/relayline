@@ -353,6 +353,13 @@ def _record_unreadable(run_id: str) -> str:
 UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note")      # whole lines of the confirm box
 
 
+def undo_said(plan: dict) -> dict:
+    """This plan of an undo with what git ignores and would stay among the lines that the confirm box shows (#1222)."""
+    ignored = plan.get("left_ignored")
+    from .workspace import ignored_left
+    return {**plan, "not_checked": ". ".join(filter(None, (plan.get("not_checked"), ignored_left(ignored))))} if ignored else plan
+
+
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
@@ -361,7 +368,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
     from .landed import undo
-    from .workspace import ignored_left, chain_running
+    from .workspace import chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -401,8 +408,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    if ignored := dry.get("left_ignored"):    # #1222
-        dry["not_checked"] = ". ".join(filter(None, (dry.get("not_checked"), ignored_left(ignored))))
+    dry = undo_said(dry)
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
@@ -417,7 +423,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
                           f"touch: `ccx undo {run_id}` in a terminal lists it first")
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    mine = {fold(x) for x in (*(c["path"] for c in own), *(dry.get("line_ends") or []), *(dry.get("untracked") or []))}    # git shows no change in these
+    unseen = [n for k in ("line_ends", "untracked", "joined") for n in dry.get(k) or []]     # the run's too, but git shows no change of it in these
+    mine = {fold(x) for x in (*(c["path"] for c in own), *unseen)}
     touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
     extra = [x for x in touched if fold(x) not in mine]
     if extra:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import holds, landing, ledger, nested, without
 from .gitpaths import remove_tree, unquoted, worktree_repo
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
 from .runners import git_exe, real_objects
 from .swap import Cannot, Halfway, copy_file, few, print_of, swap
 from .untracked import untracked_by_run
@@ -85,6 +85,20 @@ def taken(p, rec: dict) -> dict:
     `left`: files the person had saved meanwhile, which stayed as they were; `joined`: files that others had changed too, so that
     only this job's part of them went; `rounds`: the earlier rounds that were moved with it."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
+
+
+def unread(p, runs: list[dict]) -> Path | None:
+    """The note of one of these rounds that is there and does not say whether its files are in the project."""
+    for r in runs:
+        said, why = read_json(at := p.runs / str(r["run_id"]) / TAKEN)
+        if why or said is not None and not isinstance(said.get("in"), bool):
+            return at
+    return None
+
+
+def _sure(p, runs: list[dict]) -> None:
+    if at := unread(p, runs):
+        raise Cannot(f"whether an earlier round is in the project cannot be told, because this note cannot be read: {at}")
 
 
 def in_project(p, runs: list[dict], landed=()) -> list[dict] | None:
@@ -284,6 +298,7 @@ def take(p, runs: list[dict], landed=()) -> int:
         raise Cannot(COPY_GONE)
     top = _top(repo)
     with _alone(p, top, f"taking what {rec['run_id']} made", copy):
+        _sure(p, runs)
         state = taken(p, rec)
         if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
             if not copy:
@@ -354,6 +369,7 @@ def move_taken(p, rec: dict, into: bool, older: list[dict] | None = None) -> int
     top = _top(Path(worktree_repo(rec["cwd"]) or ""))
     with _alone(p, top, f"moving what {rec['run_id']} made"):
         state = taken(p, rec)
+        _sure(p, [rec, *(older or []), *({"run_id": r} for r in state.get("rounds") or [])])
         if older and not into and state.get("to") is True:
             raise Cannot("bringing in its last round was cut off; finish that first")
         if state["in"] is not into or "to" in state:

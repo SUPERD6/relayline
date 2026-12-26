@@ -1410,6 +1410,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             with keptgit.kept(snap):
                 snap["after"] = tree_state(cwd)
                 snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
+                snap["end_raw"] = undoback.exact(Path(str(snap["repo"])), snap["end_blobs"])
                 snap["end_ts"] = time.time()
                 snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
@@ -1577,7 +1578,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
@@ -2756,7 +2757,7 @@ def _same_as_left(repo: Path, names: list[str], ends: list[dict]) -> set[str]:
         return set()
     rc, rows = _git_z(repo, "ls-files", "-s", "--full-name")
     index = {n: said.split()[1] for said, _, n in (x.partition("\t") for x in rows)} if rc == 0 else {}
-    later = set(undoback.written_since(repo, names, ends))
+    later = set(undoback.written_since(repo, names, ends, in_git=True))
     return {n for n in names if n not in later and any((e.get("end_blobs") or {}).get(n, "") == index.get(n) for e in ends)}
 
 

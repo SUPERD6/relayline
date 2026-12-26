@@ -98,6 +98,11 @@ class Does:
         if f.cut_off:
             raise Refused("cannot", self._say("cut_off", a))
 
+    def _readable(self, f: Facts, a: dict) -> None:
+        """Nothing is moved into or out of the project while it cannot be told which rounds are in it."""
+        if f.unread:
+            raise Refused("cannot", self._say("unread", a, file=str(f.unread)))
+
     @contextlib.contextmanager
     def _alone(self, job: str, a: dict):
         """One word on a job at a time. Who finds a yes half done in here knows that nobody is at it any more."""
@@ -395,8 +400,10 @@ class Does:
             raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         self._over(f, a)
         rec, key, words = f.rec, "turned_down", {}
-        if ok and f.taken_out:
-            raise Refused("cannot", self._say("is_undone", a), f.revert)
+        if ok:
+            self._readable(f, a)
+            if f.taken_out:
+                raise Refused("cannot", self._say("is_undone", a), f.revert)
         if not ok:
             self._whole(f, a)
         if not begun:
@@ -515,6 +522,7 @@ class Does:
             raise Refused("cannot", self._say("undo_by_line", a), f"ccx undo {f.by_git}")
         if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a), f.revert)
+        self._readable(f, a)
         if f.half_in:
             raise Refused("cannot", self._say("half_in", a))
         if not f.can_undo:
@@ -598,10 +606,11 @@ class Does:
             with self._moving(a):
                 filemoves.move_taken(self.p, f.work, False, (f.came_in or [])[1:])
             return
+        from .ui import undo_said
         rid = f.work["run_id"]
         try:
             repo = Path((workspace.run_snapshot(self.p, f.work, stored=True) or {})["repo"])
-            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
+            out = landed.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=lambda plan: same(undo_said(plan))))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")
             filemoves.note_undo(self.p, rid, out, repo)
@@ -614,6 +623,7 @@ class Does:
         with self._alone(self.reads._one(a["job"], caller, a.get("lang"))[0].job.id, a):
             _, begun = self._before("undo", a, caller)
             f, row = self.reads._one(a["job"], caller, a.get("lang"))
+            self._readable(f, a)
             mine = begun and begun["run"] == f.work["run_id"]
             goes_on = mine and f.copy.get("to")
             if "undone" not in f.undo and not goes_on:
