@@ -64,7 +64,7 @@ class TestTargets(unittest.TestCase):
         with mock.patch.object(cv.os, "name", "nt"):
             self.assertEqual(cv.targets("cd sub && pytest x & pytest tests"), ["sub/x", "sub/tests"])
         self.assertEqual(only_commands("cd tests\\\npytest", True), "cd tests/\npytest\n")
-        self.assertEqual(only_commands("rem it goes on ^\npytest ^\n a\r\n:: pytest b\nrem ^\nmake test\n", True), "pytest  a\nmake test\n")
+        self.assertEqual(only_commands("rem it goes on ^\npytest ^\n a\r\n:: pytest b\necho ^^\nmake test\n", True), "pytest  a\necho ^^\nmake test\n\n")
         self.assertEqual(only_commands("pytest te\\\nsts", False), "pytest tests")
 
     def test_what_runs_no_test_is_no_run(self):

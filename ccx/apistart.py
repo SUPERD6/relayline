@@ -22,7 +22,7 @@ from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
 from .modes import infer_mode
-from .notin import taken_back
+from .notin import taken_back, taken_in
 from .pickable import auto_agents
 from .plan import reasons_text
 from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, weak_left, with_room_first
@@ -280,17 +280,23 @@ class Plans:
         for f in sorted(facts.values(), key=lambda f: when(f.job.runs[0].get("ts")) or 0, reverse=True):
             if (when(f.job.runs[0].get("ts")) or 0) < time.time() - SAME:
                 break
-            if f.job.project == project and f.work.get("mode") == mode and (f.work_state not in NOTHING or self._was_done(f, mode)) and f.taken != "no" and not f.undone:
+            if f.job.project == project and f.work.get("mode") == mode and f.taken != "no" and not f.undone:
                 with suppress(*DAMAGED):
-                    if words(f.asked()) == words(task):
+                    if words(f.asked()) == words(task) and (f.work_state not in NOTHING or self._was_done(f, mode)):
                         out.append(f)
         return out
 
     def _was_done(self, f: Facts, mode: str) -> bool:
         """Did an earlier round of this job come to something that still stands, although its last one was stopped or broke off?"""
-        among = [r["run_id"] for r in f.job.runs]
-        return any(r.get("mode") == mode and judged(r) is not False and (judged(r) or state_word(Jobs._state(r, False)) not in NOTHING)
-                   and not taken_back(self.p.runs, r, among) for r in f.job.runs)
+        among, out = [r["run_id"] for r in f.job.runs], {rid for rid, _, gone in f.merges if gone}
+        for r in reversed(f.job.runs):
+            if r.get("mode") == mode:
+                if judged(r) is False:                     # what was before it was turned down with it
+                    return False
+                if (judged(r) or state_word(Jobs._state(r, False)) not in NOTHING) and r["run_id"] not in out and (
+                        taken_in(self.p.runs / r["run_id"]) != "out" and not taken_back(self.p.runs, r, among)):
+                    return True
+        return False
 
     def _line(self, wish: dict, project: dict, everything: dict, caller: Caller, lang) -> dict:
         agents = everything["agents"]

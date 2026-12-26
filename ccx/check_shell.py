@@ -114,7 +114,7 @@ def only_commands(cmd: str, windows: bool | None = None) -> str:
         lines, goes_on = [], False
         for x in text.split("\n"):
             if goes_on or not _REMARK.match(x):
-                goes_on = x.endswith("^")
+                goes_on = (len(x) - len(x.rstrip("^"))) % 2 == 1
                 lines.append(x[:-1] if goes_on else x + "\n")
         text = "".join(lines)
     while m := _POSIX_WORDS.search(text, at):
