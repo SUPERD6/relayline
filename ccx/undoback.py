@@ -38,14 +38,15 @@ def beside(repo: Path, base: str, names: list[str], untracked: list[str]) -> lis
     """The files that an undo or an accept, killed as it changed them, left with a file beside them (ccx/swap.py). `names`: files that
     may be gone for that, `untracked`: what lies about now."""
     top, left = far(repo), {n for n in untracked if swap.LEFT.fullmatch(Path(n).name)}
-    out = [n for n in names if not os.path.lexists(top / n) and os.path.lexists(swap.aside(top / n))]
+    out = [n for n in names if os.path.lexists(swap.aside(top / n))]
     if left:
         folders = {Path(n).parent for n in left}
         with suppress(OSError, subprocess.CalledProcessError):
             for said in (["ls-files", "-z", "--full-name"], ["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]):
                 names = [*names, *map(os.fsdecode, _git(repo, *said).split(b"\0"))]
         out += [n for n in names if n and Path(n).parent in folders and swap.aside(Path(n)).as_posix() in left]
-    return list(dict.fromkeys(out))
+    outside = behind_link(repo, out) if out else ()
+    return [n for n in dict.fromkeys(out) if n not in outside]
 
 
 def recover(repo: Path, names: list[str], clean: bool) -> bool:
@@ -58,11 +59,11 @@ def recover(repo: Path, names: list[str], clean: bool) -> bool:
                 if not clean:
                     continue
                 old = swap.aside(top / n)
-                text = b"a link" if old.is_symlink() else old.read_bytes()
+                text = os.fsencode(os.readlink(old)) if old.is_symlink() else old.read_bytes()
                 had = not text or any(_has(repo, x) for x in {text, text.replace(b"\r\n", b"\n")})
                 swap.recover(top, {n: (swap.print_of(old),) if had else ()}, strict=False)
             else:
-                swap.recover(top, {n: ()})
+                swap.recover(top, {n: ()}, strict=False)
             moved = True
     return moved
 

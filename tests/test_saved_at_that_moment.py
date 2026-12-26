@@ -271,7 +271,9 @@ def test_of_a_file_that_came_between_two_rounds(proj):  # noqa: F811
     assert code == 0 and (proj.work / "notes.txt").read_bytes() == LINES and (proj.work / "a.txt").read_bytes() == b"one\n", out
 
 
-def test_a_look_takes_nothing_away(proj):  # noqa: F811
+@pytest.mark.parametrize("rules", ["", ".*\n!.gitignore\n"], ids=["", "ignored"])
+def test_a_look_takes_nothing_away(proj, rules):  # noqa: F811
+    proj.commit({".gitignore": ".ccx/\n" + rules})
     run = write(proj, "open('a.txt','w').write('two\\n')")
     (at := swap.aside(proj.work / "a.txt")).write_bytes(b"one\n")
     undo(proj, run)
