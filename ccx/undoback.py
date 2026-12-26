@@ -34,23 +34,35 @@ def far(repo: Path) -> Path:
     return Path("\\\\?\\" + str(repo.absolute()))
 
 
-def recover(repo: Path, base: str, names: list[str], untracked: list[str]) -> bool:
-    """Whether something was left there by an undo or an accept that was killed as it changed a file (ccx/swap.py), and is where it
-    belongs again. `names`: files that git does not track, `untracked`: what lies about now. The project's lock is held."""
-    left, moved = {n for n in untracked if swap.LEFT.fullmatch(Path(n).name)}, False
-    if not left:
-        return False
-    folders = {Path(n).parent for n in left}
-    with suppress(OSError, subprocess.CalledProcessError):
-        for said in (["ls-files", "-z", "--full-name"], ["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]):
-            names = [*names, *map(os.fsdecode, _git(repo, *said).split(b"\0"))]
-    for n in dict.fromkeys(n for n in names if n and Path(n).parent in folders):
-        if (old := swap.aside(Path(n))).as_posix() not in left:
-            continue
+def beside(repo: Path, base: str, names: list[str], untracked: list[str]) -> list[str]:
+    """The files that an undo or an accept, killed as it changed them, left with a file beside them (ccx/swap.py). `names`: files that
+    may be gone for that, `untracked`: what lies about now."""
+    top, left = far(repo), {n for n in untracked if swap.LEFT.fullmatch(Path(n).name)}
+    out = [n for n in names if not os.path.lexists(top / n) and os.path.lexists(swap.aside(top / n))]
+    if left:
+        folders = {Path(n).parent for n in left}
+        with suppress(OSError, subprocess.CalledProcessError):
+            for said in (["ls-files", "-z", "--full-name"], ["ls-tree", "-r", "-z", "--name-only", "--full-tree", base]):
+                names = [*names, *map(os.fsdecode, _git(repo, *said).split(b"\0"))]
+        out += [n for n in names if n and Path(n).parent in folders and swap.aside(Path(n)).as_posix() in left]
+    return list(dict.fromkeys(out))
+
+
+def recover(repo: Path, names: list[str], clean: bool) -> bool:
+    """Whether one of these (of `beside`) is where it belongs again. `clean`: what lies beside one that is there goes, when git
+    has that text too. The project's lock is held."""
+    top, moved = far(repo), False
+    for n in names:
         with suppress(OSError):
-            text = b"" if (far(repo) / old).is_symlink() else (far(repo) / old).read_bytes()
-            had = any(_has(repo, x) for x in {text, text.replace(b"\r\n", b"\n")}) if text else False
-            swap.recover(far(repo), {n: (swap.print_of(far(repo) / old),) if had else ()}, strict=False)
+            if os.path.lexists(top / n):
+                if not clean:
+                    continue
+                old = swap.aside(top / n)
+                text = b"a link" if old.is_symlink() else old.read_bytes()
+                had = not text or any(_has(repo, x) for x in {text, text.replace(b"\r\n", b"\n")})
+                swap.recover(top, {n: (swap.print_of(old),) if had else ()}, strict=False)
+            else:
+                swap.recover(top, {n: ()})
             moved = True
     return moved
 

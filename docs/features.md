@@ -2397,7 +2397,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   (an old rebase that was never finished: `git rebase --quit`, as an abort puts the branch back to an old commit).
   One accept or merge at a time in a project (#1212): a second `ccx q accept`, `ccx autonomy merge --apply`, or
   `ccx undo <id> --apply` of a run in that project or in a copy of it (#1234) meanwhile is refused at once with `busy` (exit 2) and
-  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look. An accept cut off after its merge and before
+  changes nothing; `--dry-run` and `ccx undo` without `--apply` only look (a file that a killed
+  undo or accept had moved away for a moment is put back even then). An accept cut off after its merge and before
   its records (killed, window closed, power gone; #1229) leaves that merge in the branch, unchecked: the next accept
   into that project stops (`unfinished`: the piece, `prev` the branch's commit before the merge, `head` the merge;
   exit 2) and merges nothing on top of it. Its `next` gives both ways on, for you to choose: run `ccx q accept` of that

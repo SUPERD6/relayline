@@ -16,6 +16,7 @@ from pathlib import Path
 from . import keptgit, swap
 from .jsonfile import read_json
 from .keyfiles import is_key
+from .logfile import to_disk
 from .osproc import git_exe
 from .runners import real_objects
 from .untracked import blocked_parents, undo_path
@@ -357,6 +358,7 @@ def _write(f: Path, data: bytes, was: os.stat_result, now: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as h:
             h.write(data)
+            to_disk(h)
         os.chmod(tmp, stat.S_IMODE(was.st_mode))
         try:
             swap.switch(Path(tmp), f, hashlib.sha256(now).hexdigest() + ("+x" if os.name != "nt" and was.st_mode & 0o100 else ""))

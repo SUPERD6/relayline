@@ -248,14 +248,36 @@ def test_a_kill_at_any_step_of_an_undo(proj, at, looks):  # noqa: F811
     assert everything_of(proj) == before
 
 
+@pytest.mark.parametrize("rules", ["", ".*\n!.gitignore\n"], ids=["", "ignored"])
 @pytest.mark.parametrize("name", ["a.txt", "notes.txt"])
-def test_what_a_killed_call_left_beside_its_place_is_found_first(proj, name):  # noqa: F811
+def test_what_a_killed_call_left_beside_its_place_is_found_first(proj, name, rules):  # noqa: F811
+    """Also where git does not list what lies there."""
+    proj.commit({".gitignore": ".ccx/\n" + rules})
     proj.put({"notes.txt": LINES})
     before = everything_of(proj)
     run = write(proj, sets("notes.txt", 10, b"two\n") + "; open('a.txt','w').write('two\\n')")
     os.replace(proj.work / name, swap.aside(proj.work / name))
     code, out = undo(proj, run, "--apply")
     assert code == 0 and everything_of(proj) == before, out
+
+
+def test_of_a_file_that_came_between_two_rounds(proj):  # noqa: F811
+    """The second went on with it there; both go together."""
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    proj.put({"notes.txt": LINES})
+    write(proj, sets("notes.txt", 10, b"two\n"), "resume", run, "--mode", "write", "--review", "off", "go on")
+    os.replace(proj.work / "notes.txt", swap.aside(proj.work / "notes.txt"))
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "notes.txt").read_bytes() == LINES and (proj.work / "a.txt").read_bytes() == b"one\n", out
+
+
+def test_a_look_takes_nothing_away(proj):  # noqa: F811
+    run = write(proj, "open('a.txt','w').write('two\\n')")
+    (at := swap.aside(proj.work / "a.txt")).write_bytes(b"one\n")
+    undo(proj, run)
+    assert at.exists()
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and not at.exists() and (proj.work / "a.txt").read_bytes() == b"one\n", out
 
 
 def test_what_nobody_else_has_is_not_taken_away(proj):  # noqa: F811

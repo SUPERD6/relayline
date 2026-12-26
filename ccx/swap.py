@@ -236,9 +236,12 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
         if isinstance(exc, Saved):
             begun.remove(name)
         with no_stop():
-            left = put_back(top, [m for m in todo if m[0] in begun])
+            going = [m for m in todo if m[0] in begun]
+            with contextlib.suppress(OSError):             # one that was in use as it was to go (Windows) would stop that
+                recover(top, {name: (was, to) for name, was, _, to, _ in going}, strict=False)
+            left = put_back(top, going)
         if left:
-            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {few(left)}; "
+            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or (exc if isinstance(exc, Cannot) else type(exc).__name__)}), and these could not be put back: {few(left)}; "
                           f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
         if isinstance(exc, OSError):
             raise Cannot(f"{exc.strerror or type(exc).__name__}: {name}") from exc
