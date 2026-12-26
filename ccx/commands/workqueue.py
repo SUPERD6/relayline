@@ -14,7 +14,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, waitcount, waitlist, wholejob
+    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, viewdata, waitcount, waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
@@ -74,9 +74,9 @@ def _cmd_q(a) -> int:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd == "hold":
-        _out(decisions.hold(root, a.id, a.question, a.options))
+        _out(decisions.shown(decisions.hold(root, a.id, a.question, a.options)))
     elif a.q_cmd == "decide":
-        said = decisions.decide(root, a.id, a.answer)
+        said = decisions.shown(decisions.decide(root, a.id, a.answer))
         if news(root):
             said["next"] = "nothing to do: the list goes on by itself with this answer"
         elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
@@ -100,7 +100,7 @@ def _cmd_q(a) -> int:
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
-                out["held"] = questions
+                out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
             if yes:
                 out["nod"] = list(yes.covered)
             if on:
@@ -221,7 +221,7 @@ def _start(a, root: Path) -> int:
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
-        ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+        ready = [{"id": x["id"], "title": viewdata.said(x.get("title")), **({"to": x["to"]} if x.get("to") else {})}
                  for x in wq.ready(view, bool(getattr(a, "gate", False)))]
         plan = {"queue": str(root), "ready": ready}
         if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
@@ -524,7 +524,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += "; question " + decisions.describe(pending)
         if i in previous:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
-        title = str(it.get("title") or "")
+        title = viewdata.said(it.get("title"))
         lines.append(row + (f"  {title[:30]}{'...' if len(title) > 30 else ''}" if title else ""))
     spent = f"${wq.spent(q):.3f}"
     if wq.cost_open(q):                 # not $0.000 for a cost nobody knows (#1564)
@@ -1819,7 +1819,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
            "spent_usd": wq.spent(q), **wq.spent_unknown(q), "tree": wq.tree(q)}
     questions = decisions.held(q)
     if questions:
-        out["held"] = questions
+        out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
     if no_use := nod.given_up(q):
         out["given_up"] = no_use         # {piece: how often it was tried, and why the last try came to nothing}
     if waits := wq.to_confirm(root):

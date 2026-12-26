@@ -25,7 +25,7 @@ def _decision(entry, summary):
                 and qid.split(".")[0] == row.get("queue_id")):
             command = f"ccx q decide {qid} --answer <text> --cwd <cwd>"
     elif entry.parent and row["status"] == "asks":
-        question = entry.parent.get("text")
+        question = viewdata.said(entry.parent.get("text"))
         mid = row["message_id"]
         if "reply" in row["actions"] and type(mid) is int and mid > 0:
             command = f"ccx reply {mid} <text> --cwd <cwd>"

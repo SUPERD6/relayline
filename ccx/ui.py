@@ -852,6 +852,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         st = it.get("status")
         if pending := wq.open_question(it):
             from . import decisions
+            pending = decisions.shown(pending)
             show = _btn("b_tree", ["ccx", "q", "ls", "--long", "--cwd", str(root)])
             pc.update(status="decide", title=decisions.describe(pending),
                       act={"kind": "decide", "what": "conv_asks_badge", "held": pending,
