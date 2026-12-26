@@ -1,4 +1,4 @@
-- The cap of a job counts all of its runs, a late review's too, also when a run has a label that looks like a piece of the list.
+- The cap of a job counts all of its runs, a late review's too, whatever label they have.
 - A recorded yes to `ccx q run` or `ccx q resume` is for the `--max-usd` it was given with; with another amount it is refused.
 - `ccx q budget USD`, when it did not raise the limit as ccx looked, is held to that when it is written: if the limit went down
   meanwhile, nothing is set and ccx says so.

@@ -461,7 +461,7 @@ class Jobs:
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
-            rules = projects.approval_rules(projects.with_rules_now(entry, entry["path"])) if entry else []
+            rules = projects.approval_rules(projects.with_rules_now(projects.with_rules_now(entry, entry["path"]), place)) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
                 return self._refused({"approval_rules": rules}) | (

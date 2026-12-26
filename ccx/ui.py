@@ -697,9 +697,13 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
 def _rules(rd: Reader, e: dict) -> list[dict]:
     """Lines of the project's rule files that speak of approval or a freeze, quoted (projects.approval_rules)."""
     from . import projects
-    return rd.every(f"rules:{e['path']}", MONTH_EVERY_S,
-                    lambda: [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]}
-                             for r in projects.approval_rules(projects.with_rules_now(e, e["path"]), 6)])
+
+    def look():
+        now = e
+        with suppress(OSError):                # a folder that cannot be looked at now: those of the last scan
+            now = projects.with_rules_now(e, e["path"])
+        return [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]} for r in projects.approval_rules(now, 6)]
+    return rd.every(f"rules:{e['path']}", MONTH_EVERY_S, look)
 
 
 def _level(rd: Reader, e: dict | None) -> str | None:

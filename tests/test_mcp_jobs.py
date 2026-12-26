@@ -993,9 +993,20 @@ class TestJobs(JobsEnv):
     def test_rules_written_since_the_last_scan_count_too(self):
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
         (self.repo / "CLAUDE.md").write_text("# Rules\n- Ask the owner for approval before any change.\n", encoding="utf-8")
-        out = self.client().call("run", task="look at a.py", to="codex", mode="read")
+        out = self.client().call("run", task="add half.py", to="codex")
         self.assertEqual((out["state"], out.get("rules")), ("needs the person", ["- Ask the owner for approval before any change."]), out)
         self.assertEqual(self.runs(), [])
+
+    def test_the_rules_of_a_folder_inside_a_listed_project_count_for_it(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        part = self.repo / "part"
+        part.mkdir()
+        (part / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change here.\n", encoding="utf-8")
+        jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write")
+        jobs.project = part
+        with mock.patch.dict(os.environ, self.env):
+            jobs.p = Paths(self.hub)
+            self.assertEqual((jobs._consent("read", None) or {}).get("rules"), ["- Ask the owner for approval before any change here."])
 
     def test_the_list_of_projects_is_needed_once_there_is_one(self):
         self._waits_for_the_person()
