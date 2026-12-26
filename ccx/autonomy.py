@@ -597,7 +597,7 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str, seen: dict |
     return why
 
 
-def _assessed(said: dict, told: set[str]) -> list[str]:
+def assessed(said: dict, told: set[str]) -> list[str]:
     """#1134: what assessment.assess says against an automatic merge, for each of its keys the record's own fields
     have not refused already (`told`: "check", "review", "delivery"); [] for a run that ended finished and done
     with its check and review passed. The stricter reading wins, with one exception kept as before: a check that

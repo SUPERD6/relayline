@@ -210,8 +210,8 @@ LATER_S = 600   # a run or PR updated this much after a checkpoint's last entry 
 
 
 def _saved_at(task, folder) -> float | None:
-    """When the checkpoint last recorded progress: its last event's time (`progress.jsonl`). Reading the brief
-    rewrites plan.json without new progress, so its mtime is only the fallback when there is no event."""
+    """When the checkpoint last recorded progress: its last event's time (`progress.jsonl`). An older copy of
+    the skill rewrote plan.json whenever the brief was read, so its mtime is only the fallback when there is no event."""
     try:
         for e in reversed(task.events()):
             if isinstance(ts := e.get("ts"), str):

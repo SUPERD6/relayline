@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, demo, holds, oslock
+from . import config, demo, firstchange, holds, oslock
 from .handoff_store import Rejected, init, validate_id
 from .mcp_jobs import OURS
 from .runners import git_exe, which
@@ -91,6 +91,7 @@ def _set_up(folder: Path, mark: Path, actor: str, ask: bool, agree: bool) -> tup
             (project / f"{name}.py").write_text(code + "\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "README.md", "passes.py", "fails.py"], ["commit", "-qm", "start"]):
             _run(git_exe(project), *args, cwd=project)
+    firstchange.agree(project, "made by ccx to practise on")
     store = state / "receipts.sqlite3"
     if not store.is_file() or not store.stat().st_size:
         init(state, ROOM, project, sorted({made_for, *PLAYED}))

@@ -391,6 +391,11 @@ class TestRun(AdapterEnv):
         self.assertIn("Last check (failed, before the latest edits)", prompt)
         self.assertIn("| two rows short", prompt)
 
+    def test_the_packet_says_that_the_check_ran_no_test(self):
+        pack = relaypack.build(Paths(self.hub), {"run_id": "r1", "result": {}}, self.repo, task="t",
+                               check={"cmd": "pytest --collect-only", "passed": True, "none_ran": "it lists the tests"})
+        self.assertIn("Last check (passed, but it ran no test): pytest --collect-only", relaypack.render(pack))
+
     def test_without_git_it_says_the_changes_cannot_be_read(self):
         plain = self.tmp2 / "plain"
         plain.mkdir()
@@ -591,7 +596,7 @@ class TestRun(AdapterEnv):
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
-        self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
+        self.env["PYTHONPATH"] = os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])])
 
     def test_whoever_goes_on_may_have_been_a_reviewer_that_is_not_known(self):
         self.unknown_reviewer()
@@ -1060,6 +1065,25 @@ def test_the_packet_says_what_is_known_about_each_file(tmp_path):
     assert "(paths from " not in text
     assert relaypack.KEEP in text
     assert relaypack.KEEP not in relaypack.render(pack(tmp_path, state="finished", ok=True))
+
+
+@pytest.mark.parametrize("result, check, state", [
+    ("blocked", None, "reported blocked"), ("partial", True, "reported partial"), ("failed", None, "reported failed"),
+    ("done", False, "check failed"), ("done", "broken", "check broken"), ("done", True, None), ("done", None, None)])
+def test_only_what_is_done_is_called_done(tmp_path, result, check, state):
+    """`ok` says that the agent gave an answer, not what the answer was."""
+    more = {} if check is None else {"check": {"cmd": "pytest", "passed": check is True, "tail": "2 failed",
+                                               **({"broken": "no such program"} if check == "broken" else {})}}
+    got = pack(tmp_path, state="finished", ok=True, agent="codex", **more,
+               result={"status": result, "summary": "half of it", "open_questions": ["which database?"], "next_step": "ask"})
+    text = relaypack.render(got)
+    if state is None:
+        assert got["from"]["state"] == "finished" and text.startswith(relaypack.DONE) and "\nDone by: codex (finished)" in text
+        assert "which database?" not in text and relaypack.KEEP not in text
+        return
+    assert got["from"]["state"] == state and text.startswith(relaypack.HEADER)
+    assert "Done by" not in text and f"Not finished by: codex ({state}: " in text
+    assert "- which database?" in text and 'Its last words: "half of it"' in text
 
 
 def pack(tmp_path, **rec):

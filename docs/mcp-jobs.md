@@ -22,7 +22,7 @@ python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../pr
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
+`config` prints the entry for that client; it does not edit your settings. Make one entry per client; `ccx sync` does not copy it to another one. `--actor` is the
 AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
 
 | Option | Meaning |

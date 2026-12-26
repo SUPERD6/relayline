@@ -695,10 +695,10 @@ class TestRunAndResume(DispatchEnv):
         detach = common.detach
         children = []
 
-        def change_then_detach(*a):
+        def change_then_detach(*a, **kw):
             ledger.write_record(self.p.runs / rid, {**original, "verdict": False})
             with contextlib.chdir(self.work.parent):
-                children.append(detach(*a))
+                children.append(detach(*a, **kw))
             return children[0]
 
         buf = io.StringIO()

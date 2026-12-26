@@ -1,6 +1,8 @@
 """ccx autonomy [set|merge] — how much the project manager does without asking (ccx/autonomy.py, K4)."""
 from __future__ import annotations
 
+import argparse
+
 from .. import autonomy, projects
 from ..config import load_config, paths
 from .common import _out
@@ -11,7 +13,24 @@ def _onoff(v: str | None) -> bool | None:
     return None if v is None else v == "on"
 
 
+class _KeepsProject(argparse._SubParsersAction):
+    """argparse has the subcommand write its own `--project` over the one before it, also when it was not given: keep that one."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.project_before = namespace.project
+        super().__call__(parser, namespace, values, option_string)
+
+
+def _which(a) -> None:
+    """`--project` before the subcommand and after it name the same thing; two different ones are nobody's meaning."""
+    before = getattr(a, "project_before", None)
+    if None not in (before, a.project) and before != a.project:
+        raise ValueError(f"--project is given twice, as {before!r} and as {a.project!r}: name one; nothing was changed")
+    a.project = before if a.project is None else a.project
+
+
 def cmd_autonomy(a) -> int:
+    _which(a)
     p = paths()
     cfg = load_config(p)
     sub = getattr(a, "autonomy_cmd", None)
@@ -39,7 +58,7 @@ def register(sub) -> None:
     au = sub.add_parser("autonomy", help="how much the project manager does without asking: L0 propose, "
                                          "L1 ask before edits, L2 merge small checked branches")
     au.add_argument("--project", help="a project from the catalog (default: the overall level)")
-    aus = au.add_subparsers(dest="autonomy_cmd")
+    aus = au.add_subparsers(dest="autonomy_cmd", action=_KeepsProject)
     st = aus.add_parser("set", help="set the default level, or one project's level and merge permission")
     st.add_argument("level", nargs="?", choices=list(autonomy.LEVELS))
     st.add_argument("--project", help="this project only (kept in the hub, on this machine)")

@@ -50,7 +50,7 @@ Passing generated tests only establish those checks; they do not prove task corr
 This first implementation supports Python unittest; other test environments are Unknown.
 
 Test source and actual output are retained under the run's `review-tests/`, outside the
-implementation's diff. The ledger does not contain test source. `run.json` adds
+implementation's diff; in the output, what looks like a key is `[redacted]`. The ledger does not contain test source. `run.json` adds
 `review_test_mode="tests"`; `review` adds `review_mode`, `tests_written` (collected test
 cases), `tests_run` (executed cases excluding skips), `tests_failed` (assertion failures, runtime exceptions,
 and tests marked `expectedFailure`, whichever way they end: such a mark would hide a defect the reviewer found, #1433),

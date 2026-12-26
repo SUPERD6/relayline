@@ -14,7 +14,7 @@ import threading
 import time
 
 from . import hello, printed
-from .config import load_config, paths, user_config_file
+from .config import hub_unknown, load_config, paths, user_config_file
 from .lead import a_person
 from .tailread import write_json
 
@@ -37,11 +37,13 @@ def _on(repair: bool = False) -> bool:
     """ValueError or OSError: the settings do not say it in a way ccx can read, and they do name it, or their hub cannot be
     found. `repair`: `ccx init --force` puts the latter right, and may."""
     try:
-        p = paths()
+        p, why = paths(), hub_unknown()
     except (OSError, ValueError) as e:
+        p, why = None, f"{user_config_file()} cannot be read: {e}"
+    if why:
         if repair:
             return False
-        raise ValueError(f"{user_config_file()} cannot be read: {e}") from e
+        raise ValueError(why)
     try:
         security = load_config(p).get("security")
     except (OSError, ValueError) as e:
@@ -192,9 +194,9 @@ def again(p, argv: list[str], folder: str) -> str:
     return hand_on(p, argv)
 
 
-def handed_on(p, argv: list[str], folder: str) -> dict | None:
+def handed_on(p, argv: list[str], folder: str, var: str = "CCX_QUEUE_BG") -> dict | None:
     """What `passed` was told of this very line in this folder a moment ago, in the process that started this one."""
-    word = os.environ.get("CCX_QUEUE_BG", "")
+    word = os.environ.get(var, "")
     if not p or not re.fullmatch("[0-9a-f]{32}", word):
         return None
     try:

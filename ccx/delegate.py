@@ -33,18 +33,19 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, require_hub, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from .metering import of_reviews
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
@@ -329,9 +330,12 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
-    if rv.get("usd") or rv.get("used"):              # what it cost all the same
+    unknown = {k: (was.get(k) or 0) + int(rv[k]) for k in ("usd_unknown", "used_unknown") if rv.get(k)}
+    if rv.get("usd") or rv.get("used") or unknown:   # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
-                                    "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0)}
+                                    "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0),
+                                    **{k: v for k, v in was.items() if k in ("usd_unknown", "used_unknown")}, **unknown,
+                                    **({"by": by} if (by := rv.get("by") or was.get("by")) else {})}
 
 
 def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
@@ -919,14 +923,18 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         if not kept:
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
+    if req.only_there:
+        kept = [x for x in plan if x["agent"] == req.session_of]
+        if not kept:
+            raise NoRungLeft(req.only_there)
+        plan = kept
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     try:
         plan = _within_budget(p, cfg, plan)
     except NoRungLeft as e:
-        if not req.reviewer_rungs:
-            raise
-        raise type(e)(f"{e}; {_reviewer_rungs_text(req)}") from None
+        e.args = ("; ".join(filter(None, (str(e), req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
+        raise
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
     req.rungs_not_installed = [x["rung"] for x in gone]
@@ -1011,7 +1019,7 @@ def check_left(req: Request, p: Paths, cfg: dict, *, spends_yes: bool = False) -
             if spends_yes:
                 raise
         if spends_yes:
-            holds.free(req.cwd, "git")
+            firstchange.free(req.cwd, req.mode, req.own_folder)
 
 
 def note_paid(p: Paths, cfg: dict, record: dict) -> None:
@@ -1151,12 +1159,58 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _asked_before(req: Request, p: Paths, prev: dict) -> tuple[bool, str | None]:
+    """(True, the task as first given) for a follow-up, (False, None) for a new task in its session. Notes on `req` whose session
+    it goes on in, and, when that text cannot be read any more, why no other agent can take it: it could not be told."""
+    own, task = prev.get("session_id"), None if req.continued else task_text(p, prev)
+    req.session_of = next((a.get("agent") for a in reversed(prev.get("attempts") or []) if a.get("session_id") == own), prev.get("to"))
+    req.only_there = ""
+    if not req.continued and not task:
+        req.only_there = f"the task as first given to run {prev.get('run_id')} could not be read, so only {req.session_of} can go on with it"
+        print(f"ccx: {req.only_there}", file=sys.stderr, flush=True)
+    return not req.continued, task
+
+
+def _start_beat(run_dir: Path, beat: threading.Event) -> None:
+    """The heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
+    written), a stale one tells the run is gone. Started with the record (#1050): what follows in `run` (undo snapshot, the
+    check baseline) can take longer than recover.STALE_SEC, and a record with no sign of life is closed by the sweep
+    and `ccx stop`; `beat` is set by _with_beat on every way out of `run`."""
+    def _beat():
+        while True:
+            try:
+                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
+            except OSError:
+                pass
+            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
+                return
+    threading.Thread(target=_beat, name=f"ccx-beat-{run_dir.name}", daemon=True).start()
+
+
+def _first_snapshot(p: Paths, record: dict, cwd: Path, goes_on_from: str | None) -> dict | None:
+    """A fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
+    from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
+    chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
+    Only while nobody else touched the tree between the links (no commit, no edit): otherwise, and for a
+    board message answered in the session, the run takes a fresh snapshot of its own (chain_snapshot)."""
+    try:
+        return chain_snapshot(p, record, cwd, goes_on_from) if goes_on_from else undo_snapshot(cwd)
+    except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
+        return None
+
+
+def _asked_now(words: str, task: str, fix_round: bool) -> str:
+    """A follow-up's own words under the task as first given, which they may hold (as whole lines): it is not said twice."""
+    return ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
+            "\n\nWhat to do now (asked after the work above):\n") + f"\n{words.strip()}\n".replace(f"\n{task}\n", "\n(the task above)\n").strip()
+
+
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
-    """As daymoney.start, for the next agent of the ladder whose plan is nearly used up by now and would go on for money.
-    The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
+    """As daymoney.start, for the next attempt (of another agent, or of the same one once more) when that plan is nearly used
+    up by now and would go on for money. The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
     from . import quotaprobe
     from .available import paid_hold, paid_why, why_not_paid
-    if not record["attempts"] or record["attempts"][-1].get("agent") == spec["agent"] or daymoney.limits(cfg, spec["agent"]):
+    if not record["attempts"] or daymoney.limits(cfg, spec["agent"]):
         return None                             # the first one was looked at in the plan, and one paid per token has no plan
     quota.read_again(p, spec["agent"])          # the attempts before it may have taken hours
     quotaprobe.maybe_refresh(p, cfg, [spec["agent"]])
@@ -1371,6 +1425,7 @@ def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: 
     try:
         job = {} if side else jobcost.with_damaged(p, prev)
         runs = wholejob.work_so_far(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
+        runs = [*map(wholejob.Earlier(p, {rid: r for rid, r in job.items() if r}), runs)]
         record["files_before"] = _left_by_the_ones_before(p, runs, snap) or {}
         seen_to = next((r["run_id"] for r in runs if r.get("mode") == "write" and _settled(r)), "")
         if lost := sorted(rid for rid, r in job.items() if not r and rid > seen_to):
@@ -1449,6 +1504,12 @@ def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
         return all_asked(p, rec)
     if not start:
         return None
+    first, run, seen = snap.get("began_in") or start, rec, set()
+    while isinstance(run, dict) and run.get("run_id") not in seen:
+        if run.get("went_on_from") or run.get("fresh_session"):      # a new session began in that part: what it was asked is in its brief.md
+            return all_asked(p, rec)
+        seen.add(run.get("run_id"))
+        run = ledger.look_record(p.runs / str(run.get("resumed_from")) / "run.json")[0] if run.get("run_id") != first else None
     return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 
@@ -1571,7 +1632,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                    chain_unknown=req.chain_unknown + _unknown(record),
                    chain_unread=(req.chain_unread + _unread(record)
-                                 + int((record.get("review") or {}).get("used_unknown") or 0)),
+                                 + int(of_reviews(record, "used_unknown"))),
                    git_config_before=git_config, walk_setup=walk_setup)
 
 
@@ -1610,6 +1671,7 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
+    require_hub()                            # else the caps and the settings of the hub that is meant would not hold
     dispatch_guard(p, parent)
     depth_guard(cfg, p)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
@@ -1676,8 +1738,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
     restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
+    follow_up, first_task = _asked_before(req, p, prev) if prev and not (next_leg or restart) else (False, None)   # its agent knows the task
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
-    told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run or prev and not cont and str(req.label).startswith("q:"))
+    told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run)
     if cont:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
@@ -1685,7 +1748,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         prev_for_settings = prev
     if prev_for_settings:
-        req.cwd = Path(prev["cwd"])
+        req.cwd = req.cwd if os.path.realpath(req.cwd) == os.path.realpath(prev["cwd"]) else Path(prev["cwd"])     # as written: a link
         if not next_leg:                         # who does the next leg, how and in which mode was said with it
             req.to = prev["to"]
             req.mode = prev["mode"]
@@ -1760,7 +1823,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not told:
         jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
-    holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
+    firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
     _use_yes(req, p, cfg, prev, not_held, on_from)
@@ -1917,7 +1980,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     _keep_brief(req, run_dir, not prev or restart or cont or next_leg, req.brief if next_leg else restart_brief or req.brief)
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
-    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
+    moved = req.session_of not in (None, plan[0]["agent"])      # the one whose session it is may not start now: another begins its own
+    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens, daymoney.held(cfg, plan))
     no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
@@ -1937,7 +2001,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
-        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
+        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg and not moved else None,
         **_given_out_in(p, req, cwd, prev),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
         **({"branch": branch} if branch else {}),
@@ -2028,19 +2092,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not (run_dir / "stop.request").exists():
             atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
 
-    # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
-    # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the
-    # check baseline) can take longer than recover.STALE_SEC, and a record with no sign of life is closed by the sweep
-    # and `ccx stop`; `beat` is set by _with_beat on every way out of this function
-    def _beat():
-        while True:
-            try:
-                (run_dir / "beat").write_text(str(time.time()), encoding="utf-8")
-            except OSError:
-                pass
-            if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
-                return
-    threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
+    _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
     # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
     git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
@@ -2056,16 +2108,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
-        # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
-        # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
-        # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
-        # Only while nobody else touched the tree between the links (no commit, no edit): otherwise, and for a
-        # board message answered in the session, the run takes a fresh snapshot of its own (chain_snapshot).
-        try:
-            snap = (chain_snapshot(p, record, cwd, req.resume_run) if prev and not cont and not req.side_message
-                    else undo_snapshot(cwd))
-        except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
-            snap = None
+        snap = _first_snapshot(p, record, cwd, req.resume_run if prev and not cont and not req.side_message else None)
         if snap:
             # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
@@ -2119,7 +2162,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
-    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -2132,7 +2174,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
-    follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
     stays = takeover.stays(req, prev, cfg)
     # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
     spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
@@ -2158,25 +2199,31 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
-    def takeover_prompt(oc: Outcome) -> str | None:
-        """What another vendor's agent is sent when it goes on with this job: the task as first given plus the relay
-        packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
-        which nobody else can go on with."""
+    first_task = first_task if follow_up else (restart_brief or req.brief).strip()
+
+    def takeover_prompt(oc: Outcome | None) -> str | None:
+        """What an agent that does not know this job is sent: the task as first given plus the relay packet (what changed so far, the last
+        check and words; with no outcome, of the run before). None: a follow-up whose first task text is gone; nobody else can go on with it."""
         from . import relaypack
-        first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
         if not first_task:
             return None
-        body = brief if not follow_up else first_task + since_then(p, prev)
+        body = brief if not follow_up else first_task + since_then(p, prev, report=bool(oc) or req.mode != "write")
         if req.mode == "write":
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
-                                   spent_usd=req.chain_usd + _spent(record))
+                                   spent_usd=req.chain_usd + _spent(record)) if oc else relaypack.build(p, prev, cwd, task=first_task)
             if relaypack.worth_telling(pack):
                 body += "\n\n" + relaypack.render(pack, with_task=False)
-        if follow_up:
-            body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
-                     "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip()
+        body += _asked_now(req.brief, first_task, fix_round) if follow_up else ""
         return walking.asked(user_words.attach(make_fresh_prompt(body), words))
+
+    def anew(oc: Outcome | None) -> str:
+        """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task, a new task's in an open session speaks of that session."""
+        return (takeover_prompt(oc) if follow_up else fresh_prompt or walking.asked(user_words.attach(make_fresh_prompt(), words))) or first_prompt
+    if moved:
+        first_prompt = anew(None)
+        (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
+    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -2293,9 +2340,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (run_dir / "final.lock").exists():       # given up while it waited for that
             return _closed_by_another(p, run_id, run_dir)
         if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
-            prompt, session, dispatch_phase, i = first_prompt, None, "escalation", i + 1 + unpaid["skip"]
+            prompt, session, dispatch_phase, i = anew(oc) + still_asked(oc.result), None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
+        if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
+            req.keep_session = record["session_kept"] = True
         if unpaid:
             kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
             _write_record(run_dir, record)
@@ -2526,16 +2575,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
-        own_home = child_env.get("CLAUDE_CONFIG_DIR")
+        own_home = recover.home_of(cli, child_env, inv.cwd or cwd)
         cap = livecap.for_attempt(
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): recover.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
+                own_home, kids if req.allow_subagents else None), since=t0,
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
-                cli, livecap.session_now(record, _s, _f), t0), day=day)
-        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60)
+                cli, livecap.session_now(record, _s, _f), t0, own_home), day=day)
+        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60, daymoney.held(cfg, [spec]))
         kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
             cap, kids_watch,
@@ -2620,13 +2669,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (ended_early or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
-            ch = child_env.get("CLAUDE_CONFIG_DIR")
-            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
-                                              home=Path(ch).expanduser() if ch else None, short=short)
+            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid), home=own_home, short=short)
             oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
             if refused and not any(recovered[0].values()):
                 same_total, recovered = recovered[1], None
-                partial = partial or recover.unread(cli, sid, t0)       # it did use something: unknown, not nothing
+                partial = partial or recover.unread(cli, sid, t0, own_home)       # it did use something: unknown, not nothing
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
@@ -2688,19 +2735,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
                     req_usages = reqstats.claude_request_usages(so.splitlines())
                 else:                  # #811: the transcript's outputs are final, the stream's are placeholders;
-                    ch2 = child_env.get("CLAUDE_CONFIG_DIR")      # read now, before sessions.archive moves the file
-                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage,
-                                                          Path(ch2).expanduser() if ch2 else None)
+                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage, own_home)     # now: sessions.archive moves the file
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
-            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, Path(own_home).expanduser() if own_home else None,
+            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, own_home,
                                          livecap.pricer(p, to, spec["model"], t0), req_usages, ae)
         if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
             missed: list = []
             oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids,
+                cli, oc.usage, session, cwd, t0, own_home, kids,
                 livecap.pricer(p, to, spec["model"], t0), missed)
             blind, partial = missed, partial or bool(missed)
             ae = None if ae is None else ae + extra_usd
@@ -2816,7 +2861,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
-            prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else first_prompt
+            prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)
             continue                          # same rung, in its session when it has one
         if oc.kind == "capacity":
             remaining, envs, unfit, wide = [], None, {}, "quota" if takeover.enabled(cfg) else ""
@@ -2935,7 +2980,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 swaps += 1
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]
                 dispatch_phase = "recovery"
-                prompt, session = first_prompt, None
+                prompt, session = anew(oc), session if follow_up and not first_task else None
                 i += 1
                 continue
             if over:
@@ -3028,7 +3073,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = first_prompt, None
+                    prompt, session = anew(oc), None
                     if chk.get("new_failures"):
                         prompt += "\n" + retry_tail
                 dispatch_phase = "escalation"
@@ -3049,7 +3094,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if plan[i + 1]["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status=SELF_CHECKED, summary=SELF_CHECKED_RETRY)
                 else:
-                    prompt, session = first_prompt, None
+                    prompt, session = anew(oc), None
                 dispatch_phase = "escalation"
                 i += 1
                 continue
@@ -3058,13 +3103,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
-                      if session else first_prompt) + still_asked(oc.result)
+                      if session else anew(oc)) + still_asked(oc.result)
             dispatch_phase = "escalation"
             i += 1
             continue
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] != to and not oc.auth_problem:
-            # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same brief
-            prompt, session = first_prompt + still_asked(oc.result), None
+            # the ladder goes on on another agent (e.g. DeepSeek -> Claude): its own fresh session, the same task
+            prompt, session = anew(oc) + still_asked(oc.result), None
             dispatch_phase = "escalation"
             i += 1
             continue
@@ -3251,7 +3296,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # `ccx verify` (the lead's verdict) adds or corrects this later.
     # Review writes the final kind to the record. The earlier worker outcome can still say ok.
     # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True or (not record.get("check") and
+    checked = check_passed is True and not record["check"].get("none_ran") or (not record.get("check") and
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
@@ -3471,7 +3516,8 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
         diff = changes(cwd, snap)[1]
         covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
                                                         edited_tests(diff), coverage.new_tests(diff),
-                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff))
+                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
+                                                        nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))
                 if independent else coverage.self_checked(covers))
     except Exception:  # noqa: BLE001 — an unknown check basis cannot accept the cheap attempt

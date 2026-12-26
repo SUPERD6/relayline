@@ -47,7 +47,8 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Five lists:** waiting for you, in progress, in review, stopped or not right yet, finished. Above them, what each AI is doing and what is left
   of its quota, when that would be used up at this pace, and what today cost.
 - **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
-  *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
+  *Reviewed* means just that: another company's AI reviewed it and passed it. Whether tests ran, and passed, stands on its own below;
+  when none ran, it says so. With `[check] sensitivity = "reach"` it also says whether the tests fail without the change.
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
 - **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.
