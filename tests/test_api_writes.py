@@ -759,7 +759,7 @@ class TestAccept(Writes):
         text = self.ask("text", id=row["id"], what="diff")["text"]
         self.assertEqual(("b.py" in text, "c.py" in text), (True, True))
         row = self.goes_on(row, "", "2", mode="read")
-        self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("read", "no", True))
+        self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("write", "no", True))       # a question about it: the job is still one that changed files
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]
         self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
         self.assertEqual((got["job"]["in_folder"], "undo" in got["job"]["can"]), ("yes", True))

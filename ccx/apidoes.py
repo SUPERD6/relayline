@@ -156,13 +156,13 @@ class Does:
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
-            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or rec.get("mode") or "read"}
+            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or f.work.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
             elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
-            if rec.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
+            if f.work.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
             if a.get("reviewer") and args["mode"] == "write":

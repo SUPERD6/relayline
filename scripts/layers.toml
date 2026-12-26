@@ -157,6 +157,7 @@ records = [
     "uiactions",
     "waitlist",
     "fixrounds",
+    "notin",
     "wholejob",
 ]
 # plan, run, check, review, judge, land, undo, hand over
@@ -213,7 +214,6 @@ work = [
     "onlyperson",
     "newmodels",
     "notkept",
-    "notin",
     "owed",
     "paidreview",
     "pieces",

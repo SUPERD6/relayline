@@ -605,11 +605,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    - What is said of a run that went on is said of the whole job, not only of its last part, in the receipt, `ccx show`, `ccx now`,
      the pages, `ccx_show` and `ccx q accept` alike:
      - After a run that only read (a question about the work), the check and the review are still those of the last run that
-       changed files; `work_run` names it. A word on that work (`ccx verify`) goes to that run.
+       changed files; `work_run` names it. When that question itself failed, it stays failed, and problems a review found in the work
+       are still listed. A word on that work (`ccx verify`) goes to that run.
      - When somebody edited or committed in between, the next review sees only the new part. Problems found before that stay
        open (`open_issues`, `ok: false`) until a review sees that work again; accepting the newest run (`ccx verify`) settles them as it does those of any review. A pass while
        `files_before` names files is `assessment.review: "part"`, which counts as no review of the whole.
-     - The reviewer is given the task as first asked and what was asked since, not only the last words.
+     - The reviewer is given the task as first asked and what was asked since, not only the last words; when it sees only the
+       new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues. Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work

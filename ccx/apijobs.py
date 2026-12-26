@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
-from .assessment import check_status, files_before, open_issues, review_of, review_status
+from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
 from .lang import say
@@ -27,7 +27,7 @@ from .rungs import split_spec
 from .takeover_run import LEFT, hands
 from .transcript import COMMAND_SECRETS, redact
 from .usage import _ts
-from .wholejob import carried, is_side, parent, speaks
+from .wholejob import is_side, parent, whole_of
 from .workspace import run_snapshot
 
 UNFINISHED = ("partial", "blocked", "failed", "stopped", "interrupted")
@@ -55,10 +55,10 @@ def state_word(said: str) -> str:
     return "done" if said == "not reviewed yet" else word(said)
 
 
-def review_word(rec: dict) -> str:
+def review_word(rec: dict, status=review_status) -> str:
     """The review of this round in the words of this interface: one that comes later is not there yet, and companies that each
     reviewed what the other wrote all had a hand in it."""
-    said = review_status(rec)
+    said = status(rec)
     return {"owed": "not_yet", "mutual": "not_independent"}.get(said) or word(said)
 
 
@@ -198,8 +198,7 @@ class Facts:
 
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
-        work = speaks(job.runs)                            # a question about the work does not speak for it
-        rec = self.rec = carried(job.last, work) if work else job.last
+        rec = self.rec = whole_of(job.runs)                # a question about the work does not speak for it
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -327,7 +326,7 @@ class Facts:
             return "not_yet"
         if "unknown" in (self.check, self.review):
             return "unknown"
-        if self.state in UNFINISHED:
+        if self.state in UNFINISHED and not open_issues(self.rec):
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues":
             return "failed"
@@ -622,7 +621,7 @@ class Facts:
             if rec.get("check") and got != "missing":
                 add("checked", "ccx", self.say("ev_check_" + ("passed" if got in ("passed", "self_checked", "weak") else "failed" if got == "failed" else "unclear")),
                     ok=True if got == "passed" else False if got == "failed" else None)
-            review, got = _dict(rec.get("review")), review_word(rec)
+            review, got = _dict(rec.get("review")), review_word(rec, own_review)          # what that reviewer said
             if (who := worker(review.get("by"))) and got not in ("missing", "skipped", "not_run", "not_yet"):
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)

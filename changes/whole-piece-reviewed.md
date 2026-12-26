@@ -5,4 +5,5 @@
 - When somebody edited or committed between two runs of a job, a passed review of the second no longer hides what the first
   one found: it stays open (`open_issues`, `ok: false`; `ccx q accept` refuses and names the run) until a review sees that work
   again; accepting the newest run settles it as usual. A pass with `files_before` is the new `assessment.review` value `part`: it counts as no review.
-- The reviewer of a run that went on is told the task as first given and what was asked since, not only the last words.
+- The reviewer of a run that went on is told the task as first given and what was asked since, not only the last words (only the
+  new part's words when it sees only that part).

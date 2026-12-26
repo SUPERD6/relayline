@@ -1199,10 +1199,11 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     if not rec or rec.get("run_id") != rid:
         return f"cannot recheck run {rid}", False
     # judged() selects the latest run but only marks done pieces as rejected.
+    rec = wholejob.whole(p, rec)             # why_not looked at it before the check, which takes its time
     verdict = rec.get("verdict") or {}
     if verdict.get("ok") is False and not verdict.get("soft"):
         return f"you rejected run {rid} during acceptance", False
-    said = assess(wholejob.whole(p, rec))    # why_not looked at it before the check, which takes its time
+    said = assess(rec)
     if late_problems(rec) or said["review"] == "issues" and said["decision"] != "accepted":
         return f"a review of run {rid} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):

@@ -120,6 +120,17 @@ class TestAQuestionAfterTheReview(Whole):
             jobs = Jobs(self.state, "one", "claude", "write")
             self.assertEqual(wholejob.mode_of_job(jobs.p, self.rec(asked["run_id"])), "write")
 
+    def test_a_later_correction_may_write_whatever_became_of_the_question(self):
+        first = self.work_with_problems()["run_id"]
+        page, = self.ask("look")["jobs"]
+        self.ask("accept", job=page["id"], seen=page["rev"], ok=True, request_id="1")
+        self.ask_about(first)                                                   # about work that is settled
+        page, = self.ask("look")["jobs"]
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "a.py=x = 2", "FAKE_REVIEW": "pass"}):
+            self.ask("go_on", job=page["id"], seen=page["rev"], say="start at 2", request_id="2")
+            self.ended(page["id"])
+        self.assertEqual((self.work / "a.py").read_text(), "x = 2")
+
     def test_the_cards_ask_once(self):
         first = self.work_with_problems()["run_id"]
         asked = self.ask_about(first)["run_id"]
@@ -185,6 +196,15 @@ class TestEditedInBetween(Whole):
         self.edited(first)
         got = self.run_it("resume", first, "and y in b.py", write="b.py=y = 1", review="pass")
         self.assertEqual((got["headline"], got["assessment"]["review"]), ("DONE", "passed"))
+
+    def test_what_was_taken_back_has_no_problems(self):
+        first = self.work_with_problems()["run_id"]
+        last = max(map(self.rec, self.rounds()), key=lambda r: r["ts"] if r["mode"] == "write" else 0)["run_id"]
+        self.ccx("undo", last, "--apply")
+        self.assertFalse((self.work / "a.py").exists())
+        got = self.run_it("resume", first, "another way", write="b.py=y = 1", review="pass")
+        self.assertNotIn("open_issues", got)
+        self.assertEqual((got["headline"], got["ok"], got["assessment"]["review"]), ("DONE", True, "passed"))
 
     def test_a_review_of_the_whole_settles_it(self):
         """Nobody edited: the next review sees the first change too, and its word counts."""
@@ -260,6 +280,17 @@ def test_who_speaks_for_a_job():
     assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 1.5}}, ask]) is None
     assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 2.5}}, ask]) is not None
     assert wholejob.speaks([work, {**work, "run_id": "r3", "kind": "never_began"}, ask]) is work
+    assert wholejob.speaks([work, {**ask, "verdict": {"ok": True, "ts": 2.5}}, {**ask, "run_id": "r3", "ts": 3.0}]) is None      # settled at the first
+
+
+@pytest.mark.parametrize("own", [{"ok": False, "kind": "quota"}, {"result": {"status": "blocked"}}, {"verdict": {"ok": False}}])
+def test_a_question_that_failed_hides_no_problems(own):
+    work, ask = _rec("r1", review=BAD, kind="review_issues"), {**_rec("r2", mode="read", ts=2.0, resumed_from="r1"), **own}
+    got = wholejob.whole_of([work, ask])
+    assert (assessment.review_status(got), assessment.open_issues(got)["run"], got["run_id"]) == ("issues", "r1", "r2")
+    assert {k: got[k] for k in own} == own and "work_run" not in got                    # and it stays what it is itself
+    assert wholejob.whole_of([{**work, "review": PASS, "kind": "ok"}, ask]) is ask
+    assert wholejob.whole_of([work, {**ask, "state": "running"}]).get("open_before") is None
 
 
 def test_the_newer_check_counts():
@@ -269,3 +300,19 @@ def test_the_newer_check_counts():
     assert wholejob.carried(ask, work)["kind"] == "check_failed"
     got = wholejob.carried({**ask, "check": {**failed, "passed": True, "exit": 0}}, work)
     assert (got["ok"], got["kind"], got["check"]["passed"]) == (True, "ok", True)
+    other = wholejob.carried({**ask, "check": {"cmd": "true", "passed": True, "exit": 0}}, work)          # says nothing about that one
+    assert (other["ok"], other["kind"], other["check"]) == (False, "check_failed", failed)
+
+
+def test_a_message_answered_in_the_session_is_no_part_of_the_work(tmp_path):
+    record = {"run_id": "r2"}
+    wholejob.note_before(None, record, None, {}, None)
+    assert record == {"run_id": "r2"}
+
+
+@pytest.mark.parametrize("stage, open_", [({"stage": "build (fix)", "run": "r2"}, False), ({"stage": "build (fix)", "run": "r1"}, True)])
+def test_the_fix_of_a_pipeline_is_reviewed_by_its_next_stage(tmp_path, stage, open_):
+    """The second: somebody went on by hand from such a run, whose record has the pipeline's name."""
+    p, record = mock.Mock(runs=tmp_path), {"run_id": "r2", "pipeline": {"id": "w-1", **stage}}
+    wholejob.note_before(p, record, _rec("r1", review=BAD), {"chain_from": "r1"}, lambda *_: {})
+    assert ("open_before" in record) is open_

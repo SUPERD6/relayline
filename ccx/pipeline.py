@@ -914,6 +914,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if max_usd:
             req.update(max_usd=max_usd, usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
+        req["pipeline"]["run"] = rid                 # a run somebody else sends on from it has the rest of this too
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
             # run is the stage's, what changed between two of its runs was done by hand, and a run whose end was

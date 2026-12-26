@@ -2034,7 +2034,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
                 except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
                     record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
-                wholejob.note_before(p, record, prev, snap, run_snapshot)
+                wholejob.note_before(p, record, None if req.side_message else prev, snap, run_snapshot)
                 try:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too

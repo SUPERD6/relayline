@@ -221,7 +221,7 @@ def files_before(record: dict) -> dict | None:
 
 def review_status(record: object) -> str:
     """See the module docstring."""
-    own = _own_review(record)
+    own = own_review(record)
     if own != "owed" and open_issues(record, own):
         return "issues"
     return "part" if own == "passed" and (record.get("files_before_error") or files_before(record)) else own
@@ -232,7 +232,7 @@ def open_issues(record: object, own: str = "") -> dict | None:
     left = record.get("open_before") if isinstance(record, dict) else None
     if not isinstance(left, dict):
         return None
-    seen_again = left.get("joined") and (own or _own_review(record)) in ("passed", "issues", "not-independent", "mutual")
+    seen_again = left.get("joined") and (own or own_review(record)) in ("passed", "issues", "not-independent", "mutual")
     return None if seen_again else left
 
 
@@ -241,13 +241,13 @@ def review_of(record: dict) -> dict:
     review, said = record.get("review"), review_status(record)
     review = review if isinstance(review, dict) else {}
     if said == "issues" and (left := open_issues(record)):
-        own = (review.get("issues_full") or review.get("issues") or []) if _own_review(record) == "issues" else []
+        own = (review.get("issues_full") or review.get("issues") or []) if own_review(record) == "issues" else []
         return {"verdict": "issues", "by": review.get("by") if own else left.get("by"), "issues": [*own, *(left.get("issues") or [])],
                 "whole": said, "open_in": left.get("run")}
     return {**review, "whole": said} if said == "part" else review
 
 
-def _own_review(record: object) -> str:
+def own_review(record: object) -> str:
     """review_status of what this run changed, whatever was there before."""
     if not isinstance(record, dict):
         return "unknown"

@@ -9,9 +9,10 @@ A job is a run with those that went on from it. Two of them say too much when th
 Whoever shows or settles a job asks here, or assessment, so that no two places say different things of it."""
 from __future__ import annotations
 
-from . import ledger
+from . import ledger, notin
 from .assessment import check_status, open_issues, review_status
 from .fixrounds import NOTHING_RAN, last_that_ran
+from .happened import UNDO_LISTS
 
 # what a record says of the work, not of who was asked about it
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
@@ -59,44 +60,59 @@ def _closed(work: dict, rec: dict) -> bool:
         return False
 
 
-def speaks(runs: list[dict]) -> dict | None:
-    """Of the runs of one job, oldest first: the one its state is read from when that is not the last. None: the last."""
-    if not runs or not only_looked(runs[-1]):
-        return None
-    work = next((r for r in reversed(runs[:-1]) if _worked(r)), None)
-    return None if work is None or _closed(work, runs[-1]) else work
+def _gone(p, run: dict, among=()) -> bool:
+    """Was all that it changed taken back? `among`: later runs of the job, as an undo is noted at one of a chain."""
+    by = notin.taken_back(p.runs, run, among)
+    return bool(by) and not any((notin.undone(p.runs / by) or {"left": 1}).get(k) for k in (*UNDO_LISTS, "left"))
 
 
-def work_before(p, rec: dict) -> dict | None:
-    """The same for one record: the run that changed files last before this one, which only read."""
-    if not only_looked(rec):
-        return None
+def _last_work(before, rec: dict) -> dict | None:
+    """Of the runs before `rec`, newest first: the last that changed files. None also when the job was settled between the two."""
+    for run in before:
+        if _closed(run, rec):
+            return None
+        if _worked(run):
+            return run
+    return None
+
+
+def _earlier(p, rec: dict):
+    """The runs that `rec` goes on from, newest first, as far as their records can be read."""
     seen, before = {rec.get("run_id")}, parent(rec)
     while isinstance(before, str) and before not in seen and len(seen) < 50:
         seen.add(before)
         try:
             run = ledger.load_run(p, before)
-            if _worked(run):
-                run = last_that_ran(p, run)
-                return None if _closed(run, rec) else run
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            return None
+        except (OSError, ValueError, RecursionError):
+            return
+        yield run
         before = parent(run)
-    return None
+
+
+def speaks(runs: list[dict]) -> dict | None:
+    """Of the runs of one job, oldest first: the one its state is read from when that is not the last. None: the last."""
+    return _last_work(reversed(runs[:-1]), runs[-1]) if runs and only_looked(runs[-1]) else None
+
+
+def _work(p, rec: dict) -> dict | None:
+    if rec.get("mode") != "read" or rec.get("state") == "running":
+        return None
+    try:
+        run = _last_work(_earlier(p, rec), rec)
+        run = run and last_that_ran(p, run)
+        return None if run is None or _closed(run, rec) or _gone(p, run) else run
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return None
+
+
+def work_before(p, rec: dict) -> dict | None:
+    """The same for one record: the run that changed files last before this one, which only read."""
+    return _work(p, rec) if only_looked(rec) else None
 
 
 def mode_of_job(p, rec: dict) -> str | None:
     """What going on with it means when nobody says: a question about work that changes files does not turn it into reading."""
-    seen, run = set(), rec
-    while isinstance(run, dict) and run.get("run_id") not in seen and len(seen) < 50:
-        if _worked(run):
-            return "write"
-        seen.add(run.get("run_id"))
-        try:
-            run = ledger.load_run(p, before) if (before := parent(run)) else None
-        except (OSError, ValueError, RecursionError):
-            break
-    return rec.get("mode")
+    return "write" if any(map(_worked, (rec, *_earlier(p, rec)))) else rec.get("mode")
 
 
 def about_open_work(p, rec: dict) -> bool:
@@ -116,7 +132,8 @@ def carried(rec: dict, work: dict) -> dict:
     did = did if isinstance(did, dict) else {}
     if did.get("status") != "done":
         out["result"] = {**result, "status": did.get("status") or "failed", "open_questions": did.get("open_questions") or []}
-    if work.get("kind") in CHECK_KINDS and rec.get("check") and check_status(work) in ("failed", "broken", "missing", "unknown"):
+    had, same = check_status(work), (rec.get("check") or {}).get("cmd") == (work.get("check") or {}).get("cmd")
+    if work.get("kind") in CHECK_KINDS and rec.get("check") and (had == "missing" or same and had in ("failed", "broken", "unknown")):
         out |= {"kind": rec.get("kind"), "ok": True}       # its own check is the newer word on the same files
         out.pop("error", None)
     else:
@@ -126,32 +143,55 @@ def carried(rec: dict, work: dict) -> dict:
     return {**out, "work_run": work.get("run_id")}
 
 
+def with_work(rec: dict, work: dict | None) -> dict:
+    """What to show for a run that came after `work`, which is what its job has changed (None: nothing that is open): a question
+    that was answered gives way to it (`carried`). One that failed, or was judged itself, stays what it is; the problems that a
+    review found in the work are still open."""
+    if work is None or rec.get("mode") != "read" or rec.get("state") == "running":
+        return rec
+    if only_looked(rec):
+        return carried(rec, work)
+    left = None if said(work) is True else found_in(work)
+    return {**rec, "open_before": {**left, "joined": False}} if left else rec
+
+
+def whole_of(runs: list[dict]) -> dict:
+    """`whole` for a job whose records are at hand, oldest first."""
+    return with_work(runs[-1], _last_work(reversed(runs[:-1]), runs[-1]))
+
+
 def whole(p, rec: dict) -> dict:
-    """What to show for a run, or to settle its job by: its record, or `carried`."""
-    work = work_before(p, rec) if isinstance(rec, dict) else None
-    return carried(rec, work) if work else rec
+    """What to show for a run, or to settle its job by."""
+    return with_work(rec, _work(p, rec)) if isinstance(rec, dict) else rec
+
+
+def found_in(work: dict) -> dict | None:
+    """The problems a review found in the work of this run, or of those before it, that are open as far as it knows."""
+    if left := open_issues(work):
+        return left
+    if review_status(work) != "issues":
+        return None
+    review = work.get("review") if isinstance(work.get("review"), dict) else {}
+    found = review.get("issues_full") or review.get("issues")
+    return {"run": work.get("run_id"), "by": review.get("by"), "issues": found if isinstance(found, list) else [], "joined": True}
 
 
 def _open_before(p, prev: dict, joined: bool, fix: bool, snapshot_of) -> dict | None:
     """The problems a review found in the work before a run that goes on from `prev`, when nobody has settled them. `joined`: does
     the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the review of
-    `prev` found, and the review of the fix is about just that."""
-    run, seen = prev, set()
+    `prev` found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left."""
+    run, seen = prev, []
     while isinstance(run, dict) and run.get("run_id") not in seen and len(seen) < 50:
-        seen.add(run.get("run_id"))
+        seen.append(run.get("run_id"))
         if said(run) is True:
             return None
-        if run.get("mode") == "write":
-            if left := open_issues(run):
+        if run.get("mode") == "write" and _gone(p, run, seen):
+            joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
+        elif run.get("mode") == "write":
+            if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
                 return {**left, "joined": bool(left.get("joined") and joined)}
-            got = review_status(run)
-            if fix or got in ("passed", "part", "not-independent", "mutual"):
+            if fix or review_status(run) in ("passed", "part", "not-independent", "mutual"):
                 return None
-            if got == "issues":
-                review = run.get("review") if isinstance(run.get("review"), dict) else {}
-                found = review.get("issues_full") or review.get("issues")
-                return {"run": run.get("run_id"), "by": review.get("by"), "issues": found if isinstance(found, list) else [],
-                        "joined": joined}
             joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
         before = parent(run)
         try:
@@ -163,5 +203,7 @@ def _open_before(p, prev: dict, joined: bool, fix: bool, snapshot_of) -> dict | 
 
 def note_before(p, record: dict, prev: dict, snap: dict, snapshot_of) -> None:
     """`snapshot_of`: workspace.run_snapshot. Into the record of a run that goes on from `prev`: problems found there that are still open. No key: there are none."""
-    if left := _open_before(p, prev, bool(snap.get("chain_from")), bool(record.get("review_round")), snapshot_of):
+    stage = record.get("pipeline") or {}                   # a preset pipeline sends its own fix, and has it reviewed next
+    fix = record.get("review_round") or stage.get("stage") == "build (fix)" and stage.get("run") == record["run_id"]
+    if left := _open_before(p, prev, bool(snap.get("chain_from")), bool(fix), snapshot_of):
         record["open_before"] = left

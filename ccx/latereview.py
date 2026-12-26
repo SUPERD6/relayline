@@ -26,7 +26,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
-from .assessment import check_status, given_up, review_shown, review_status, review_word
+from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
 from .jsonfile import utc_now
@@ -305,7 +305,7 @@ def _said_there(p: Paths, later: dict) -> dict | None:
     """What the review of a run that went on with the work says of the whole of it, this run's part included. None: it
     has none, so this run needs its own. NotNow while that one is still to come."""
     from .standby import cut_at
-    rid, status, said = later["run_id"], review_status(later), later.get("review") or {}
+    rid, status, said = later["run_id"], own_review(later), later.get("review") or {}
     if owed.undone(p, rid):                               # `ccx undo` takes back the whole chain and marks the one run
         return {"verdict": "not-run", "error": f"the change was taken back with run {rid} before anybody reviewed it"}
     waits = waitlist.listed(p).get(rid)                   # without a time: its window was closed, or the power just came back
