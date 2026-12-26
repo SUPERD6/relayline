@@ -89,7 +89,7 @@ def _runner(toks: list[str]) -> tuple[str, list[str]] | None:
 
 
 # commands that only show or pass on a test run's output (`pytest ... | tail -5`): no evidence of their own
-_SHOW_ONLY = {"tail", "head", "tee", "cat", "echo", "true", "set", "export"}
+_SHOW_ONLY = {"tail", "head", "tee", "cat", "echo", "true", "set", "export", "wait", "rem"}
 
 
 def only_tests(cmd: str) -> bool:

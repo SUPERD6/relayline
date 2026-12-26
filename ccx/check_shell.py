@@ -100,11 +100,23 @@ _CMD_LITERAL = re.compile(r'"[^"]*"|\^.')                                      #
 _CMD_BLOCK = re.compile(r"[\s@]*(?:if|for)\b|(?:^|[&|(])[\s@]*\(", re.I)      # brackets that group commands
 
 
-def only_commands(cmd: str, windows: bool = os.name == "nt") -> str:
+_SHELL = re.compile(r"(?<![\w.-])(?:ba|da|z|k)?sh(?:\.exe)?(?![\w./-])")
+
+
+def only_commands(cmd: str, windows: bool | None = None) -> str:
     """The commands of a check as `every_line` runs them, to be read and not run: remarks and the texts of here-documents are
-    left out, and what goes on in the next line stands in one. A line end outside quotes ends a command then."""
+    left out (not one that a shell reads), and what goes on in the next line stands in one. A line end outside quotes ends a
+    command then. `windows`: cmd.exe runs it (default: as it is here)."""
+    windows = os.name == "nt" and not needs_bash(cmd) if windows is None else windows
     text, out, waiting, at = cmd.replace("\r\n", "\n").replace("\r", "\n"), [], [], 0
-    text = "\n".join(x for x in text.replace("^\n", "").split("\n") if not _REMARK.match(x) or x.lstrip().startswith("#"))
+    more: list[str] = []
+    if windows:
+        lines, goes_on = [], False
+        for x in text.split("\n"):
+            if goes_on or not _REMARK.match(x):
+                goes_on = x.endswith("^")
+                lines.append(x[:-1] if goes_on else x + "\n")
+        text = "".join(lines)
     while m := _POSIX_WORDS.search(text, at):
         out.append(text[at:m.start()])
         at = m.end()
@@ -117,7 +129,10 @@ def only_commands(cmd: str, windows: bool = os.name == "nt") -> str:
         while m[0] == "\n" and waiting:
             tabs, end = waiting.pop(0)
             last = re.compile(rf"^{chr(9) + '*' if tabs else ''}{re.escape(end)}$\n?", re.M).search(text, at)
+            if _SHELL.search("".join(out).rstrip("\n").rpartition("\n")[2]):
+                more.append(only_commands(text[at:last.start() if last else len(text)], windows) + "\n")
             at = last.end() if last else len(text)
+        out, more = out + more, []
     return "".join(out) + text[at:]
 
 

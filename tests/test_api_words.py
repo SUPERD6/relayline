@@ -53,16 +53,39 @@ class TestSameWords(Writes):
             self.assertEqual(self.ended(done["id"])["state"], "stopped")
         self.assertEqual(self.about(), (done["id"], ["same_done"]))
 
-    def test_nor_for_work_that_was_accepted_before(self):
-        done = self.made()
-        self.ask("accept", job=done["id"], seen=done["rev"], ok=True, say="fine", request_id="y")
-        row = self.ended(done["id"])
+    def stopped_after(self, row, **more):
+        """A message in its conversation, stopped before it was answered. The page sends no mode: it keeps that of the work."""
         with writes(**HANGS):
-            self.ask("go_on", job=done["id"], seen=row["rev"], say="why so?", mode="read", request_id="q")
-            self.ask("stop", job=done["id"], request_id="s")
-            self.assertEqual(self.ended(done["id"])["state"], "stopped")
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="why so?", request_id=f"q{row['id']}", **more)
+            self.ask("stop", job=row["id"], request_id=f"s{row['id']}")
+            self.assertEqual(self.ended(row["id"])["state"], "stopped")
+
+    def test_nor_for_work_that_was_accepted_before(self):
+        for more in ({"mode": "read"}, {}):
+            with self.subTest(more):
+                wish = {"task": f"add x to a.py {len(more)}"}
+                done = self.made(f"a.py=x = {len(more)}", **wish)
+                self.ask("accept", job=done["id"], seen=done["rev"], ok=True, say="fine", request_id=f"y{len(more)}")
+                self.stopped_after(self.ended(done["id"]), **more)
+                self.assertEqual(self.about(**wish), (done["id"], ["same_done"]))
+                self.assertEqual(self.about(task="why so?"), (None, []))
+
+    def test_nor_does_any_message_that_was_stopped(self):
+        done = self.made()
+        self.stopped_after(done)
         self.assertEqual(self.about(), (done["id"], ["same_done"]))
-        self.assertEqual(self.about(task="why so?"), (None, []))
+
+    def test_nor_when_it_only_read(self):
+        wish = {"task": "what is in a.py?", "mode": "read"}
+        jid = self.begin(**wish)
+        self.stopped_after(self.ended(jid))
+        self.assertEqual(self.about(**wish), (jid, ["same_done"]))
+
+    def test_undone_and_then_a_stopped_message_is_to_be_done_again(self):
+        row = self.made()
+        self.ask("confirm", token=self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]["confirm"]["token"])
+        self.stopped_after(self.ended(row["id"]))
+        self.assertEqual(self.about(), (None, []))
 
     def test_a_plan_says_nothing_of_one_that_was_done_since(self):
         old = self.ask("plan", wish=self.WISH)["plan"]["id"]

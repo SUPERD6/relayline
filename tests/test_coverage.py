@@ -36,8 +36,8 @@ class TestTargets(unittest.TestCase):
         """However they are put after one another: `&`, a new line."""
         for cmd in ("pytest tests/a & pytest tests/b", "pytest tests/a&pytest tests/b", "pytest tests/a\npytest tests/b", "pytest tests/a\r\n\r\npytest tests/b\r\n",
                     "pytest tests/a |& tail -3; pytest tests/b", "pytest tests/a > out.txt 2>&1 &\npytest tests/b 2>&1\nwait",
-                    "# don't stop\npytest tests/a  # both\npytest tests/b", "rem pytest tests/c\npytest tests/a\n:: pytest tests/d\npytest tests/b",
-                    "pytest \\\n  tests/a\npytest tests/b", "pytest ^\n tests/a\npytest tests/b", "pytest tests/a &&\npytest tests/b",
+                    "# don't stop ^\npytest tests/a  # both\npytest tests/b", "pytest \\\n  tests/a\npytest tests/b", "bash -e <<'E'\npytest tests/a\n# no\nE\npytest tests/b",
+                    "cat <<E | sh\npytest tests/a\nE\npytest tests/b", "pytest tests/a &&\npytest tests/b",
                     "cat <<EOF > x\npytest tests/c\nEOF\npytest tests/a\npytest tests/b", "cat <<-'E' <<F\npytest c\n\tE\npytest d\nF\npytest tests/a; pytest tests/b"):
             with self.subTest(cmd=cmd):
                 self.assertEqual((cv.targets(cmd), cv.asked(cmd).runs), (["tests/a", "tests/b"], 2))
@@ -51,6 +51,8 @@ class TestTargets(unittest.TestCase):
                 self.assertFalse(baseline_capable(f"pytest tests{between}{more}"), between)
                 self.assertEqual(cv.none_ran(f"pytest --co tests{between}{more}"), "")
         self.assertTrue(cv.only_tests("cd sub\npytest a &\npytest b | tail -1"))
+        self.assertTrue(cv.only_tests("pytest a & pytest b & wait"))
+        self.assertIn("only lists", cv.none_ran("pytest --co tests & wait"))
         self.assertTrue(baseline_capable("pytest a\npytest b"))
         self.assertEqual(cv.names_of("bash tools/a.sh & bash tools/b.sh\nbash tools/c.sh", ["tools/a.sh", "tools/b.sh", "tools/c.sh"]),
                          ["tools/a.sh", "tools/b.sh", "tools/c.sh"])
@@ -61,7 +63,8 @@ class TestTargets(unittest.TestCase):
             self.assertEqual(cv.targets("cd sub && pytest x & pytest tests"), ["sub/x", "tests"])      # a shell of its own
         with mock.patch.object(cv.os, "name", "nt"):
             self.assertEqual(cv.targets("cd sub && pytest x & pytest tests"), ["sub/x", "sub/tests"])
-        self.assertEqual(only_commands("cd tests\\\npytest", True), "cd tests/\npytest")
+        self.assertEqual(only_commands("cd tests\\\npytest", True), "cd tests/\npytest\n")
+        self.assertEqual(only_commands("rem it goes on ^\npytest ^\n a\r\n:: pytest b\nrem ^\nmake test\n", True), "pytest  a\nmake test\n")
         self.assertEqual(only_commands("pytest te\\\nsts", False), "pytest tests")
 
     def test_what_runs_no_test_is_no_run(self):

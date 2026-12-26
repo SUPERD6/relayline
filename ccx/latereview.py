@@ -523,12 +523,13 @@ class _Copy:
         inside = os.path.relpath(cwd, repo)
         self.cwd = self.top if inside.startswith("..") or os.path.isabs(inside) else self.top / inside
         self.inside = "" if self.cwd == self.top else inside.replace(os.sep, "/") + "/"
-        from .untracked import marks_of_changed
+        from .untracked import marks_of_changed, real_names
         marks, ended = snap.get("untracked_marks") or {}, snap.get("end_marks") or {}
         # files of the start that git did not track: as they were, or told apart by `changes`, or by nobody (no mark)
         self.old = {n.rstrip("/") for n in snap.get("untracked") or [] if (was := marks.get(n)) is None or isinstance(was, str) or ended.get(n) == was}
         self.moved = [n for n in snap.get("untracked") or [] if n.rstrip("/") not in self.old]
         self.marks = marks_of_changed(marks, self.moved)
+        self.behind = {n for raw, n in real_names(self.moved).items() if raw not in self.marks}      # a link: never read
         self.end = str(note["tree"])
         # a mark by write time says nothing about a copy (`change` gives one to those it knows of)
         self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
@@ -575,7 +576,7 @@ class _Copy:
         """A file or a link in the folder (`show`), or one that is gone: no repository of its own, of which only the name is kept."""
         from .untracked import untracked_changed
         f = self.top / name
-        return f.is_symlink() or f.is_file() or untracked_changed(self.snap).get(name) == "gone"
+        return name not in self.behind and (f.is_symlink() or f.is_file()) or untracked_changed(self.snap).get(name) == "gone"
 
     def without(self, names: list[str], start: str, end: str) -> str:
         """`start` with these files as they are in `end`, so that the diff of the two has nothing of them."""

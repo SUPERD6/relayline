@@ -5,6 +5,8 @@ import os
 import re
 from pathlib import Path, PureWindowsPath
 
+from .check_shell import only_commands
+
 # A dotted API name or version number alone is not a local input file.
 _FILE_SUFFIXES = frozenset((".py", ".md", ".json", ".toml", ".txt", ".yaml", ".yml", ".cfg", ".ini",
                             ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".csv", ".xml", ".rst",
@@ -97,7 +99,7 @@ def _check_paths(command: str, brief: str) -> list[str]:
     found: list[str] = []
     if re.search(r"(?:^|[\s;&|])cd\s", command) or "\"" in command or "'" in command:
         return found
-    for part in re.split(r"&&|[;&|\n]", command):
+    for part in re.split(r"&&|[;&|\n]", only_commands(command)):
         words = part.split()
         if len(words) < 3 or words[:2] != ["git", "diff"] or "--" not in words:
             continue
