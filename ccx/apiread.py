@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
-from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
+from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
@@ -169,12 +169,13 @@ class Seen:
 
 class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
-    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less."""
+    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less. `opened_by`: the AI that
+    opened the person's page, "" when none did."""
 
-    def __init__(self, kind: str, name: str | None = None, project: Path | None = None):
+    def __init__(self, kind: str, name: str | None = None, project: Path | None = None, opened_by: str = ""):
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
-        self.kind, self.name = kind, name
+        self.kind, self.name, self.opened_by = kind, name, opened_by
         self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
@@ -474,13 +475,13 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
-                need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
+                need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
@@ -503,8 +504,8 @@ class Reads:
         for x in asks:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
-                need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
+                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"], self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
@@ -526,6 +527,8 @@ class Reads:
             cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
+            if isinstance(day, dict) and day.get("unreadable"):
+                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd) + there)
             return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
         with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
             more = jobcost.raised(rec)

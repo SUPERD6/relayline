@@ -543,7 +543,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the
    pytest / unittest command names (folders expanded; "not known" for other commands), adds `(only -k …)` when a
-   filter or a node id runs part of them, and flags `basis changed` when the sub-agent edited one of them or a
+   filter or a node id runs part of them, `(without …)` for what `--ignore` leaves out and `(a list in … may leave some
+   out)` for a `conftest.py` with `collect_ignore`, and flags `basis changed` when the sub-agent edited one of them or a
    `conftest.py` above them, "tests added by the sub-agent in …" when it only added tests to one, and "written by
    the sub-agent" / "only tests the sub-agent wrote" for new test files. It is shown in the result, the recap line,
    `ccx show` and the ledger. When every test file the check ran was written or changed by the sub-agent in that
@@ -614,7 +615,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
-     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
+     Any unconfirmed stop gives exit 2. Follow each `hint`. On Linux and macOS a run that had already been stopped or cut
+     off is under `stop_unknown` too while a program it started still runs on this computer (`left_running.others`, with
+     the limits given there), each time you ask (#2078). So is one that may write and went on with another agent after a limit, for what
+     the first had left running. A server that a run left when it ended by itself is not. `note` says when ccx could not
+     look at all programs. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
      their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
      Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
@@ -831,7 +836,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
      each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it, also when it is the usual
-     `[run] max_usd`: a later `ccx q run --max-usd` gives a part no more than its share (N takes the place of the usual cap, for all the parts together), and what one leaves is there for the next. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its share from then on).
+     `[run] max_usd`: what one leaves is there for the next, and parts that are split again use the same cap. The N of a later `ccx q run --max-usd N` is for all of them together, until another is typed: it takes the place of the usual cap, and of the piece's own one when it is lower; 0: no limit of the list's. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its own cap from then on; a lower one typed for the list after that holds for it too).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -1607,14 +1612,27 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
+`daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
-`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+`--max-usd` asks for, else at most half of what is left that day. A quarter of each cap (`daily_usd` and `paid_daily_usd`) is
+kept for the request a run is in when the rest is used up, whose cost is known only afterwards: with 2 USD, runs stop and none
+begins at 1.50. A request that costs more than that quarter by itself, or several runs in their last request at once, can still
+go over. `ccx ask` and other one-off questions to such an agent keep their session file, which is where ccx reads what they use;
+`sessions.archive` treats it like any other. While the record of a run that was at work today cannot be read (locked or damaged),
+all of the day's money counts as taken and nothing billed per token begins (a damaged one: until midnight); the message names the run.
+A cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`).
+Not held while it works, so that one attempt can pass the cap: an agent that reports its usage only at its end
+(Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
+usage in a form ccx does not know, and one that works on after its ccx is gone. What it reports at its end counts for the next run;
+when it reports nothing, or its ccx is gone, its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
+spent with that key outside ccx, or by a ccx with another hub (on another computer, say).
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1891,7 +1909,7 @@ Defaults in `<hub>/ccx/tiers.toml` (or the user config):
 [quota]
 auto_refresh_min = 60  # 0 or false disables automatic refresh; --refresh still works
 probe_timeout = 15    # seconds per probe
-avoid_above = 0.8
+avoid_above = 0.8     # a share, 0 to 1
 routing = "on"        # "off" disables the new quota ordering
 ```
 
@@ -1945,7 +1963,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 `off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
 A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
 started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
-`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. Every further attempt of a run is looked at again when its turn comes, of the same tool too:
 one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
@@ -1967,7 +1985,13 @@ other agent with its own reason. The rules:
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
-  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that was still
+  at work when its time was up (`defaults.timeout_sec`) is not left: the job may just be too long, and it stops there and says so.
+- **One that is stuck without output is replaced** when you set `run.stall_minutes` (0 = off as shipped): ccx ends it, and when it is certain that
+  nothing of it is at work any more another agent goes on, between those `defaults.crash_fallback` names, as after a sudden stop
+  (`stuck without output` in the first line). Not certain: a program it started still runs, or ccx could not look at everything
+  (`tree_job`). Then the job stops there and `takeover.not_switched` says why. What ccx cannot know is under
+  [stall detection](timeouts.md#stall-detection-experimental-off-by-default). Tried with fake CLIs only.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -2009,7 +2033,7 @@ other agent with its own reason. The rules:
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).
 - **What the first one left running.** Before another agent goes on, ccx gives programs the first one started up to 5 seconds
-  to end. After a sudden stop nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
+  to end. After a sudden stop, or one that was stuck, nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
   stop or with a model at capacity the job goes on all the same, as a server left running must not hold it up: the next
   agent is told which programs still run and to look at them before it edits, and they are in `left_running` of the
   first one's attempt and in the receipt's `needs_lead`, also after a fix round; when a later agent then stops suddenly, they
@@ -2022,7 +2046,7 @@ other agent with its own reason. The rules:
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop, and one that was stuck, go by
 `defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
@@ -2371,6 +2395,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
   undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
   verdict and queue before retrying.
+  Something in the project folder that is not in git, ignored or not, is never written over: when the piece brings a file of that name, the
+  accept is refused, names it and touches nothing; move yours away and ask again. Do not make one
+  while the merge runs: between that look and git's writing there is a moment.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
@@ -2582,9 +2609,9 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
   `git clone` from a folder on the same disk too) takes
   old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
-  recognised and is copied like any text. A file that looks like it holds a key is not in the copies, nor in a commit
-  ccx makes, but what was in it can stay among git's own loose objects in `.git` until git clears them away
-  (`git gc`, as a rule after about two weeks): to tell what a run changed, ccx has git take in the whole folder. If you hand on the
+  recognised and is copied like any text. So is a file git has already, whatever its name: it is in the copies and in
+  the commits ccx makes. A new file that looks like it holds a key is in neither, but what was in it can stay among
+  git's own loose objects in `.git` until git clears them away (`git gc`, as a rule after about two weeks): to tell what a run changed, ccx has git take in the whole folder. If you hand on the
   whole folder, leave `.git` out or make a fresh clone from where you push to.
 - ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
   `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;

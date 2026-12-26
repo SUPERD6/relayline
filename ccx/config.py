@@ -117,20 +117,43 @@ def has_control_chars(value) -> bool:
     return False
 
 
+def user_config() -> dict:
+    """What the file that says where the hub is holds; ValueError when it is no TOML. An editor may put a mark at its start."""
+    f = user_config_file()
+    return tomllib.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+
+
+def hub_unknown() -> str | None:
+    """Why it cannot be told which hub is meant, so that its caps and settings are not known: nothing may start then."""
+    if os.environ.get("CCX_HUB"):
+        return None
+    f = user_config_file()
+    try:
+        hub = user_config().get("hub")
+    except tomllib.TOMLDecodeError as e:
+        return toml_problem(f, e)
+    except (OSError, ValueError) as e:
+        return f"{f} cannot be read: {e}"
+    return None if hub is None or isinstance(hub, str) else f"{f}: `hub` must be a folder in quotes"
+
+
+def require_hub() -> None:
+    if why := hub_unknown():
+        raise ValueError(f"nothing was started: ccx cannot tell which hub is yours. {why}")
+
+
 def hub_dir() -> Path:
     env = os.environ.get("CCX_HUB")
     if env:
         return Path(env).expanduser()
-    f = user_config_file()
-    if f.exists():
-        try:
-            hub = tomllib.loads(f.read_text(encoding="utf-8")).get("hub")
-            if hub:
-                return Path(hub).expanduser()
-        except tomllib.TOMLDecodeError as e:
-            # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
-            warn_once(toml_problem(f, e) + f"; using {Path.home() / '.ccx-hub'} for now (`ccx doctor`, row "
-                       "'ccx config')")
+    try:
+        hub = user_config().get("hub")
+        if hub and isinstance(hub, str):
+            return Path(hub).expanduser()
+    except tomllib.TOMLDecodeError as e:
+        # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
+        warn_once(toml_problem(user_config_file(), e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
+                  "until that is put right (`ccx doctor`, row 'ccx config')")
     return Path.home() / ".ccx-hub"
 
 
@@ -290,7 +313,7 @@ def module_names() -> set[str]:
     return {*MODULES, *modules.available(module_roots(p)), *modules_agreed(p)}
 
 
-MODULE_DAILY_USD = 1.0                   # as the shipped providers; [pay_per_token.<name>] daily_usd changes it
+DAILY_USD = 1.0                          # of an agent billed per token whose settings name no daily_usd
 BUILT_IN = DELEGATE_AGENTS
 MODULES = modules_on()
 MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
@@ -346,7 +369,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     for name, module in (MODULES if str(p.hub) == MODULES_HUB else {}).items():     # its own read / write arguments; the person's files go over them
         cfg.setdefault("permissions", {})[name] = copy.deepcopy(module["permissions"])
         if module["billing"] == "per_token":
-            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": MODULE_DAILY_USD}
+            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": DAILY_USD}
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
@@ -520,12 +543,25 @@ def provider_of(cfg: dict, agent: str) -> dict | None:
     return (cfg.get("providers") or {}).get(agent)
 
 
+def billing_table(cfg: dict, agent: str) -> dict | None:
+    """What the settings say of an agent billed per token; None: no such entry. One that is no table is refused."""
+    pv = provider_of(cfg, agent)
+    own, table = ((cfg.get("pay_per_token") or {}).get(agent), "pay_per_token") if pv is None else (pv, "providers")
+    if own is not None and not isinstance(own, dict):
+        raise ValueError(f"[{table}] {agent} = {own!r} is not a table: write [{table}.{agent}] with daily_usd = <USD> under it, or take the line out")
+    return own
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
-    daily_usd for an agent billed per token by itself (dsh). None = no cap (subscription agents)."""
-    pv = provider_of(cfg, agent) or ((cfg.get("pay_per_token") or {}).get(agent)) or {}
-    cap = pv.get("daily_usd")
-    return None if cap is None else float(cap)
+    daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
+    (subscription agents)."""
+    own = billing_table(cfg, agent)
+    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+
+
+def daily_cap_written(cfg: dict, agent: str) -> bool:
+    return "daily_usd" in (billing_table(cfg, agent) or {})
 
 
 def unknown_run_usd(cfg: dict, agent: str) -> float:

@@ -107,8 +107,9 @@ class TestQueue(QEnv):
             out = self.ccx("q", "run", "--from", "codex", "--once", "--max-usd", named,
                            env={**self.env, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
             kids = self.one(json.loads(out.stdout), i)["split_into"]
+            q = wq.load(self.work)
             for k in kids:
-                self.assertAlmostEqual(self.item(k)["max_usd"], want, places=2 if want else 7, msg=named)
+                self.assertAlmostEqual(wq.may_cost(q, q["items"][k], None), want, places=2 if want else 7, msg=named)
             n = len(list(self.p.runs.iterdir()))
             self.q("run", "--from", "codex")
             self.assertEqual([self.item(k)["status"] for k in kids], ["blocked" if named == TINY else "done"] * 2, named)
@@ -128,13 +129,13 @@ class TestQueue(QEnv):
         return ledger.load_run(self.p, self.item(i)["run"])["max_usd_cap"]
 
     def test_the_command_does_not_give_each_part_the_whole_cap(self):
-        for cap, typed, want in (("0.5", "0.5", 0.25), ("0.5", "0", 0.25), ("0.5", "0.1", 0.1), ("0", "0.5", 0.5)):   # 0: no limit
+        for cap, typed, want in (("0.5", "0.5", 0.25), ("0.5", "0", 0.25), ("0.5", "0.1", 0.05), ("0", "0.5", 0.25)):   # 0: no limit; one cap for both
             with self.subTest(cap=cap, typed=typed):
                 kids = self.split(cap)
                 self.q("run", "--from", "codex", "--max-usd", typed)
                 for k in kids:
                     self.assertAlmostEqual(self.ran_with(k), want, places=2)
-                    self.assertEqual((self.item(k)["max_usd"], self.item(k)["status"]), (self.ran_with(k), "done"))
+                    self.assertEqual((self.item(k)["cap_now"], self.item(k)["status"]), (self.ran_with(k), "done"))
 
     def test_the_command_gives_nothing_to_the_parts_of_a_piece_that_used_its_cap(self):
         kids = self.split(TINY)
@@ -144,23 +145,20 @@ class TestQueue(QEnv):
         self.assertIn("has used up its spending cap", self.item(kids[0])["cap_hit"]["said"])
         self.q("run", "--from", "codex", "--retry", kids[0], "--max-usd", "0.5")                # the part itself is named
         self.assertEqual((self.ran_with(kids[0]), self.item(kids[0])["status"], self.item(kids[1])["status"]), (0.5, "done", "blocked"))
-        self.assertEqual(wq.named_cap({"cap_share": wq.LEAST_CAP}, float(TINY), alone=False), wq.LEAST_CAP)
 
-    def test_only_a_share_holds_a_later_command_down(self):
+    def test_a_piece_put_under_another_by_hand_is_no_part_of_it(self):
         i = self.add("--check", FAILS)
         wq.update(self.work, i, parent="q0")                              # by hand, or of a piece that had no cap
         for typed in ("0.1", "0.5"):
             self.q("run", "--from", "claude", "--once", "--max-usd", typed)
             self.assertEqual((self.ran_with(i), self.item(i)["status"]), (float(typed), "todo"))
-        wq.update(self.work, i, cap_share=0.3)
-        for typed, want in (("0.2", 0.2), ("0.25", 0.25), ("9", 0.3)):    # lowered, and up to its share again
-            self.assertEqual(wq.named_cap(self.item(i), float(typed), alone=False), want)
 
     def test_a_part_named_with_a_cap_has_that_one_from_then_on(self):
         kid = self.split(TINY)[0]
         self.q("run", "--from", "codex")
         self.q("run", "--from", "codex", "--retry", kid, "--max-usd", "2")
-        self.assertEqual([wq.named_cap(self.item(kid), x, alone=False) for x in (None, 5, 1)], [2, 2, 1])
+        q = wq.load(self.work)
+        self.assertEqual([wq.shared_cap(q, q["items"][kid], None, x) for x in (None, 5, 1)], [2, 2, 1])
 
     def test_a_piece_split_while_the_command_runs(self):
         parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
@@ -284,9 +282,9 @@ class TestQueueDay(Day):
 
 
 class TestAccounts(Day):
-    """An agent whose account has no `daily_usd` of its own, beside one that has."""
-    CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1.0},
-                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}}}, "run": {"paid_daily_usd": 2.0}}
+    """What may be taken is a round number here: a cap keeps a quarter back. An agent whose account's own `daily_usd` is above the total, beside one that has less."""
+    CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1 / 0.75},
+                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}, "daily_usd": 9.0}}, "run": {"paid_daily_usd": 2 / 0.75}}
 
     def begin(self, n):
         from time import strftime, time
@@ -335,7 +333,7 @@ class TestAccounts(Day):
         self.take("a", rec)
         self.ended(rec, "a", 0.01)
         self.assertEqual(self.rest("a"), 0.99)
-        cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1.0}}}
+        cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1 / 0.75}}}
         for closed in (False, True):                                     # read from its record, then from its ledger row
             if closed:
                 ledger.append(self.p, {**rec, "state": "finished"})
@@ -351,11 +349,11 @@ class TestTotal(Day):
 
     def test_two_accounts_share_the_total(self):
         self.cap(1)
-        self.total(1.2)
+        self.total(1.6)                                                   # of which 1.2 may be taken
         self.assertAlmostEqual(self.left()[0], 1)                         # its own is less
         rec = self.rec(self.run_by("dsh", "--max-usd", "0.9")["run_id"])
         cost = rec["attempts"][0]["ae_usd"]
-        for who, want in (("deepseek", 1 - cost), ("glm", min(1, 1.2 - cost))):
+        for who, want in (("deepseek", 1 - cost), ("glm", min(0.75, 1.2 - cost))):
             self.assertAlmostEqual(self.left(who)[0], want, places=6)
         self.assertEqual(self.left("claude"), (None, ""))                 # a subscription costs nothing more
 
@@ -378,10 +376,10 @@ class TestTotal(Day):
         self.assertEqual((rec["kind"], rec["max_usd"]["day"]["setting"]), ("max_usd", "run.paid_daily_usd"))
         self.assertIn("(run.paid_daily_usd = 0.0001)", rec["error"])
 
-    def test_without_a_cap_of_its_own_the_total_holds(self):
+    def test_without_a_cap_of_its_own_the_usual_one_and_the_total_hold(self):
         cfg = {"providers": {"x": {"agent": "claude", "env": {}}}, "run": {"paid_daily_usd": 2}}
-        self.assertEqual([x[0] for x in daymoney.limits(cfg, "x")], [2.0])
-        self.assertEqual(daymoney.limits({**cfg, "run": {"paid_daily_usd": 0}}, "x"), [])
+        self.assertEqual([x[0] for x in daymoney.limits(cfg, "x")], [1.0, 2.0])
+        self.assertEqual([x[0] for x in daymoney.limits({**cfg, "run": {"paid_daily_usd": 0}}, "x")], [1.0])
 
 
 class TestConnection(Day):

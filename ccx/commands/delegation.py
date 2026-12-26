@@ -15,14 +15,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage, wholejob
+from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
+               personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
-from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
                         require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
@@ -118,7 +119,9 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
     log = p.runs / run_id / "bg.log"
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
-    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"}, piped=piped)
+    word = personcheck.hand_on(p, [onlyperson.CAP_BG])
+    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+                                             **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
     if run_id == given:
         if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
@@ -514,9 +517,8 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     around = next(iter(known.values()), None)
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 
-    def rules(e: dict, f) -> list[dict]:           # the files as they are now too, not only those the last scan saw
-        return projects.approval_rules({"rules": dict.fromkeys([*(e.get("rules") or []),
-                                                                *(str(Path(f) / x) for x in projects.RULE_FILES)])})
+    def rules(e: dict, f) -> list[dict]:
+        return projects.approval_rules(projects.with_rules_now(e, f))
     asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
              (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
     for f in folders:
@@ -568,7 +570,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
-    for key in ("reviewer", "max_tokens", "after"):    # only when given: a yes from before the option existed stays valid
+    for key in ("reviewer", "max_tokens", "after", "max_usd"):    # only when given: a yes from before the option existed stays valid
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
@@ -707,7 +709,7 @@ def done_before(p, before: tuple[str, float | None] | None) -> str | None:
     try:
         rec, rid = follow_chain(p, rec)          # a fix round's end is its end
         at = ended or max(f.stat().st_mtime for f in (p.runs / rid).iterdir())
-        left, said = left_running(rec, p.runs / rid), record_headline(rec)
+        left, said = left_running(rec, p.runs / rid), record_headline(wholejob.Earlier(p)(rec))
         busy = rec.get("state") == "running" and ccx_alive(rec)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):     # a damaged record: a remark costs no run
         return None
@@ -766,6 +768,22 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
               "next": nxt})
         human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
         return True, None
+
+
+def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False) -> None:
+    """What only the person decides about this run, asked here, where they may be, and not by its detached half: the first change
+    of a project (ccx/firstchange.py) and, `cap`, a raised cap. Raises without a yes, and leaves a finished record under `--bg`."""
+    try:
+        if mode == "write" or cap:
+            depth_guard(cfg, p)              # refused in any case: nobody is asked for that
+        if mode == "write":
+            onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
+        if cap:
+            jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
+    except (holds.Held, PermissionError, ValueError) as e:
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="do what it says" if isinstance(e, PermissionError) else
+                    "tell the person; after their yes run it again")
+        raise
 
 
 def _run_task(a, admission, held) -> int:
@@ -871,7 +889,7 @@ def _run_task(a, admission, held) -> int:
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
     from ..small_tasks import enabled, run_advice
-    if enabled(cfg, "small_self_run") and not before:
+    if enabled(cfg, "small_self_run") and not before and not picked_tier(cfg):      # a picked tier: run it, as before
         text = _brief(a)
         # Cache stdin too: the ordinary foreground/background path still needs the same brief.
         a.brief, a.brief_file = [text], None
@@ -899,6 +917,7 @@ def _run_task(a, admission, held) -> int:
             _preauth_for_run(p, cfg, a.proposal, _run_spec(a, _brief(a)))
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
+        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -930,7 +949,7 @@ def _run_task(a, admission, held) -> int:
         if preauth:
             spec["tier_preauth"] = True          # the tier decided who does it: no random A/B self-run, no trial
         else:
-            # a proposal the picked tier planned "self" was never offered: sending it out is the lead's own call
+            # a proposal the picked tier planned "self", or a small task's, was never offered: sending it out is the lead's own call
             proposal = proposals.get(p, a.proposal)
             if not proposal and not dry_run:
                 raise ValueError(f"no proposal {a.proposal!r} (`ccx propose` prints its id)")
@@ -971,6 +990,7 @@ def _run_task(a, admission, held) -> int:
                      fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
                      risk=a.risk, given=given, **kw)
         if not dry_run:
+            _ask_the_person(p, a, cfg, before, mode["mode"])
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
@@ -1035,6 +1055,7 @@ def _run_task(a, admission, held) -> int:
             return 0
     if a.bg:
         _look_at_words(a)
+        jobcost.look(p, before, caps(a, cfg), ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -1043,7 +1064,7 @@ def _run_task(a, admission, held) -> int:
     if role and not a.brief_file:
         text = roles.brief(p, cwd, role, text, cfg, check=a.check or "")
     if a.seat:
-        prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"])
+        prev = None if (a.new or a.fork or a.worktree) else find_seat(p, a.seat, cwd, kw["to"], mode["mode"])
     else:
         prev = before["run_id"] if before else None if (a.new or a.fork or a.worktree) else find_continuable(p, lead, cwd, kw["to"], mode["mode"])
         busy = claim_session(p, prev) if prev and not before and not dry_run else None
@@ -1169,7 +1190,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     why = rung_why(req, plan, requested, cheap, before_budget)
     minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
     unpriced = livecap.unpriced(p, req.max_usd, plan, minutes, req.max_tokens)
-    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens)
+    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens, daymoney.held(cfg, plan))
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
@@ -1766,7 +1787,9 @@ def _cmd_resume(a, admission=None) -> int:
         jobcost.look(p, prev, caps(a, load_config(p)))
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=_brief(a) if a.brief == ["-"] and not a.brief_file else None)
+        piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
+        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
@@ -1784,7 +1807,8 @@ def _cmd_resume(a, admission=None) -> int:
     from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
     from . import carry_on
     try:
-        with carry_on.resumed(p, a, _resumed(p, a)):
+        with carry_on.resumed(p, a, before := _resumed(p, a)):
+            _ask_the_person(p, a, load_config(p), before, before.get("mode"))
             rec = run(req, p)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))
@@ -2369,8 +2393,12 @@ def _route_pick(a) -> dict:
         if routing_mode(cfg) == "off":
             _routing_off(route)
         else:
+            # a tier the person picked that says self has decided already; one that is only shown has not. An agent
+            # with no price rows gets a tier and no rung (#1235): it would be sent out too
+            tp = route.get("policy") or {}
             _small_self(p, cfg, route, a, lead_ctx,
-                        delegates=bool(route.get("rung")) and (route.get("policy") or {}).get("mode") != "self")
+                        delegates=(bool(route.get("rung")) or route.get("tier") not in (None, "T0"))
+                        and not (tp.get("explicit") and tp.get("mode") == "self"))
         _lead_by_task(cfg, route, a)    # after `choice`: its built-in pick wins over builtin_model
         return route
     r = router.classify(" ".join(a.text), a.files)
@@ -2406,15 +2434,16 @@ def _route_pick(a) -> dict:
 
 
 def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) -> None:
-    """P0-6, `routing.small_self` (off unless set): a task that would cost less to do yourself than delegating's
+    """P0-6, `routing.small_self` (on as shipped): a task that would cost less to do yourself than delegating's
     fixed cost is advised as do-it-yourself instead of delegated. By `small_self_by`: files (default, #200's rule) =
     at most small_self_files source files; cost (experimental) = plan.self_cost (requests x your conversation's
     size, plus the files read) under `small_self_overhead_usd` (the lead's own share of a delegation: brief, wait,
-    acceptance; pg1 ledger median $0.035), scaled to your conversation and model. --minutes does not gate it, so the agent-delegate offer path, which passes 15+
-    minutes, is covered. Advice only: `ccx run` and the rung, ladder and tier plan are unchanged; a self/ccx `choice`
-    is turned to self, its pick kept as `recommend_before`. Not when the person picked a tier (its rules win),
-    --needs names what only a ccx run gives, the lead's context is large, or the lead's own quota is tight
-    (docs/maintenance.md, section 3)."""
+    acceptance; pg1 ledger median $0.035), scaled to your conversation and model. --minutes below that does not gate it, so the agent-delegate offer path,
+    which passes 15+ minutes, is covered. Advice only: `ccx run` and the rung, ladder and tier plan are unchanged; a self/ccx `choice`
+    is turned to self, its pick kept as `recommend_before`. It holds whatever tier the person
+    picked: one that sends small tasks out (save, cheapest) does so only when this rule is off or steps aside. It steps
+    aside with an explicit --mode read, an estimate of [policy.bands] large_minutes or more, --needs for what only a
+    ccx run gives, a large context of the lead's, or a tight quota of the lead's (docs/small-tasks.md)."""
     from ..plan import _rnum, self_cost
     rc = cfg.get("routing") or {}
     on = rc.get("small_self", False)
@@ -2422,8 +2451,9 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
         return
     by = "cost" if str(rc.get("small_self_by", "files")).strip().lower() == "cost" else "files"
     files, src = int(getattr(a, "files", 0) or 0), "--files"
-    if not files and (route.get("objective") or {}).get("files_named"):
-        files, src = int(route["objective"]["files_named"]), "brief"
+    named = route.get("objective") or {}
+    if not files and named.get("files_named") and not named.get("only_docs"):     # a plan it names is not its size
+        files, src = int(named["files_named"]), "brief"
     requests = getattr(a, "requests", None)
     if requests is not None and requests <= 0:
         raise ValueError("--requests must be more than 0")
@@ -2432,10 +2462,13 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
     if by == "cost" and not files and not requests:
         return                                      # nothing to size it by: routing as before
     lead = (a.lead or "").split(":")[0] or _caller(None)
-    pol = cfg.get("policy") or {}
+    bands = (cfg.get("policy") or {}).get("bands") or {}
     skip = None
-    if picked_tier(cfg):
-        skip = f"you picked tier {picked_tier(cfg)} (policy.picked): its rules decide"
+    minutes, long = getattr(a, "minutes", None), _rnum(bands, "large_minutes", 45)
+    if getattr(a, "mode", None) == "read":
+        skip = "--mode read asks for a reader (a review, a second opinion), not for an edit"
+    elif minutes and minutes >= long:
+        skip = f"{minutes:g} minutes of work is not a small task (from {long:g} on, policy.bands.large_minutes)"
     elif set(x for x in (getattr(a, "needs", None) or "").split(",") if x) & {"undo", "worktree", "other-vendor",
                                                                              "resume"}:
         skip = "--needs asks for what only a ccx run gives"
@@ -2446,7 +2479,7 @@ def _small_self(p, cfg: dict, route: dict, a, lead_ctx: int, delegates: bool) ->
             lead_ctx = context.lead_now(lead, lead_session_id(lead)) or 0
         except Exception:  # noqa: BLE001 — no reading: self_cost uses a fresh conversation's size
             lead_ctx = 0
-    if not skip and lead_ctx >= int((pol.get("bands") or {}).get("lead_ctx_large", 150000)):
+    if not skip and lead_ctx >= _rnum(bands, "lead_ctx_large", 150000):
         skip = f"your context is large ({lead_ctx} tokens): each turn of your own re-reads it"
     elif not skip:
         q = (route.get("choice") or {}).get("quota")       # three_way already read it
@@ -2567,6 +2600,9 @@ def cmd_propose(a) -> int:
     elif (route.get("self_first") or {}).get("applied"):
         out.update(worth_offering=False, authorized=False, recommend="self", why=route["self_first"]["why"],
                    say=None, next="not worth offering: do it yourself (routing.default=self_first)")
+    elif (route.get("small_self") or {}).get("applied"):      # before a picked tier: it holds in every tier
+        out.update(worth_offering=False, authorized=False, recommend="self", why=route["small_self"]["why"],
+                   say=None, next="not worth offering: do it yourself, nothing to ask (routing.small_self)")
     elif tp.get("explicit") and tp.get("mode"):
         # the person picked this tier in their settings (policy.picked): it pre-authorises what the tier delegates
         # (docs/DECISIONS.md, tiers). worth_offering agrees with authorized: true when the tier delegates (a skill
@@ -2590,9 +2626,6 @@ def cmd_propose(a) -> int:
                               ", then accept by its check + review (on review_failed, its hint)"))
             if mode == "direct":
                 out["may_be_wrong"] = True
-    elif (route.get("small_self") or {}).get("applied"):
-        out.update(worth_offering=False, recommend="self", why=route["small_self"]["why"],
-                   say=None, next="not worth offering: do it yourself, nothing to ask (routing.small_self)")
     else:
         worth = (c.get("recommend") == "delegate")
         out.update(worth_offering=worth, recommend=c.get("recommend"), why=c.get("why"),
@@ -2620,6 +2653,8 @@ def cmd_propose(a) -> int:
                                               "error") if k in tp}
         if route.get("routing_mode") == "off":
             out["tier"]["note"] = "informational: routing.mode is off, nothing is delegated"
+        elif (route.get("small_self") or {}).get("applied"):
+            out["tier"]["note"] = "informational: a small task stays with you in every tier (routing.small_self)"
         elif not tp.get("explicit"):
             out["tier"]["note"] = "informational: no tier picked, the offer-first rule above applies"
         elif not tp.get("mode"):

@@ -78,6 +78,7 @@ def cmd_where(a) -> int:
     r = projects.where(cat, " ".join(a.words), limit=a.limit)
     if r["pick"]:
         e = projects.find(cat, r["pick"]) or {}
+        e = projects.with_rules_now(e, e["path"]) if e else e
         r["path"] = e.get("path")
         r["read_first"] = e.get("rules", []) + [str(Path(e["path"]) / s) for s in e.get("state", [])
                                                  if s != "topics/"]
@@ -107,6 +108,7 @@ def for_run(a) -> tuple[dict | None, dict | None]:
     if e.get("worktrees") and not e.get("worktree_of"):
         sys.stderr.write("note: running in the repository folder; to run in one of its worktrees give its name or "
                          f"path with --project ({', '.join(w['name'] for w in e['worktrees'])})\n")
+    e = projects.with_rules_now(e, e["path"])
     rules = projects.approval_rules(e)
     if rules and not a.rules_ok:
         return None, {"delegated": False, "project": e["name"], "path": e["path"], "approval_rules": rules,

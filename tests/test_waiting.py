@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from ccx import handoff_store, holds, needsyou, now, now_hook, onlyperson, putoff, ui, viewreader, waitcount, waiting, workbench
+from ccx import mcp_jobs, handoff_store, holds, needsyou, now, now_hook, onlyperson, putoff, ui, viewreader, waitcount, waiting, workbench
 from ccx.config import paths
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
-NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue",
+NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_first", "held_unwritten", "issue",
          "queue_lines", "queue_moved", "queue_other", *(f"big_{x}" for x in (*onlyperson.WORDS, "other"))}
 
 
@@ -75,6 +75,15 @@ def issue(status="waiting"):
 
 def asks(root=None):
     return waiting.asks(paths(), root)[0]
+
+
+def test_the_person_sees_the_commit_they_agree_to_and_no_password(repo, state):
+    commit = "ab12" * 10
+    put_off(state, repo, title=mcp_jobs._cut(f"revert {commit} on main", 70), refusal={**LEVEL, "why": "L1: " + "x" * 270 + ' --password "hunter2 correct horse battery" y'})
+    card = now.collect(paths(), repo, offline=True)
+    assert f"revert {commit} on main" in now.render(card)
+    text = json.dumps(card, default=str)
+    assert "x --password [redacted]" in text and "hunter2" not in text and "correct" not in text
 
 
 def test_the_same_three_on_the_card_both_pages_and_in_the_count(repo, state):

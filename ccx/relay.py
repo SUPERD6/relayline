@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-from .config import codex_write_reach, load_config, paths, relay_enabled
+from .config import codex_write_reach, load_config, paths, relay_enabled, require_hub
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .check_shell import refuse_unless_every_line_runs
 from .relay_lock import WorkspaceLock, known_writers
@@ -262,6 +262,7 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
 
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
     from .stop import dispatch_guard
+    require_hub()
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
@@ -274,7 +275,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     from .available import why_not_paid
     if why := why_not_paid(paths(), cfg, target):       # as `ccx run` asks before a start
         raise ValueError(why)
-    from . import repofiles
+    from . import onlyperson, repofiles
+    onlyperson.first_change(cwd)
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
         raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
     if line := repofiles.notice(target, cwd):
@@ -436,7 +438,7 @@ def _run_check(cwd: Path, out: dict, base=None) -> None:
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
                   **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
                                       "program_from_task_dir", "programs_passed_over", "env_withheld", "login_hint",
-                                      "own_files_changed", "own_files_longer")
+                                      "own_files_changed", "own_files_longer", "none_ran")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"

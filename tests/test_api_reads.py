@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, runroot, viewdata
+from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, runroot, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -77,7 +77,7 @@ class TestReads(AdapterEnv):
         look = self.ask("look")
         row, = look["jobs"]
         self.assertEqual((row["id"], row["state"], row["lane"], row["proof"], row["review"], row["title"]),
-                         (rid, "done", "ended", "checked", "passed", "add x to a.py"))
+                         (rid, "done", "ended", "reviewed", "passed", "add x to a.py"))
         self.assertEqual((row["by"]["agent"], row["reviewer"]["agent"], row["files"], row["in_folder"]), ("codex", "claude", 1, "yes"))
         self.assertGreater(row["ended_at"], row["started_at"] - 1)
         self.assertEqual(look["counts"], {"needs_you": 0, "doing": 0, "reviewing": 0, "ended": 1})
@@ -100,7 +100,7 @@ class TestReads(AdapterEnv):
         rid = self.go("--review", "on", "add x to a.py", FAKE_WRITE="a.py=x = 1", FAKE_REVIEW="issues,pass")
         rid = self.rec(rid)["resumed_from"]                              # the command tells of the last round
         row, = self.ask("look")["jobs"]
-        self.assertEqual((row["id"], row["proof"]), (rid, "checked"))
+        self.assertEqual((row["id"], row["proof"]), (rid, "reviewed"))
         rounds = [d.parent.name for d in self.p.runs.glob("*/run.json") if self.rec(d.parent.name).get("resumed_from") == rid]
         self.assertEqual(self.row(rounds[0])["id"], rid)              # the id ccx gave the round means the same job
         full = self.ask("job", {"id": rid})
@@ -155,12 +155,29 @@ class TestReads(AdapterEnv):
                 ({"review_mode": None, "check": passed}, "said_done", "not_reviewed"),            # an old record: nobody knows why not
                 ({"check": passed}, "said_done", "own_word"),
                 ({}, "said_done", "own_word"),
-                ({"review": {**by, "verdict": "pass"}}, "done", "checked"),
+                ({"review": {**by, "verdict": "pass"}}, "done", "reviewed"),
                 ({"review": {**by, "verdict": "odd"}}, "said_done", "unknown"),
                 ({"mode": "read"}, "said_done", "own_word")):
             with self.subTest(more=more):
                 row = self.row(self.record(**more))
                 self.assertEqual((row["state"], row["proof"]), (state, proof))
+
+    def test_reviewed_says_nothing_of_tests(self):
+        """Two things, said apart; and whether the check runs what was changed is a third, where ccx looked."""
+        passed, review = {"passed": True, "exit": 0, "cmd": "t"}, {"by": "claude:sonnet:medium", "verdict": "pass"}
+        for more, proof, check, reached in (
+                ({"review": review}, "reviewed", "missing", None),
+                ({"review": review, "check": passed}, "reviewed", "passed", None),
+                ({"review": review, "check": {**passed, "reached": "yes"}}, "reviewed", "passed", "yes"),
+                ({"review": review, "check": {**passed, "reached": "no", "weak": check_reach.WEAK, "note": check_reach.NOTE}}, "reviewed", "weak", "no"),
+                ({"check": {**passed, "reached": "unknown"}}, "own_word", "passed", "unknown"),
+                ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False, "reached": "yes"}}, "failed", "failed", None)):
+            with self.subTest(more=more):
+                rid = self.record(**more)
+                full = self.ask("job", id=rid)
+                self.assertEqual((full["job"]["proof"], full["job"]["check"], full.get("reached")), (proof, check, reached))
+                if proof == "reviewed":
+                    self.assertNotIn("测试", full["job"]["proof_why"])
 
     def test_a_review_that_comes_later_and_one_of_each_other(self):
         late = self.record(review={"verdict": "not-run", "owed": True, "waiting_for": "claude"})
@@ -396,6 +413,14 @@ class TestReads(AdapterEnv):
                 "path": str(self.work), "root": self.work, "test": False}], 0)):
             need, = self.ask("look")["needs"]
         self.assertEqual(need["yourself"], f"If you agree, type in a terminal: `{line}` Then, or if you already did, have codex send the same job again: that starts it.")
+
+    def test_the_title_of_an_issue_is_not_called_the_words_of_ccx(self):
+        row = {"title": "Which colour?", "do": "answer in the issue x", "cmd": None, "look_at": None, "of": None, "url": None, "who": None, "at": 1.0, "path": None, "root": None, "test": False}
+        with mock.patch.object(apiread.waiting, "asks", return_value=([
+                {**row, "kind": "issue", "id": "o/r#1", "why": "Fix the footer", "need": "issue"},
+                {**row, "kind": "held", "id": "h", "why": "its settings changed", "need": "held_unwritten", "look_at": "x"}], 0)):
+            why = [n["why"] for n in self.ask("look", lang="zh")["needs"]]
+        self.assertEqual(sorted(why), ["Fix the footer", "ccx 的原话（英文）：its settings changed"])
 
     def test_a_stop_for_git_settings_is_told_once_with_its_job(self):
         config = self.work / ".git" / "config"

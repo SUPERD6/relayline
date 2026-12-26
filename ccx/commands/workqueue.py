@@ -15,16 +15,17 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, waitcount, waitlist
+    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, waitcount, waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
-from ..config import load_config, paths
+from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
+from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
@@ -33,7 +34,7 @@ from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, resolve, user_file
+from .common import _caller, _out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
@@ -122,9 +123,13 @@ def _cmd_q(a) -> int:
     elif a.q_cmd == "confirm":
         return _confirm(a, root)
     elif a.q_cmd == "budget":
+        if not a.lower_only and not math.isfinite(a.usd):
+            raise ValueError("the limit has to be an amount in dollars")
         try:
-            wq.set_budget(root, a.usd, lower_only=a.lower_only)
+            wq.set_budget(root, a.usd, lower_only=a.lower_only or getattr(a, "no_raise", False))
         except wq.BudgetRaise as e:
+            if not a.lower_only:
+                raise ValueError(f"the limit has changed meanwhile (now {e.current}) and nothing was set: look again, then run it again") from None
             _out({"refused": "raise", "budget_usd": e.current})
             return 1
         _out({"budget_usd": a.usd})
@@ -180,6 +185,7 @@ def _cmd_q(a) -> int:
 
 def _start(a, root: Path) -> int:
     from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
+    require_hub()                             # here, and not once for every piece
     p = paths()
     jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
     if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
@@ -204,6 +210,14 @@ def _start(a, root: Path) -> int:
             refusal = _grant_refusal(p, a, exc)
         if refusal:
             return _refused_batch(a, root, refusal, os.environ.get(BG))
+    if not getattr(a, "came", None) and (lead.a_person() or personcheck.asks()) and any(
+            x["status"] == "todo" and mode_of(x)["mode"] == "write" for x in wq.load(root)["items"].values()):
+        try:                                  # else (also when ccx started it) the first piece that changes files stops there, and those
+                                              # that only read go on
+            onlyperson.first_change(root)
+        except holds.Held as e:
+            _out({"delegated": False, "why": str(e)})
+            return 2
     if info:
         q = wq.load(root)
         view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
@@ -307,22 +321,23 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path) -> tuple[float, float, dict, float] | None:
+def _money(root: Path) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may); None: that cannot be read. An ended piece too: it can be put back to be done."""
+    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
         q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: (usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
+                     usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual)
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
 
 def _more(was, now) -> bool:
     """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
-    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1] or not now[4] <= was[4]
             or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
                    or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
 
@@ -562,7 +577,7 @@ def _capped(rec: dict) -> dict:
 
 def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
-        return {"said": livecap.said(hit), "day": True}
+        return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
@@ -593,7 +608,7 @@ def _stop_words(rec: dict) -> dict:
 def _open_issues(p, run_id: str) -> str:
     """What the review of a run that was then stopped had found, or that of the work before it: no fix round has told its
     agent yet."""
-    rv = review_of(rec := ledger.load_run(p, run_id))
+    rv = review_of(rec := wholejob.Earlier(p)(ledger.load_run(p, run_id)))
     issues = rv.get("issues_full") or rv.get("issues") if review_status(rec) == "issues" else None
     if not isinstance(issues, list) or not issues:
         return ""
@@ -656,7 +671,7 @@ def _go_on(it: dict) -> str:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
-                + (f"` {livecap.GO_ON}" if hit.get("day") else
+                + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
                    "(0 = no limit)")
                 + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
@@ -668,8 +683,7 @@ def _go_on(it: dict) -> str:
 
 
 def _cost(rec: dict) -> float:
-    """What this one run cost: its attempts and its review (not a review's fix round, which is another run)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + ((rec.get("review") or {}).get("usd") or 0)
+    return own_usd(rec)
 
 
 def _item_cost(rec: dict) -> float:
@@ -711,6 +725,8 @@ def _cost_unknown(p, rec: dict) -> bool:
     chain = (rec.get("cost_chain") or {}).get("runs")
     if rec.get("cost_chain_error") or (rec.get("review_of") and not chain):
         return True                                    # a fix round whose chain was not worked out: its first run is missing
+    if of_reviews(rec, "usd_unknown"):
+        return True
     if not chain and not (rec.get("review") or {}).get("run_id"):
         return False                                   # no review, no fix round: its attempts were all there was
     try:
@@ -892,19 +908,20 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        if max_usd is not None and standing and not standing.raises(it) and onlyperson.lifts([it], max_usd, cfg, cap_since):
-            max_usd = None                                   # it keeps the cap it has
-        own = it.get("cap_own") or max_usd is not None and "_retry_reason" in it          # for this very part
-        now = wq.load(root)
-        together = None if own else wq.share_now(now, it, jobcost.from_settings(cfg) if max_usd is None else jobcost.usd(max_usd))
-        capped = {**it, "cap_share": together, "max_usd": min(together, together if it.get("max_usd") in (
-            None, 0, it.get("cap_share")) else it["max_usd"])} if together else it
-        named = wq.named_cap(capped, max_usd, alone="_retry_reason" in it, since=cap_since)
-        cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        now, usual, part = wq.load(root), jobcost.from_settings(cfg), it.get("part")
+        if part and "_retry_reason" not in it or max_usd is not None and standing and not standing.raises(it) and (
+                onlyperson.lifts(now, [it], max_usd, cfg, cap_since)):
+            max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
+        named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
+        cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
+                    "is held by a part that is still at work: " + ("`ccx q run` starts it" if "_retry_reason" not in it else
+                    "type this again") + " once that one has ended (`ccx q resume`, when the window that had started it is gone)"}
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             if named == wq.LEAST_CAP:
-                stop["cap_hit"]["said"] = f"the piece it was split from ({it.get('parent')}) has used up its spending cap"
+                stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
@@ -933,8 +950,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(standing, it, kw, cfg)
-        if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
-            warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
+        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+                     or other_mode(last, spec["mode"], kw["to"])):
+            warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -956,12 +974,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note.update(max_usd=named, **({"cap_share": named or None} if named == together or it.get("cap_share") and
-                                          "_retry_reason" in it else {}),
-                        **({"cap_own": True} if own and it.get("part") else {}),
-                        **({"cap_of": jobcost.usd(max_usd) if together and wq.above(now, it) is None else None} if it.get("part") else {}),
-                        **({"cap_at": time.time()} if cap_since is None else {}))
-        if it.get("part"):
+            note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
+        if part:
             note["cap_now"] = cap or 0
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
@@ -1009,7 +1023,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
                           usual_cap="_retry_reason" not in it,
-                          **({} if named is None or together and it.get("max_usd") is None and max_usd is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          **({} if named is None or part and max_usd is None and wq.shared_cap(now, it, None) is None else {      # the settings
+                              "caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -1056,7 +1071,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            whole = {**it, "cost_usd": fields["cost_usd"], "max_usd": named, "cap_at": note.get("cap_at", it.get("cap_at"))}
+            whole = {**it, "cost_usd": fields["cost_usd"]}
             kids = _until_in_reach(lambda: wq.add_split(
                 root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
@@ -2021,6 +2036,14 @@ def _run(a, root: Path) -> int:
     return code
 
 
+def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
+    """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
+    typed, since = getattr(a, "max_usd", None), getattr(a, "cap_since", None)
+    if typed is not None and getattr(a, "retry", None) is None:
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: not isinstance(batch, nod.Nod) or all(
+            batch.raises(it) or not onlyperson.lifts(q, [it], typed, cfg, since) for it in parts))
+
+
 def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
@@ -2059,7 +2082,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last, root)
-                    status, why = _settle(last, stopped)
+                    status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last), fixed=_fixed(p, last))}
@@ -2071,8 +2094,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(last),
-                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(last)}
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(whole),
+                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
                     if fields.get("why"):
@@ -2114,6 +2137,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
         # with nothing else ready, no round below would, and what waits on the whole piece would never start. One with
         # a failed part is left to _finish: `--retry` may be about to run that part again.
         wq.close_parents(root, failed=False)
+        _keep_typed(a, root, cfg, batch)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report, left)
         else:

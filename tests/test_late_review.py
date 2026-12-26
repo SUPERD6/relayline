@@ -315,9 +315,14 @@ class TestOneCompanyWroteIt(Late):
     def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
         for given, cap in ((["max_usd"], None), ([], 3.0)):
             req = Request(to="claude", brief="x", cwd=self.repo)
-            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": given}, {})
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given}, {})
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
+
+    def test_a_run_that_only_has_such_a_label_is_held_by_its_job(self):
+        req = Request(to="claude", brief="x", cwd=self.repo)
+        jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": ["max_usd"], "max_usd_cap": 2.0}, {})
+        self.assertEqual((req.max_usd, req.chain_usd), (2.0, 0))
 
     def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
         rung = "deepseek:deepseek-flash:high"
@@ -419,13 +424,13 @@ class TestOneCompanyWroteIt(Late):
             with mock.patch.object(paidreview, "not_payable", return_value=""):
                 got, why = paidreview.limits(self.p, cfg, "deepseek", "m", req, rec, 0.0)
                 return round(got.get("max_usd", 0), 4), why
-        self.assertEqual(left(), (0.3, ""))                               # just made: its row is not written yet
+        self.assertEqual(left(), (0.05, ""))                               # of $1, a quarter of it kept; just made: its row is not written yet
         led = self.hub / "ccx" / "ledger.jsonl"
         row = {"run_id": rec["run_id"], "ts": time.time(), "to": "deepseek", "ae_by_agent": {"deepseek": 0.7}}
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (0.3, ""))                               # once, not twice
+        self.assertEqual(left(), (0.05, ""))                               # once, not twice
         led.write_text(json.dumps({**row, "ts": row["ts"] - 86400}) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (1.0, ""))
+        self.assertEqual(left(), (0.75, ""))
         req.max_usd = 0.9                                                 # the run's own cap holds on any day
         self.assertEqual(left(), (0.2, ""))
 
@@ -660,6 +665,22 @@ class TestOneCompanyWroteIt(Late):
         asked = self.reviews()[0]["prompt"]
         self.assertIn("write one.py and two.py", asked)
         self.assertIn("and say more in two.py", asked)
+
+    def test_the_reviewer_of_a_fix_is_told_all_that_was_asked(self):
+        """The fix round's own review was owed: what was asked when the work went on is part of what it is judged by."""
+        self.quota("codex", 0.1)
+        self.says("codex", "pass", "issues", "quota", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}}, {"files": {"two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
+        _, first = self.write("--new", to="claude")
+        self.j("resume", first["run_id"], "--review", "on", "and two.py, which must keep Y")
+        fix = next(r for r in map(self.rec, sorted(os.listdir(self.p.runs))) if r.get("review_round"))
+        self.assertTrue(owed.is_owed(fix), fix["review"])
+        self.quota("codex", 0.1)
+        self.assertIn("pass", [x["review"] for x in self.pay()])
+        asked = self.reviews()[-1]["prompt"]
+        self.assertIn("# fixed", asked)
+        self.assertIn("write one.py and two.py", asked)
+        self.assertIn("which must keep Y", asked)
 
     def test_what_a_review_found_is_no_part_of_the_task(self):
         self.quota("codex", 0.1)
@@ -1629,7 +1650,8 @@ class TestTwoCompaniesWroteIt(Late):
         self.bring_back("codex")
         self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
         said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
-        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`old.py`", "`sub/big.csv`"])
+        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`sub/big.csv`"])
+        self.assertIn("+old = 2", self.reviews()[0]["prompt"])          # tracked by git: the reviewer has its text
 
     def test_what_only_the_second_one_changed_outside_the_folder_is_not_the_first_ones(self):
         sub = self.repo / "sub"

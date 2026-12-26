@@ -193,7 +193,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.require_ready` (`true`) | prefer installed CLIs with local login evidence | Shipped |
 | `routing.auto_paid` (`false`) | An agent billed per token works only when you name it, or as a reviewer you wrote in `[review]`; `true`: `--to auto` may pick it too once its key is set (within its `daily_usd`) | Experimental (fakes only) |
 | `routing.default` (`auto`) | `self_first`: self-first delegation gate ([self-first](self-first.md)) | Experimental (not measured) |
-| `routing.small_self` (`false`) | `route` and `propose` advise doing a small task yourself ([small tasks](small-tasks.md)) | Experimental (until a measured round backs it) |
+| `routing.small_self` (`true`) | `route` and `propose` advise doing a small task yourself; one you give to a named agent still goes out ([small tasks](small-tasks.md)) | On since 2026-12-26, a maintainer's decision on the pg1 result; the 1-file limit is not measured |
 | `routing.small_self_by` (`files`), `routing.small_self_files` (1) | what "small" is sized by: files, or `cost` | `cost`: Experimental |
 | `routing.small_self_overhead_usd` (0.035), `routing.small_self_quota` (0.9) | `cost` threshold and the quota share from which small tasks are delegated again | Experimental (0.035 is the pg1 ledger median) |
 | `routing.small_self_run` (`false`) | refuse small-task `ccx run` for leads; `--force` bypasses | Experimental |
@@ -265,7 +265,7 @@ say why.
 |---|---|---|
 | `defaults.timeout_sec` (1800) | per-attempt timeout ([timeouts](timeouts.md)) | Shipped |
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
-| `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
+| `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled`; once it is certain that all of it is over another agent of `defaults.crash_fallback` goes on ([details](timeouts.md#stall-detection-experimental-off-by-default)) | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
 | `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
@@ -308,7 +308,7 @@ say why.
 | `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room, also for an independent review: a reviewer close to a limit (`avoid_above`, or on course to run out) is asked after the others unless `[review] by` names it or `quota.routing` is `off`, one out of quota or logged out last, and the receipt's `review.passed_over` says so (a named `review.tests_model` is asked as it is); env `CCX_NO_QUOTA_PROBE=1` | Experimental (one live reassignment, 2026-12-23: a job of Antigravity's went to Claude before any file was written; quota ordering and every other case: fake CLIs and replayed samples only) |
 | `quota.paid_overflow` (empty) | what you say of a subscription's paid use past its plan: `agent=off` / `on` (you looked), `agent=ok` or a day (it may go on for real money); [details](features.md#paid-use-past-the-plan) | Fake CLIs only |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
-| `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
+| `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish`. It sends `usage/index.html` and `usage/summary.json` only; with other files staged or other commits not pushed there it stops and says so, and one on GitHub must be private, which it asks through `gh` (needed there). Another site it cannot ask: the answer says `not checked` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |
 | `ui.agent_friendly` (`off`) | a fixed-layout `ccx ui` for desktop agents ([features](features.md)) | Experimental (no real desktop agent has clicked through it yet) |
 | env `CCX_NO_BENCH_REFRESH=1` | no weekly public-benchmark refresh at start-up | Shipped |

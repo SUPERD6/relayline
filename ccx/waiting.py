@@ -12,7 +12,7 @@ import contextlib
 from itertools import chain
 from pathlib import Path
 
-from . import holds, intake, onlyperson, printed, putoff, queue, queuecopy, runroot, viewdata
+from . import firstchange, holds, intake, onlyperson, printed, putoff, queue, queuecopy, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
 
@@ -67,7 +67,9 @@ def _about(path: Path, home: Path) -> bool:
 
 
 def _row(kind: str, rid: str, title: str, why: str, do: str, need: str, at=None, **more) -> dict:
-    row = {"id": rid, "title": printed.one_line(title, 300), "why": printed.one_line(why, 300), "do": do, "cmd": None,
+    from .transcript import redact_words
+    title, why = (printed.one_line(redact_words(str(x or ""), commits=True), 300) for x in (title, why))    # before the cut
+    row = {"id": rid, "title": title, "why": why, "do": do, "cmd": None,
            "look_at": None, "of": None, "url": None, "who": None, **more}
     return {"kind": kind, "need": need, "at": at, **{k: v and holds.plain(v) for k, v in row.items()}}
 
@@ -80,7 +82,7 @@ def _jobs(p):
 def _job(r):
     why, do, who = str(r.get("why") or ""), str(r.get("only_the_person") or ""), r["who"]
     cmd = do.removeprefix("run: ") if do.startswith("run: ") else None
-    if why.startswith("held: ") and not any(holds.held(x, "git") for x in (r["project"], r.get("folder")) if x):
+    if why.startswith("held: ") and not any(holds.held(x, k) for x in (r["project"], r.get("folder")) if x for k in ("git", firstchange.KIND)):
         need, why, do = "job_again", "ccx had stopped in this repository; that is settled", f"tell {who} to send the job again"
     else:
         if why.startswith("held: "):                         # the hold is a row of its own, with what to type
@@ -107,13 +109,18 @@ def _only(r):
 
 
 def _held(p):
-    return [lambda h=h: _hold(h) for h in holds.holds()], 0
+    return [lambda h=h: _hold(h) for h in holds.holds() if not firstchange.old(h)], 0
 
 
 def _hold(h):
     cmd = holds.to_type(h)
     names = f" ({holds.listed(h['names'])})" if h["names"] else ""
     look = holds.plain(h["look_at"])
+    if h["kind"] == firstchange.KIND and cmd:
+        return (_row("held", h["file"].stem[:16], f"an AI wants to change files in {holds.plain(Path(h['cwd']).name)}, for the first time there",
+                     h["why"], f"if you agree, type `{cmd}` in a terminal; it is asked once for a project. If not, leave it: it is gone "
+                     f"from this list after {firstchange.DAYS} days", "held_first", _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look),
+                h["cwd"], h["file"])
     do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else "start ccx again")
     return (_row("held", h.get("run_id") or h["file"].stem[:16], h["why"] + names, h["why"], do, "held" if cmd else "held_unwritten",
                  _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])

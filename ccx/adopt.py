@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import autonomy, ledger, notin, plan_check, queue as wq
 from .printed import _is_run_id
+from .transcript import redact_words
 from .verdicts import how_it_ended
 from .workspace import canonical, worktree_repo
 
@@ -104,7 +105,7 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
     if piece and not piece.get("merged"):
         return piece["id"], {"ev": "update", "id": piece["id"], "verified_run": None, **new}, None
     task = _asked(Path(p.runs) / run) or run
-    it = wq.new_item(q, " ".join(task.split())[:TITLE_MAX], task, adopted=True, **new)
+    it = wq.new_item(q, " ".join(redact_words(task, commits=True).split())[:TITLE_MAX], task, adopted=True, **new)
     return it["id"], {"ev": "add", **it}, None
 
 
