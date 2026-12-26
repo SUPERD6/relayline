@@ -1,13 +1,18 @@
-"""The chat page as a window of its own and the icon that opens it (ccx/chatdesk_window.py). No real browser is opened."""
+"""The chat page as a window of its own, the icon that opens it (ccx/chatdesk_window.py), and the address a browser is started with."""
+import http.client
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 from ccx import chatdesk_window, cli, ui
+from ccx.config import paths
+from test_ui_runs import HeadlessBrowser
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
@@ -58,18 +63,62 @@ def test_opened_from_the_icon_there_is_nowhere_to_print(tmp_path):
         p.wait()
 
 
-def test_the_window_opened_from_the_icon_gets_the_complete_address(tmp_path, monkeypatch):
+def test_the_browser_is_given_an_address_that_works_once(tmp_path, monkeypatch):
     opened = []
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
     monkeypatch.setattr(chatdesk_window, "open_window", lambda url: bool(opened.append(url)))     # it did not start: a tab
     monkeypatch.setattr(ui, "open_browser", opened.append)
-    monkeypatch.setattr(ui.UI, "serve", lambda self: self.httpd.server_close() or "stopped")
+    keys = []
+    monkeypatch.setattr(ui.UI, "serve", lambda self: keys.append(self.token) or self.httpd.server_close() or "stopped")
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
     code = cli.main(["ui", "--chat", "--window"])
     sys.stderr.close()
     said = (tmp_path / "hub" / "ccx" / "ui-window.log").read_text(encoding="utf-8")
-    assert code == 0 and len(opened) == 2 and all("/#k=" in x for x in opened) and "#" not in said and "ccx ui --chat" in said
+    assert code == 0 and len(opened) == 2 and all("/open/" in x and keys[0] not in x for x in opened) and "#" not in said and "ccx ui --chat" in said
+
+
+@pytest.fixture
+def page(request, tmp_path, monkeypatch):
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    srv = ui.UI(paths(), None, 7, **request.param)
+    threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
+    yield srv
+    srv.httpd.shutdown()
+    srv.httpd.server_close()
+
+
+KINDS = pytest.mark.parametrize("page", [{}, {"workbench": True}, {"chat": True}], ids=["overview", "workbench", "chat"], indirect=True)
+
+
+@KINDS
+def test_that_address_leads_to_the_page_the_first_time_only(page):
+    def ask(address, how="GET", host=None):
+        c = http.client.HTTPConnection("127.0.0.1", page.port, timeout=30)
+        c.request(how, urlsplit(address).path, headers={"Host": host or f"127.0.0.1:{page.port}"})
+        r = c.getresponse()
+        return r.status, r.getheader("Location"), r.read().decode()
+    one, other = page.once(), page.once()
+    assert one != other and page.token not in one + other
+    assert ask(one, "HEAD")[0] == 405 and ask(one, host="example.org")[0] == 403           # neither is the browser: it still works
+    assert ask(one) == (303, page.url, "")
+    status, where, said = ask(one)
+    assert (status, where) == (410, None) and "ccx ui" in said and page.token not in said
+    assert ask(f"http://127.0.0.1:{page.port}/open/")[0] == 410 and ask(other)[:2] == (303, page.url)
+
+
+@KINDS
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_browser_that_opens_it_has_the_page(page, tmp_path):
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    try:
+        b.call("Page.navigate", {"url": page.once()})
+        b.wait_for(f"Object.values(sessionStorage).includes('{page.token}') && !location.href.includes('{page.token}')")
+        b.evaluate("location.reload()")                      # and keeps it
+        b.wait_for("document.readyState === 'complete' && !document.body.innerText.includes('opened already')")
+        assert page.token in b.evaluate("Object.values(sessionStorage).join(' ')")
+    finally:
+        b.close()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="there it is made")

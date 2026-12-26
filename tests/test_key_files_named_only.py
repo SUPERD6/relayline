@@ -403,6 +403,28 @@ def test_a_command_of_a_repository_is_shown_without_its_key(line):
     assert repofiles.shown("npm run build --port 80") == "npm run build --port 80"
 
 
+@pytest.mark.parametrize("words", [
+    ["--key", "hunter2x and more9z"], ["--key=hunter2x and more9z"], ["--api-key", " hunter2x more9z"], ["--token", "a;hunter2x more9z"],
+    ["-e", "API_TOKEN=hunter2x more9z"], ["-H", "Authorization: Digest a hunter2x more9z"], ["-u", "me:hunter2x more9z"],
+    ["--key", 'say "hunter2x" more9z']])
+def test_a_key_with_spaces_among_the_words_of_a_command(tmp_path, words):
+    f = tmp_path / ".mcp.json"
+    for at in ({"command": "srv", "args": [*words, "--port", "80"]}, {"command": ["srv", *words, "--port", "80"]}):
+        put(tmp_path, f.name, json.dumps({"mcpServers": {"x": at}}))
+        said = repofiles.shown(repofiles.commands(f)[0], 200)
+        assert "hunter2x" not in said and "more9z" not in said and said.startswith("srv ") and said.endswith("[redacted] --port 80"), said
+        its = [repofiles.Item(f.name, "0", f, tmp_path)]
+        assert "more9z" not in repofiles._says(its) + repofiles._said(its[0])
+        assert "more9z" in repofiles.commands(f, written=True)[0]          # to look at the files it names
+
+
+@pytest.mark.parametrize("words", [["run", "my file.py", "--port", "80"], ["-c", "TOKEN=x; rm -rf b"], ["-lc", "KEY=1 && rm -rf b"], ["--name", "a b: c"]])
+def test_the_other_words_stay_to_be_seen(tmp_path, words):
+    put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": "sh", "args": words}}}))
+    said = repofiles.shown(repofiles.commands(tmp_path / ".mcp.json")[0], 200)
+    assert said.split()[-2:] == " ".join(words).split()[-2:] and said.startswith("sh " + words[0])
+
+
 # --- kinds of keys --------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("key", [

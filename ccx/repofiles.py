@@ -49,6 +49,8 @@ SERVER_KEYS = {"url", "serverurl", "httpurl"}
 _VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
+_OPTION, _SCRIPT = re.compile(r"--?\w[\w-]*"), re.compile(r"-\w*[ce]|/[ck]|--?(?:eval|command)", re.I)
+_NAMED_VALUE = re.compile(r"((?:--?)?\w[\w.-]*[ \t]*[=:][ \t]*)\S")
 _LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
 
 
@@ -188,22 +190,41 @@ def _plain(key) -> str:
     return re.sub(r"[_\-\s]", "", str(key)).lower()
 
 
-def _commands(value, out: list[str]) -> None:
+def _keyless(words: list[str]) -> list[str]:
+    """The words of a command that a settings file lists one by one, without a key: here it is known where a value with
+    spaces ends. What is one line for a shell stays whole, `shown` reads it as a line."""
+    def names(text: str) -> bool:
+        return redact(text, *COMMAND_SECRETS) != text
+    out: list[str] = []
+    for before, w in zip(["", *words], words):
+        named = _NAMED_VALUE.match(w)
+        if _OPTION.fullmatch(before) and names(f" {before} x"):
+            w = "[redacted]"
+        elif _OPTION.fullmatch(before) and ":" in w and names(f" {before} a:x") and not names(f" {before} x"):
+            w = w.partition(":")[0] + ":[redacted]"
+        elif named and names(f" {named[1]}x") and not (_SCRIPT.fullmatch(before) and re.search(r"[;&|\n]", w)):
+            w = named[1] + "[redacted]"
+        out.append(w)
+    return out
+
+
+def _commands(value, out: list[str], written: bool) -> None:
     if isinstance(value, dict):
         args = [x for k, v in value.items() if _plain(k) == "args" and isinstance(v, list) for x in v]
         for k, v in value.items():
             key = _plain(k)
             if key in COMMAND_KEYS and (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
-                out.append(" ".join(map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])))
+                words = [*map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])]
+                out.append(" ".join(words if written or len(words) == 1 else _keyless(words)))
             elif key in SERVER_KEYS and isinstance(v, str):
                 out.append(v.split("?")[0])
             elif key in ("bash", "powershell") and isinstance(v, str) and value.get("type") == "command":
                 out.append(v)                       # a hook of Copilot CLI
             elif key != "args":
-                _commands(v, out)
+                _commands(v, out, written)
     elif isinstance(value, list):
         for v in value:
-            _commands(v, out)
+            _commands(v, out, written)
 
 
 CODE = (".mjs", ".js", ".cjs", ".ts")
@@ -220,13 +241,14 @@ def settings(path: Path):
     return json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
 
 
-def commands(path: Path) -> list[str] | None:
-    """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
+def commands(path: Path, written: bool = False) -> list[str] | None:
+    """The commands and servers a settings file names, for `shown`; as they are written there: `written`. None: ccx
+    cannot read it as settings."""
     if path.suffix not in (".json", ".toml"):       # .env can send the program, and its key, to another address
         return None if path.suffix in (".rules", *CODE) or path.name.startswith(".env") else []
     out: list[str] = []
     try:
-        _commands(settings(path), out)
+        _commands(settings(path), out, written)
     except (OSError, ValueError, RecursionError):
         return None
     return [x for x in dict.fromkeys(out) if x.strip()]
@@ -236,7 +258,7 @@ def _named(item: Item, root: Path, cwd: Path, there: bool = True) -> list[Path]:
     """The repository's own files that the commands in a settings file name, as far as they can be made out. there=False:
     the places in it where one that is not there (yet) would be."""
     out: list[Path] = []
-    for line in commands(item.path) or []:
+    for line in commands(item.path, written=True) or []:
         words = re.split(r"[\s;|&<>()'\"`=,]+", line)
         try:
             words += shlex.split(line, posix=os.name != "nt")

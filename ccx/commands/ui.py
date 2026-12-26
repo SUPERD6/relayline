@@ -100,8 +100,8 @@ def _serve(p, project, days: float, a) -> int:
            "nothing starts an agent" if workbench else
            "buttons that change something show their ccx command and run it on a second click")
           + "; stops on its own about a minute after the page is closed, up to 5 minutes if it was a background tab (or Ctrl+C)", file=sys.stderr, flush=True)
-    if not a.no_open and not (getattr(a, "window", False) and _window(srv.url)):
-        ui.open_browser(srv.url)
+    if not a.no_open and not (getattr(a, "window", False) and _window(srv.once())):
+        ui.open_browser(srv.once())
     try:
         why = srv.serve()
     except KeyboardInterrupt:
