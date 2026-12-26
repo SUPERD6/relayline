@@ -63,6 +63,8 @@ def proj(tmp_path):
     e.called, e.agent = tmp_path / "called", tmp_path / "agent.py"
     e.agent.write_text(AGENT, encoding="utf-8")
     e.git("init", "-q", "-b", "work")
+    e.git("config", "maintenance.auto", "false")        # left running after a commit it makes and removes files in .git while a
+    e.git("config", "gc.auto", "0")                     # test reads the whole folder (git 2.56, #2032)
     e.commit({"a.txt": "one\n", ".gitignore": ".ccx/\n"})
     yield e
     e.tearDown()
