@@ -112,6 +112,11 @@ def speaks(runs: list[dict]) -> dict | None:
     return _last_work(reversed(runs[:-1]), runs[-1]) if runs and only_looked(runs[-1]) else None
 
 
+def asked_of(runs: list[dict]) -> dict:
+    """Of the runs of one job, oldest first: whose time says how new the last is. For one that only read, the work it was about."""
+    return next((r for r in reversed(runs[:-1]) if _worked(r)), runs[-1]) if only_looked(runs[-1]) else runs[-1]
+
+
 def _work(p, rec: dict) -> dict | None:
     if rec.get("mode") != "read" or rec.get("state") == "running":
         return None
@@ -222,25 +227,38 @@ def found_in(work: dict) -> dict | None:
     return {"run": work.get("run_id"), "by": review.get("by"), "issues": found if isinstance(found, list) else [], "joined": True}
 
 
-def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of) -> dict | None:
+def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of, fixed) -> dict | None:
     """The problems a review found in the work before a run, when nobody has settled them. `runs`: that work, newest first.
-    `joined`: does the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the
-    review of the newest found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left."""
+    `fixed`: did the review after this fix of a pipeline pass? `joined`: does the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the
+    review of the newest found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left.
+    Those of the work itself come before those of a message answered on the way, which say nothing of it."""
+    of_the_answer = None
     for run in runs:
-        if said(run) is True:
-            return None
+        aside = is_side(run)                               # a message that was answered: it settles nothing but itself
+        if said(run) is True and not aside:
+            return of_the_answer
         if run.get("mode") != "write":
             continue
-        if not _gone(p, run, _ids(runs)):
+        if said(run) is not True and not _gone(p, run, _ids(runs)):
             if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
-                return {**left, "joined": bool(left.get("joined") and joined)}
-            if fix or its_own(run) and run["pipeline"].get("passed") or review_status(run) in ("passed", "part", "not-independent", "mutual"):
-                return None
+                left = {**left, "joined": bool(left.get("joined") and joined)}
+                if not aside:
+                    return left
+                of_the_answer = of_the_answer or left
+            elif not aside and (fix or its_own(run) and fixed(p, run) or review_status(run) in ("passed", "part", "not-independent", "mutual")):
+                return of_the_answer
+        fix = fix and not aside                            # what was fixed is in the answer: the work before it is as it was
         if (p.runs / str(run.get("run_id")) / "undo.json").exists():
             joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
         else:
             joined = joined and not run.get("attempts")    # without either it ended before it began to work
-    return None
+    return of_the_answer
+
+
+def _found_here(runs: list[dict]) -> list[dict]:
+    """These runs without the problems they knew of from before: those are of the job, and looked at with it."""
+    ids = _ids(runs)
+    return [r if (r.get("open_before") or {}).get("run") in ids else {**r, "open_before": None} for r in runs]
 
 
 def its_own(record: dict) -> bool:
@@ -264,6 +282,24 @@ def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | N
     # (one that is said to be running was killed: ccx sends no second one of a job to a folder where one is at work)
     since = [r for r in job[oldest:] if r["run_id"] not in known and r.get("mode") == "write" and r.get("cwd") == record.get("cwd")]
     return sorted([*since, *up], key=lambda r: place.get(r.get("run_id"), len(place))) if since else up
+
+
+def apart(p, record: dict, prev: dict, job: list[dict]) -> tuple[list[dict], list[list[dict]]]:
+    """Of `job` (jobcost.in_its_folder, newest first) without the messages answered in its sessions, and what went on from those;
+    and these, each message with what came of it, as far as they may have changed files where `record` works. That one was reviewed
+    or accepted says nothing of the job. Those that `record` itself goes on from are of the job."""
+    own, by_id = {r.get("run_id") for r in (prev, *_earlier(p, prev, before))}, {r["run_id"]: r for r in job}
+    of_the_job, groups = [], {}
+    for run in job:
+        seen, at = set(), run
+        while at and not is_side(at) and at["run_id"] not in seen:
+            seen.add(at["run_id"])
+            at = by_id.get(before(at))
+        if run["run_id"] in own or not at or not is_side(at):
+            of_the_job.append(run)
+        elif run.get("mode") == "write" and run.get("cwd") == record.get("cwd"):
+            groups.setdefault(at["run_id"], []).append(run)
+    return of_the_job, [*groups.values()]
 
 
 def _unlooked(rec: dict) -> bool:
@@ -361,10 +397,14 @@ def _snap(p, rec: dict) -> dict:
     return notin.snapshot(p.runs / str(rec.get("run_id")))
 
 
-def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of) -> None:
+def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of, fixed=None, asides=()) -> None:
     """Into the record of a run that begins: problems found in the work before it (`runs`: work_so_far) that are still open (None:
-    looked, and there are none). `snapshot_of`: workspace.run_snapshot. A damaged record never fails the run: then its review is taken for one of its own part."""
+    looked, and there are none). `snapshot_of`: workspace.run_snapshot; `fixed`: review.fix_passed (without it: what the fix's own
+    record says); `asides`: apart. A damaged record never fails the run: then its review is taken for one of its own part."""
+    fixed = fixed or (lambda _, fix: bool(fix["pipeline"].get("passed")))
     try:
-        record["open_before"] = _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of)
+        left = _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of, fixed)
+        found = (_open_before(p, _found_here(group), False, False, snapshot_of, fixed) for group in asides)
+        record["open_before"] = left or next(filter(None, found), None)
     except Exception as e:  # noqa: BLE001 — as said above
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review_task, ui, wholejob
+from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review, review_task, ui, wholejob
 from ccx.config import Paths
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
@@ -37,6 +37,9 @@ class Whole(Writes):
     def work_with_problems(self, *more, review="issues,issues", write="a.py=x = 1"):
         return self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, *more,
                            "make x in a.py", write=write, review=review)
+
+    def edited(self, rid):
+        (Path(self.rec(rid)["cwd"]) / "old.py").write_text("old = 2\n", encoding="utf-8", newline="")
 
     def no_fix_rounds(self):
         with (self.p.user_tiers).open("a", encoding="utf-8", newline="") as f:
@@ -165,6 +168,19 @@ class TestAQuestionAfterTheReview(Whole):
                 first = max(map(self.rec, self.rounds()), key=lambda r: r["ts"])
                 self.assertEqual(first["mode"], mode)
                 first = first["run_id"]
+
+    def test_the_answer_to_the_work_goes_to_the_work_also_after_a_question(self):
+        """The work asks something, somebody asks about that and is answered: the need is still the work's."""
+        with mock.patch.dict(self.env, {"FAKE_STATUS": "blocked"}):
+            first = self.work_with_problems("--review", "off")["run_id"]
+        self.ask_about(first)
+        look = self.ask("look")
+        page, = look["jobs"]
+        need, = [n for n in look["needs"] if n["in_words"]]
+        with mock.patch.dict(os.environ, {"FAKE_STATUS": "done", "FAKE_WRITE": "a.py=x = 2"}):
+            self.ask("answer", need=need["id"], say="start at 2", request_id="1")
+            self.ended(page["id"])
+        self.assertEqual((max(map(self.rec, self.rounds()), key=lambda r: r["ts"])["mode"], (self.work / "a.py").read_text()), ("write", "x = 2"))
 
     def test_after_the_answer_the_work_goes_on_also_when_it_was_taken_back(self):
         first = self.work_with_problems(review="pass")["run_id"]
@@ -499,9 +515,6 @@ class TestEditedInBetween(Whole):
         super().setUp()
         self.commit(old_py="old = 1\n")
 
-    def edited(self, rid):
-        (Path(self.rec(rid)["cwd"]) / "old.py").write_text("old = 2\n", encoding="utf-8", newline="")
-
     def test_problems_found_before_are_still_open(self):
         first = self.work_with_problems("--worktree")["run_id"]
         self.edited(first)
@@ -783,7 +796,7 @@ def test_a_check_of_its_own_and_a_review_of_one_part():
 
 def test_a_damaged_record_before_it_fails_no_run():
     record = {"run_id": "r2"}
-    wholejob.note_before(P, record, [{**_rec(), "run_id": None, "review": BAD}], {}, None)
+    wholejob.note_before(P, record, [{**_rec(), "run_id": None, "review": BAD}], {}, None, None)
     assert record["files_before_error"]
     assert assessment.review_status({**_rec("r2", review=PASS), **record}) != "passed"
 
@@ -794,7 +807,7 @@ def test_a_run_without_a_snapshot_breaks_the_chain_only_if_it_worked(tmp_path, m
     record = {"run_id": "r3"}
     with mock.patch.object(wholejob.ledger, "load_run", side_effect=lambda p, rid: records[rid]), \
             mock.patch.object(wholejob, "last_that_ran", side_effect=lambda p, r: r):
-        wholejob.note_before(mock.Mock(runs=tmp_path), record, wholejob.work_so_far(None, record, records["r2"], []), {"chain_from": "r1"}, None)
+        wholejob.note_before(mock.Mock(runs=tmp_path), record, wholejob.work_so_far(None, record, records["r2"], []), {"chain_from": "r1"}, None, None)
     assert record["open_before"]["joined"] is joined
 
 
@@ -818,7 +831,7 @@ def test_a_message_answered_in_the_session_is_no_part_of_the_work(tmp_path):
 def test_the_fix_of_a_pipeline_is_reviewed_by_its_next_stage(tmp_path, stage, open_):
     """The second: somebody went on by hand from such a run, whose record has the pipeline's name."""
     p, record = mock.Mock(runs=tmp_path), {"run_id": "r2", "pipeline": {"id": "w-1", **stage}}
-    wholejob.note_before(p, record, [_rec("r1", review=BAD)], {"chain_from": "r1"}, lambda *_: {})
+    wholejob.note_before(p, record, [_rec("r1", review=BAD)], {"chain_from": "r1"}, lambda *_: {}, review.fix_passed)
     assert bool(record["open_before"]) is open_
 
 
@@ -844,3 +857,24 @@ def test_the_task_of_one_after_a_new_session_that_ccx_began(tmp_path):
     said = f"add b.py{then}call it c.py"
     assert delegate.all_asked(p, ledger.load_run(p, "r3")) == said
     assert delegate.all_asked(p, ledger.load_run(p, "r4")) == f"{said}{then}and d.py"
+
+
+@pytest.mark.parametrize("words", ["", "and leave a.py alone"])
+def test_the_task_of_one_that_a_person_began_anew_after_ccx_had(tmp_path, words):
+    """#2044: neither of the two before it got a session; what ccx told the first of them is not what anybody asked for."""
+    p, then = Paths(tmp_path), "\n\nAsked after that:\n"
+
+    def run(rid, name, text, **more):
+        (p.runs / rid).mkdir(parents=True)
+        (p.runs / rid / name).write_text(text, encoding="utf-8")
+        ledger.write_record(p.runs / rid, {"run_id": rid, "mode": "write", **more})
+        return ledger.load_run(p, rid)
+    run("r1", "brief.md", "add b.py")
+    first = run("r2", "follow-up.md", "call it c.py", resumed_from="r1")
+    began = run("r3", "brief.md", delegate._restart_brief(p, first, "Go on with this task"), resumed_from="r2", fresh_session="so", went_on={"n": 1})
+    last = run("r4", "brief.md", delegate._restart_brief(p, began, words), resumed_from="r3", fresh_session="so")
+    said = f"add b.py{then}call it c.py" + (then + words if words else "")
+    assert "Go on with this task" in delegate.task_text(p, last)
+    assert delegate.all_asked(p, last) == said
+    assert delegate.asked_here(p, last, {"chain_broken": "edited"}) == said
+    assert delegate.all_asked(p, run("r5", "follow-up.md", "and d.py", resumed_from="r4")) == f"{said}{then}and d.py"

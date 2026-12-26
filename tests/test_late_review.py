@@ -976,7 +976,7 @@ class TestOneCompanyWroteIt(Late):
         self.assertNotIn("requested", out)
         latereview._settle(self.p, rid, {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}, "review_issues")
         self.assertIs(said()["had_ended"], True)
-        fix = {**self.rec(rid), "run_id": rid[:15] + "-ffff", "resumed_from": rid, "review_of": rid, "review_round": 1}
+        fix = {**self.rec(rid), "run_id": rid[:15] + "-zzzz", "resumed_from": rid, "review_of": rid, "review_round": 1}
         (self.p.runs / fix["run_id"]).mkdir()
         ledger.write_record(self.p.runs / fix["run_id"], fix)
         out = said()
