@@ -213,7 +213,16 @@ class TestAQuestionThatStopped(Whole):
                     self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == page["id"]], [])        # that drops the question
                     self.assertNotIn(asked, needsyou.waiting_runs(self.p))
                     rows = {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
-                    self.assertFalse(asked in rows and (rows[asked]["status"] == "asks" or "answer_with" in rows[asked]))
+                    self.assertEqual((rows[asked]["status"], "answer_with" in rows[asked]), ("history", False))
+                    self.assertNotEqual(rows[first]["status"], "history")                 # the work stands for both
+                    if where == "--in-place":
+                        self.assertEqual(rows[first]["status"], "accepted")
+                        rec = self.rec(first)                                        # a review that came later found something
+                        ledger.write_record(self.p.runs / first, {**rec, "fix_round_not_started": "x", "review": {
+                            "by": "claude", "verdict": "issues", "issues": ["[must] x"], "late": True, "at": time.time() + 60}})
+                        rows = {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+                        self.assertEqual(rows[first]["status"], "rework")
+                        ledger.write_record(self.p.runs / first, rec)
 
     def test_a_question_that_was_stopped(self):
         """Nothing waits for the person then, and the button is there all the same: so are the problems."""

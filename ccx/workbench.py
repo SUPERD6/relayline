@@ -211,8 +211,10 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
         apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
     status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
-    if status == "asks" and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own):
-        status = "history"                     # the work it asked about was judged since: that dropped the question
+    # a question that waits or broke off, about work that was judged since: that dropped it, and the work speaks for itself
+    dropped = status in ("asks", "quota", "blocked", "partial") and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own)
+    if dropped:
+        status = "history"
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
@@ -238,7 +240,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
                    answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
     elif status == "asks":
         row.update(key=_digest(pid, "question", rid), question=" ".join(asks(rec)), answer_with=needsyou.answer_line(rec))
-    return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
+    return Entry(root, row, rec, item, dropped=dropped, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
 
@@ -300,6 +302,7 @@ class Entry:
     after: dict | None = None
     messages: list | None = None
     parent: dict | None = None
+    dropped: bool = False                # a question about work that was judged since
 
     def to_land(self) -> str | None:
         """The command that merges a finished piece whose files are still only on its own branch, as far as the queue

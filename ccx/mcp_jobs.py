@@ -1404,11 +1404,14 @@ class Jobs:
                 return "the folder of this job is gone"
             if hold := holds.held(Path(rec["cwd"]), "git"):
                 return "not read. " + holds.said(hold, "git")
-            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec), failed := [])[1]
+            cwd, snap, failed = Path(rec["cwd"]), run_snapshot(self.p, rec), []
+            out = beside(cwd, snap, failed)                # in a copy of its own they are its, else maybe another's
+            own = out if self._apart(rec) else []
+            text = changes(cwd, snap, failed, also=own)[1]
             if failed:                                     # a part of it would pass for the whole
                 return "not read: " + failed[0]
             text = self._later_edits(rec) + text if text else ""
-            if out := beside(Path(rec["cwd"]), run_snapshot(self.p, rec), []):
+            if out and not own:
                 text = f"(not shown, new or changed outside the job's folder, maybe by others: {', '.join(out[:20])}{' ...' if len(out) > 20 else ''})\n" + text
         elif part == "check":
             check = rec.get("check") or {}

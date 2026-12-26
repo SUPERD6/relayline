@@ -148,6 +148,11 @@ def protect(rows, observed, runs):
         if len(group) < 2:
             continue
         target = next((e for e in entries if e.row["run_id"] == latest), None)
+        seen = set()
+        while target is not None and target.dropped and latest not in seen:          # what it asked about stands for the group
+            seen.add(latest)
+            latest = parent(observed[latest][1])
+            target = next((e for e in entries if e.row["run_id"] == latest), None)
         running = sorted(i for i in group if observed[i][1].get("state") == "running")
         for entry in entries:
             row = entry.row

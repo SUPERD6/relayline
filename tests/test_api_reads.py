@@ -183,7 +183,23 @@ class TestReads(AdapterEnv):
         self.assertNotIn("+x = 1", text())                                          # whose it is nobody can say for certain
         self.assertNotIn("theirs", text())
         self.assertIn("没进 Git", text(lang="zh"))
-        self.assertIn("shared/new.py", mcp_jobs.Jobs._part(SimpleNamespace(p=self.p, _later_edits=lambda rec: ""), rid, ledger.load_run(self.p, rid), "diff"))
+        self.assertIn("shared/new.py", self.for_an_ai(rid))
+
+    def for_an_ai(self, rid):
+        jobs = SimpleNamespace(p=self.p, _later_edits=lambda rec: "", _apart=mcp_jobs.Jobs._apart)
+        return mcp_jobs.Jobs._part(jobs, rid, ledger.load_run(self.p, rid), "diff")
+
+    def test_a_new_file_outside_the_folder_in_a_copy_of_its_own_is_shown(self):
+        for d in ("sub", "shared"):
+            (self.work / d).mkdir()
+            (self.work / d / "old.py").write_text("x = 0\n", encoding="utf-8")
+        for args in (["add", "sub", "shared"], ["commit", "-qm", "a"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        copy = Path(ledger.load_run(self.p, self.go("--worktree", "add z", FAKE_WRITE="z.py=z = 1"))["cwd"])
+        rid = self.go("--cwd", str(copy / "sub"), "add x", FAKE_WRITE="../shared/new.py=x = 1")
+        for text in (self.ask("text", {"id": rid, "what": "diff"})["text"], self.for_an_ai(rid)):
+            self.assertIn("+x = 1", text)
+            self.assertFalse(text.startswith("("), text)
 
     def test_an_edit_between_two_rounds_is_told(self):
         rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
