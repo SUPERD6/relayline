@@ -121,8 +121,10 @@ class TestStop(Writes):
         for rid in ("1", "2"):                             # sent once more, long after: it was about the round of then
             self.ask("stop", job=jid, request_id=rid)
         self.assertEqual(self.ask("job", id=jid)["job"]["lane"], "doing")
+        self.assertIn(("stopped", "page"), self.steps(jid))                          # #2031: of the round before, while the next is at work
         self.ask("stop", job=jid, request_id="3")
         self.ended(jid)
+        self.assertEqual([x for x in self.steps(jid) if x[0] == "stopped"], [("stopped", "page")] * 2)
 
     def test_it_is_written_down_who_it_was(self):
         """The page's own start and stop say so, one by one and all at once; the command line's are not the page's."""
@@ -759,7 +761,7 @@ class TestAccept(Writes):
         text = self.ask("text", id=row["id"], what="diff")["text"]
         self.assertEqual(("b.py" in text, "c.py" in text), (True, True))
         row = self.goes_on(row, "", "2", mode="read")
-        self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("read", "no", True))
+        self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("write", "no", True))       # a question about it: the job is still one that changed files
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]
         self.assertEqual([(self.work / n).read_text() for n in ("b.py", "c.py")], ["y = 2", "z = 3"])
         self.assertEqual((got["job"]["in_folder"], "undo" in got["job"]["can"]), ("yes", True))
@@ -866,6 +868,16 @@ class TestUndo(Writes):
             self.no("unsure", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+
+    def test_what_could_only_be_undone_in_part_can_be_brought_back(self):
+        (self.work / ".env").write_text("KEY=1\n", encoding="utf-8")                      # may hold a key: no copy is kept
+        ask, yes = self.undone(self.made("a.py=x = 1;.env=KEY=2"))
+        done = yes()
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "undone" in done["job"]), (True, "x = 0\n", False))
+        self.assertIn(".env", done["say"])
+        self.assertIn("bring_back", done["job"]["can"])
+        self.ask("undo", job=done["job"]["id"], seen=done["job"]["rev"], back=True, request_id="b")
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / ".env").read_text()), ("x = 1", "KEY=2"))
 
     def test_killed_between_the_undo_and_its_note(self):
         row = self.made("a.py=x = 1")

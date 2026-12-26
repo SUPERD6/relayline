@@ -186,7 +186,9 @@
   function openPick(on, part = "to") { open.pick = on; draw(); if (on) $("pick-" + part)?.querySelector("[aria-pressed=true]")?.focus(); }
 
   /* The project in the box counts only when it was picked by hand, or was in the last answer; else the text may name another. */
-  const where = () => ({project: own ? $("project").value : undefined, open: own ? undefined : $("project").value || undefined});
+  let wanted = "";                 // the project of the last plan: one found a moment ago is not in the list yet
+  const inside = () => $("project").value || wanted;
+  const where = () => ({project: own ? inside() : undefined, open: own ? undefined : inside() || undefined});
   const body = more => ({text: $("say").value, ...where(), ...(Object.keys(pick).length && {wish: pick}), ...more});
   const replan = (w, more) => plan({wish: w, ...(answer?.project && !own && {project: answer.project, open: undefined}), ...more});
   const flag = text => cleared === text && {not_secret: true};
@@ -200,7 +202,8 @@
       const out = await call("plan", {...now, ...flag(now.text)});
       if (mine !== seq) return;
       answer = out; sent = now; beside = {};
-      if (out.project) $("project").value = out.project;
+      if (out.project) $("project").value = wanted = out.project;
+      if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
@@ -219,7 +222,7 @@
     const mine = seq;
     let p = answer;
     if (waiting("box")) return;
-    const moved = own && $("project").value !== p.project;
+    const moved = own && inside() !== p.project;
     if (moved || attached("box").attached?.join() !== sent.attached?.join()) { toast(t("e_replan")); return again(moved ? where() : undefined); }       // not what was planned
     const used = [...bag("box")];
     busy = true; draw();
@@ -255,21 +258,23 @@
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
     const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first");
-    const rev = p.reviewer ? t("rev_line", {who: "\u0000", why: word("rev_", p.why_review)}).split("\u0000") : null, because = p.why_say || word("why_", p.why);
+    const rev = p.reviewer ? t("rev_line", {who: "\u0000", why: word("rev_", p.why_review)}).split("\u0000") : null, because = word("why_", p.why);
+    const touch = t(reads ? "touch_read" : p.can_undo === "yes" ? "touch_undo" : p.can_undo === "no" ? "touch_no_undo" : "touch_unsure", {p: "\u0000"}).split("\u0000");
     const also = [w.not_these?.length > 0 && t("without", {who: w.not_these.map(name).join(zh() ? "、" : ", ")}), w.pace && word("pace_", w.pace)].filter(Boolean);
     return h("section.card", h("p.task", h("b", t("heard")), w.task), h("p.line", p.by ? who(p.by, "change_who", "to") : t("unsure"), " ", t(reads ? "looks" : "does"), zh() ? `（${because}）。` : ` (${because}).`, sp,
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
-        t(reads ? "touch_read" : p.can_undo === "yes" ? "touch_undo" : p.can_undo === "no" ? "touch_no_undo" : "touch_unsure", {p: p.project.name})),
+        touch[0], touch.length > 1 && [h("b", p.project.name), touch[1]], !reads && p.why_review !== "no_check" && [sp, t(p.check ? "will_test" : "no_test")]),
       also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
       p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)),
       h("div.acts", h("button.primary", {"data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(first ? "tell_first" : "start")),
         !w.tell_first && !reads && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
+        reads && !first && h("button", {"data-f": "write", "data-busy": "", onclick: () => busy || choose({mode: "write"})}, t("let_change")),
         h("button.quiet", {"data-f": "never", onclick: () => { reset(); draw(); $("say").focus(); }}, t("never"))));
   }
   const option = (o, i, click) => h("div", h("button", {class: o.recommended ? "primary" : "", "data-f": "o" + i, "data-busy": "", onclick: () => busy || click(o)}, o.say + (o.recommended ? (zh() ? `（${t("suggested")}）` : ` (${t("suggested")})`) : "")));
   function askCard(q) {
     const take = o => replan(answer.wish, {picked: o.key});
-    return h("section.card.ask", h("p.line", q.ask), h("div.acts", q.options.map((o, i) => option(o, i, take))));
+    return h("section.card.ask", asks(q, q.options.length > 0), h("div.acts", q.options.map((o, i) => option(o, i, take))));
   }
   const secretCard = () => h("section.card.ask", h("p.line", t("e_secret")), h("div.acts", h("button", {"data-f": "takeout", onclick: () => { answer = sent = null; draw(); $("say").focus(); }}, t("take_out")),
     h("button.quiet", {"data-f": "notsecret", "data-busy": "", onclick: () => { if (busy) return; cleared = $("say").value; plan(sent); }}, t("not_secret"))));
@@ -308,19 +313,22 @@
   }
   /* When it ended; of one at work, when it last moved; else since when it waits, or when it began. `changed_at` alone will not do: a new version of ccx may notice a change in every job. */
   const age = (j, at = j.ended_at || j.state === "running" && j.changed_at || data.needs.find(n => n.id === j.need)?.since || j.started_at) => at && ago(at);
-  const LANES = [["needs_you", "needs"], ["doing", "doing"], ["reviewing", "reviewing"], ["ended", "done"]];
-  const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "unreadable"];        // it ended, and not with a result to accept as it is
-  const lane = j => LANES.find(l => l[0] === j.lane)?.[1] || "unsure";      // a lane this page does not know is not "finished"
+  const LANES = [["needs_you", "needs"], ["doing", "doing"], ["reviewing", "reviewing"], ["", "broken"], ["ended", "done"]];
+  const ODD = ["partial", "blocked", "failed", "check_failed", "review_found_problems", "interrupted", "not_started", "needs_the_person", "unreadable"];        // it ended, and not with a result to accept as it is
+  /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
+  const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
   const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["checked", "read_only"].includes(proof(j));
   const inReview = j => j.lane === "reviewing" && !!j.reviewer && j.check !== "not_yet";       // before that ccx runs the check
-  const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
+  const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "broken" || lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
   const moved = j => j.moved && t(j.moved.named ? "moved_named" : "moved", {a: name(j.moved.from.agent), b: name(j.moved.to.agent)}) + (j.moved.why ? (zh() ? `（${j.moved.why}）` : ` (${j.moved.why})`) : "");
+  const copied = j => j.mode === "write" && j.in_folder === "no" && j.files !== 0 && !j.taken && !j.undone;
+  const stopSay = j => t(inReview(j) ? "stopping_review" : "stopping");
   const closed = j => j.undone ? t("undone") : word("taken_", j.taken);
   function row(j) {
     const g = lane(j), need = data.needs.find(n => n.id === j.need);
-    const sub = g === "needs" ? need?.ask : j.stopping ? t("stopping") : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
-      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j))];
+    const sub = g === "needs" ? need?.ask : j.stopping ? stopSay(j) : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
+      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
@@ -334,8 +342,8 @@
     if (!data.jobs.length && !alone.length) return odd || h("p.small", t("none_yet"));
     return [odd, [...LANES, ["", "unsure"]].map(([l, g]) => {
       const rows = data.jobs.filter(j => lane(j) === g), own = g === "needs" ? alone : [];
-      const first = rows.length && g === (running.some(j => lane(j) === "doing") ? "doing" : "reviewing") && running.length;
-      return rows.length + own.length > 0 && h("section", {class: g}, h("div.grouphead", h("h2", t("g_" + g)), h("span.count", String(g === "needs" ? rows.length + own.length : data.counts?.[l] ?? rows.length)),
+      const first = rows.length > 0 && g === (running.some(j => lane(j) === "doing") ? "doing" : "reviewing") && running.length;
+      return rows.length + own.length > 0 && h("section", {class: g}, h("div.grouphead", h("h2", t("g_" + g)), h("span.count", g === "needs" ? String(rows.length + own.length) : ["done", "broken"].includes(g) ? rows.length + (data.more ? "+" : "") : String(data.counts?.[l] ?? rows.length)),
         first && places.length > 1 && places.map(p => h("button.quiet", {"data-f": "stop" + p, onclick: () => stopMany({project: p})}, t("stop_project", {p: place(p)}))),
         first && h("button.quiet", {"data-f": "stopall", onclick: () => stopMany({all: true})}, t("stop_all"))), h("ul.jobs", own.map(loose), rows.map(row)));
     }), data.more && limit < 200 && h("button.quiet", {"data-f": "older", onclick: () => { limit = Math.min(limit + 30, 200); load(); }}, t("older"))];
@@ -414,20 +422,20 @@
       h("div.acts", !settled() && h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: closeForm}, t("cancel"))));
   }
   function way(j) {
-    const read = j.mode === "read", steps = [t(read ? "w_look" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
-    return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? t("stopping") : j.step))));
+    const read = j.mode === "read", steps = [t(read ? "w_look" : j.check === "missing" ? "w_only" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
+    return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? stopSay(j) : j.step))));
   }
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
-    const seen = {job: id, seen: j.rev}, over = !["stopped", "interrupted", "not_started"].includes(j.state);
-    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") ? "" : ".primary"),      // its question comes first
+    const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
+    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
       can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);
   function result(d) {
-    const j = d.job, tone = j.proof === "checked" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent"].includes(j.review);
-    const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) : "";
+    const j = d.job, tone = j.proof === "checked" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
+    const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why, d.check_ran && h("small", " ", d.check_ran)), d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x))),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
       proof(j) !== "read_only" && (review || found.length > 0) && h("div", h("h3", t("review")), review && h("p", review), found.length > 0 && h("ul", found.map(f => h("li", (f.fixed === "yes" ? t("fixed") : f.fixed === "no" ? t("not_fixed") : t("unsure")) + colon() + f.say)))),
@@ -438,7 +446,7 @@
   function needCard(n, j) {
     return h("section.card.ask", asks(n, j.can.includes("answer")),
       j.can.includes("answer") && !form && replies(n, () => openForm(job, "answer")),
-      n.meanwhile && h("p.small", t("meanwhile", {t: n.meanwhile})));
+      ["answer", "accept"].every(a => j.can.includes(a)) && h("p.small", t("accept_leaves")), n.meanwhile && h("p.small", t("meanwhile", {t: n.meanwhile})));
   }
   const jobHead = (title, close) => h("div.jobhead", h("h2", title), h("button.quiet", {"data-f": "close", onclick: close}, t(innerWidth <= 1000 ? "back" : "close")));
   function jobTop() {
@@ -487,7 +495,7 @@
     const w = wish(), set = w.to || w.reviewer || w.no_review;
     $("who").textContent = set ? t("who_set", {who: [w.to ? name(w.to.agent) : t("auto"), w.no_review ? t("no_review") : w.reviewer && t("o_review", {who: name(w.reviewer.agent)})].filter(Boolean).join(zh() ? "，" : ", ")}) : t("who_auto");
     $("who").classList.toggle("set", !!set); $("who").setAttribute("aria-expanded", String(open.pick)); $("pick").hidden = !open.pick;
-    put("project", data.projects.map(p => [p.id, p.name]), () => { const was = $("project").value; return data.projects.map(p => h("option", {value: p.id, selected: p.id === was}, p.name)); });
+    put("project", data.projects.map(p => [p.id, p.name]), () => { const was = inside(); return data.projects.map(p => h("option", {value: p.id, selected: was ? p.id === was : !!p.here}, p.name)); });
     const minute = Math.floor(clock() / 60), stray = confirm && (!confirm.job || confirm.job !== job?.job.id);
     put("agents", [data.agents, data.spend, open.quota], agents);
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
@@ -501,7 +509,11 @@
     put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.job.rev, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
     for (const n of document.querySelectorAll("[data-busy]")) n.setAttribute("aria-disabled", String(busy));
   }
-  function offline(e) { $("offline").hidden = !e; if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : "offline"); }
+  let lost = 0;
+  function offline(e) {
+    lost = e ? lost || clock() : 0; $("offline").hidden = !e;
+    if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : e.code !== "net" || clock() - lost < 20 ? "offline" : "offline_long");
+  }
   let loads = 0;
   async function load() {
     const mine = ++loads, id = jobId;

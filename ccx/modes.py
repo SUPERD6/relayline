@@ -2,15 +2,47 @@
 
 A wrong "write" lets an analysis task edit files; a wrong "read" stops a real change (the sub-agent then says
 NEEDS_WRITE and the lead decides). So: an explicit read-only phrase wins, then any edit verb means write, then
-analysis verbs mean read; with no clear signal we keep the old default (write) and say so."""
+analysis verbs mean read; with no clear signal we keep the old default (write) and say so.
+
+"Change the title, don't touch anything else" is no read-only phrase but a limit on a change (#1888). Two things have to
+hold for that: what it spares is the rest or a named part, never everything; and a clause begins with the order to change
+something ("fix …", "把 …"), not a question, not "how to", not a summary or a plan. And where the text asks to look, tell or
+run besides (not as the last step), only "find it and fix it" is such an order. What follows "PR 12:" or 「这个改动：」 is a
+title and orders nothing but "fix it". In doubt it stays read-only."""
 from __future__ import annotations
 
 import re
 
 # "do not modify", "只读" ... — the caller says outright that nothing may change
 _READ_ONLY = re.compile(
-    r"\bread[- ]only\b|\bdo(?:n't| not) (?:modify|change|edit|touch)\b|\bwithout (?:modifying|changing|editing)\b"
-    r"|\bno (?:edits|changes)\b|只读|不要改|不要修改|别改|不改动|不修改|不动(?:代码|文件)", re.I)
+    r"\bread[- ]only\b|\b(?:do(?:n't| not)|never) (?:modify|change|edit|touch)\b|\bwithout (?:modifying|changing|editing|touching)\b"
+    r"|\bno (?:edits|changes)\b|\b(?:do(?:n't| not) make|without making) any (?:edits|changes)\b|只读|只看不改|不要做?任何(?:修改|改动)"
+    r"|(?:不要|别|不得|禁止)(?:修改|改动)|不要改|别改|不改动|不修改|(?:不要|别)动(?![手画态词])|不动(?=代码|文件)", re.I)
+
+# Said of a part, these are the usual limits of a brief ("Make total() faster. Never touch the tests"): they decide only when they spare all.
+_ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|(?<!改)动$|任何)", re.I)
+
+# What such a phrase spares. More verbs may come first ("modify or create any files", "修改或删除任何文件").
+_VERBS = re.compile(
+    r"(?:\s*(?:,|/|\bor\b|\bnor\b|\band\b)+\s*(?:to\s+)?(?:modify|change|edit|touch|create|delete|remove|add|write|rename|move|commit|push|update|fix)(?:ing)?\b)+"
+    r"|(?:\s*(?:[、/或和及与]|或者|以及|也?不要|也?别)+\s*(?:修改|改动|删除|删掉|删|新增|增加|添加|新建|创建|移动|提交|写入|改|写|碰|动))+", re.I)
+_OBJECT_ENDS = re.compile(
+    r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
+    r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
+_AND = re.compile(r"\s*(?:,|\b(?:or|nor|and)\b)+\s*|\s*(?:[、或和及与]|或者|以及)+\s*", re.I)
+# everything: nothing named, "anything", "the code", "any files in the repo", "一行代码"; not "the code in src/", "code style", "文件名"
+_WHOLE = r"(?:repo(?:sitory)?|project|code\s?base|folder|directory|work(?:ing\s)?(?:space|\s?tree|\s?copy)|tree|disk)\b"
+_ALL = re.compile(
+    r"\s*(?:(?:to|in|on)\s+)?(?:(?:the|any|a|an|one|my|our|your|this|that|these|those|all|every|each|of|existing|original|current|local|tracked|production|source|single|whole|entire|actual|project|repo)\s+)*"
+    r"(?:" + _WHOLE + r"|(?:code|sources?|files?|lines?|anything|a?thing|nothing|something|everything|stuff|things?|bits?|places?|parts?|contents?)\b"
+    r"(?!\s+(?:styles?|names?|formats?|formatting|comments?|paths?|coverage)\b|\.\w|/)"
+    r"(?!\s+(?:in|of|under|inside|within|from|outside)\s+(?!(?:(?:the|this|that|my|our|your|whole|entire|it|them)\s*)*(?:" + _WHOLE + r"|code\b(?!\s+\w|/|\.\w)|here\b|it\b|them\b|$)))"
+    r"|(?:it|them|yet|now|here|please|at all|either|this|that|these|those)\b(?!\s+(?!(?:until|before|because|since|for|if|unless|as|in|at|on|yet|now|please|without|even|again|here|either|when|while|directly|yourself|anyway|right|just)\b)\w)|\W*$)"
+    r"|\s*(?:任何|所有|全部|整个|我的|这个|这些|那些|这里|现有|原来|原有|当前|本地|一个|一[行处点]|哪怕|原|半|源|的|到|里|[个行处点])*"
+    r"(?:(?:代码|文件|源码)(?!名|夹|风格|格式|注释|路径|[里中]的?(?!任何|所有|全部))|地方|东西|内容|项目|仓库|工程|它们?|[了啊哦吧呢呀啦嘛哈\s]*$)", re.I)
+_REST = re.compile(r"\b(?:else|other|others|rest|outside|besides|except|but|remaining)\b|别的|别处|其他|其它|其余|剩下|另外|以外|之外|除了", re.I)
+
+_BEFORE = re.compile(r"(?:别的|别处|其他|其它|其余|剩下)[^,，.。;；:：!！?？\n]{0,12}$")
 
 # edit verbs; the Chinese ones are whole verbs, so "改进建议" / "写法" / "修养" don't count
 _WRITE = re.compile(
@@ -23,6 +55,51 @@ _WRITE = re.compile(
 _WEAK = re.compile(r"\b(fix|change|update|edit|write|patch|commit)\b", re.I)
 _DET = {"the", "this", "that", "these", "those", "a", "an", "my", "your", "its", "our", "their", "of", "each",
         "every", "last", "latest", "recent", "previous", "next"}
+
+# An order stands at the start of a clause; anywhere else a verb is only talked about ("a plan to refactor", "when I delete a
+# user") or forbidden ("don't commit"). Counted only beside a limit ("别改别的").
+_SENTENCE = re.compile(r"[^.。;；!！?？\n]*(?:\.(?=\w)[^.。;；!！?？\n]*)*[.。;；!！?？\n]?")
+_CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
+_POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
+_PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
+_ORDER = re.compile(
+    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s*$|\s+(?:is|was|works|landed|sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
+    r"|" + _POLITE + r"write\b(?!\s+(?:it|this|that|them|up|down|me|us)\b)"
+    r"|" + _PLEASE + r"(?:修改(?!历史|记录|内容)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
+    r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把|[^,，]{0,10}(?:如果|假如|要是|万一|假设|觉得|认为|以为|担心|怕|嫌|听|说|想|为啥|咋|谁|当初|考虑|打算|准备|计划))[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
+_WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
+# "the delete button is broken", "删除功能坏了": what goes wrong, not what to do, unless it is to be fixed
+_WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|没用|没刷新|无法|无效|空白|异常|\bdo(?:es)? nothing\b|\bno longer\b|\bcan(?:'t|not)\b", re.I)
+_REPAIR = re.compile(r"\b(?:fix|patch)$|[修把]|改[成为]", re.I)
+# The text asks to look, to tell or to run something: then "refactored the login, please review" and "PR 12: fix the login" are only what is
+# looked at. "Find the bug and fix it" still orders a change.
+_LOOKS = re.compile(
+    _POLITE + r"(?:(?:\w+ly|double)[\s-]+)?(?:review|explain|translate|find|look|compare|inspect|read|summari[sz]e|assess|evaluate|investigate|diagnose|list|report|audit|check|analy[sz]e|tell|show|give|let me|"
+    r"propose|suggest|describe|run|test|build|try|see|debug|reproduce)\b"
+    r"|" + _PLEASE + r"(?:查|看|瞧|读|翻译|审|检查|分析|解释|说|讲|告诉|评|对比|比较|总结|列|想|调查|诊断|跑|运行|测|试|找|给我|出个|出一)", re.I)
+# wherever it stands: "do a code review of PR 12: fix the login", "把这次的改动检查一下"; not "review" as the last step of a change
+_WONDERS = re.compile(r"\breview|\blook(?:ing)?\s+(?:at|into|over|through)\b|\b(?:a|quick|close|good) look\b|\baudit|\bexplain|\bwalk (?:me|us)\b|\bgo (?:through|over)\b|\bverify\b|\binvestigat|\bdiagnos|\banaly[sz]|"
+                      r"\bunderstand|出来|列[一下成个]|整理|归类|汇总|统计|聊聊|聊一|商量|讨论|先别|数一|告诉我|[讲说念发找列读]给|\bdescribe\b|\bcompare\b|\bsummar|看看|看一|过一[遍下]|看下|看眼|我看|审查|审阅|审一|审下|评审|评估|估一|估算|分析|解释|查一|查下|查查|检查|讲讲|讲一|说说|介绍|描述|梳理|了解|理解|确认|验证|对比|调查|诊断|"
+                      r"\bwhy\b|\b(?:tell|show|give) me\b|\blet me know\b|\bfind out\b|\breproduc|\bdo you think\b|\bhow to\b|为什么|怎么|如何|原因|复现|怎样", re.I)
+# a check as the last step of a change: "…, then run the tests", 「…，最后检查一下」
+_LAST = re.compile(r"(?:最后(?!一?[个次份处])|(?:做|改|写|修)(?:完|好)(?:之?后|了)?)[^,，。;；:：!！?？\n]*(?=[,，。;；!！?？\n]|$)"
+                   r"|(?<!go ahead )\b(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\b[^,.;:!?\n]*(?=[,.;!?\n]|$)", re.I)
+# "PR 12: fix the login", "这个改动：修复登录": what follows the colon is its title to the end of the sentence, not an order
+_TITLED = re.compile(r"\b(?:PRs?|pull requests?|MRs?|merge requests?|issues?|tickets?|commits?|diffs?|patch|branch|(?<!small )(?<!quick )(?<!tiny )(?<!simple )changes?|bugs?)\b|(?<![a-z])PR(?![a-z])|提交|(?<!小)(?:改动|修改|变更)|(?:[这那]|最近|刚才|昨天|今天|我)[^,，]{0,3}(?:改动|修改|变更)|分支(?!上)|合并请求|议题|工单|补丁", re.I)
+_MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?\s*$", re.I)
+# "make a page", "做个网页": something that is built can only be meant as a change; "做个网站安全检查" is to look
+_BUILD = re.compile(
+    _POLITE + r"(?:make|build)\s+(?:me\s+|us\s+)?(?:an?|one)\s+(?:[\w-]+\s+){0,4}?"
+    r"(?:page|site|website|app|game|tool|script|button|component|widget|plugin|bot)\b(?=\s*$|\s+(?:that|which|where|with|for|to|in|on|using|from)\b)"
+    r"|" + _PLEASE + r"(?:做|搭|建|生成)(?:一?[个款]|[出成])[^,，]{0,20}?(?:网页|页面|网站|游戏|应用|小程序|程序|工具|脚本|按钮|插件|组件)(?=\s*$|[能可来用给让把放显支带有])", re.I)
+# what is asked for is a text for the person, and what is only talked about
+_TELLS = re.compile(
+    r"\b(?:summar(?:y|ies)|plans?|reports?|recommendations?|suggestions?|proposals?|analysis|overview|explanation|description|review|notes?|list|table|diagram|design|answer|"
+    r"decision|comparison|estimate|options?|findings|emails?|tweet|(?:blog )?posts?|this text|poem|joke|story|letter|sentences?|paragraphs?|wording|grammar|tone|ideas?|candidates?|verification|thoughts|conclusions?|message|issue(?!\s*#?\d))\b|总结|方案|报告|计划|建议|清单|表格|说明|介绍|分析|对比|评审|意见|思路|笔记|大纲|流程图|[段句]话|这[段句]|语法|措辞|语气|成本|诗|笑话|故事|提交信息|提交说明|写[^,，]*邮件|周报|日报|讲清|讲一[下讲]|结论|发现", re.I)
+_ASKED = re.compile(r"^\s*(?:should|shall|(?:can|could|may|might|would|will|do|does|did) (?!you\b)|is|are|was|were|has|have)\b"
+                    r"|\bwhether\b|要不要|该不该|是否|会不会|是不是|有没有|能不能(?!帮)|可不可以(?!帮)|吗|什么|哪[里些个儿]?|多[少久大长快]|几[个处次天]|([\u4e00-\u9fff])不\1|啥|咋|[么呢不]\W*$|\bwhat (?:would|will|could|might|happens)\b|\bworth\b|\bwhich is\b|\bhow (?:long|much|many|hard|big|risky)\b|还是(?![改把报没不有会很出打卡要换])|[改换删加修][^,，]*还是", re.I)
+_REQUEST = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b|帮我|帮忙|麻烦|请", re.I)
+_HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|如何|怎样", re.I)
 
 _READ = re.compile(
     r"\b(?:analy[sz]e|analysis|review|explain|find|search|look (?:at|up|into)|compare|inspect|read|summari[sz]e|"
@@ -39,13 +116,77 @@ def _weak_edit(t: str):
     return None
 
 
+def _built(t: str):
+    """The clause that begins with something to build; not "做个网页要多久", nor "做个网页的方案"."""
+    return next((m for c in _CLAUSE.split(t) if (m := _BUILD.match(c)) and not _ASKED.search(c) and not _TELLS.search(c, m.end())), None)
+
+
+def _orders(t: str) -> bool:
+    """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
+    asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
+    first = _LAST.sub("", t)
+    looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
+    for s in _SENTENCE.findall(t):
+        if s in asks:
+            continue
+        talk = titled = False             # "how to find and fix": the second verb is as far from an order as the first
+        for c in _CLAUSE.split(s):
+            if _CLAUSE.fullmatch(c):
+                talk = talk and (c.lower() == "and" or c == "并且")
+                titled = titled or (c in ":：" and named)
+                continue
+            mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
+            m = _ORDER.match(c) or _BUILD.match(c)
+            named = bool(_TITLED.search(c))
+            told = _TELLS.search(c, m.start() if m else 0)
+            if titled and not mends:
+                talk = talk or bool(told or _HOW.search(c))
+                continue
+            broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
+            if m and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
+                return True
+            talk = talk or bool(told or _HOW.search(c))
+    return False
+
+
+def _spares(t: str, m) -> tuple[str, int]:
+    """What the phrase m leaves alone ("all", "rest" or "part"), and where that ends."""
+    start = v.end() if (v := _VERBS.match(t, m.end())) else m.end()
+    end = _OBJECT_ENDS.search(t, start).start()
+    named = _AND.split(t[start:end])
+    kinds = {"rest" if _REST.search(x) else "all" if _ALL.match(x) else "part" for x in (re.sub(r"[*`_]", "", x) for x in named)}
+    if kinds == {"all"} and not "".join(named).strip():    # "其他的不要改": it stands before
+        kinds = {"rest" if _BEFORE.search(t[:m.start()]) else "all"}
+    return next(k for k in ("all", "part", "rest") if k in kinds), end
+
+
+def _limits(t: str) -> tuple[str, str]:
+    """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
+    left, at, last = "", 0, ""
+    for m in _READ_ONLY.finditer(t):
+        if m.start() < at:
+            continue
+        spared, end = _spares(t, m)
+        if re.match(r"read|只", m.group(0), re.I) or spared == "all":
+            return "read", m.group(0)
+        if _ONLY_OF_ALL.match(m.group(0)):
+            continue
+        left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)
+    if not last:
+        return "", ""
+    left += t[at:]
+    if _orders(left):
+        return "write", last
+    return "read", last
+
+
 def infer_mode(text: str) -> tuple[str, str]:
     """-> (mode, why). mode is "read" or "write"; why names the words that decided it (or that none did)."""
     t = text or ""
-    m = _READ_ONLY.search(t)
-    if m:
-        return "read", f"says read-only ({m.group(0)!r})"
-    m = _WRITE.search(t) or _weak_edit(t)
+    mode, words = _limits(t)
+    if mode:
+        return mode, f"says read-only ({words!r})" if mode == "read" else f"asks for a change, with a limit ({words!r})"
+    m = _WRITE.search(t) or _weak_edit(t) or _built(t)
     if m:
         return "write", f"asks for a change ({m.group(0)!r})"
     m = _READ.search(t)

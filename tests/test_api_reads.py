@@ -492,6 +492,45 @@ class TestReads(AdapterEnv):
         full = self.ask("job", {"id": rid})
         self.assertEqual((full["job"]["ended_at"], [(s["what"], s["who"]) for s in full["steps"]]), (round(began + 41), [("stopped", "page")]))
 
+    def test_two_versions_of_ccx_do_not_tell_each_other_of_changes_for_ever(self):
+        """#2029: an older page that is still open makes the same rows in another way."""
+        both = [apiread.Seen(self.p), apiread.Seen(self.p)]
+        both[1].form = "older"
+
+        def note(n, value, since=None):
+            return both[n].note([("jobs", {"a": ("p", [n, value]), "b": ("p", [n, 0])}, True)], since)
+        upto = [note(n, 1)[1] for n in (0, 1)]
+        for _ in range(3):
+            for n in (0, 1):
+                self.assertEqual(note(n, 1, upto[n])[1:], (upto[n], []))
+                self.assertEqual(both[n].upto(), upto[n])
+        for n in (0, 1):                                   # a change is told to each of them once
+            _, now, news = note(n, 2, upto[n])
+            self.assertEqual(([k for _, k, _ in news], note(n, 2, now)[2]), (["a"], []))
+        self.assertIsNone(note(1, 2, upto[0])[2])          # where the other stood says nothing here: all of it again
+        for form in "vwxyz":                               # those of long ago go
+            both[1].form = form
+            note(1, 2)
+        with contextlib.closing(both[0]._db()) as db:
+            self.assertEqual({x for x, in db.execute("SELECT form FROM noted")}, set("wxyz"))
+
+    def test_two_pages_opened_in_two_projects_do_not_wake_each_other(self):
+        """Where a page was opened and what was named in it are its own; what is new for everybody still is."""
+        beside = [Path(self.tmp.name) / n for n in ("one", "two", "three")]
+        for d in beside:
+            d.mkdir()
+            (d / "AGENTS.md").write_text("x", encoding="utf-8")
+        apis = [Api(self.p, here=beside[0]), Api(self.p, here=beside[1]), Api(self.p)]
+        apis[2].shared.found["p-x"] = (beside[2], True)
+        upto = [self.ask("look", api=a)["upto"] for a in apis]
+        self.assertEqual([[x["name"] for x in self.ask("look", api=a)["projects"] if x["name"] in ("one", "two", "three")] for a in apis], [["one"], ["two"], ["three"]])
+        for _ in range(2):
+            for n, a in enumerate(apis):
+                got = self.ask("changes", {"since": upto[n]}, api=a)
+                self.assertEqual((got["again"], got["upto"]), ([], upto[n]))
+        projects.save(self.p, {"projects": [{"name": "one", "path": str(beside[0]), "aliases": [], "last_active": time.time()}]})
+        self.assertEqual([self.ask("changes", {"since": u}, api=a)["again"] for u, a in zip(upto, apis)], [["projects"]] * 3)
+
     def test_what_was_seen_by_one_is_still_news_to_the_other(self):
         """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
         rids = [self.record() for _ in range(3)]

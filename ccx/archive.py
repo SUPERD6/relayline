@@ -1069,7 +1069,7 @@ def is_final(record: dict) -> bool:
         return False                       # quota, timeout, stop, kill, blocked, failed check, review issues ...
     res = record.get("result") or {}
     if (not isinstance(res, dict) or res.get("status") != "done"
-            or review_status(record) not in ("passed", "missing", "skipped", "not-independent")
+            or review_status(record) not in ("passed", "missing", "skipped", "not-independent", "part")
             or record.get("stop_requested") or record.get("max_usd")):
         return False
     check = record.get("check")

@@ -50,6 +50,7 @@
     unconfirmed:["回执待核对","Receipt unconfirmed"],
     "not-independent":["不是别家审的，不算审过","Not independent, counts as not reviewed"],
     owed:["还没审","Not reviewed yet"], mutual:["互审：放进主线前要你点头","Reviewed by each other: your word before it goes in"],
+    part:["只审了最后一段","Only the last part reviewed"],
     skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
     self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
     accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]
@@ -723,6 +724,7 @@
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }
+    if (r.undo?.undo_no_copy) b.append(line(t("没有副本，放不回去","No copy, so not put back"),r.undo.undo_no_copy.join("\n"),true));
     if (r.files.length) b.append(reveal(t("助手列出的文件","Reported files"),r.files.join("\n")));
     if (r.checked_tree || r.end_tree || r.tracked_tree) b.append(line(t("交付指纹","Recorded tree"),r.checked_tree || r.end_tree || r.tracked_tree,true));
     if (r.run_id && r.mode==="write") {

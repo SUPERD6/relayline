@@ -19,6 +19,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager, suppress
@@ -26,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist
-from .assessment import check_status, given_up, review_shown, review_status, review_word
+from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
 from .jsonfile import utc_now
@@ -34,12 +35,17 @@ from .paidreview import may_come_back, not_today
 from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
+from .winproc import BACKGROUND
 from .writers import Writer, implementation_writers, review_overlap
 
 LOOK_EVERY_S = 120              # `kick` starts the background look at most this often, sooner for a new debt
 AGAIN_S = 600                   # after a refusal; the quota on record says when it is worth asking before that
 MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
+
+# starts the look and ends: the look is no part of the jobs that the command which asked for it does meanwhile (ccx/nested.py)
+ON_ITS_OWN = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stdout, "
+              f"stderr=sys.stderr, **{BACKGROUND!r})")
 
 HIDDEN_NOTE = ("\nNot in the diff above: {names} (paths from the top of the repository). They are not as they were before this "
                "work, or that cannot be told. The diff leaves them out because git ignores them, because they lie outside the "
@@ -78,8 +84,9 @@ class Stopped(Exception):
         super().__init__("its review was stopped (`ccx stop`); `ccx owed --run` makes it")
 
 
-def agent_around() -> bool:
-    return os.environ.get("CCX_ROLE") == "subagent" or int(os.environ.get("CCX_DEPTH") or 0) > 0
+def agent_around(p: Paths) -> bool:
+    from .nested import inside_job
+    return inside_job(p, sure=True) is not None
 
 
 def _looked(p: Paths) -> Path:
@@ -90,7 +97,7 @@ def kick(p: Paths) -> bool:
     """Start the background look when something is owed and the last look is not just now. Never raises."""
     try:
         have = owed.ids(p)
-        if not have or os.environ.get(OFF) or agent_around():
+        if not have or os.environ.get(OFF):
             return False
         try:
             last = _looked(p).stat().st_mtime
@@ -100,18 +107,18 @@ def kick(p: Paths) -> bool:
         if 0 <= time.time() - last < LOOK_EVERY_S and newest <= last:
             return False
         from .config import load_config
-        if not owed.on(load_config(p)):
+        if not owed.on(load_config(p)) or agent_around(p):
             return False
         _looked(p).touch()
         from .childenv import INBOX
         from .config import ccx_argv
-        from .winproc import BACKGROUND
         env = without_launcher_vars(os.environ)
         for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_PARENT_RUN", "CCX_RUN_ID", "CCX_LEAD", *INBOX):
             env.pop(key, None)
         with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
-            subprocess.Popen([*ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1", "CCX_UNHEARD": "1"}, **BACKGROUND)
+            subprocess.run([sys.executable, "-I", "-S", "-c", ON_ITS_OWN, *ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL,
+                           stdout=log, stderr=subprocess.STDOUT, cwd=p.state, env={**env, OFF: "1", "CCX_UNHEARD": "1"},
+                           timeout=30, **BACKGROUND)
         return True
     except Exception:  # noqa: BLE001 — a review that waits must not break the command that looked for it
         return False
@@ -305,7 +312,7 @@ def _said_there(p: Paths, later: dict) -> dict | None:
     """What the review of a run that went on with the work says of the whole of it, this run's part included. None: it
     has none, so this run needs its own. NotNow while that one is still to come."""
     from .standby import cut_at
-    rid, status, said = later["run_id"], review_status(later), later.get("review") or {}
+    rid, status, said = later["run_id"], own_review(later), later.get("review") or {}
     if owed.undone(p, rid):                               # `ccx undo` takes back the whole chain and marks the one run
         return {"verdict": "not-run", "error": f"the change was taken back with run {rid} before anybody reviewed it"}
     waits = waitlist.listed(p).get(rid)                   # without a time: its window was closed, or the power just came back
@@ -513,8 +520,12 @@ class _Copy:
             if failed:
                 raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
             return got
+        from .changed import key_file_notes, key_files, left_out
         names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
-        return names, self.git("-c", "core.quotepath=off", "diff", start, end)
+        keys = key_files(self.top, start, end, self.snap)
+        if keys is None:
+            raise RuntimeError("the kept change cannot be read (git diff)")
+        return names, key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
 
     def unseen(self, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
@@ -659,7 +670,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     from .queuerules import why_no_more
     from .request import Request
     from .review import fix_rereview
-    from .workspace import write_end_tree
+    from .workspace import run_snapshot, write_end_tree
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
@@ -680,7 +691,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
-                          whole_task=delegate.all_asked(p, rec) if rec.get("went_on") else None,
+                          whole_task=delegate.asked_here(p, rec, run_snapshot(p, rec)),
                           **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
             jobcost.later(p, req, rec, rec)
             if _capped(req, rec, "fix round"):

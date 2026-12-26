@@ -13,4 +13,5 @@
 - `ccx undo --apply` that did its work but had to leave a file (no copy of it, git told not to look at it, ignored at the start) ends with
   exit code 2 too. The page calls that done, and names what stayed.
 - The page no longer ends an undo that takes longer than 90 seconds. It and `ccx undo RUN` say beforehand when `--apply` would be refused, for every reason.
-- When a file without a copy stayed, that is on the record too (`undone.json`), so that nobody is told later that all of it went.
+- When a file without a copy stayed, that is on the record too (`undone.json`), so that nobody is told later that all of it went. The page names it, and such an
+  undo can be taken back like any other.

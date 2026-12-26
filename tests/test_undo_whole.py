@@ -12,7 +12,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui, undoback, workspace  # noqa: E402
+from ccx import filemoves, ui, undoback, viewdata, viewreader, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.untracked import MARKS_MAX  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
@@ -174,12 +174,13 @@ def test_a_big_file_is_put_back_run_by_run(proj):  # noqa: F811
     assert all(json.loads((proj.runs / x / "undone.json").read_text(encoding="utf-8"))["as_before"] is True for x in (first, second))
 
 
-def test_files_past_the_number_that_is_marked(proj):  # noqa: F811
+def test_files_past_the_number_that_is_read(proj):  # noqa: F811
     """What a run did to them is seen like in any other: put back run by run, refused when somebody wrote there since."""
     (proj.work / "many").mkdir()
     proj.put({**{f"many/{i:04}": b"." for i in range(MARKS_MAX)}, "z1.txt": b"one\n", "z2.txt": b"two\n", "z3.txt": b"three\n", ".zkey.pem": SECRET})
+    os.utime(proj.work / "z3.txt", (1e9, 1e9))
     before = everything_of(proj)
-    first = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt')")
+    first = write(proj, "import os, shutil\nshutil.copy2('z3.txt', 'z1.txt'); os.remove('z2.txt')")       # with the old time of the other
     between = everything_of(proj)
     second = write(proj, "open('z1.txt','a').write(' twice'); open('a.txt','w').write('A')")
     assert undo(proj, second)[1]["restore"] == ["a.txt", "z1.txt"]
@@ -191,11 +192,12 @@ def test_files_past_the_number_that_is_marked(proj):  # noqa: F811
     run = write(proj, "open('z1.txt','w').write('gone wrong'); open('a.txt','w').write('A')")
     proj.put({"z1.txt": b"mine\n"})
     refused(proj, run, "z1.txt")
-    f = proj.runs / run / "undo.json"                                       # as an older ccx wrote it down
+    f = proj.runs / run / "undo.json"                                       # an older ccx had no mark of it: it is named
     snap = json.loads(f.read_text(encoding="utf-8"))
-    assert snap.pop("rest") == [] and snap["untracked_marks"].pop("z1.txt") and snap["end_marks"].pop("z1.txt")
+    assert snap["untracked_marks"].pop("z1.txt") and snap["end_marks"].pop("z1.txt")
     f.write_text(json.dumps(snap), encoding="utf-8")
-    refused(proj, run, "z1.txt")
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and out["applied"] is True and "z1.txt" in out["cannot_undo"] and "z3.txt" not in out["cannot_undo"], out
 
 
 @pytest.mark.parametrize("name", ["notes.txt", "a.txt"])
@@ -217,6 +219,18 @@ def test_what_has_no_copy_stays_on_the_record(proj):  # noqa: F811
     code, out = undo(proj, run, "--apply")
     note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
     assert code == 2 and out["applied"] is True and note["not_restored"] == [".env"] and note["as_before"] is False
+
+
+def test_what_was_written_later_and_has_no_copy_is_named_and_does_not_make_it_half_an_undo(proj):  # noqa: F811
+    proj.put({".env": SECRET})
+    run = write(proj, "open('a.txt','w').write('A')")
+    (proj.work / ".env").write_text(SECRET.decode() + "more", encoding="utf-8")
+    code, out = undo(proj, run, "--apply")
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert code == 2 and out["applied"] is True and note["no_copy"] == [".env"] and not note.get("not_restored")
+    rec = {"run_id": run, "mode": "write", "state": "done"}
+    said = viewdata.undo_state(viewreader.Reader(Paths(proj.hub)), rec)[1]
+    assert said["undo_no_copy"] == [".env"] and "as_before" not in said and "undo_left" not in said
 
 
 def test_only_the_spelling_of_its_name_was_changed(proj):  # noqa: F811
