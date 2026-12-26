@@ -155,17 +155,26 @@ def _entry(row: tuple[bytes, bytes]) -> str:
     return os.fsdecode(b"%s %s 0" % row)
 
 
-def staged_by_runs(repo: Path, start: str | None, ends: str | None, index) -> dict[str, str]:
-    """{name: its entry in the index as the runs began} of those that they gave another one, which is there still.
+def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, str]:
+    """{name: its entry in the index before that} of those that these `runs` (their undo.json, first to last) gave another one,
+    which is there still. What somebody staged between two of them is not theirs, and it is as far back as this goes.
     `index(names)`: {name: its entries} now."""
-    if not start or not ends or start == ends:
+    if not all(s.get("index_began") and s.get("end_index") for s in runs):         # then nobody can tell whose it is
         return {}
-    out, said = {}, _git(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--diff-filter=MT", start, ends).split(b"\0")
-    now = index([os.fsdecode(n) for n in said[1::2]]) or {}
-    for row, name in zip(said[::2], said[1::2]):
-        was_mode, mode, was, blob, _ = row[1:].split()
-        if b"160000" not in (was_mode, mode) and now.get(n := os.fsdecode(name)) == [_entry((mode, blob))]:
-            out[n] = _entry((was_mode, was))
+    names = set()
+    for snap in runs:
+        names |= {os.fsdecode(n) for n in _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", snap["index_began"], snap["end_index"]).split(b"\0") if n}
+    now = {n: x[0] for n, x in (index(sorted(names)) or {}).items() if len(x) == 1 and not x[0].startswith("160000")} if names else {}
+    trees = [[_rows(repo, snap[k], sorted(now)) for k in ("index_began", "end_index")] for snap in reversed(runs)] if now else []
+    out = {}
+    for n, entry in now.items():
+        at = entry
+        for was, left in trees:
+            if at != (_entry(left[n]) if n in left else ""):                       # somebody's own from here on
+                break
+            at = _entry(was[n]) if n in was else ""
+        if at and at != entry:
+            out[n] = at
     return out
 
 

@@ -1238,8 +1238,9 @@ def _index_tree(top: Path) -> str | None:
     if rc != 0 or not real:
         return None
     src = Path(real) if Path(real).is_absolute() else top / real
-    d = tempfile.mkdtemp(prefix="ccx-index-")
+    d = ""
     try:
+        d = tempfile.mkdtemp(prefix="ccx-index-")
         if src.is_file():
             shutil.copy2(src, Path(d) / "index")
         r = subprocess.run([git_exe(top), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
@@ -1249,7 +1250,8 @@ def _index_tree(top: Path) -> str | None:
     except OSError:
         return None
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        if d:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _unborn(snap: dict) -> bool:
@@ -3430,8 +3432,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     restaged = {}
     if piece is None and ends and _git(repo, "rev-parse", "HEAD")[1] == snap.get("head"):         # `git add -A`, say, of what it did not write
         with suppress(OSError, subprocess.CalledProcessError):
-            restaged = undoback.staged_by_runs(repo, index_start, snaps[ended_by[-1]].get("end_index"), lambda names: _undo_index(repo, names))
+            restaged = undoback.staged_by_runs(repo, of_group, lambda names: _undo_index(repo, names))
             restaged = {n: x for n, x in restaged.items() if n not in {*restore, *unstage, *joined_in, *left}}
+    stays_staged = "" if not restaged or restore or new_files or unstage or loose or joined_in else (          # nothing is touched for that alone
+        f"what the run staged stays staged, `git restore --staged <file>` takes it out: {_names(sorted(restaged))}")
+    restaged = {} if stays_staged else restaged
     planned = [x for x in unstage if x not in unknown and x not in folders]
     # Include entries left alone after the run and entries outside --piece. Their paths are still in the index.
     conflicts = _index_conflicts([r for r in restore if r not in unknown], added.difference(planned))
@@ -3539,6 +3544,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["warning"] += f". Folders now occupy these staged paths, so --apply refuses: {_names(folders)}"
     if conflicts:
         out["warning"] += f". --apply refuses, because putting these back would remove a git index entry that is to stay: {_names(conflicts)}"
+    if restaged and "warning" in out:
+        out["warning"] += f". The run staged these files besides its own; what was staged of them before is staged again, the files stay as they are: {_names(sorted(restaged))}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
@@ -3585,7 +3592,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         msg = ("nothing to put back or move: " + ("what differs from before the run appeared or changed after it ended and "
                f"is left as it is: {_names([*left, *left_ends])}. " if left or left_ends else "")
                + (not_looked_at + ". " if hidden else "") + (one_file + ". " if one_file else "")
-               + "".join(x + ". " for x in (ignored_left(ignored_then) if ignored_then else "", *no_copy.values()) if x))
+               + "".join(x + ". " for x in (ignored_left(ignored_then) if ignored_then else "", *no_copy.values(), stays_staged) if x))
         msg += _wrong_anyway(p, run_id, out, apply and wrong)
         out["nothing_to_undo"] = msg
         if (apply or grant_preview) and (hidden or "cannot_undo" in no_copy):         # asked to, and it left something that stays
@@ -3594,7 +3601,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     elif not (restore or new_files or unstage or own_hand):
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
-        said = [*no_copy.values(), *([ignored_left(ignored_then)] if ignored_then else [])]
+        said = [*no_copy.values(), *([ignored_left(ignored_then)] if ignored_then else []), *([stays_staged] if stays_staged else [])]
         out["nothing_to_undo"] = (". ".join(["nothing to put back or move", *said]) if said else
                                   "this run left no changed or new files: there is nothing to undo")
         if not all_seen:

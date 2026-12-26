@@ -100,6 +100,74 @@ def test_staged_between_two_rounds_of_the_same_work(proj):  # noqa: F811
     assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
 
 
+@pytest.mark.parametrize("adds", [False, True])
+def test_staged_between_two_rounds_of_a_file_that_the_work_never_touches(proj, adds):  # noqa: F811
+    """With `git add -A` in the second round, too: what the person had staged is as far back as it goes."""
+    start(proj)
+    proj.put({"b.txt": b"b\n", "c.txt": LINES})
+    proj.git("add", "b.txt", "c.txt")
+    proj.git("commit", "-qm", "b, c")
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = staged(proj, "c.txt")
+    write(proj, "open('b.txt','w').write('B')" + ("; import subprocess; subprocess.run(['git','add','-A'])" if adds else ""),
+          "resume", run, "--mode", "write", "--review", "off", "go on")
+    assert (staged(proj, "c.txt") == held) is not adds
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and (proj.work / "b.txt").read_bytes() == b"b\n", out
+    assert staged(proj, "c.txt") == held and "mine" in held and (proj.work / "c.txt").read_bytes() == LINES, out
+
+
+ADDS = "import subprocess; subprocess.run(['git','add','-A'])"
+
+
+def go_on(proj, run, code):
+    write(proj, code, "resume", run, "--mode", "write", "--review", "off", "go on")
+
+
+def test_a_run_that_only_staged_what_was_there(proj):  # noqa: F811
+    """No file is the run's: nothing is touched, and it is said, before and with --apply."""
+    start(proj)
+    person(proj.work, "a.txt", 30, b"mine\n")
+    run = proj.run_it(ADDS)[0]["run_id"]                      # "no_changes": not a run that `write` takes
+    held = proj.git("ls-files", "-s")
+    for how in ([], ["--apply"]):
+        code, out = undo(proj, run, *how)
+        assert "stays staged" in out["nothing_to_undo"] and "a.txt" in out["nothing_to_undo"] and proj.git("ls-files", "-s") == held, out
+
+
+def test_what_somebody_staged_later_is_no_run_s_though_a_run_had_staged_the_same(proj):  # noqa: F811
+    start(proj)
+    person(proj.work, "a.txt", 30, b"mine\n")
+    run = write(proj, "open('b.txt','w').write('b'); " + ADDS)
+    proj.git("restore", "--staged", "a.txt")
+    go_on(proj, run, "open('c.txt','w').write('c')")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and staged(proj) == held and "mine" in held and not (proj.work / "b.txt").exists(), out
+
+
+def test_taken_out_of_the_index_by_one_round_and_put_in_by_another(proj):  # noqa: F811
+    start(proj)
+    person(proj.work, "a.txt", 30, b"staged\n")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    person(proj.work, "a.txt", 30, b"not staged\n")
+    run = write(proj, "open('b.txt','w').write('b'); import subprocess; subprocess.run(['git','rm','-q','--cached','-f','a.txt'])")
+    go_on(proj, run, "open('c.txt','w').write('c'); " + ADDS)
+    assert "not staged" in staged(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and staged(proj) == held and b"not staged" in (proj.work / "a.txt").read_bytes(), out
+
+
+def test_no_room_for_a_copy_of_the_index_costs_no_undo(proj, monkeypatch):  # noqa: F811
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("tempfile.mkdtemp", full)
+    assert workspace._index_tree(proj.work) is None
+
+
 @pytest.mark.parametrize("where", [10, 30])
 def test_a_file_that_git_did_not_track_before(proj, where):  # noqa: F811
     proj.put({"notes.txt": LINES})
@@ -124,6 +192,8 @@ def test_the_run_staged_a_file_that_it_did_not_write(proj):  # noqa: F811
     was = (proj.work / "a.txt").read_bytes()
     run = write(proj, "open('b.txt','w').write('B'); import subprocess; subprocess.run(['git','add','-A'])")
     assert proj.git("ls-files", "-s") != held
+    code, out = undo(proj, run)
+    assert "staged again" in out["warning"] and "a.txt" in out["warning"], out
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == was and proj.git("ls-files", "-s") == held, out
 
