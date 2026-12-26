@@ -64,7 +64,7 @@ def test_an_ignored_file_that_loosening_gitignore_made_untracked_is_not_moved_as
     end(repo, p, run_dir, [".gitignore", "new.txt"])
     dry = undo(p, RID)
     assert dry["move_aside"] == ["new.txt"] and dry["restore"] == [".gitignore"]
-    assert dry["left_ignored"] == [secret] and "ignored by git when the run started" in dry["warning"]
+    assert dry["left_ignored"] == [secret] and "or did when the run started" in dry["warning"]
     out = undo(p, RID, apply=True)
     assert out["applied"] and read(repo / secret) == "token\n" and not (repo / "new.txt").exists()
     assert read(trash(repo) / "new.txt") == "the run's own new file\n" and not (trash(repo) / secret).exists()
