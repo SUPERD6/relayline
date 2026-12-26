@@ -43,6 +43,7 @@ from .writers import Writer, implementation_writers, review_overlap
 LOOK_EVERY_S = 120              # `kick` starts the background look at most this often, sooner for a new debt
 AGAIN_S = 600                   # after a refusal; the quota on record says when it is worth asking before that
 MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
+REPOSITORY = "160000"           # git's mode of a repository inside another one
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
 
 # starts the look and ends: the look is no part of the jobs that the command which asked for it does meanwhile (ccx/nested.py)
@@ -319,27 +320,28 @@ def _shown(p: Paths, rec: dict, note: dict, snap: dict, at: _Copy, start: str | 
     asked = Path(note.get("asked") or rec.get("cwd") or note["cwd"])
     its_own = beside if worktree_repo(note["cwd"]) else named_beside(p, rec, Path(note["cwd"]), asked, snap, beside, [*change[0], *at.all_inside()])
     if start is None:
-        if show := [n for n in beside if (n in its_own or n in at.kept) and at.has_text(n)]:
+        if show := [n for n in hidden if (n in its_own or n in at.kept) and at.has_text(n)]:
             change = at.change(None, end, show)
             hidden = [n for n in hidden if n not in change[0]]
     else:
-        hidden = [n for n in hidden if n not in its_own or not at.has_text(n, end)]
+        then = at.files(end)
+        hidden = [n for n in hidden if n not in its_own or then.get(n, "").startswith(REPOSITORY)]
         if hidden:
             change = at.change(start, end, leave=hidden)
     words, _, listed = own_words(p, rec)
+    tops = [str(snap["repo"]), str(asked)[:-len(at.inside)] if at.inside else str(asked)]
     return {"change": change, "hidden": hidden, "in_doubt": bool(hidden) and (
-        not listed or any(n in its_own or n not in beside for n in hidden) or _may_be_named(hidden, words, at.inside, change[0]))}
+        not listed or any(n in its_own or n not in beside for n in hidden) or _may_be_named(hidden, words, at.inside, tops, change[0]))}
 
 
-def _may_be_named(hidden: list[str], words: set[str], inside: str, shown: list[str]) -> bool:
+def _may_be_named(hidden: list[str], words: set[str], inside: str, tops: list[str], shown: list[str]) -> bool:
     """Does one of these names, as the work wrote them, look like one of `hidden` or like a file in it (a repository of its own),
-    and not like a file that was shown?"""
-    for word in words:
-        word = word.replace("\\", "/")
-        full = word if os.path.isabs(word) or word[1:2] == ":" else posixpath.normpath(inside + word)
-        seen = ["/" + x.casefold().strip("/") for x in (word, full)]
-        if not any(seen[1].endswith("/" + n.casefold()) for n in shown) and any(
-                x.endswith("/" + n.casefold()) or f"/{n.casefold()}/" in x for x in seen for n in hidden):
+    and is not that of a file that was shown? `inside`: the run's folder, from the repository's top; `tops`: that one, in full."""
+    given, tops = {n.casefold() for n in shown}, [x.replace("\\", "/").rstrip("/").casefold() + "/" for x in tops]
+    for word in (x.replace("\\", "/").casefold() for x in words):
+        full = posixpath.normpath(word if os.path.isabs(word) or word[1:2] == ":" else inside.casefold() + word)
+        full = next((full[len(top):] for top in tops if full.startswith(top)), full)
+        if full not in given and any(f"/{x.strip('/')}/".endswith(f"/{n}/") or f"/{n}/" in f"/{full}/" for x in (word, full) for n in map(str.casefold, hidden)):
             return True
     return False
 
@@ -521,10 +523,12 @@ class _Copy:
         inside = os.path.relpath(cwd, repo)
         self.cwd = self.top if inside.startswith("..") or os.path.isabs(inside) else self.top / inside
         self.inside = "" if self.cwd == self.top else inside.replace(os.sep, "/") + "/"
+        from .untracked import marks_of_changed
         marks, ended = snap.get("untracked_marks") or {}, snap.get("end_marks") or {}
         # files of the start that git did not track: as they were, or told apart by `changes`, or by nobody (no mark)
         self.old = {n.rstrip("/") for n in snap.get("untracked") or [] if (was := marks.get(n)) is None or isinstance(was, str) or ended.get(n) == was}
         self.moved = [n for n in snap.get("untracked") or [] if n.rstrip("/") not in self.old]
+        self.marks = marks_of_changed(marks, self.moved)
         self.end = str(note["tree"])
         # a mark by write time says nothing about a copy (`change` gives one to those it knows of)
         self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
@@ -567,10 +571,8 @@ class _Copy:
         """What the whole of the work changed in the run's folder."""
         return [n for n in self.differ(self.base, self.end) if n.startswith(self.inside)]
 
-    def has_text(self, name: str, tree: str | None = None) -> bool:
-        """A file or a link, or one that is gone: no repository of its own, of which only the name is kept. In the folder (`show`) or in `tree`."""
-        if tree:
-            return not self.files(tree).get(name, "").startswith("160000")
+    def has_text(self, name: str) -> bool:
+        """A file or a link in the folder (`show`), or one that is gone: no repository of its own, of which only the name is kept."""
         from .untracked import untracked_changed
         f = self.top / name
         return f.is_symlink() or f.is_file() or untracked_changed(self.snap).get(name) == "gone"
@@ -604,20 +606,21 @@ class _Copy:
             from .changed import changes
             from .untracked import real_names
             self.show(end)
-            if self.moved:                                # told by a mark that no file has; not one that somebody changed after `end`
+            if self.moved:                                # not one that somebody changed after `end`: whether it was changed before, nobody knows
                 then, last = self.files(end), self.files(self.end)
-                self.snap["untracked_marks"].update({raw: "changed" if then.get(n) == last.get(n) else None
-                                                     for raw, n in real_names(self.moved).items()})
+                self.snap["untracked_marks"].update({raw: mark if then.get(n) == last.get(n) else None
+                                                     for raw, n in real_names(self.moved).items() for mark in [self.marks.get(raw)]})
             failed: list[str] = []
             got = changes(self.cwd, self.snap, failed, also=also)
             if failed:
                 raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
             return got
         from .changed import key_file_notes, key_files, left_out
-        start = self.without(leave, start, end) if leave else start
-        keys = key_files(self.top, start, end, self.snap)
+        keys = key_files(self.top, start, end, self.snap)     # before `leave`: a key's text may be in another file by now
         if keys is None:
             raise RuntimeError("the kept change cannot be read (git diff)")
+        if leave:
+            start, keys = self.without(leave, start, end), [x for x in keys if any(n and n not in leave for n in x)]
         return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
 
     def unseen(self, start: str | None, end: str, shown: list[str]) -> list[str]:
@@ -628,7 +631,7 @@ class _Copy:
         if start is not None:
             began, then = self.files(self.base), self.files(end)
             return [n for n in shown if n not in began and (not n.startswith(self.inside) and n not in self.kept
-                                                           or then.get(n, "").startswith("160000") and n not in self.old)]
+                                                           or then.get(n, "").startswith(REPOSITORY) and n not in self.old)]
         there, left = self.old.union(shown), self.files(end) if self.moved else {}
         old = [n for n in untracked_changed(self.snap) if n not in shown]
         old += [n for n in real_names(self.moved).values() if n not in left and n not in shown]          # gone; git's diff has none of these

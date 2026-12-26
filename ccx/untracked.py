@@ -139,6 +139,11 @@ def real_names(names: list[str]) -> dict[str, str]:
     return {n: unquoted(n) for n in names if _readable(n)}
 
 
+def marks_of_changed(marks: dict, names: list[str]) -> dict[str, str]:
+    """{name: a mark no file has}, so that `untracked_changed` says of them in a copy that they changed. Not of one whose folder was a link."""
+    return {n: "changed" for n in names if not _was_behind(marks.get(n))}
+
+
 def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}. Of more than MARKS_MAX files the rest are
     not read. (An older ccx left those out: they are told by a later write time alone.)"""

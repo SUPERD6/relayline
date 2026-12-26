@@ -1737,6 +1737,37 @@ class TestTwoCompaniesWroteIt(Late):
                 _, look = self.beside_the_folder(["in.py", said], {}, self.new_repository("../vendor/x"))
                 review, prompt = look()
                 self.assertEqual((review, "Not in the diff above: `vendor/x` (" in prompt), (IN_DOUBT, True))
+        _, look = self.beside_the_folder(["../old.py", "../lib/old.py"], {"../old.py": "old = 2\n"}, self.new_repository("../lib"))
+        self.assertEqual(look()[0], IN_DOUBT)                             # one of the same name was shown
+
+    def two_wrote(self, first, second, said=None):
+        """The prompts of the reviews of what two companies wrote in `sub`, one after the other, and what came of them."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        self.steps("codex", {"files": {"one.py": ONE, **first}, "quota": True})
+        self.steps("claude", {"files": {"two.py": TWO, **second}})
+        rec = self.write("--no-worktree", "--cwd", str(sub))[1]
+        self.assertEqual(len(rec["written"] or []), 2)
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+        self.bring_back("codex")
+        got = self.pay(rec["run_id"])[0]
+        return [x["prompt"] for x in self.reviews()], got["review"]
+
+    def test_a_key_that_got_another_name_between_two_parts_is_shown_to_nobody(self):
+        key = "TOKEN=not-a-real-one-1234567890\n"
+        prompts, _ = self.two_wrote({"../.env": key}, {"../.env": None, "settings.txt": key})
+        self.assertEqual([("not-a-real-one" in x, ".env" in x) for x in prompts], [(False, True), (False, True)])
+
+    def test_the_second_part_has_what_the_run_named_beside_its_folder_and_no_other(self):
+        prompts, review = self.two_wrote({"../a.txt": "from the first"}, {"../own.py": "own = 1\n", "../a.txt": "from the second", "../b.txt": "new in the second"},
+                                         ["../own.py"])
+        self.assertEqual([("+own = 1" in x, "+from the" in x, "+new in the" in x) for x in prompts], [(False, False, False), (True, False, False)])
+        self.assertIn("`a.txt`, `b.txt` (", prompts[1])
+        self.assertEqual(review, IN_DOUBT)
 
     def test_a_file_beside_the_folder_that_is_in_git_at_the_end_is_shown(self):
         """As in a review made at once: git's own diff has it then."""

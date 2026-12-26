@@ -79,11 +79,12 @@ something in the end, the other reviews that once both can work again, and it st
   gc`). A review that comes later than that cannot be made; the work stays marked. Outside git nothing can be kept.
 - `review.mode tests` is not covered.
 - What somebody else edits in the same folder while a run works, or while its check runs, counts as the run's own.
-- Ignored files the agent added by force, repositories of their own, and files outside the folder it worked in that git does not track and
+- New repositories inside this one, and files outside the folder it worked in that git does not track and
   that it did not name as its own are not in the diff of a late review: the text of another session's file goes to nobody. The reviewer is
   told their names, and the review names them too. When one of them may be part of the work, a pass is in doubt and does not count: look at
   those files yourself. (A new file outside the folder is taken for somebody else's when the run said what it changed and did not name it.)
-- Of a large untracked file that changed, and of those after the first 5000, the reviewer is given the beginning as it is now; what was in it before is not known.
+- Of a large untracked file that changed, and of those after the first 5000, the reviewer is given the beginning as it is now; what was in it before is not known. When two
+  companies wrote the change and it changed again after the first one, the reviewer of the first part is told its name only, and a pass is in doubt.
 - An ignored file that the second company moves or copies into the work under another name counts as written by that one.
 - While it is on, every run that may write files has git store the new and changed ones at least twice, and once more
   for each run it goes on from or agent that takes over (at most a minute each): noticeable with big files that `.gitignore` does not leave out.
