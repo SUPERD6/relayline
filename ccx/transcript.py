@@ -95,7 +95,7 @@ def _begun_key(text: str, at: int) -> int:
         row, at = m[1], m.end()
         if heads := [*_HEAD_OF_KEY.finditer(row)]:       # of a key on one line the key itself comes after them
             row = " " * heads[-1].end() + row[heads[-1].end():]
-            if not _ROW_OF_KEY.search(row):
+            if m.start(1) > m.start() or not _ROW_OF_KEY.search(row):
                 continue
         first, last_word = w.start() if (w := _WORD.search(row)) else len(row), len(row) - (x.start() if (x := re.search(r"\w", row[::-1])) else 0)
 

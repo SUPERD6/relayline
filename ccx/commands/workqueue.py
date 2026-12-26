@@ -1331,7 +1331,8 @@ def _cut_short(rec: dict | None) -> str | None:
     if not rec.get("result") and rec.get("kind") not in PRESSURE_KINDS:
         return "~"
     tries = ledger.attempts_of(rec)
-    return next((str(after.get("started_at") or "~") for x, after in zip(tries[-2::-1], tries[:0:-1]) if x.get("kind") in ("timeout", "error")), None)
+    ended = [n for n, x in enumerate(tries, 1) if x.get("kind") in ("timeout", "error")]
+    return str([*tries, {}][ended[-1]].get("started_at") or "~") if ended else None
 
 
 def _left_by(rec: dict) -> list[tuple[int, str, str]]:

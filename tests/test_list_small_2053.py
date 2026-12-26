@@ -155,7 +155,7 @@ class TestWhatATryThatWasEndedLeftRunning(ListEnv):
     def waits(self, slow, out):
         self.assertEqual((len(self.asked("slow")), self.item(slow)["status"]), (1, "todo"), out)
         said = [r["skipped"] for r in out["results"] if r["id"] == slow and "skipped" in r]
-        self.assertRegex(said[-1], r"python\S* \(\d+\)")
+        self.assertRegex(said[-1], r"(?i)python\S* \(\d+\)")
         self.assertIn("`ccx q run` goes on once it has ended", said[-1])
 
     def ends(self, folder=None):
@@ -293,6 +293,14 @@ class TestOneMoreTry(ListEnv):
         self.assertEqual((self.state(i), len(self.asked("hard"))), (["failed"], 4))
 
 
+@pytest.mark.parametrize("kinds,result,until", [
+    (["timeout"], None, "~"), (["timeout"], {"status": "done"}, "~"), (["error", "ok"], {"status": "failed"}, "t2"), (["quota"], None, None),
+    (["quota", "ok"], {"status": "failed"}, None), (["ok"], {"status": "failed"}, None), (["error", "timeout", "ok"], {"status": "failed"}, "t3")])
+def test_until_when_what_it_began_counts(kinds, result, until):
+    rec = {"kind": kinds[-1], "result": result, "attempts": [{"kind": k, "started_at": f"t{n}"} for n, k in enumerate(kinds, 1)]}
+    assert workqueue._cut_short(rec) == until
+
+
 def same(one, two):
     return nod._try({}, one)["same"] == nod._try({}, two)["same"]
 
@@ -401,7 +409,8 @@ def test_of_a_key_without_its_end_nothing_is_left(before, newline):
 
 @pytest.mark.parametrize("before", PREFIXES)
 @pytest.mark.parametrize("kind,head", [("PRIVATE KEY", []), ("RSA PRIVATE KEY", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF", ""]),
-                                       ("PGP PRIVATE KEY BLOCK", [""]), ("PGP PRIVATE KEY BLOCK", ["Version: GnuPG v2", "Comment: made by hand", ""])])
+                                       ("PGP PRIVATE KEY BLOCK", [""]), (
+    "PGP PRIVATE KEY BLOCK", ["Comment: Fingerprint:\t0123456789ABCDEF0123456789ABCDEF01234567", ""]), ("PGP PRIVATE KEY BLOCK", ["Version: GnuPG v2", "Comment: made by hand", ""])])
 def test_nor_where_every_line_has_something_before_it(before, kind, head):
     """The blank line and the headers of a key too. A long key counts as cut off although its last line is there."""
     for size, end in ((700, False), (9000, True)):
