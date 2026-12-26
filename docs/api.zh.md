@@ -450,6 +450,7 @@ ccx 认识的一个项目。
 | `last_at` | `time`, 可能没有 | 最近一次有动静 |
 | `git` | `flag`, 可能没有 | 是不是 Git 仓库 |
 | `open` | `number`, 可能没有 | 没结束的活有几件 |
+| `here` | `flag`, 可能没有 | 网页就是在它里面打开的 |
 
 ### `worker`
 
@@ -620,6 +621,7 @@ ccx 认识的一个项目。
 | `why_say` | `text`, 可能没有 | 同一个意思，写成一句带数字的话 |
 | `reviewer` | `worker`, 可能没有 | 谁审；没有就看 why_review |
 | `why_review` | `word:why_review` | 为什么由它审，或为什么不审 |
+| `check` | `text`, 可能没有 | 做完后 ccx 跑哪个检查，写它的名字；没有就是不跑，ccx 自己什么都不测 |
 | `cost` | `money` | 大概花多少，不算审查 |
 | `why_cost` | `word:why_cost` | 这个数怎么来的，或为什么没有 |
 | `cost_low` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个少 |
@@ -756,9 +758,10 @@ ccx 认识的一个项目。
 |---|---|
 | `named` | 你点名的 |
 | `big` | 大改动要别家审 |
-| `if_big` | 改动小就只跑测试，大了才由这家审 |
+| `if_big` | 改动小就不另请人审，大了才由这家审 |
+| `no_check` | 没有检查能说明做得对不对，所以小改动也审 |
 | `always` | 你设了每次都审 |
-| `small` | 小改动只跑测试 |
+| `small` | 小改动不另请人审 |
 | `told_not_to` | 你说不用审 |
 | `read` | 不改文件 |
 | `none_free` | 现在没有别家能审 |

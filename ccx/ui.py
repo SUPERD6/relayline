@@ -114,6 +114,7 @@ from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a se
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
+SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
 VERDICTS_TO_KNOW = 30         # verdicts before "how much was saved" is worth a number
@@ -3559,6 +3560,13 @@ class UI:
         self.last_beat = now or time.time()
         self.hidden = bool(hidden)
 
+    def woke(self, slept: float) -> None:
+        """The time the computer slept is not held against the page, which could not say anything then either."""
+        now = time.time()                                  # its first word after the sleep may be here already
+        self.started = min(now, self.started + slept)
+        if self.last_beat:
+            self.last_beat = min(now, self.last_beat + slept)
+
     def idle_for(self, now: float | None = None) -> float:
         now = now or time.time()
         return now - (self.last_beat or self.started)
@@ -3575,7 +3583,11 @@ class UI:
     def _watch(self):
         from .latereview import kick
         observed, looked = 0.0, time.time()
+        turn = looked
         while not self._done.wait(1.0):
+            turn, before = time.time(), turn
+            if turn - before > SLEPT_S:
+                self.woke(turn - before)
             with self.lock:
                 self._drop_expired(time.time())
             if not self.workbench and not self.chat and time.time() - observed >= 5:
