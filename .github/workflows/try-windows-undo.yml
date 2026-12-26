@@ -18,7 +18,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_api_writes.py tests/test_waiting.py tests/test_onlyperson.py
+        tests/test_waiting.py tests/test_autonomy.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
