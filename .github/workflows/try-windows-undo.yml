@@ -18,7 +18,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_api_reads.py tests/test_api_writes.py tests/test_filemoves.py tests/test_folders_no_git.py tests/test_handdown_1834.py tests/test_project_close.py tests/test_snapshots_1872.py tests/test_ui.py tests/test_ui_undo_partial_892.py tests/test_undo_backup_1471.py tests/test_undo_bad_untracked_964.py tests/test_undo_chain_gap_890.py tests/test_undo_exact.py tests/test_undo_gone_staged_1210.py tests/test_undo_ignored_before_1222.py tests/test_undo_in_project.py tests/test_undo_landed.py tests/test_undo_long_paths_1467.py tests/test_undo_non_ascii.py tests/test_undo_posix_1491.py tests/test_undo_record_969.py tests/test_undo_shared_dir_833.py tests/test_undo_staged_896.py tests/test_undo_unborn_1237.py tests/test_undo_whole.py tests/test_who_changed.py
+        tests/test_api_reads.py tests/test_api_writes.py tests/test_filemoves.py tests/test_folders_no_git.py tests/test_handdown_1834.py tests/test_project_close.py tests/test_snapshots_1872.py tests/test_ui.py tests/test_ui_undo_partial_892.py tests/test_undo_backup_1471.py tests/test_undo_bad_untracked_964.py tests/test_undo_chain_gap_890.py tests/test_undo_exact.py tests/test_undo_gone_staged_1210.py tests/test_undo_ignored_before_1222.py tests/test_undo_in_project.py tests/test_undo_landed.py tests/test_undo_long_paths_1467.py tests/test_undo_non_ascii.py tests/test_undo_posix_1491.py tests/test_undo_record_969.py tests/test_undo_shared_dir_833.py tests/test_undo_staged_896.py tests/test_undo_unborn_1237.py tests/test_undo_whole.py tests/test_untracked_edit_1558.py tests/test_late_review.py tests/test_who_changed.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
