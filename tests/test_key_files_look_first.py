@@ -223,14 +223,21 @@ class TestAccept(OwnEnv):
     def test_two_pieces_in_one_worktree(self):
         q, wt = self.one()
         q2 = self.another(q, "continued", commit_it)
-        self.assertIn(".env", self.stopped(q))
+
+        def in_the_project():
+            return ".env" in git(self.work, "log", "--name-only", "--format=").split() or (self.work / ".env").exists()
+        self.assertIn(".env", self.stopped(q2))
+        out, code = self.take(q)                             # as it ended: the later piece's commit stays out
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertFalse(in_the_project())
         why = self.stopped(q2)
+        self.assertIn(".env", why)
         self.assertIn("not in the project yet", why)
+        self.assertFalse(in_the_project())
         git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
-        for i in (q, q2):
-            out, code = self.take(i)
-            self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [i]), out)
-        self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
+        out, code = self.take(q2)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q2]), out)
+        self.assertFalse(in_the_project())
 
     def test_an_earlier_piece_you_rejected_does_not_hide_it(self):
         q, wt = self.one()
