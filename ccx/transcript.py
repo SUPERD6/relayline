@@ -89,16 +89,17 @@ def _begun_key(text: str, at: int) -> int:
     def words(s: str) -> str:
         return re.sub(r"[\W\d_]+", " ", s).strip()
     end, begun, put, other = at, False, "", 0            # put: the words that stood before its lines; other: rows since the last
-    while at < len(text) and other <= 4:                # a header and a blank line may come first
-        m = _ROW.match(text, at)
+    stop = following.start() if (following := _PEM_FIRST.search(text, at)) else len(text)
+    while at < stop and other <= 4:                     # a header and a blank line may come first
+        m = _ROW.match(text, at, stop)
         row, at = m[1], m.end()
         if _HEAD_OF_KEY.search(row):
             continue
-        first = w.start() if (w := _WORD.search(row)) else len(row)
+        first, last_word = w.start() if (w := _WORD.search(row)) else len(row), len(row) - (x.start() if (x := re.search(r"\w", row[::-1])) else 0)
 
         def its(r: re.Match) -> bool:
-            before = r.start() <= first or begun and words(row[:r.start()]) == put
-            return bool(_RANDOM.search(r[0])) and (before or len(r[0]) >= 40 or r[0][0] != "/" and not re.search(r"\w", row[r.end():]))
+            before = r.start() <= first or begun and r.start() < 400 and words(row[:r.start()]) == put
+            return bool(_RANDOM.search(r[0])) and (before or len(r[0]) >= 40 or r[0][0] != "/" and r.end() >= last_word)
         runs = [r for r in _ROW_OF_KEY.finditer(row) if its(r)]
         if runs:
             end, begun, put, other = m.start(1) + runs[-1].end(), True, words(row[:runs[0].start()]), 0
