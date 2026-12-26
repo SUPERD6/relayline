@@ -1155,14 +1155,19 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
-def _who_knows_the_task(p: Paths, prev: dict, plan: list[dict]) -> list[dict]:
+def _who_knows_the_task(prev: dict, plan: list[dict], task: str) -> list[dict]:
     """A follow-up whose task as first given cannot be read any more has no rung on another agent: it could not be told."""
     own = [x for x in plan if x["agent"] == plan[0]["agent"]]
-    if len(own) == len(plan) or task_text(p, prev):
+    if len(own) == len(plan) or task:
         return plan
     print(f"ccx: the task as first given to run {prev.get('run_id')} could not be read, so only {plan[0]['agent']} can go on with it",
           file=sys.stderr, flush=True)
     return own
+
+
+def _no_task_for(new: dict, spec: dict) -> str:
+    return (f"{spec['agent']}:{spec['model']} is not available on this account, and the task as first given could not be read, so "
+            f"{new['model']}, which would start without it, was not put in its place")
 
 
 def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
@@ -2171,12 +2176,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
+    first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()      # now: it may be cleared away while the run works
+
     def takeover_prompt(oc: Outcome) -> str | None:
         """What another vendor's agent is sent when it goes on with this job: the task as first given plus the relay
         packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
         which nobody else can go on with."""
         from . import relaypack
-        first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
         if not first_task:
             return None
         body = brief if not follow_up else first_task + since_then(p, prev)
@@ -2194,7 +2200,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     def anew(oc: Outcome) -> str:
         """What a rung without a session to go on in is sent: a follow-up's own text says nothing of the task."""
         return (takeover_prompt(oc) if follow_up else None) or first_prompt
-    plan = _who_knows_the_task(p, prev, plan) if follow_up else plan
+    plan = _who_knows_the_task(prev, plan, first_task) if follow_up else plan
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -2311,7 +2317,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (run_dir / "final.lock").exists():       # given up while it waited for that
             return _closed_by_another(p, run_id, run_dir)
         if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
-            prompt, session, dispatch_phase, i = first_prompt, None, "escalation", i + 1 + unpaid["skip"]
+            prompt, session, dispatch_phase, i = anew(oc) + still_asked(oc.result), None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
         if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
@@ -2832,7 +2838,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
-            prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else first_prompt
+            prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)
             continue                          # same rung, in its session when it has one
         if oc.kind == "capacity":
             remaining, envs, unfit, wide = [], None, {}, "quota" if takeover.enabled(cfg) else ""
@@ -2947,11 +2953,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **{k: spec[k] for k in ("tier", "instead_of") if spec.get(k)}}
+            if new and follow_up and not first_task:
+                new, over = None, _no_task_for(new, spec)
             if new:
                 swaps += 1
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]
                 dispatch_phase = "recovery"
-                prompt, session = first_prompt, None
+                prompt, session = anew(oc), None
                 i += 1
                 continue
             if over:

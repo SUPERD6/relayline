@@ -689,7 +689,7 @@ def paid_why(held: tuple[dict, tuple, dict]) -> str:
 def why_not_paid(p, cfg: dict, agent: str, model: str | None = None) -> str:
     """Why this tool gets no new work unless the person agrees: little of its plan is left and it would go on for money.
     "" = nothing against it. Every start goes through it: plan._within_budget for the ones of `ccx run`,
-    delegate._past_plan for the next agent of a ladder."""
+    delegate._past_plan for every further attempt of a run."""
     if not (held := paid_hold(p, cfg, agent, model)):
         return ""
     paid, _, w = held
