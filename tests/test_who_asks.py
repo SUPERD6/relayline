@@ -16,6 +16,7 @@ import pytest
 from ccx import cli, delegate, jobcost, nested, onlyperson, runners, ui, workspace
 from ccx.config import load_config, paths
 from ccx.request import Request
+from test_adapters import AdapterEnv
 
 ROOT = Path(__file__).resolve().parents[1]
 WHY = "this AI is doing a job ccx gave it"
@@ -171,8 +172,23 @@ def test_a_new_job_above_the_usual_cap_is_told_when_an_ai_leads(hub, monkeypatch
     begin(max_usd=80, usual_cap=True)                                       # what an MCP connection gives every job
     assert onlyperson.to_tell(hub) == []
     begin(max_usd=80)
+    (hub.state / "tiers.toml").write_text('[run]\nmax_usd = "2"\nmax_tokens = 1000\n', encoding="utf-8")
     begin(max_usd=None, max_tokens=5000)                                    # typed as 0: no limit
     assert [x["line"] for x in onlyperson.to_tell(hub)] == (["ccx run --max-usd 80", "ccx run --max-usd 0 --max-tokens 5000"] if tell else [])
+
+
+class TestTheNextTaskInAnOldConversation(AdapterEnv):
+    def test_is_a_new_job_too(self):
+        self.env.update(CCX_LEAD="claude", CCX_NO_LATE_REVIEW="1")
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[run]\nmax_usd = 2\n", encoding="utf-8")
+        for cap in ("1", "80"):
+            r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--review", "off", "--seat", "one",
+                         "--max-usd", cap, "look at it")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))["continued"])
+        told = (self.hub / "ccx" / "only-person" / "done.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(x)["line"] for x in told], ["ccx run --max-usd 80.0"])
 
 
 def test_without_a_usual_cap_none_is_above_it(hub, monkeypatch):

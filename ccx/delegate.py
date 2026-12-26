@@ -1706,8 +1706,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
     carried = ((req.route or {}).get("carried_on") or {}).get("session")
     jobcost.usual(req, cfg)
-    if not told and not cont:
-        jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
+    if not told:
+        jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
