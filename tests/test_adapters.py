@@ -438,6 +438,20 @@ class TestUndoAskTask(AdapterEnv):
         self.assertEqual(out["resumed"], first["run_id"])
         self.assertEqual(self.calls()[-1]["argv"][:2], ["exec", "resume"])
 
+    def test_task_resume_goes_on_only_from_a_run_of_this_project(self):
+        tid = self.checkpoint("init", "--title", "job", "--step", "x")
+        ran = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--no-escalate", "--task", tid,
+                     "--step", "1", "x", env={"FAKE_STATUS": "blocked"})["run_id"]
+        away = self.work.parent / "away"
+        (away / ".ccx" / "tasks" / tid).mkdir(parents=True)          # it has a task of this name too
+        for f in (self.hub / "ccx" / "ledger.jsonl", self.hub / "ccx" / "runs" / ran / "run.json"):
+            rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.suffix == ".jsonl" else [self.record(ran)]
+            f.write_text("\n".join(json.dumps({**r, "cwd": str(away)} if r.get("cwd") else r) for r in rows) + "\n", encoding="utf-8")
+        before = len(self.calls())
+        out = self.j("task", "resume", tid)
+        self.assertEqual((out["delegated_before"], out["not_of_this_project"]), (False, {ran: str(away)}))
+        self.assertEqual(len(self.calls()), before)
+
     def record(self, run_id):
         return json.loads((self.hub / "ccx" / "runs" / run_id / "run.json").read_text(encoding="utf-8"))
 

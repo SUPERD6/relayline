@@ -83,7 +83,7 @@ def begin(p, a, held) -> dict | None:
     if not cwd.is_dir():
         raise ValueError(f"--cwd: there is no folder {cwd}. Nothing was started")
     if a.bg and a.brief == ["-"] and not a.brief_file:
-        raise ValueError("--bg does not pass stdin on: give what you add as text or --brief-file")
+        raise ValueError("--carry-on with --bg does not pass stdin on: give what you add as text or --brief-file")
     words = _brief(a).strip() if a.brief or a.brief_file else ""
     held.enter_context(_folder(p, a, cwd, f"carrying on from {a.carry_on} with {a.to}", a.bg or a.dry_run))
     tool, _, session = a.carry_on.partition(":")

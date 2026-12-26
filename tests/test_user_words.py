@@ -173,6 +173,8 @@ def user(text, **flags):
 
 
 def test_only_explicit_exclusions_change_words(tmp_path):
+    for own in ("<project-context>no new names</project-context>", "<external_api>GET /x</external_api>", "<file>a.py</file>"):
+        assert user_words.sanitize(own) == own
     raw = " Keep <api>f(x, y)</api> exactly.\n<pasted_content>private paste</pasted_content>\napi_key=sk-abcdefghijklmnopqrstuv "
     clean = user_words.sanitize(raw)
     assert clean == " Keep <api>f(x, y)</api> exactly.\n\n[redacted] "
