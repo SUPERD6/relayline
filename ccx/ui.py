@@ -1852,11 +1852,18 @@ def judge(p: Paths, run_id: str) -> dict:
             spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
         else:
             out["note"] = "j_untracked_many"
+    from .changed import RAW, key_file_notes, key_files_of, left_out
     with keptgit.kept(snap, index=False):
-        diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
-                                         end_tree, *spec], JUDGE_DIFF_MAX)
+        listed, more, ok = _git_read(repo, ["diff", "-z", *RAW, "-M", base, end_tree], 16_000_000)
+        keys = key_files_of(listed, snap)              # the page hands this diff to a reviewer too: they are only named there
+        diff, cut, ok = (b"", False, False) if more or not ok else _git_read(repo, [
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", base, end_tree,
+            *(spec or ["--", "."] if keys else spec), *left_out(keys)], JUDGE_DIFF_MAX)
     if ok:
-        out["diff"], out["truncated"] = diff.decode("utf-8", errors="replace"), cut
+        keys = [pair for pair in keys if not {n for n in pair if n} <= {*was_untracked}]
+        out["diff"], out["truncated"] = key_file_notes(keys) + diff.decode("utf-8", errors="replace"), cut
+    else:
+        out["note"] = out["note"] or "j_repo_gone"
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
     real = {fold(c["path"]): c["path"] for c in changed}
     skip = {fold(x) for x in was_untracked}
@@ -3607,9 +3614,19 @@ class UI:
         self.httpd.shutdown()
 
 
+def _to_hand_on(value, key: str = ""):
+    """`value` for a page that may go to someone else: what looks like a key or a password is taken out of every text."""
+    from .transcript import COMMAND_SECRETS, redact
+    if isinstance(value, dict):
+        return {k: _to_hand_on(v, k) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_hand_on(v, key) for v in value]
+    return redact(value, *(COMMAND_SECRETS if key == "cmd" else ())) if isinstance(value, str) else value
+
+
 def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) -> Path:
     """A static snapshot: one HTML file with the page, its strings and the data; no server, no polling."""
-    data = collect(p, project, days)
+    data = _to_hand_on(collect(p, project, days))
     page = _static("index.html").decode("utf-8")
     page = re.sub(r'<script\b[^>]*\bsrc="/panels/[^"]+\.js"[^>]*></script>', "", page)
     css = _static("app.css").decode("utf-8")

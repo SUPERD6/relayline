@@ -352,7 +352,7 @@ the background, after its `--dry-run` says it would merge: a protected branch ch
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
 labelled "paste this to your lead".
-Its **Agent conversation** page shows what the agents wrote to each other on the board (`ccx say`), newest thread first; a thread stopped by the machine-message cap and a message that asks you (`@person`) show as to-dos, and you can reply from the page: shown first, written on a second click as you (via ui), at most 4000 characters, never run ([board](board.md#seeing-it-and-answering-in-ccx-ui)). `ccx ui --export snapshot.html` writes a static copy; `ccx config set ui.lang zh|en` picks the language.
+Its **Agent conversation** page shows what the agents wrote to each other on the board (`ccx say`), newest thread first; a thread stopped by the machine-message cap and a message that asks you (`@person`) show as to-dos, and you can reply from the page: shown first, written on a second click as you (via ui), at most 4000 characters, never run ([board](board.md#seeing-it-and-answering-in-ccx-ui)). `ccx ui --export snapshot.html` writes a static copy, with `[redacted]` in place of what looks like a key or a password (and of a commit's full number); read it before you hand it on; `ccx config set ui.lang zh|en` picks the language.
 Its **Measured & where tokens go** page (read only) has three parts. (1) The published numbers (the hold-out and round-5 tables: arm, right, cost per success, wall median; the hold-out's external-repository rows, the clean ones, as their own small table; each table's limits in one line and a link to [measured](measured.md); a test checks every cell, by arm and run, against the tables in measured.md and measured.zh.md), then your own numbers from your ledger (runs, ok rate, API-equivalent $ per ok run, by mode and by agent), labelled "your runs, not a controlled comparison". (2) Where tokens go: one ledger across Claude and Codex, grouped by task (else label, else run); each run shows its fresh, cached, cache-write and output tokens and API-equivalent $ (and, when its logs say so, how many requests its own conversation made, the input of its first request and the mean input of one: the prefix re-sent each time, which is what a token-saving change has to lower; child sessions' requests are not counted there, while the token columns do include them), then its own child sessions (Codex children from the run record's `codex_children`, Claude ones from the sub-run's `<session>/subagents/*.jsonl`) and their share of the run; a run's own total already includes them. A run that resumes or continues an earlier one shows only what its children added (the earlier run's record is taken off, whatever the filter or group), and a Claude session taken up by several runs gives each run only the helper turns of its own time window. The share is not capped: above 100 % the page says the counts disagree. Filters: today / 7 days / all, and a project ("All projects" shows all of them even when `ccx ui --project` was used). Totals by agent come biggest first. The newest 40 tasks are listed and the page says how many were left out, with their tokens and $. (3) Lead conversations: the lead sessions that delegated, newest first; opening one reads its session file then (not before) with the same functions as `ccx lead --breakdown` and `ccx lead --cache`: what every turn re-reads, part by part, the advice, and the turns where the prompt cache broke with the likely cause. Only a session the ledger names is read; answers are capped in size; every label and line of session text is escaped; an empty hub says what to run.
 **Who leads**, on each project page (and under a task's history): the lead now, when each lead worked (from the
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
@@ -2247,8 +2247,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
   is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
-  same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
-  changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
+  same 4000 characters, with a line that says so.
+  Of a file whose name looks like a key or a password file (the list below, `ccx/keyfiles.py`) the reviewer is told only
+  that it is new, changed, renamed or gone (in most reviews also how many lines changed), not what is in it or was in it, and is asked not to open it and to say when you
+  should look at it yourself: a review says nothing about what is in such a file. The same goes for the diff that `ccx way`
+  hands on, for a review that comes later, for the page of `ccx ui`, and for the change you ask `ccx ui --chat` or the MCP for. What looks like a key
+  in the output of the check is taken out before it is kept or handed on (`[redacted]`), and for the reviewer passwords and the like
+  too. Names and shapes are all it goes by: a key written into an ordinary file is in the diff like any text, and a
+  reviewer can read what is in the folder. Text that was copied or moved from a key file to an ordinary name is known
+  again only when it is still exactly the same and comes from a key file that changed or went away in the run, or that
+  git did not have and does not ignore.
   A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
   finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
   say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
@@ -2518,7 +2526,10 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder (a
   `git clone` from a folder on the same disk too) takes
   old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
-  recognised and is copied like any text.
+  recognised and is copied like any text. A file that looks like it holds a key is not in the copies, nor in a commit
+  ccx makes, but what was in it can stay among git's own loose objects in `.git` until git clears them away
+  (`git gc`, as a rule after about two weeks): to tell what a run changed, ccx has git take in the whole folder. If you hand on the
+  whole folder, leave `.git` out or make a fresh clone from where you push to.
 - ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
   `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;
   `git gc` drops the rest in time. Do not delete the `.pack` files: git may keep files of your own commits only there.

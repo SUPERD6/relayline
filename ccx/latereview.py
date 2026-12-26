@@ -513,8 +513,12 @@ class _Copy:
             if failed:
                 raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
             return got
+        from .changed import key_file_notes, key_files, left_out
         names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
-        return names, self.git("-c", "core.quotepath=off", "diff", start, end)
+        keys = key_files(self.top, start, end, self.snap)
+        if keys is None:
+            raise RuntimeError("the kept change cannot be read (git diff)")
+        return names, key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
 
     def unseen(self, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
