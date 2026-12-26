@@ -2594,10 +2594,17 @@ def _made(repo: Path, base: str, of_group: list[dict], there: set[str]) -> tuple
     return loose - there, staged - there
 
 
-def _repos_in(repo: Path, trees: list) -> set[str]:
-    """The repositories of their own that are entries of these trees."""
-    return {name for t in trees if t for said, _, name in (row.partition("\t") for row in _git_z(repo, "ls-tree", "-r", "--full-tree", str(t))[1])
-            if said.startswith("160000 ")}
+def _repos_in(repo: Path, tree: str | None) -> set[str] | None:
+    """The repositories of their own that are entries of this tree. None when git cannot read it (never made, or gone by now)."""
+    rc, rows = _git_z(repo, "ls-tree", "-r", "--full-tree", str(tree)) if tree else (1, [])
+    return {row.partition("\t")[2] for row in rows if row.startswith("160000 ")} if rc == 0 else None
+
+
+def _is_real_folder(path: Path) -> bool:
+    try:
+        return _real_folder(os.lstat(undo_path(path)))
+    except OSError:                              # gone, or a name that is not text: nothing to move
+        return True
 
 
 def _unseen(repo: Path, base: str, names: set[str], shown: set[str], closed: tuple[str, ...]) -> list[str]:
@@ -3316,19 +3323,20 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         ran_loose, ran_staged = _made(repo, base, of_group, before_untracked)
         # by the index too: `git stash create` makes no tree when a repository was only added
         at_end = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
-        at_end |= _repos_in(repo, [x for s in of_group for x in (s.get("end_index"), (s.get("after") or {}).get("tree"))])
+        added_then = [_repos_in(repo, s.get("end_index")) for s in of_group]
+        at_end.update(*(x or () for x in added_then), *(_repos_in(repo, (s.get("after") or {}).get("tree")) or () for s in of_group))
         unseen = _unseen(repo, base, {*ran_loose, *ran_staged, *at_end}, {n.rstrip("/") for n in (*untracked, *changed, *before_untracked)}, closed)
         if declared is not None:
             unseen = restrict(unseen, declared)
         # A repository inside this one (`sub/` to git, and `sub` once it is in the index) is never moved: git says nothing of what
         # is in it, which may be from before the run or somebody's work since. It is named, unless it surely came after the run.
-        # (A link to one is only a link, and goes like any other)
-        sure = ends is not None and all(s.get("end_index") for s in of_group)
+        # (A new link to one, a junction, is only a link, and goes like any other)
+        sure = ends is not None and None not in added_then
         repos = {n for n in restore if n in added and kind[n] == "dir" and _index_gitlink(repo, n)}
         late_tracked += sorted(n for n in repos if sure and n not in at_end and f"{n}/" not in at_end)
         repos = {n for n in repos if n not in late_tracked and not {n, f"{n}/"} & before_untracked}
         restore = [n for n in restore if n not in repos]
-        unseen += [*repos, *(n for n in new_files if n.endswith("/") and _real_folder(os.lstat(undo_path(repo / n[:-1])))
+        unseen += [*repos, *(n for n in new_files if n.endswith("/") and _is_real_folder(repo / n[:-1])
                              and not (sure and n in late_new and n[:-1] not in at_end))]
         late_new = [n for n in late_new if n not in unseen]
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
