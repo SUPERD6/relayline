@@ -148,11 +148,39 @@ def staged_before(repo: Path, base: str, start: str | None, names: list[str]) ->
     if not names or not start or start == base:
         return {}
     was, files = _rows(repo, start, names), _rows(repo, base, names)
-    return {n: os.fsdecode(b"%s %s 0" % x) for n, x in was.items() if n in files and x != files[n] and b"160000" not in (x[0], files[n][0])}
+    return {n: _entry(x) for n, x in was.items() if n in files and x != files[n] and b"160000" not in (x[0], files[n][0])}
 
 
-def only_staged(repo: Path, names: list[str], trees: list[str | None]) -> list[str]:
-    """Those of which the index holds a version that nothing else has: not the file as it is now, not any of these trees."""
+def _entry(row: tuple[bytes, bytes]) -> str:
+    return os.fsdecode(b"%s %s 0" % row)
+
+
+def staged_by_runs(repo: Path, start: str | None, ends: str | None, index) -> dict[str, str]:
+    """{name: its entry in the index as the runs began} of those that they gave another one, which is there still.
+    `index(names)`: {name: its entries} now."""
+    if not start or not ends or start == ends:
+        return {}
+    out, said = {}, _git(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--diff-filter=MT", start, ends).split(b"\0")
+    now = index([os.fsdecode(n) for n in said[1::2]]) or {}
+    for row, name in zip(said[::2], said[1::2]):
+        was_mode, mode, was, blob, _ = row[1:].split()
+        if b"160000" not in (was_mode, mode) and now.get(n := os.fsdecode(name)) == [_entry((mode, blob))]:
+            out[n] = _entry((was_mode, was))
+    return out
+
+
+def as_left(rounds: list[dict], ours: dict[str, tuple]) -> dict[str, tuple]:
+    """What `Join` has to know (the last of `touched`) of files in `ours`, which are as the last run left them."""
+    out = {}
+    for snap in rounds:
+        marks = {unquoted(raw): mark for raw, mark in (snap.get("end_marks") or {}).items() if _readable(raw)}
+        out |= {n: (ours[n], text, marks[n]) for n, text in (snap.get("end_texts") or {}).items() if n in ours and text and n in marks}
+    return out
+
+
+def only_staged(repo: Path, names: list[str], trees: list[str | None], runs: list[dict]) -> list[str]:
+    """Those of which the index holds a version that nothing else has: not the file as it is now, not any of these trees, and
+    none of these `runs` (their undo.json) put it there."""
     entries, left = b"", {}
     for i in range(0, len(names), 100):
         entries += _git(repo, "ls-files", "-s", "-z", "--full-name", "--", *names[i:i + 100])
@@ -166,6 +194,11 @@ def only_staged(repo: Path, names: list[str], trees: list[str | None]) -> list[s
         with suppress(OSError, subprocess.CalledProcessError):         # git has cleaned it up
             has = _rows(repo, tree, sorted(left))
             left = {n: blob for n, blob in left.items() if n not in has or has[n][1] != blob}
+    for snap in runs if left else ():
+        if snap.get("index_began") and snap.get("end_index"):          # else nobody can tell who staged it
+            with suppress(OSError, subprocess.CalledProcessError):
+                was, then = (_rows(repo, snap[k], sorted(left)) for k in ("index_began", "end_index"))
+                left = {n: blob for n, blob in left.items() if was.get(n) == then.get(n) or then.get(n, ("", ""))[1] != blob}
     now = blobs(repo, sorted(left)) if left else {}
     return sorted(n for n, blob in left.items() if now.get(n, "").encode() != blob)
 

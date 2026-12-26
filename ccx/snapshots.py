@@ -420,7 +420,7 @@ def _undo_json(run_dir: Path) -> dict:
 def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
     snap = _undo_json(run_dir)
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
-    ids = [after.get("tree"), snap.get("end_index"), snap.get("end_texts_tree")] if end else [snap.get(k) for k in ("base", "start_tree", "start_index")]
+    ids = [after.get("tree"), snap.get("end_index"), snap.get("end_texts_tree")] if end else [snap.get(k) for k in ("base", "start_tree", "start_index", "index_began")]
     return [x for x in ids if isinstance(x, str) and len(x) >= 40 and set(x) <= set("0123456789abcdef")]
 
 
