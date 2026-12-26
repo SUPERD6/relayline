@@ -88,6 +88,11 @@ def behind() -> dict:
     return {**said, "by": (_handed_on or "").partition(":")[2] or lead_identity()} if said["who"] == "ai" else said
 
 
+def by_connection() -> bool:
+    """Did an MCP connection of ccx start this command? It says so in the environment (mcp_jobs)."""
+    return (_handed_on or "").startswith("ai:") or bool(os.environ.get("CCX_ASKED_BY"))
+
+
 def hand_on() -> str:
     """For BEHIND in the environment of a ccx command that this one starts to go on with the same thing."""
     said = behind()

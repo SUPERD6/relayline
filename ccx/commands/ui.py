@@ -12,11 +12,10 @@ from ..config import paths
 from .common import _out
 
 
-def _interface(p, here=None):
+def _interface(p, inside: str | None, here=None):
     from ..api import Api, Caller
-    from ..nested import inside_job
     # a page that a sub-agent opened is that sub-agent, not the person
-    return Api(p, here=here).at(Caller("ai", "subagent", Path.cwd()) if inside_job(p, sure=True) else Caller("person"))
+    return Api(p, here=here).at(Caller("ai", "subagent", Path.cwd()) if inside else Caller("person"))
 
 
 def _opened_in(folder: str | None) -> Path | None:
@@ -30,13 +29,13 @@ def _opened_in(folder: str | None) -> Path | None:
     return root if marked else None
 
 
-def _chat(p, made_up: bool, here=None):
+def _chat(p, made_up: bool, inside: str | None, here=None):
     """What the chat page asks: it hears the sentence itself and passes the rest on."""
     from ..chatdesk import Page
     if made_up:
         from ..chatdesk_sample import Sample
         return Page(Sample())
-    return Page(_interface(p, here))
+    return Page(_interface(p, inside, here))
 
 
 def _window(url: str) -> bool:
@@ -67,6 +66,7 @@ def _not_here() -> int:
 def _serve(p, project, days: float, a) -> int:
     if find_spec("ccx.ui") is None:
         return _not_here()
+    from ..nested import inside_job
     from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
     if workbench and a.export:
@@ -86,8 +86,9 @@ def _serve(p, project, days: float, a) -> int:
             sys.stdout = sys.stderr = open(p.state / "ui-window.log", "w", encoding="utf-8", buffering=1)
         except OSError:
             pass
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None),
-                api=lambda: _chat(p, made_up, here) if chat else _interface(p))
+    inside = None if chat and made_up else inside_job(p, sure=True)         # asked now: later whoever opened it may be gone
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None), inside=inside,
+                api=lambda: _chat(p, made_up, inside, here) if chat else _interface(p, inside))
     at = srv.url.partition("#")[0] if quiet else srv.url      # a file that stays gets the bare address: the page is opened from here
     print(f"ccx ui: {at}", flush=True)
     kind = " --chat" if chat else " --workbench" if workbench else ""

@@ -23,7 +23,7 @@ class TestFromASentenceToAResult(Writes):
     def setUp(self):
         super().setUp()
         self.pages = []
-        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False))
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
 
@@ -138,7 +138,7 @@ class TestFromASentenceToAResult(Writes):
         projects.save(self.p, {"projects": []})
         here = [None]
         self.srv.httpd.shutdown()
-        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, here[0]))
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None, here[0]))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
         b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], Path(self.tmp.name) / "browser")
@@ -150,7 +150,7 @@ class TestFromASentenceToAResult(Writes):
         self.assertFalse(b.evaluate("!!document.querySelector('[data-f=start]')"))
         here[0] = self.work
         self.srv.httpd.shutdown()
-        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, here[0]))
+        self.srv = ui.UI(self.p, chat=True, api=lambda: _chat(self.p, False, None, here[0]))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
         b.call("Page.navigate", {"url": self.srv.url})

@@ -851,7 +851,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     While the repository is held, whoever caused that, the command is not started and does not pass either.
     `base` (#774): a commit, tree or check_programs.Start from before the work, when that is not (or is earlier than)
     what undo.json in `log_dir` says."""
-    from . import check_programs, gitconfig
+    from . import check_programs, gitconfig, nested
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
@@ -908,9 +908,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             code, tail, stderr = -1, broken[-tail_chars:], broken
         else:
             invocation = [bash, "--noprofile", "--norc", "-c", ran] if bash else ran
-            r = run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env, awake=awake,
-                          **({} if stop_file is None else {"stop_file": stop_file}))
+            with nested.checking(hub, check_env := dict(check_env)):
+                r = run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                             stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env, awake=awake,
+                             **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
             tree_job = getattr(r, "tree_job", None)
             code = r.returncode

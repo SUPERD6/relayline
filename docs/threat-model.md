@@ -39,8 +39,8 @@ yours (or of a repository you trust) allows are outside this sandbox. Claude
 `acceptEdits` / `dontAsk` with a tool allow-list (`config/tiers.toml` `[permissions.claude]`) — Claude's allow-list is not an OS
 sandbox: `Bash(git:*)`, `Bash(python:*)`, `Bash(npm:*)` and `Bash(node:*)` can write outside the workspace and use your
 git credentials, and its Read and Write tools take any path (`[claude_subagent] stay_in_folder`, off by default, keeps those
-tools, not the programs, to the repository: [advanced](advanced.md)); no further delegation (`max_depth = 1`, `config/tiers.toml` `[defaults] max_depth`, checked through `CCX_DEPTH` in
-`ccx/delegate.py::depth_guard`; a sub-agent that resets that variable gets past it); optional git worktree on its own
+tools, not the programs, to the repository: [advanced](advanced.md)); no further delegation (`max_depth = 1`, `config/tiers.toml` `[defaults] max_depth`, checked in
+`ccx/delegate.py::depth_guard` by `CCX_DEPTH` and by the processes above the command; a program that sets out to leave both behind gets past it); optional git worktree on its own
 branch `ccx/<run>` (`ccx/workspace.py::make_worktree`); a snapshot before every in-place write run for `ccx undo`
 (`ccx/workspace.py::undo_snapshot`; only in a git repository, and ignored files such as `.env` are not in it). CI fails on personal paths, e-mail addresses, machine names and local state in the
 repo (`tests/test_repo_hygiene.py`, `.github/workflows/hygiene.yml`).
@@ -99,7 +99,7 @@ files, and clearing files or records away (`ccx/onlyperson.py`). These count too
 `ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`) or for a pipeline that goes
 on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
 `ccx roles set`, `ccx roles unset`, `ccx models use` and `ccx models back`, which say who does the work and who reviews it;
-`ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
+`ccx relay continue --launch` and `ccx fresh --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
 desktop.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
@@ -109,11 +109,14 @@ desktop.
   terminal.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
   `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
-  `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`. It is told to
+  `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
+- **A page that such an AI opened** (`ccx ui`, `--workbench`, `--chat`) only shows: nothing pressed there is done (a word on a
+  finished job is noted as that AI's view). Open one of your own. **What a check starts** counts as such an AI's, too, whoever had
+  ccx run the check: a ccx job that a check tries to start is refused.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
-  changes what may be spent (a higher cap for a job that goes on, too), what AIs may do or start, a setting
+  changes what may be spent (a higher cap for a job that goes on, or one above your `[run]` caps for a new one, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
   (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), names another AI or model for the work or its review
   (`ccx roles set`, `ccx models use`), or lands work in a protected branch, the next

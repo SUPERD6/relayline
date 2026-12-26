@@ -7,6 +7,7 @@ import math
 import sys
 
 from . import daymoney, happened, ledger, livecap, onlyperson
+from .config import load_config
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -246,6 +247,8 @@ def take_over(p, req, prev: dict | None) -> None:
     """Tell a run that goes on with a job what that cost, and keep the caps last named for the job when none is named
     now. Raises JobSpent when one is used up."""
     if not prev:
+        if req.to and (over := over_usual(p, req)):
+            onlyperson.raised_cap(p, " ".join(["ccx run", *over]))
         return
     try:
         job = runs(p, prev)
@@ -283,6 +286,19 @@ def take_over(p, req, prev: dict | None) -> None:
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
     _tell(p, req, prev, raised)
+
+
+def over_usual(p, req) -> list[str]:
+    """What was typed for a job that begins and lies above the caps that every job has here (`[run]`); 0: none at all."""
+    usual, out = load_config(p).get("run") or {}, []
+    for k in CAPS:
+        try:
+            now, have = getattr(req, k), usd(usual.get(k))
+        except ValueError:                 # a wrong one is said where it would be used
+            continue
+        if k in req.caps_named and have and (not now or now > have) and not (req.usual_cap and k == "max_usd"):
+            out.append(f"--{k.replace('_', '-')} {now or 0}")
+    return out
 
 
 def _tell(p, req, prev: dict, raised: list[str]) -> None:

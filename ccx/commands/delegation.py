@@ -440,7 +440,7 @@ def caps(a, cfg: dict) -> dict:
     """Both for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False)}
+            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
 
 
 def max_tokens(a, cfg: dict) -> int | None:

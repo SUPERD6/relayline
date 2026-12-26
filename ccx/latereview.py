@@ -19,6 +19,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager, suppress
@@ -34,12 +35,17 @@ from .paidreview import may_come_back, not_today
 from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
+from .winproc import BACKGROUND
 from .writers import Writer, implementation_writers, review_overlap
 
 LOOK_EVERY_S = 120              # `kick` starts the background look at most this often, sooner for a new debt
 AGAIN_S = 600                   # after a refusal; the quota on record says when it is worth asking before that
 MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
+
+# starts the look and ends: the look is no part of the jobs that the command which asked for it does meanwhile (ccx/nested.py)
+ON_ITS_OWN = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stdout, "
+              f"stderr=sys.stderr, **{BACKGROUND!r})")
 
 HIDDEN_NOTE = ("\nNot in the diff above: {names} (paths from the top of the repository). They are not as they were before this "
                "work, or that cannot be told. The diff leaves them out because git ignores them, because they lie outside the "
@@ -78,8 +84,9 @@ class Stopped(Exception):
         super().__init__("its review was stopped (`ccx stop`); `ccx owed --run` makes it")
 
 
-def agent_around() -> bool:
-    return os.environ.get("CCX_ROLE") == "subagent" or int(os.environ.get("CCX_DEPTH") or 0) > 0
+def agent_around(p: Paths) -> bool:
+    from .nested import inside_job
+    return inside_job(p, sure=True) is not None
 
 
 def _looked(p: Paths) -> Path:
@@ -90,7 +97,7 @@ def kick(p: Paths) -> bool:
     """Start the background look when something is owed and the last look is not just now. Never raises."""
     try:
         have = owed.ids(p)
-        if not have or os.environ.get(OFF) or agent_around():
+        if not have or os.environ.get(OFF):
             return False
         try:
             last = _looked(p).stat().st_mtime
@@ -100,18 +107,18 @@ def kick(p: Paths) -> bool:
         if 0 <= time.time() - last < LOOK_EVERY_S and newest <= last:
             return False
         from .config import load_config
-        if not owed.on(load_config(p)):
+        if not owed.on(load_config(p)) or agent_around(p):
             return False
         _looked(p).touch()
         from .childenv import INBOX
         from .config import ccx_argv
-        from .winproc import BACKGROUND
         env = without_launcher_vars(os.environ)
         for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_PARENT_RUN", "CCX_RUN_ID", "CCX_LEAD", *INBOX):
             env.pop(key, None)
         with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
-            subprocess.Popen([*ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1", "CCX_UNHEARD": "1"}, **BACKGROUND)
+            subprocess.run([sys.executable, "-I", "-S", "-c", ON_ITS_OWN, *ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL,
+                           stdout=log, stderr=subprocess.STDOUT, cwd=p.state, env={**env, OFF: "1", "CCX_UNHEARD": "1"},
+                           timeout=30, **BACKGROUND)
         return True
     except Exception:  # noqa: BLE001 — a review that waits must not break the command that looked for it
         return False
