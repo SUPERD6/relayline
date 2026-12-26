@@ -1,0 +1,32 @@
+# Not for main: the test files this stack changes, on Windows, before the pull request does.
+name: try-windows-undo-own
+on:
+  push:
+    branches: ["try/windows-undo-own"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.python }} ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.11"]
+        part: [0, 1, 2, 3]
+    env:
+      PYTHONUTF8: "1"
+      FILES: >-
+        tests/test_accept_own_changes.py tests/test_accept_unfinished_1229.py tests/test_api_writes.py tests/test_autonomy_unfinished_1254.py tests/test_chat_page.py tests/test_filemoves.py tests/test_grants_page_1358.py tests/test_merge.py tests/test_saved_at_that_moment.py tests/test_undo_ignored_before_1222.py tests/test_undo_middle.py tests/test_undo_staged_version.py tests/test_undo_unborn_1237.py tests/test_undo_whole.py tests/test_undo_every_way.py tests/test_undo_exact.py tests/test_undo_in_project.py tests/test_undo_landed.py tests/test_ui_undo_partial_892.py tests/test_undo_gone_staged_1210.py tests/test_undo_chain_gap_890.py tests/test_queue_accept.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -c "import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto', *os.environ['FILES'].split()[${{ matrix.part }}::4]]))"
+
