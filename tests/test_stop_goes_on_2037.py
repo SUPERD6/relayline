@@ -311,6 +311,15 @@ class TestStopSaysSo(StopEnv):
             stop_mod.stop_all(Paths(self.hub), 0)
         self.assertEqual(asked, [3, 3, 3])
 
+    def test_one_that_started_another_waits_for_it(self):
+        """Its end takes the ccx of what it started along, before that has closed its record."""
+        runs = {"a-2037": None, "b-2037": "a-2037", "c-2037": "b-2037", "d-2037": None}
+        for rid, parent in runs.items():
+            self.run_dir(rid).mkdir(parents=True)
+            ledger.write_record(self.run_dir(rid), {"run_id": rid, "to": "codex", "state": "running", "attempts": [],
+                                                    "ts": 1, "parent_run": parent})
+        self.assertEqual(stop_mod._ask_first(Paths(self.hub), runs), {"c-2037", "d-2037"})
+
     def test_its_own_ccx_gone(self):
         rid, pid = self.begin("leaves")
         rec = self.record(rid)

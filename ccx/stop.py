@@ -539,21 +539,54 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
     return [rid for rid in reversed(selected) if rid in active], queues
 
 
+def _ask_first(p: Paths, runs) -> set[str]:
+    """Ask all of these at once: each then gets its time to end, and the last one would work on through all the others'.
+    Not a run that started another of them: ending it takes the other's ccx along, before that has closed its record.
+    Not Windows, where each is ended the moment its turn comes."""
+    early: set[str] = set()
+    if os.name == "nt":
+        return early
+    above = {a for rid in runs for a in _ancestors(p, rid) if a != rid}
+    for rid in runs:
+        with suppress(OSError, ValueError, RecursionError):
+            if rid not in above and ledger.read_record(p.runs / rid / "run.json").get("state") == "running":
+                _request(p.runs / rid, socket.gethostname())
+                early.add(rid)
+    return early
+
+
+def _asked_before(p: Paths, row: dict) -> dict:
+    """The answer for a run `_ask_first` asked: closed by the time its turn came, it was stopped by this stop."""
+    if row.get("state") != "stopped" or row.get("why") != NOT_RUNNING:
+        return row
+    rec = ledger.load_run(p, row["run_id"])
+    return _with_way_on({**{k: v for k, v in row.items() if k != "why"}, "stopped": True,
+                         "killed": bool(ledger.attempts_of(rec)), "closed_by": "its own ccx process"}, rec)
+
+
+def _with_way_on(out: dict, rec: dict) -> dict:
+    if out.get("kind") == "user_stopped" and rec.get("session_id"):
+        if stop_check_state(rec).startswith("passed"):
+            # #867: the receipt says "look at the result first" after a passed check; say the same here, before the
+            # resume command (which stays: JSON readers may use it)
+            out["why"] = stopped_hint(rec)
+        out["resume"] = way_on(rec)
+    return out
+
+
 def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None = None) -> list[dict]:
     """done: a run that was stopped already, with an answer of its own; what it started is still looked at."""
     results = []
     selected, queues = _targets(p, root, results)
     selected = [rid for rid in selected if rid != done]
     below = {rid: _under(p, rid) for rid in selected if rid not in queues}
-    for rid in below:                       # all of them first: each is then waited for in turn
-        with suppress(OSError, ValueError, RecursionError):
-            if ledger.read_record(p.runs / rid / "run.json").get("state") == "running" and not (p.runs / rid / "stop.request").exists():
-                _request(p.runs / rid, socket.gethostname())
+    early = _ask_first(p, below)
     # Let every piece close its record before waiting for the queue that owns it.
     for rid in sorted(selected, key=queues.__contains__):
         try:
             row = (_queue_result(p, queues[rid], wait) if rid in queues else
-                   _with_what_goes_on(p, _single(p, rid, wait), below[rid]))
+                   _with_what_goes_on(p, _asked_before(p, _single(p, rid, wait)) if rid in early else _single(p, rid, wait),
+                                      below[rid]))
             if not row.get("stopped") and row.get("status") != "stop_unknown":
                 if row.get("state") in ("finished", "stopped") and not row.get("requested"):
                     row.update(stopped=True, closed_by="already closed during stop")
@@ -841,12 +874,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                    "closed_by": "ccx stop (its ccx process was gone)"}
             if failed:                                 # as `ccx show`'s field: the record is final, its row is not there
                 out["ledger_row_missing"] = recover.ROW_LATER.format(why=why, days=recover.SWEEP_DAYS)
-    if out.get("kind") == "user_stopped" and rec.get("session_id"):
-        if stop_check_state(rec).startswith("passed"):
-            # #867: the receipt says "look at the result first" after a passed check; say the same here, before the
-            # resume command (which stays: JSON readers may use it)
-            out["why"] = stopped_hint(rec)
-        out["resume"] = way_on(rec)
+    _with_way_on(out, rec)
     if maybe:
         # the record may be closed, but a process that may be the sub-agent was left running: not "stopped" (exit 2), as
         # a second `ccx stop` on the closed record says too, and no `resume` (it would be refused while that runs; the

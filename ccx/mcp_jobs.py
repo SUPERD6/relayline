@@ -1514,6 +1514,7 @@ class Jobs:
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
                 now = self._short(a["id"], *self._record(a["id"]))         # `stopped` also when it ended by itself just then
+                now |= {"note": out["note"]} if out.get("note") else {}
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
