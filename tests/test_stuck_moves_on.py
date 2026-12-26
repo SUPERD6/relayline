@@ -131,11 +131,13 @@ class TestWholeRuns(Frozen):
                 end_own(pid, started.get(pid))
                 wait_for(lambda: not pid_alive(pid), 30)
         self.addCleanup(end)
-        for cheap in (False, True):                 # also not the next rung of its own ladder
+        for cheap in (False, True):                 # also not the next rung of its own ladder, whoever may take over
             with self.subTest(cheap_first=cheap):
                 (self.tmp2 / "order").unlink(missing_ok=True)
+                self.fallback = "false" if cheap else "true"
                 self.settings("[dispatch]\ncheap_first = true\n" if cheap else "")
-                out, rec = self.job(FREEZE_CHILD=str(f))
+                out, rec = self.job(*(["--check", "python -m pytest -q"] if cheap else []), FREEZE_CHILD=str(f))
+                self.assertEqual("dispatch" in rec, cheap)
                 pid = int(f.read_text())
                 started[pid] = proc_start(pid)
                 self.assertTrue(pid_alive(pid), "ccx ended it")
