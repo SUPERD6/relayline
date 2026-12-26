@@ -57,6 +57,7 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("用 astra 改首页标题", {"to": "codex", "model": "astra"}, "用 astra 改首页标题"),
     ("别用 CC，改首页标题", {"not_these": ["claude"]}, "改首页标题"),
     ("改首页标题，不用审，谢谢", {"no_review": True}, "改首页标题，谢谢"),
+    ("改首页标题，谢谢，不用审", {"no_review": True}, "改首页标题，谢谢"),
     # nobody named
     ("分工做：把支付模块换成新接口", {"split": True}, "分工做：把支付模块换成新接口"),
     ("这次要快，修一下首页报错", {"pace": "fast"}, "这次要快，修一下首页报错"),

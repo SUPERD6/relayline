@@ -128,11 +128,15 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
 
 def answer_line(rec: dict) -> str:
     """What the person types to answer the question of a run (assessment.asks), with a higher cap when its job has used up the one it had."""
+    return " ".join([f'ccx resume {rec["run_id"]} "..."', *raised_cap(rec)])
+
+
+def raised_cap(rec: dict) -> list[str]:
+    """The option with a higher cap that going on needs, when the job has used up the one it had."""
     try:
-        more = jobcost.raised(rec)
+        return jobcost.raised(rec)
     except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
-        more = []
-    return " ".join([f'ccx resume {rec["run_id"]} "..."', *more])
+        return []
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
@@ -395,6 +399,6 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
-    if p.ledger not in rd.shut and all(map(rd.settled, files)):          # opened again, it may have the same size and times
+    if not once and p.ledger not in rd.shut and all(map(rd.settled, files)):          # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n

@@ -753,7 +753,10 @@ class Facts:
             known = not self.running and all(not source and (names or r.get("mode") == "read" or r.get("diffstat") == "no changes") for r, (names, source) in zip(here, lists))
             with keptgit.kept(snap):
                 text = clean(changes(cwd, snap, failed := [], only=its if known else None)[1])
-                same = self.running or left_as_it_was(cwd, run_snapshot(self.p, here[-1], stored=True) if known else None)
+                ends = [run_snapshot(self.p, r, stored=True) for r in here] if known else [None]
+                # edited between two rounds: what others wrote then is in the change
+                between = any(s and s.get("chain_broken") and not s.get("chain_gap") for s in ends[1:])
+                same = self.running or (None if between else left_as_it_was(cwd, ends[-1]))
             if failed:                                     # a part of it would pass for the whole
                 raise ValueError(failed[0])
             return text if same or not text else self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text

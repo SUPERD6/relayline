@@ -23,7 +23,7 @@ from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
-from .needsyou import answer_line
+from .needsyou import answer_line, raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
@@ -486,7 +486,8 @@ class Reads:
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
-                goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
+                goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
+                           and not any(holds.held(x, "git") for x in f.folders))
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
                 need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))

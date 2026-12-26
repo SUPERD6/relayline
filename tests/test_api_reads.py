@@ -149,6 +149,42 @@ class TestReads(AdapterEnv):
         git("commit", "-qam", "taken")
         self.assertTrue(self.ask("text", {"id": rid, "what": "diff"})["text"].startswith("diff --git"))
 
+    def test_a_commit_of_a_new_file_is_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("add x to a.py", FAKE_WRITE="new file.py=x = 1")
+        git("add", "new file.py")
+        git("commit", "-qm", "taken")
+        text = lambda: self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("+x = 1", text())
+        self.assertTrue(text().lstrip().startswith("diff --git"), text())
+        (self.work / "new file.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertIn("edited after", text().splitlines()[0])
+        git("commit", "-qam", "more")
+        self.assertIn("edited after", text().splitlines()[0])
+
+    def test_a_new_file_of_an_older_ccx_that_kept_no_text_of_it(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="new.py=x = 1")
+        file = self.p.runs / rid / "undo.json"
+        snap = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_blobs", "end_ts", "end_stamps")}), encoding="utf-8")
+        self.assertIn("not known how the job left", self.ask("text", {"id": rid, "what": "diff"})["text"].splitlines()[0])
+
+    def test_an_edit_between_two_rounds_is_told(self):
+        rid = self.go("add x to a.py", FAKE_WRITE="a.py=x = 1")
+        (self.work / "a.py").write_text("x = 1\nsomebody = 2\n", encoding="utf-8")
+        self.ccx("resume", rid, "and y", env={"FAKE_WRITE": "b.py=y = 1"})
+        text = self.ask("text", {"id": rid, "what": "diff"})["text"]
+        self.assertIn("+y = 1", text)
+        self.assertTrue(text.startswith("("), text[:200])
+
+    def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
+        rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
+                          max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
+        need, = [n for n in self.ask("look")["needs"] if n["kind"] == "question"]
+        self.assertNotIn("in_words", need)                               # it would be refused
+        self.assertIn("--max-usd", need["yourself"])
+        self.assertIn(rid, need["yourself"])
+
     def test_a_job_that_changed_nothing_has_no_change_of_others(self):
         rid = self.go("look at a.py", code=2)
         (self.work / "mine.py").write_text("theirs = 3\n", encoding="utf-8")

@@ -1404,7 +1404,9 @@ class Jobs:
                 return "the folder of this job is gone"
             if hold := holds.held(Path(rec["cwd"]), "git"):
                 return "not read. " + holds.said(hold, "git")
-            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
+            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec), failed := [])[1]
+            if failed:                                     # a part of it would pass for the whole
+                return "not read: " + failed[0]
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":
             check = rec.get("check") or {}

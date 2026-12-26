@@ -116,10 +116,11 @@ class _Heard:
         for m in [*_STOP.finditer(self.plain), None]:
             b, end = (m.start(), m.end()) if m else (len(text), len(text))
             if self.plain[at:b].strip() and not self.clause(at, b, end):
-                self.first, self.tasks, self.rest = False, self.tasks + 1, self.rest + 1
+                thanks = bool(_THANKS.fullmatch(self.plain[at:b]))
+                self.first, self.tasks, self.rest = False, self.tasks + (not thanks), self.rest + 1
                 self.later = self.later or bool(_WHEN.search(self.plain[at:b]))
                 self.listing = self.listing or bool(m and m[0].strip()[-1:] in (":", "："))
-                if not _THANKS.fullmatch(self.plain[at:b]):
+                if not thanks:
                     parts.append(at)
             if not m or _ENDS.search(m[0]):              # "new users post, no review, it goes out at once": perhaps what is to be built
                 sure = [(a, e) for a, e in self.unreviewed if not (parts and parts[0] < a < parts[-1] or _ITEM.match(text, text.rfind("\n", 0, a) + 1))]
