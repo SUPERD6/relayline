@@ -143,6 +143,27 @@ class TestStop(Writes):
         self.assertEqual(got["failed"][0]["yourself"], "ps -p 7")
         self.assertEqual(self.ended(jid)["state"], "stopped")
 
+    def test_what_goes_on_is_told_also_before_the_record_is_closed(self):
+        """On a slow computer the job is still "at work" in its record when the stop is answered."""
+        with writes(**HANGS):
+            jid = self.begin()
+        said = {**self.left(jid, 7), "state": "running", "requested": True}
+
+        def asked(p, *_):
+            (p.runs / jid / "stop.request").touch()
+            return said
+        def all_asked(p, wait):
+            asked(p)
+            return {"stopped": [], "stop_unknown": [said]}
+        for which in ({"job": jid}, {"project": self.pid}, {"all": True}):
+            with self.subTest(which), mock.patch.object(stop, "stop_for_cli", asked), mock.patch.object(stop, "stop_all", all_asked):
+                got = self.ask("stop", **which, request_id=str(which))
+                self.assertEqual((got["stopped"], got["stopping"], [x["job"] for x in got["failed"]]), ([], [], [jid]))
+                self.assertIn("bash (7)", got["failed"][0]["why"])
+        (self.p.runs / jid / "stop.request").unlink()
+        self.ask("stop", job=jid, request_id="over")
+        self.ended(jid)
+
     def test_a_stop_of_everything_names_what_an_earlier_one_left(self):
         """#2079: `stop.stop_all` names it each time; no job is at work any more, so nothing else would."""
         with writes(**HANGS):

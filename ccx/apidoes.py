@@ -300,8 +300,11 @@ class Does:
         for rid, x in left.items():
             rows.setdefault(whose.get(rid, rid), []).append(x)
         for jid, runs in rows.items():
-            if jid in out["stopping"]:                     # each job is in one list: the next stop names what its earlier rounds left
-                continue
+            if jid in out["stopping"]:                     # each job is in one list
+                at_work = {new.get(jid), after[jid].rec["run_id"] if jid in after else None}
+                if not any(left[rid]["left_running"].get("sub_agent_ended") for rid in at_work & {*left}):
+                    continue                               # the next stop names what its earlier rounds left
+                out["stopping"].remove(jid)                # its AI has ended, only the record is not closed yet: what goes on is said now
             row, was = self._goes_on(jid, runs, a), next((x for x in out["failed"] if x["job"] == jid and jid in both), None)
             out["stopped"] = [x for x in out["stopped"] if x != jid]
             out["failed"] = [x for x in out["failed"] if x["job"] != jid] + [
