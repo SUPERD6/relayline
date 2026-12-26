@@ -152,10 +152,23 @@ def test_a_turn_that_is_cut_short_keeps_what_it_found_out(two, monkeypatch):
             raise KeyboardInterrupt                                      # the hook's time is up in the middle of the second
         return [json.dumps({"type": "session", "cwd": str(there)})]
     monkeypatch.setattr(context_share, "dsh_lines", lines)
+    big = here / "codex.jsonl"
+    big.write_text("", encoding="utf-8")
+    find = context_share.find
+    monkeypatch.setattr(context_share, "find", lambda agent, *a, **kw: big if agent == "codex" else find(agent, *a, **kw))
+    monkeypatch.setattr(context_share, "_new_events", lambda agent, f, seen, since, at, save: save({"off": 8}) or ([], {"off": 9}))
+    cursor, was = here / ".ccx" / "seen" / "others.claude.json", {"file": "an older one", "mtime": 5, "ts": 6}
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text(json.dumps({"deepseek": was, "other": {"ts": 7}}), encoding="utf-8")
+
+    def turn():
+        return context_share.turn_delta(Paths(home), here, "claude", others=["codex", "deepseek"])
     for _ in newest_first[1:]:
         with pytest.raises(KeyboardInterrupt):
-            context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"])
-    assert context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"]) == ""
+            turn()
+        kept = json.loads(cursor.read_text(encoding="utf-8"))
+        assert kept["deepseek"].pop("places") and kept == {"deepseek": was, "other": {"ts": 7}, "codex": {"off": 8}}
+    assert turn() == ""
     assert opened == [newest_first[i] for i in (0, 1, 1, 2, 2)]
 
 
@@ -166,6 +179,15 @@ def test_one_that_does_not_say_is_looked_at_again_once_it_was_written_to(two, mo
     for at, times in ((1000, 1), (1000, 1), (2000, 2)):
         os.utime(f, (at, at))
         assert context_share.find("dsh", here, places=places) == f and len(opened) == times
+
+
+def test_one_that_was_brought_here_is_looked_at_once(two, monkeypatch):
+    _, here, _ = two
+    f, opened, places = dsh(here, "session-1", 1000), [], {}
+    monkeypatch.setattr(context_share, "dsh_lines", lambda path: opened.append(path) or [json.dumps({"cwd": str(here / "away")})])
+    for at in (1000, 2000):
+        os.utime(f, (at, at))
+        assert context_share.find("dsh", here, places=places) == f and len(opened) == 1
 
 
 def test_the_other_projects_conversations_are_not_counted_as_the_persons_here(two, monkeypatch):

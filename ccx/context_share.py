@@ -39,7 +39,7 @@ from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
 NEWEST_ASK = 3000                # the person's latest request, kept nearly whole
 TURN_CHARS = 400                 # one hook turn: a line or two per other tool
-PLACES_KEPT = 50                 # sessions a reader remembers the project of
+PLACES_KEPT = 200                # sessions a reader remembers the project of
 RECENT_SEC = 2 * 3600            # "open" session: written to in the last two hours
 FIRST_LOOK_SEC = 30 * 60         # a reader's first look shows the last half hour, not the whole history
 HEADER = ("[ccx shared work context: {what}. Extracted by code from the session file, so it can miss or misread "
@@ -757,14 +757,18 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         cur = {}
     if not isinstance(cur, dict):
         cur = {}
-    began = dict(cur)                  # what is on disk: a save in the middle of a turn must not move another tool's cursor
+    began, disk = dict(cur), dict(cur)  # a save in the middle of a turn must not move another tool's cursor: `disk` is what is there
+
+    def save(agent: str, part: dict) -> None:
+        disk[agent] = part
+        _save_cursor(cf, disk)
     lines, now, subs = [], time.time(), None
     for agent in shared() if others is None else others:
         if agent == me:
             continue
         subs = _sub_sessions(p) if subs is None else subs
         seen = cur.get(agent) if isinstance(cur.get(agent), dict) else {}
-        places = Places(seen.get("places"), lambda known, a=agent, was=seen: _save_cursor(cf, {**began, a: {**was, "places": known}}))
+        places = Places(seen.get("places"), lambda known, a=agent, was=seen: save(a, {**was, "places": known}))
         f = find(agent, root, None, subs, since_mtime=now - RECENT_SEC, places=places)   # an older file is dropped just below anyway
         kept = {"places": dict(places)} if places else {}
         if places != seen.get("places", {}):
@@ -779,7 +783,7 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         got = None
         if reader_of(agent).tail:
             try:
-                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: _save_cursor(cf, {**began, a: part}))
+                got = _new_events(agent, f, seen, since, now, lambda part, a=agent: save(a, part))
             except Exception:  # noqa: BLE001 — a cursor or file that cannot be used: read the whole file, as before
                 got = None
         if got is None:
