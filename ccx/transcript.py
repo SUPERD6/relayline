@@ -50,19 +50,36 @@ _SECRET = re.compile(rf"({_KEY}|(?i:(?:password|passwd|secret|token|api[_-]?key)
 # a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
 VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
 _SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
-_NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
-# secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
-COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
-    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
-    + _NAMED,
-    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED,
-    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
-    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
-    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
-    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
-      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
-    r"(?<=://)[^\s/@]+(?=@)"))
+
+
+def _as_typed(end: str = "", first: str = "") -> tuple[re.Pattern, ...]:
+    """Secrets as a command line has them, besides those `redact` knows by their looks. `end`: what else ends a value that
+    is not in quotes; `first`: what a value does not begin with."""
+    named = first + r"""(?P<v>""" + VALUE + rf"""|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
+    at = r"(?<![A-Za-z0-9_-])"
+    return tuple(re.compile(x, re.I) for x in (
+        r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+        + named,
+        at + r"""--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + named,
+        r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + named,
+        # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+        r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?""" + first
+        + rf"""(?P<v>[^\s"',;|{end}]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|{end}]+)?)""",
+        # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
+        *(user + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair
+          for user in (at + r"(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
+          for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + named, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+        r"(?<=://)[^\s/@]+(?=@)"))
+
+
+COMMAND_SECRETS = _as_typed()                       # `redact(x, *COMMAND_SECRETS)`
+# the same where a person or an AI wrote it among other words: Chinese goes on with no space behind a value, and a type
+# (`token: str`) or the next word (`the --token option`) is not one
+_WORD_SECRETS = _as_typed(
+    r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef",
+    r"(?!(?:str(?:ing)?|int(?:eger)?|bool(?:ean)?|bytes|float|number|object|any|optional|none|null|undefined|true|false|list|dict|"
+    r"options?|flags?|arguments?|args?|parameters?|params?|values?|settings?|fields?|is|are|was|to|and|or|as|in|on|from|for|with|"
+    r"by|of|at|the|a|an|it|this|that|should|must|can|will|when|if|so|instead|does|do|not|has|have)(?![\w-]))")
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,
@@ -73,6 +90,11 @@ _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instruc
 
 def redact(text: str, *more: re.Pattern) -> str:
     return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+
+
+def redact_words(text: str) -> str:
+    """`redact` for what a person or an AI said, with the command lines in it."""
+    return redact(text, *_WORD_SECRETS)
 
 
 def without_keys(text: str) -> str:
@@ -176,7 +198,7 @@ def read_codex(path: Path) -> dict:
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
             d["failed"].append({"cmd": cmd[-1] if isinstance(cmd, list) and cmd else str(cmd),
-                                "exit": it.get("exit_code"), "out": redact(it.get("aggregated_output") or "")[-300:]})
+                                "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
             d["final"] = pl["last_agent_message"]
         elif typ == "user_message":
@@ -245,7 +267,7 @@ def read_claude(path: Path) -> dict:
                 elif c.get("type") == "tool_result" and c.get("is_error") and c.get("tool_use_id") in bash:
                     out = c.get("content")
                     out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact(out)[-300:]})
+                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact_words(out)[-300:]})
         elif e.get("type") == "assistant":
             texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
             if e.get("isApiErrorMessage") and d["final"]:
@@ -612,14 +634,14 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     """`on_disk` False: no git is started in `root`, and the part that says what is changed there is left out.
     `continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
-    users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
+    users = [redact_words(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
         users.pop()                               # tried again and again at a full limit: once says it (#1790)
     at = goal_of(users)
     if continued_from and continued_from[2]:
         tool, sid, was, _ = continued_from
         goal_head = f"## Goal (from {tool} session {sid}, which this session continued)"
-        goal = redact(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
+        goal = redact_words(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
                               if at else "")
     elif continued_from:
         tool, sid, _, read = continued_from
@@ -640,8 +662,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     else:
         goal_head = "## Goal (the person's first message)"
         goal = users[0] if users else "(no user message found)"
-    d = {**d, "final": redact(d["final"] or ""),
-         "failed": [{**x, "cmd": redact(str(x["cmd"])), "out": redact(str(x["out"]))} for x in d["failed"]]}
+    d = {**d, "final": redact_words(d["final"] or ""),
+         "failed": [{**x, "cmd": redact(str(x["cmd"]), *COMMAND_SECRETS), "out": redact_words(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
@@ -657,7 +679,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         + ("\n\nEarlier, first sentences only:\n" + "\n".join(f"- {_first_sentence(u)}" for u in earlier[-8:])
            if earlier else ""),
         "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:])
-        + (f"\n\nAfter that it was cut off: {redact(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
+        + (f"\n\nAfter that it was cut off: {redact_words(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
@@ -676,7 +698,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     if Path(path).name.endswith(".zst"):
         parts.insert(1, "_The session file is zstd-compressed: decompress a copy elsewhere first "
                         "(e.g. `zstd -dc FILE > copy.jsonl`) to read it._")
-    text = redact("\n\n".join(parts))
+    text = redact_words("\n\n".join(parts))
     if len(text) > max_chars:                    # trim the long free-text parts first, keep the structure
         cut = len(text) - max_chars
         text = text.replace(goal[:1200], goal[:max(200, 1200 - cut)], 1)
@@ -703,10 +725,10 @@ def from_model(text: str, by: str, root: Path, path: Path, unfinished: str = "",
     status = _git(root, "status", "--short")
     parts = [f"_Written by {by} from the session file (`ccx handoff --from-transcript`, model fallback: the code "
              f"could not read its format; {time.strftime('%Y-%m-%d %H:%M')}). Check before trusting._",
-             redact(text.strip())[:max_chars * 3 // 4],   # redact first: a cut must not leave a token body
+             redact_words(text.strip())[:max_chars * 3 // 4],   # redact first: a cut must not leave a token body
              "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"]
     if unfinished:
         parts.append("## Unfinished tasks\n" + unfinished)
     parts.append(f"## Full transcript\n`{path}`")
-    out = redact("\n\n".join(parts))
+    out = redact_words("\n\n".join(parts))
     return out if len(out) <= max_chars else out[:max_chars - 20] + "\n\n… (trimmed)"

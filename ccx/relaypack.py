@@ -38,16 +38,16 @@ def _plain(text) -> str:
 
 def _line(text, size: int, tail: bool = False) -> str:
     """Someone else's words on one line: secrets masked, line breaks gone, cut to `size` (`tail`: the end is kept)."""
-    from .transcript import redact
-    s = " ".join(redact(_plain(text)).split())
+    from .transcript import redact_words
+    s = " ".join(redact_words(_plain(text)).split())
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
 
 
 def _block(text, size: int, tail: bool = False) -> str:
-    from .transcript import redact
-    s = redact(_plain(text)).replace("\r\n", "\n").strip()
+    from .transcript import redact_words
+    s = redact_words(_plain(text)).replace("\r\n", "\n").strip()
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
