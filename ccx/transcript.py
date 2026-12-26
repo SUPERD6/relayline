@@ -214,13 +214,13 @@ def _without_private_keys(text: str) -> str:
     return "".join(out) + text[at:]
 
 
-def masked(x):
+def masked(x, name: str = ""):
     """The same with `redact_words` on every text in it: what is printed for an AI. A commit's number stays, and so does what a
-    person is to copy (`for_the_person`)."""
+    person is to copy (`for_the_person`) and the number that stands for a file or a contract (`name`: where it is)."""
     if isinstance(x, str):
-        return redact_words(x, commits=True)
+        return x if name in ("fingerprints", "contract_hash") and re.fullmatch("[0-9a-f]{64}", x) else redact_words(x, commits=True)
     if isinstance(x, dict):
-        return {k: v if k == "for_the_person" else masked(v) for k, v in x.items()}
+        return {k: v if k == "for_the_person" else masked(v, name if name == "fingerprints" else k) for k, v in x.items()}
     return [masked(v) for v in x] if isinstance(x, (list, tuple)) else x
 
 

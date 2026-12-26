@@ -99,6 +99,9 @@ def test_every_text_that_is_handed_back():
     assert KEY in given["check"]["cmd"]
     copied = {"for_the_person": "ccx held " + "a" * 64}
     assert "a" * 64 in printed(answer_out, copied)
+    told = {"git_pending": {"fingerprints": {"a.py": "b" * 64, "gone.py": "missing"}}, "contract_diagnostic": {"contract_hash": "c" * 64}}
+    assert json.loads(printed(answer_out, told)) == told
+    assert KEY[:8] not in printed(answer_out, {"fingerprints": {"a.py": KEY}, "contract_hash": KEY})
 
 
 def test_masked_before_it_is_cut():
