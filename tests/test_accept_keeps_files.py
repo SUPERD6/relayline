@@ -30,7 +30,7 @@ MINE = b"mine\r\nand only here\n"
 
 
 def put(root, name):
-    (root / name).parent.mkdir(exist_ok=True)
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
     (root / name).write_bytes(MINE)
 
 
@@ -187,8 +187,9 @@ def test_a_file_that_the_project_no_longer_tracks_and_the_work_changed(tmp_path,
 
 
 @pytest.mark.parametrize("old_git", [False, True])
+@pytest.mark.parametrize("who", ["ours", "theirs"])
 @pytest.mark.parametrize("to", ["new", "deep/old", "new/old"])
-def test_a_new_file_that_git_moves_along_with_its_folder(tmp_path, old_git, to):
+def test_a_new_file_that_git_moves_along_with_its_folder(tmp_path, old_git, to, who):
     repo, _ = repo_with_run(tmp_path, lines=0)
     git(repo, "config", "merge.directoryRenames", "true")
     (repo / "old").mkdir()
@@ -196,12 +197,18 @@ def test_a_new_file_that_git_moves_along_with_its_folder(tmp_path, old_git, to):
         (repo / "old" / n).write_text(f"{n}\n" * 9, encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "before")
-    side(repo, lambda: (repo / "old" / "notes.txt").write_text("theirs", encoding="utf-8"))
-    (repo / to).parent.mkdir(exist_ok=True)
-    git(repo, "mv", "old", "aside")
-    (repo / to).parent.mkdir(exist_ok=True)
-    git(repo, "mv", "aside", to)
-    git(repo, "commit", "-qm", "ours moved")
+
+    def one():
+        (repo / "old" / "notes.txt").write_text("one", encoding="utf-8")
+
+    def other():
+        git(repo, "mv", "old", "aside")
+        (repo / to).parent.mkdir(exist_ok=True)
+        git(repo, "mv", "aside", to)
+    side(repo, one if who == "ours" else other)
+    (other if who == "ours" else one)()
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ours")
     (repo / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
     kept(repo, f"{to}/notes.txt", old_git)
 
@@ -272,6 +279,63 @@ def test_a_repository_of_its_own_stays_where_it_is_and_is_not_in_the_way(tmp_pat
     git(repo, "rm", "-q", "--cached", "inner")
     git(repo, "commit", "-qm", "out")
     assert inway.by_tree(repo, "HEAD", head) == []
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_file_for_a_submodule(tmp_path, old_git):
+    """Git deletes the whole folder then, commits that are only there and all."""
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    inner = repo / "inner"
+    inner.mkdir()
+    git(inner, "init", "-q")
+    (inner / "x").write_text("1", encoding="utf-8")
+    git(inner, "add", ".")
+    git(inner, "commit", "-qm", "inner")
+    git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "inner")
+    git(repo, "commit", "-qm", "before")
+    git(repo, "worktree", "add", "-q", "-b", "side", str(tmp_path / "wt"))
+    git(tmp_path / "wt", "rm", "-q", "inner")
+    (tmp_path / "wt" / "inner").write_text("theirs", encoding="utf-8")
+    git(tmp_path / "wt", "add", ".")
+    git(tmp_path / "wt", "commit", "-qm", "side")
+    with git_is(old_git):
+        out = autonomy.merge_branch(repo, "side", "m")
+    assert out["in_way"] and (inner / "x").read_text(encoding="utf-8") == "1" and git(inner, "log", "--format=%s") == "inner", out
+
+
+def test_what_cannot_be_told_is_no_and_is_said(tmp_path):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    side(repo, lambda: (repo / "n").write_text("1", encoding="utf-8"))
+    prev = git(repo, "rev-parse", "HEAD")
+    head = autonomy.merge_branch(repo, "side", "m")["head"]
+    for how in ({"side_effect": UnicodeDecodeError("utf-8", b"x", 0, 1, "no")}, {"side_effect": PermissionError}):
+        with mock.patch.object(inway, "blocked_parents", **how):
+            assert inway.by_tree(repo, prev, head) is None
+    with mock.patch.object(inway, "by_tree", return_value=None):
+        why, _ = accept._take_back(repo, "work", "refs/heads/work", head, prev)
+        assert "cannot tell" in why and git(repo, "rev-parse", "HEAD") == head and (repo / "n").is_file()
+        assert "look yourself" in accept._by_hand(repo, "work", head, prev)
+        git(repo, "reset", "-q", "--hard", prev)                                        # out by now: nothing to be careful about
+        assert "no file is left to sort out" in accept._by_hand(repo, "work", head, prev)
+
+
+def test_two_that_share_no_history_are_gits_to_refuse(tmp_path):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    git(repo, "switch", "-q", "--orphan", "side")
+    (repo / "n").write_text("1", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "side")
+    git(repo, "switch", "-q", "work")
+    out = autonomy.merge_branch(repo, "side", "m")
+    assert "unrelated histories" in out["error"] and "in_way" not in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the limit is another there")
+def test_a_very_long_name(tmp_path):
+    repo, _ = repo_with_run(tmp_path, lines=0)
+    side(repo, lambda: (repo / ("n" * 250)).write_text("1", encoding="utf-8"))
+    with git_is(True):
+        assert autonomy.merge_branch(repo, "side", "m")["merged"] is True
 
 
 def test_a_check_that_fails_after_it_made_what_the_merge_had_removed(proj):  # noqa: F811

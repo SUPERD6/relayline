@@ -3,6 +3,7 @@ told to ignore for worthless and writes over it, and in a merge that makes a com
 that; so ccx looks before it lets git write. Whatever cannot be told is None here, and then nothing is to be written."""
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import subprocess
@@ -39,7 +40,7 @@ def _told(repo: Path, look) -> list[str] | None:
     try:                                                       # the project may be a folder of a bigger repository
         top = Path(_run(repo, "rev-parse", "--show-toplevel").removesuffix("\n"))
         return [os.fsencode(n).decode("utf-8", "replace") for n in _there(top, look(top))]
-    except (_Unknown, OSError):
+    except (_Unknown, OSError, ValueError):                    # ValueError: a name that Windows cannot have
         return None
 
 
@@ -54,34 +55,44 @@ def _z(at: Path, *args: str, fine=(0,)) -> list[str]:
     return [x for x in _run(at, *args, fine=fine).split("\0") if x]
 
 
-def _changed(top: Path, a: str, b: str, *how: str) -> dict[str, str]:
-    """{name: its mode in b} of what differs."""
-    rows = _z(top, "diff-tree", "-r", "-z", "--raw", *(how or ("--no-renames",)), a, b)
-    return {name: said.split()[1] for said, name in zip(rows[::2], rows[1::2])}
+def _changed(top: Path, a: str, b: str) -> dict[str, tuple[str, str]]:
+    """{name: (its mode in a, its mode in b)} of what differs and is in b."""
+    rows = _z(top, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=d", a, b)
+    return {name: (said.split()[0][1:], said.split()[1]) for said, name in zip(rows[::2], rows[1::2])}
 
 
 def _added(top: Path, ours: str, new: str) -> dict[str, str]:
-    return _changed(top, ours, new, "--no-renames", "--diff-filter=A")
+    """{name: mode} of what is new, and of what takes the place of a submodule: git deletes that folder with all that is in it."""
+    return {n: mode for n, (was, mode) in _changed(top, ours, new).items() if was in ("000000", FOLDER) and was != mode}
 
 
 def _by_hand(top: Path, theirs: str) -> dict[str, str]:
     """Where a merge may put a file that is not in HEAD, for a git that does not work the merge out beforehand: rather a place
     too many, as only one where something lies counts."""
-    base = _z(top, "merge-base", "HEAD", theirs)[0].strip()
-    names, had = _changed(top, base, theirs, "--no-renames", "--diff-filter=d"), set(_z(top, "ls-tree", "-r", "-z", "--name-only", "HEAD"))
-    moved, rows = set(), _z(top, "diff-tree", "-r", "-z", "--name-status", "-M", "--diff-filter=R", base, "HEAD")
-    for old, new in zip(rows[1::3], rows[2::3]):               # git puts what is new in a folder into the one that this became
+    had = {n: said.split()[0] for said, _, n in (x.partition("\t") for x in _z(top, "ls-tree", "-r", "-z", "HEAD"))}
+    names: dict[str, str] = {}
+    for base in _run(top, "merge-base", "--all", "HEAD", theirs, fine=(0, 1)).split():        # none: git does not merge the two
+        new = {n: mode for n, (_, mode) in _changed(top, base, theirs).items()}
+        names |= new | _moved(top, base, "HEAD", new) | _moved(top, base, theirs, had)
+    for n in {*names, *(p.as_posix() for n in names for p in Path(n).parents if p.name)}:      # the two sides of a conflict
+        names.update({f"{n}~HEAD": "", f"{n}~{theirs}": ""})
+    return {n: mode for n, mode in names.items() if had.get(n, FOLDER) == FOLDER and had.get(n) != mode}
+
+
+def _moved(top: Path, base: str, side: str, names: dict[str, str]) -> dict[str, str]:
+    """Where git puts these files when `side` gave their folder another name: what is new in it goes there too."""
+    out, rows = {}, _z(top, "diff-tree", "-r", "-z", "--name-status", "-M", "--diff-filter=R", base, side)
+    folders = set()
+    for old, new in zip(rows[1::3], rows[2::3]):
         a, b = old.split("/")[:-1], new.split("/")[:-1]
         while a and a != b:
-            moved.add(("/".join(a) + "/", "/".join([*b, ""])))
+            folders.add(("/".join(a) + "/", "/".join([*b, ""])))
             if not b or a[-1] != b[-1]:
                 break
             a, b = a[:-1], b[:-1]
-    for n, mode in list(names.items()):
-        names.update({new + n[len(old):]: mode for old, new in moved if n.startswith(old)})
-    for n in {*names, *(p.as_posix() for n in names for p in Path(n).parents if p.name)}:      # the two sides of a conflict
-        names.update({f"{n}~HEAD": "", f"{n}~{theirs}": ""})
-    return {n: mode for n, mode in names.items() if n not in had}
+    for old, new in folders:
+        out.update({new + n[len(old):]: mode for n, mode in names.items() if n.startswith(old)})
+    return out
 
 
 def _there(top: Path, new: dict[str, str]) -> list[str]:
@@ -109,6 +120,10 @@ def _look(f: Path) -> os.stat_result | None:
         return os.lstat(undo_path(f))
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:                      # then nothing has that name
+            return None
+        raise
 
 
 def _folder(top: Path, n: str) -> bool:

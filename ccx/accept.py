@@ -1094,11 +1094,12 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
                 "rebase, take them out yourself if you do not want them (先做完或放弃那次 rebase，再让项目回到这个分支上重跑；"
                 "rebase 完这一块的改动仍在分支里，不想要就自己撤)")
     back, over, own = _sort_files(root, head, prev)
-    if (there := inway.by_tree(root, head, prev)) != []:
+    still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
+    if still and (there := inway.by_tree(root, head, prev)) != []:
         say.append(f"git writes over these, which it does not have, when it takes the merge out: {_few(there)}: move them away first "
                    "(这些没进 git，撤的时候会被盖掉，先移走)" if there else "look yourself whether a file that is not in git lies where "
                    "taking the merge out puts one back (先看看有没有没进 git 的文件会被盖掉)")
-        own = [x for x in own if x not in (there or ())]
+        back, over, own = ([x for x in some if x not in (there or ())] for some in (back, over, own))
     if own:
         say.append(f"somebody's own changes, not from this merge: {_few(own)}: commit them or copy them away first "
                    "(这些是别人自己的改动，先提交或拷走)")
@@ -1108,7 +1109,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
         say.append(f"`{g} checkout -- FILE` for each of: {_few(back)} (what is there now is also in a commit; 放回原样)")
     if over:
         say.append(f"delete what git left over: {_few(over)} (also in a commit; 删掉留下的文件)")
-    if autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0:
+    if still:
         say.append(f"unless `{g} branch --contains {head}` no longer lists {autonomy.shown(branch)} (it is out then; "
                    "不再列出就不用做了), "
                    + (f"either keep the merge and just run `ccx q accept {keep}` again (想保留就直接重跑), or "
@@ -1390,7 +1391,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             moved = autonomy.project_moved(root, target, tip)
             # somebody committed while `git merge` had the piece staged: no merge, but the piece is in that commit
             tree = merge_tree(root, tip, sha) if moved else None
-            mixed = _names(root, "diff-tree", "-r", "--name-only", tip, ref) if moved else set()
+            mixed = _names(root, "diff-tree", "-r", "--name-only", tip, ref) if moved and "in_way" not in m else set()
             if tree:
                 mixed -= _names(root, "diff-tree", "-r", "--name-only", tree, ref)
             else:                                               # what the merge would have given is not known
