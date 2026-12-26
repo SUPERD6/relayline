@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
-from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
+from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
@@ -474,13 +474,13 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
-                need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
+                need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
@@ -504,7 +504,7 @@ class Reads:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
                 need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"], self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")

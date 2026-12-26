@@ -63,8 +63,8 @@
   const unanswered = {}, AGAIN_MS = 120000, UNSURE = ["net", "server", "unsure"];
   async function write(name, body) {
     const sign = name + JSON.stringify({...body, seen: undefined}), old = unanswered[sign];
-    const sent = old && name !== "stop" && performance.now() - old.at < AGAIN_MS ? old.sent : {...body, request_id: [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")};
-    unanswered[sign] = {sent, at: performance.now()};
+    const sent = old && name !== "stop" && Date.now() - old.at < AGAIN_MS ? old.sent : {...body, request_id: [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")};
+    unanswered[sign] = {sent, at: Date.now()};
     try { const out = await call(name, sent); delete unanswered[sign]; return out; }
     catch (e) { if (!UNSURE.includes(e.code)) delete unanswered[sign]; throw e; }
   }
@@ -77,7 +77,7 @@
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
   let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
-  const drafts = {};
+  const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
   const here = () => data.agents.filter(a => a.installed);
@@ -99,8 +99,8 @@
     if (locked(k)) return toast(t("sending"));
     for (const file of files) {
       if (file.size > FILE_MAX) { toast(t("file_big", {n: file.name})); continue; }
-      if (bag(k).reduce((n, f) => n + f.file.size, file.size) > 5 * FILE_MAX) { toast(t("files_big")); break; }
-      const f = {file, name: file.name};
+      if (bag(k).reduce((n, f) => n + f.size, file.size) > 5 * FILE_MAX) { toast(t("files_big")); break; }
+      const f = {file, name: file.name, size: file.size};
       bag(k).push(f);
       if (file.type.startsWith("image/")) { const r = new FileReader(); r.onload = () => { f.view = r.result; draw(); }; r.readAsDataURL(file); }
       upload(k, f);
@@ -121,7 +121,14 @@
   }
   /* ccx no longer has one of them (it keeps the newest 100 MB): those that were sent along go there once more. Each is looked
      through for a key again, unless the person said of this very file that it holds none. */
-  const resend = (e, k, asked) => { if (e.code === "files_gone") for (const f of bag(k).filter(f => asked.attached.includes(f.id))) { f.id = null; upload(k, f, f.sure); } };
+  function resend(e, k, asked) {
+    if (e.code !== "files_gone") return;
+    const sent = bag(k).filter(f => asked.attached.includes(f.id)), lost = sent.filter(f => !f.file);          // the page was loaded anew since: only ccx had these
+    bags[k] = bag(k).filter(f => !lost.includes(f));
+    for (const f of sent.filter(f => f.file)) { f.id = null; upload(k, f, f.sure); }
+    if (lost.length) { lostFiles(lost); changed(k); }
+  }
+  function lostFiles(lost) { if (lost.length) toast(t("file_again", {n: lost.map(f => f.name).join(zh() ? "、" : ", ")})); }
   function drop(k, f) { bags[k] = bag(k).filter(x => x !== f); changed(k); }
   const filesView = k => bag(k).length > 0 && h("ul.bag", bag(k).map((f, i) => h("li", {class: f.secret ? "warm" : f.id ? "" : "wait"}, f.view && h("img", {src: f.view, alt: ""}),
     h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => { f.sure = true; upload(k, f, true); }}, t("not_secret")),
@@ -201,10 +208,11 @@
     try {
       const out = await call("plan", {...now, ...flag(now.text)});
       if (mine !== seq) return;
-      answer = out; sent = now; beside = {};
+      answer = out; sent = now; beside = {}; keyed.delete("box");
       if (out.project) $("project").value = wanted = out.project;
       if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
+      if (e.code === "secret" && $("say").value) keyed.add("box");                     // changed meanwhile, it still holds the key
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
     }
@@ -228,7 +236,7 @@
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
-        const same = x => JSON.stringify([x.plan?.by, x.project]);
+        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project]);
         const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
         if (mine !== seq) return;
         answer = next;
@@ -257,7 +265,7 @@
   }
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
-    const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first");
+    const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), twice = p.same_as;
     const rev = p.reviewer ? t("rev_line", {who: "\u0000", why: word("rev_", p.why_review)}).split("\u0000") : null, because = word("why_", p.why);
     const touch = t(reads ? "touch_read" : p.can_undo === "yes" ? "touch_undo" : p.can_undo === "no" ? "touch_no_undo" : "touch_unsure", {p: "\u0000"}).split("\u0000");
     const also = [w.not_these?.length > 0 && t("without", {who: w.not_these.map(name).join(zh() ? "、" : ", ")}), w.pace && word("pace_", w.pace)].filter(Boolean);
@@ -266,8 +274,9 @@
         touch[0], touch.length > 1 && [h("b", p.project.name), touch[1]], !reads && p.why_review !== "no_check" && [sp, t(p.check ? "will_test" : "no_test")]),
       also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
       p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)),
-      h("div.acts", h("button.primary", {"data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(first ? "tell_first" : "start")),
-        !w.tell_first && !reads && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
+      h("div.acts", twice && h("button.primary", {"data-f": "same", onclick: () => show(twice)}, t("see_same")),
+        h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
+        !w.tell_first && !reads && !twice && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
         reads && !first && h("button", {"data-f": "write", "data-busy": "", onclick: () => busy || choose({mode: "write"})}, t("let_change")),
         h("button.quiet", {"data-f": "never", onclick: () => { reset(); draw(); $("say").focus(); }}, t("never"))));
   }
@@ -318,7 +327,7 @@
   /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
   const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
-  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["checked", "read_only"].includes(proof(j));
+  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
   const inReview = j => j.lane === "reviewing" && !!j.reviewer && j.check !== "not_yet";       // before that ccx runs the check
   const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "broken" || lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
   const moved = j => j.moved && t(j.moved.named ? "moved_named" : "moved", {a: name(j.moved.from.agent), b: name(j.moved.to.agent)}) + (j.moved.why ? (zh() ? `（${j.moved.why}）` : ` (${j.moved.why})`) : "");
@@ -328,7 +337,7 @@
   function row(j) {
     const g = lane(j), need = data.needs.find(n => n.id === j.need);
     const sub = g === "needs" ? need?.ask : j.stopping ? stopSay(j) : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
-      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
+      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "reviewed" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j)) + (j.proof === "reviewed" && ["missing", "broken"].includes(j.check) ? t("no_tests_short") : "")), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
@@ -368,6 +377,7 @@
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
   function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
+  let arrived = null;              // what a form sent and ccx took, until the form lets go of it: not to be put away as unsent
   async function act(name, body, files) {
     if (busy) return false;
     busy = acting = true; draw();
@@ -375,6 +385,7 @@
     try {
       const out = await write(name, body);
       ok = true;
+      if (files) arrived = {k: files, say: body.say || "", ids: body.attached || []};
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
     } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } if (name === "answer" && UNSURE.includes(e.code)) maybe[body.need] = true; oops(e); resend(e, files, body); await load(); }
     acting = false; idle();
@@ -403,18 +414,18 @@
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
       // what was added or written meanwhile stays, for "say more": the question it was typed under is answered
       const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = drafts[k]?.startsWith(say) ? drafts[k].slice(say.length) : drafts[k];
-      bags[k] = []; drafts[k] = "";
+      bags[k] = []; drafts[k] = ""; keyed.delete(k);
       bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + (words || "");
       if (more.length || words) toast(t("left_over"));
       if (still()) closeForm();
-    } catch { if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
-    finally { sending = null; if (form) { draw(); $("words").readOnly = false; } }
+    } catch { keyed.add(k); if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
+    finally { sending = arrived = null; if (form) { draw(); $("words").readOnly = false; } }
   }
   /* The question that is being answered was answered elsewhere meanwhile, or asks something else by now. */
   const settled = () => form?.kind === "answer" && sending !== formKey(form) && !data.needs.some(n => n.id === form.need);
   function formView() {
     delete drawn.formFiles;
-    const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; }});
+    const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; if (!box.value) keyed.delete(formKey(f)); }});
     box.value = drafts[formKey(f)] || ""; box.readOnly = locked(formKey(f));
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
@@ -425,23 +436,27 @@
     const read = j.mode === "read", steps = [t(read ? "w_look" : j.check === "missing" ? "w_only" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
     return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? stopSay(j) : j.step))));
   }
+  /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
+  const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
+    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
-    return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
+    return [can("accept") && b("accept", !takes(j) ? "got_it" : unseen(j) ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
       can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);
   function result(d) {
-    const j = d.job, tone = j.proof === "checked" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
+    const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
     const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
-    return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why, d.check_ran && h("small", " ", d.check_ran)), d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x))),
+    return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x))),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
+      j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),
       proof(j) !== "read_only" && (review || found.length > 0) && h("div", h("h3", t("review")), review && h("p", review), found.length > 0 && h("ul", found.map(f => h("li", (f.fixed === "yes" ? t("fixed") : f.fixed === "no" ? t("not_fixed") : t("unsure")) + colon() + f.say)))),
       d.files?.length > 0 && h("ul.files", d.files.map(f => h("li", f.path))),
       d.views?.length > 0 && h("div", h("h3", t("views")), d.views.map(v => h("p", name(v.by) + colon() + (v.say || t(v.ok ? "view_ok" : "view_no"))))),
-      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
+      j.undone ? h("p", t(j.as_before ? "undone_line" : "undone_text"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken && !takes(j) ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
   }
   function needCard(n, j) {
     return h("section.card.ask", asks(n, j.can.includes("answer")),
@@ -454,7 +469,7 @@
     return [jobHead(j.title, hide),
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
-      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over && result(job),
+      need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), (over || takes(j)) && result(job),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */
@@ -508,6 +523,7 @@
     if (form) put("formFiles", fileSign(formKey(form)), () => [filesView(formKey(form))]);
     put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.job.rev, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
     for (const n of document.querySelectorAll("[data-busy]")) n.setAttribute("aria-disabled", String(busy));
+    if (document.hidden) putAway();                          // a browser may drop a page nobody looks at, without a word
   }
   let lost = 0;
   function offline(e) {
@@ -537,10 +553,52 @@
     }
   }
 
+  /* What was written and not sent outlives a reload of the page: it is put away as the page goes, in this tab only, and taken out
+     again as it comes back. What looked like a key is not put away, and a file stays by the id ccx knows it by. */
+  const LEFT = "ccx-chat-left";
+  let left = null;                 // what was put away, until all of it is back
+  try { left = JSON.parse(store(sessionStorage, LEFT)) || null; } catch { /* nothing there that can be read */ }
+  if (left) {                      // what was written at once, the rest when ccx has said what there is
+    if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
+    if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
+    wanted = left.project; own = left.own;
+    Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
+    for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
+    lostFiles(left.files.flatMap(([, l]) => l.filter(f => !f.id)));
+  }
+  function putAway() {
+    const mail = arrived, rest = (k, w) => k === mail?.k && w.startsWith(mail.say) ? w.slice(mail.say.length) : w;
+    const files = Object.entries(bags).map(([k, l]) => [k, l.filter(f => k !== mail?.k || !mail.ids.includes(f.id)).map(f => ({name: f.name, size: f.size, id: f.id, sure: f.sure}))]).filter(([, l]) => l.length);
+    const written = Object.entries(drafts).map(([k, w]) => [k, rest(k, w || "")]).filter(([k, w]) => w && !keyed.has(k)), text = keyed.has("box") ? "" : $("say").value;
+    const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
+    const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
+    const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
+    const all = {text, files, written, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
+    store(sessionStorage, LEFT, text || files.length || written.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
+  }
+  async function takeOut() {
+    while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
+    const was = left;
+    if (!was) return;
+    if (!answer) {
+      const known = id => data.projects.find(p => id ? p.id === id : p.here)?.id;
+      if (!known(wanted)) { wanted = ""; own = false; }
+      if (known(wanted)) $("project").value = known(wanted);
+      if (sent && !busy) again();                            // else it was changed, or is asked already
+    }
+    const f = was.form;
+    if (f?.loose) form = f; else if (f) { await show(f.job); if (job && jobId === f.job) form = {...f, seen: job.job.rev, by: job.job.by?.agent}; }
+    left = null;
+    if (!document.hidden) store(sessionStorage, LEFT, "");   // on the page again, and nowhere else
+    draw();
+    if (form) $("words").focus();
+  }
+  addEventListener("pagehide", putAway);
+
   $("box").addEventListener("submit", e => { e.preventDefault(); if (!busy) again(); });
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
-  $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
+  $("say").addEventListener("input", () => { if (!$("say").value) keyed.delete("box"); if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));
@@ -559,7 +617,7 @@
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 
   const beat = () => fetch("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST", headers: {"X-CCX-Token": key}}).catch(() => {});
-  document.addEventListener("visibilitychange", () => { beat(); if (!document.hidden) load(); });
+  document.addEventListener("visibilitychange", () => { beat(); if (document.hidden) putAway(); else { if (!left) store(sessionStorage, LEFT, ""); load(); } });
   setInterval(beat, 10000); setInterval(() => { if (!document.hidden) draw(); }, 30000);
-  beat(); draw(); await load(); $("say").focus(); follow();
+  beat(); draw(); await load(); $("say").focus(); await takeOut(); follow();
 })();

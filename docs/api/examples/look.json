@@ -339,8 +339,8 @@
      "title": "Refuse orders without an address",
      "state": "done",
      "lane": "ended",
-     "proof": "checked",
-     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
+     "proof": "reviewed",
+     "proof_why": "claude, another company, reviewed it and passed it",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",

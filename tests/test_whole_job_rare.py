@@ -96,7 +96,8 @@ class TestAMessageAnsweredInTheSession(Whole):
         req = delegate.Request(to="codex", brief="a message", resume_run=rid, caller="claude", escalate=False, cwd=self.work, side_message=True)
         with mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": write, "FAKE_REVIEW": review}):
             rec = delegate.run(req, self.p)
-        self.assertTrue(wholejob.is_side(rec))
+        said = next(r for r in map(self.rec, self.rounds()) if r["run_id"] == rec["run_id"] or r["run_id"] == rec.get("resumed_from") and rec.get("review_round"))
+        self.assertTrue(wholejob.is_side(said))             # (its fix round goes on from it)
         return rec["run_id"]
 
     def test_what_it_changed_is_named_by_whoever_goes_on(self):

@@ -58,7 +58,7 @@ def _assessment(p, it: dict | None) -> dict:
     run record. #1224: of the newer run that speaks for it, when an earlier one was rejected (as why_not)."""
     it = it or {}
     rec = _rec(p, it.get("latest_run") or it.get("run"))
-    return {"assessment": assess(rec)} if rec else {}
+    return {"assessment": assess(wholejob.whole(p, rec))} if rec else {}
 
 
 def already_in(root: Path, q: dict, it: dict) -> str:
@@ -83,6 +83,11 @@ def _drop(root: Path, it: dict) -> str:
     run = it.get("latest_run") or it.get("run")
     kept = wq.load(root)["items"].get(it["id"]) or {} if it.get("adopted") else it
     return f"ccx q done {it['id']} --ok 0" if run in stillthere.own_runs(kept) else f"ccx verify {run} --ok 0"
+
+
+def problems_open(rec: dict, said: dict) -> bool:
+    """Did a review find problems that nobody has settled, in this work or in what it goes on from? Also while its own review is owed."""
+    return said["review"] == "issues" or said["review"] == "owed" and bool(open_issues(rec))
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
@@ -147,7 +152,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if late_problems(now, v):
         return (f"you accepted it before it was reviewed, and its later review found issues: fix it (`ccx resume "
                 f"{now['run_id']}`), or say again that it is ok (`ccx verify {now['run_id']} --ok 1`)")
-    if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or said["review"] == "issues"):
+    if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or problems_open(now, said)):
         # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
         # these were read, or edited): only your verdict lands it, a --check given here does not
         return (f"its run's check {said['check']}" if said["check"] in ("failed", "broken") else
@@ -1204,7 +1209,7 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     if verdict.get("ok") is False and not verdict.get("soft"):
         return f"you rejected run {rid} during acceptance", False
     said = assess(rec)
-    if late_problems(rec) or said["review"] == "issues" and said["decision"] != "accepted":
+    if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
         return f"a review of run {rid} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
@@ -1524,7 +1529,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
-             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint") if k in chk},
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint", "none_ran", "note") if k in chk},
              **own_files.kept(chk)} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)

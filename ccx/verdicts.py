@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import lead, learn, ledger, notin, oslock, waitlist
+from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
 from .assessment import assess, check_status, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -29,8 +29,8 @@ def evidence(record: dict) -> str | None:
     if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
     # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
-    # program the run brought in is none
-    if said["check"] in ("passed", "self_checked", "weak") and not record["check"].get("program_from_task_dir"):
+    # program the run brought in is none, nor is one that ran no test
+    if said["check"] in ("passed", "self_checked", "weak") and not any(record["check"].get(k) for k in ("program_from_task_dir", "none_ran")):
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
@@ -82,7 +82,8 @@ def check_not_counted(record: dict | None) -> str:
     if not record or evidence(record) is not None or check_status(record) != "weak":
         return ""
     return (f"its check passed but is not counted: {task_program(record['check'])}"
-            if record["check"].get("program_from_task_dir") else "")
+            if record["check"].get("program_from_task_dir") else
+            f"its check passed but is not counted: {record['check']['none_ran']}" if record["check"].get("none_ran") else "")
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -150,7 +151,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
     now = now or time.time()
     rows = ledger.rows(p)
     judged = {r.get("run_id") for r in rows if r.get("type") in ("verify", "dismiss")}
-    out, trust, held, broken = [], None, 0, None
+    out, trust, held, broken, earlier = [], None, 0, None, wholejob.Earlier(p)
     for r in rows:
         if r.get("type") or r.get("run_id") in judged or not r.get("ok") or r.get("status") != "done":
             continue
@@ -177,28 +178,29 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         if record.get("max_usd"):       # P0-15: the cap stopped a step (a review, say): the lead decides
             continue
         check = record.get("check")
-        rev = review_status(record)
-        if rev not in ("passed", "missing", "skipped", "not-independent", "part"):     # the last: no review evidence (#1315)
-            continue
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
         covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
         basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree") and not task_program(chk)
                       and (chk.get("basis_changed") or covers.get("basis_changed")))
         own_tests = (record.get("kind") == "ok_self_checked" or chk.get("basis") or covers.get("self_authored"))
+        if status not in ("passed", "self_checked") and not basis_only:
+            continue                    # free-text verification is a report, not an executed check; J7, unchanged tree
+        seen = earlier(record)
+        rev = review_status(seen)
+        if rev not in ("passed", "missing", "skipped", "not-independent", "part"):     # the last: no review evidence (#1315)
+            continue
         if status == "passed":
             pass
         elif status == "self_checked" or (basis_only and own_tests):
             # P0-8, kept: a pass on tests the sub-agent wrote counts once a review held it against the task and passed
-            if not reviewed_ok(record):
+            if not reviewed_ok(seen):
                 continue
-        elif basis_only:
+        else:
             # a pass on existing tests the sub-agent edited counts only once a review really ran and passed
             # (stricter than before #1175, which needed no review; no reviewer installed is not enough)
             if rev != "passed":
                 continue
-        else:
-            continue                    # free-text verification is a report, not an executed check; J7, unchanged tree
         # J7: a command that passed wrong work before is no evidence: ask the person
         trust = trust if trust is not None else ledger.check_trust(rows, p)
         if (trust.get(ledger.check_key(check.get("cmd", ""), record.get("cwd"))[0]) or {}).get("weak"):

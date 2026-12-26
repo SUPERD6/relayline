@@ -90,6 +90,60 @@ class TestGoOn(Writes):
         after = self.ended(row["id"])
         self.assertEqual((after["mode"], after["by"]["agent"], (self.work / "a.py").exists()), ("write", "codex", True))
 
+    def who_took_part(self):
+        return {ledger.load_run(self.p, r).get("agent") for r in self.runs()}
+
+    def test_who_takes_no_part_stays_out_of_what_goes_on(self):
+        """Said of the job, not of its first round: the one who works, the one who takes over and the reviewer."""
+        wish = {"task": "add x to a.py", "to": {"agent": "codex"}, "tell_first": True}
+        seldom = self.ask("plan", wish={**wish, "tell_first": False, "mode": "write"})["plan"]["reviewer"]["agent"]
+        plan = self.ask("plan", wish={**wish, "not_these": [seldom]})["plan"]
+        row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        for n, say in enumerate(("yes, do it", "and once more")):
+            with writes(f"a.py=x = {n}"):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say=say, mode="write", request_id=f"g{n}")
+            row = self.ended(row["id"])
+            self.assertNotEqual(row["reviewer"]["agent"], seldom)
+        self.assertNotIn(seldom, self.who_took_part())
+        self.assertTrue(all(ledger.load_run(self.p, r)["no_fallback"] for r in self.rounds()))
+
+    def test_a_named_reviewer_and_check_hold_after_it_said_what_it_means_to_do(self):
+        plan = self.ask("plan", wish={"task": "add x to a.py", "to": {"agent": "codex"}, "tell_first": True, "check": "fine",
+                                      "reviewer": {"agent": "claude", "model": "opus", "effort": "high"}})["plan"]
+        row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        for n in range(2):
+            with writes(f"a.py=x = {n}"):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="yes, do it", mode="write", request_id=f"g{n}")
+            row, rec = self.ended(row["id"]), ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual((row["reviewer"], rec["check"]["passed"]), ({"agent": "claude", "model": "opus", "effort": "high"}, True))
+
+    def test_no_reviewer_for_want_of_one_is_not_the_person_s_no(self):
+        nobody = mock.patch("ccx.apistart.same_vendor_reviewers", lambda *a, **k: [])
+        with nobody, mock.patch("ccx.apistart.reviewers", lambda *a, **k: [("claude", "haiku", "low")]):
+            row = self.made(not_these=["claude"])
+        self.assertEqual(ledger.load_run(self.p, row["id"])["review_mode"], "off")
+        for n, to in enumerate(({"to": {"agent": "claude"}}, {})):
+            with writes(f"a.py=x = 1{n}"):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id=f"o{n}", **to)
+            row = self.ended(row["id"])
+        quiet = self.made("c.py=z = 1", task="add z to c.py", no_review=True)
+        with writes("c.py=z = 2"):                         # that is one
+            self.ask("go_on", job=quiet["id"], seen=quiet["rev"], say="more", request_id="q")
+        self.ended(quiet["id"])
+        self.assertEqual([ledger.load_run(self.p, r)["review_mode"] for r in self.rounds()], ["off", "auto", "auto", "off", "off"])
+
+    def test_named_as_the_one_who_goes_on_it_takes_part_again(self):
+        row = self.made(not_these=["claude"])
+        with writes("a.py=x = 4"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id="1")
+        row = self.ended(row["id"])
+        self.assertEqual(row["by"]["agent"], "claude")
+        with writes("a.py=x = 5"):                         # from then on
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id="2")
+        self.assertEqual(self.ended(row["id"])["by"]["agent"], "claude")
+        other = self.made("b.py=y = 1", task="add y to b.py", not_these=["claude"])
+        self.assertIn("claude", self.no("cannot", "go_on", job=other["id"], seen=other["rev"], say="more", reviewer={"agent": "claude"}, request_id="3"))
+
     def test_what_is_turned_down(self):
         with writes(**HANGS):
             jid = self.begin()

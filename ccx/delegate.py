@@ -1376,6 +1376,7 @@ def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: 
     try:
         known, asides = wholejob.apart(p, record, prev, sorted((r for r in job.values() if r), key=jobcost.when, reverse=True))
         runs = wholejob.work_so_far(p, record, prev, known)
+        runs = [*map(wholejob.Earlier(p, {rid: r for rid, r in job.items() if r}), runs)]
         since = max((jobcost.when(r) for r in runs if r.get("mode") == "write" and _settled(r) and not wholejob.is_side(r)), default=())
         asides = [group for group in asides if jobcost.when(group[0]) > since]       # whoever was settled after one was told of it
         record["files_before"] = _left_by_the_ones_before(p, runs, snap, asides) or {}
@@ -1420,6 +1421,8 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     from .timeouts import told
     top = str(snap["repo"])
     left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
+    # what was there before a message was answered is of `runs`: neither named twice, nor held against the answer's own review
+    asides = [[{k: v for k, v in run.items() if k not in ("files_before", "files_before_error", "open_before")} for run in group] for group in asides]
     return told(left + [x for group in asides for x in _left_by_each(p, group, top, False)])
 
 
@@ -1510,6 +1513,12 @@ def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
         return all_asked(p, rec)
     if not start:
         return None
+    first, run, seen = snap.get("began_in") or start, rec, set()
+    while isinstance(run, dict) and run.get("run_id") not in seen:
+        if run.get("went_on_from") or run.get("fresh_session"):      # a new session began in that part: what it was asked is in its brief.md
+            return all_asked(p, rec)
+        seen.add(run.get("run_id"))
+        run = ledger.look_record(p.runs / str(run.get("resumed_from")) / "run.json")[0] if run.get("run_id") != first else None
     return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 
@@ -1746,7 +1755,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         prev_for_settings = prev
     if prev_for_settings:
-        req.cwd = Path(prev["cwd"])
+        req.cwd = req.cwd if os.path.realpath(req.cwd) == os.path.realpath(prev["cwd"]) else Path(prev["cwd"])     # as written: a link
         if not next_leg:                         # who does the next leg, how and in which mode was said with it
             req.to = prev["to"]
             req.mode = prev["mode"]
@@ -3309,7 +3318,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # `ccx verify` (the lead's verdict) adds or corrects this later.
     # Review writes the final kind to the record. The earlier worker outcome can still say ok.
     # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True or (not record.get("check") and
+    checked = check_passed is True and not record["check"].get("none_ran") or (not record.get("check") and
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
@@ -3529,7 +3538,8 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
         diff = changes(cwd, snap)[1]
         covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
                                                         edited_tests(diff), coverage.new_tests(diff),
-                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff))
+                                                        coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
+                                                        nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))
                 if independent else coverage.self_checked(covers))
     except Exception:  # noqa: BLE001 — an unknown check basis cannot accept the cheap attempt
