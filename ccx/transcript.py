@@ -107,9 +107,10 @@ def _begun_key(text: str, at: int) -> int:
             end, begun, put, other = m.start(1) + runs[-1].end(), True, words(row[:runs[0].start()]), 0
             continue
         last = _END_OF_KEY.fullmatch(row)
-        if last and begun and words(last["before"]) == put or (
-                last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])):
+        if last and begun and words(last["before"]) == put:
             return m.start(1) + last.end("v")
+        if (last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])):
+            end = m.start(1) + last.end("v")            # all of a key that is there, or what stands before each line of it
         if begun and first < len(row) and words(row) != put:
             break
         other += 1

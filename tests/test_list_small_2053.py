@@ -368,7 +368,7 @@ class TestTheAnswerGoesToTheRightOne(ListEnv):
 
 HEAD = "-----BEGIN {}PRIVATE KEY-----"
 PREFIXES = ["", "E       ", "+", "   12 | ", "    12\t", "> ", "\t", "key: ", "[2026-12-26 10:00:00] ", "2026-12-26T10:00:00.1234567Z ", "stdout: ",
-            "web-1  | ", "ERROR "]
+            "web-1  | ", "ERROR ", "Error: ", "[Worker] ", "Out | ", "12: "]
 
 
 def lines_of(size, width, seed=1):
