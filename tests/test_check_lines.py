@@ -1,5 +1,6 @@
 """A check of several lines: every line runs, and the first that fails is the check's failure. Where that cannot be had,
 the check is refused before anything is paid."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -92,6 +93,20 @@ SHELLS = [["/bin/sh"], ["/bin/bash", "--noprofile", "--norc"]] if not WINDOWS el
     ("echo a \\\n  b\necho end", 0, "a b\nend\n"),
     ("echo a \\\\\necho end", 0, "a \\\nend\n"),
     ("true &&\nfalse\necho end", 1, ""),
+    ("false && \\\necho no\necho end", 1, ""),
+    ("true && \\\nfalse\necho end", 1, ""),
+    ("false || \\\n  echo b\necho end", 0, "b\nend\n"),
+    ("echo a | \\\n  cat\necho end", 0, "a\nend\n"),
+    ("echo 'a \\\nb'\nfalse\necho end", 1, "a \\\nb\n"),
+    ("echo \"a \\\nb\"\nfalse\necho end", 1, "a b\n"),
+    ("for x in 1 2\ndo\n  echo $x\n  false\n  echo no\ndone", 1, "1\n"),
+    ("for x in 1 2; do\n  test $x = 2\ndone\necho end", 1, ""),
+    ("(\ncd /\nfalse\necho no\n)\necho end", 1, ""),
+    ("for x in 1 2\ndo\n  test $x = 2 && echo $x\ndone\necho end", 0, "2\nend\n"),
+    ("cat <<EOF\nstd::cout << x; it's 1 << n\nEOF\nfalse\necho end", 1, "std::cout << x; it's 1 << n\n"),
+    ("cat <<A - <<B\n1 << a\nA\n2\nB\nfalse\necho end", 1, "2\n"),
+    ("echo \"1 << 3\" $(( (1+2) << 3 ))  # << x\nfalse\necho end", 1, "1 << 3 24\n"),
+    ("x=\"$(cat <<EOF\na\nEOF\n)\"\necho $x\nfalse\necho end", 1, "a\n"),
     ("echo a |\ncat\necho end", 0, "a\nend\n"),
     ("cat <<EOF\nfalse\n\n# x\nEOF\necho end", 0, "false\n\n# x\nend\n"),
     ("cat <<-'E O'\n\tb\n\tE O\nfalse\necho end", 1, "b\n"),
@@ -113,12 +128,9 @@ def test_a_posix_command_over_several_lines_stays_whole(tmp_path, shell, cmd, ex
 @posix
 @pytest.mark.parametrize("cmd,why", [
     ("echo 'a\necho b", "cannot read it to the end"), ("if true\nthen echo a", "cannot read it to the end"),
-    ("cat <<EOF\necho b", "no line `EOF`"), ("# a\n# b", "no command"), ("echo a \\\n", None), ("true\necho )\nfalse", "to the end"),
+    ("cat <<EOF\necho b", "no line `EOF`"), ("# a\n# b", "no command"), ("true\necho )\nfalse", "to the end"),
 ])
 def test_what_sh_cannot_read_is_refused(folder, cmd, why):
-    if why is None:
-        assert every_line(cmd, ["/bin/sh"]) == cmd
-        return
     with pytest.raises(ValueError, match=why):
         refuse_unless_every_line_runs(cmd)
     out = run_check(f"{lines('a')}\n{cmd}" if "no command" not in why else cmd, folder)
@@ -148,7 +160,8 @@ def test_what_cmd_exe_is_given(cmd, given):
     ("set X=1\necho %X%", "fills in %X%"), ('a\nset "Path=x;%PATH%"\nb "%path:~0,3%"', "fills in %path:~0,3%|fills in %path%"),
     ("cd sub\necho %CD%", "fills in %CD%"), ("a\nif %errorlevel% neq 0 exit 1", "fills in %errorlevel%"),
     ("a \\\n  --flag", r"after `\\` .line 1"), ("a &&\nb", "after `&&`"), ("a |\nb", "after `.` .line 1"),
-    ("if exist x (\n  a\n)", "brackets around commands .* .line 1"), ("a & rem b\nc", "`rem` in line 1"), ("rem a\n:: b", "no command"), ("\n \n", "no command"),
+    ("if exist x (\n  a\n)", "brackets around commands .* .line 1"), ("a & rem b\nc", "`rem` in line 1"), ("rem a\n:: b", "no command"), ("set /a N+=1, M = 2\na\nb %m%", "fills in %m%"), ("set MY-X=1\na %MY-X%", "fills in %MY-X%"),
+    ("python -c 'import sys\nprint(1)'", "quotation on the next line .line 1"), ("python -c 'a\nprint(\"b\")'", "next line .line 1"), ("\n \n", "no command"),
 ])
 def test_what_cmd_exe_cannot_do_is_refused(cmd, why):
     with pytest.raises(ValueError, match=why):
@@ -195,10 +208,19 @@ def test_a_check_that_cannot_be_run_is_broken_and_starts_nothing(tmp_path, monke
     out = run_check('python -c "print(1)\nprint(2)"', tmp_path)
     assert out["status"] == "check_broken" and out["passed"] is False and "script file" in out["broken"]
     start.assert_not_called()
-    assert posix_shell(None) is None and posix_shell("bash.exe")[0] == "bash.exe"
+    assert posix_shell(None, True) is None and posix_shell("bash.exe", True)[0] == "bash.exe"
 
 
 # --- refused before anything is paid ---
+
+def test_a_check_for_a_bash_that_is_not_there(monkeypatch):
+    monkeypatch.setattr(check_shell, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(check_shell, "find_bash", lambda env: None)
+    for cmd in ("export X=1\na", "a\n\nexport X=1", "a &&\n X=1 b"):
+        with pytest.raises(ValueError, match="Git Bash/bash was not found"):
+            refuse_unless_every_line_runs(cmd)
+    refuse_unless_every_line_runs("export X=1; a")          # a check of one line: `run_check` says it, as before
+
 
 BAD = 'python -c "print(1)\nprint(2)"' if WINDOWS else "echo 'a\necho b"
 
@@ -219,6 +241,19 @@ class TestRefusedFirst(Env):
         self.refused("q", "add", "a piece", "--brief", "do it", "--check", BAD)
         self.assertNotIn("a piece", self.ccx("q", "list").stdout)
 
+    def test_one_task_of_a_batch_is_left_out_and_the_others_run(self):
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": n, "to": "codex", "mode": "write", "tier": "T1", "minutes": 5, "review": "off",
+                                               "brief": f"look at {n}", **more}
+                                    for n, more in (("t1", {"check": BAD}), ("t2", {}))]}), encoding="utf-8")
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "settings.toml").write_text(f"[check]\nplan_commands = [{json.dumps(BAD)}]\n", encoding="utf-8")
+        for more in ([], ["--merge"]):
+            out = self.ccx("batch", str(plan), *more)
+            self.assertIn("cannot run every line of this --check", out.stdout, out.stderr)
+            self.assertIn('"refused": "check"', out.stdout)
+        self.assertTrue(self.calls() and "look at t1" not in json.dumps(self.calls()))
+
     def test_a_check_that_came_another_way(self):
         from ccx.config import Paths
         from ccx.delegate import Request, run
@@ -229,8 +264,10 @@ class TestRefusedFirst(Env):
 
 
 def test_a_pipeline_and_a_handed_over_check(tmp_path):
-    from ccx import pipeline, relay
+    from ccx import pipeline, relay, ways
     with pytest.raises(ValueError, match="cannot run every line"):
         relay.make_check(BAD, "capture-flag")
     with pytest.raises(ValueError, match="cannot run every line"):
         pipeline.run(None, {}, None, "do it", check=BAD)
+    with pytest.raises(ValueError, match="cannot run every line"):
+        ways.run(None, "do it", {}, cwd=tmp_path, check=BAD)

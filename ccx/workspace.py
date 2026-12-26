@@ -862,7 +862,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     what undo.json in `log_dir` says."""
     from . import check_programs, gitconfig, nested
     from .runners import without_launcher_vars
-    from .check_shell import every_line, find_bash, needs_bash, posix_shell
+    from .check_shell import NO_BASH, every_line, find_bash, needs_bash, posix_shell
 
     not_run: dict = {}
     if gitconfig.settle(None, cwd, None, not_run):              # #1656: a check may well start git
@@ -889,13 +889,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     bash_required = os.name == "nt" and needs_bash(ran)
     bash = find_bash(check_env) if bash_required else None
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
-    ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
-    missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
-                    "Install Git Bash or rewrite --check for cmd.exe")
-    broken = missing_bash if bash_required and not bash else ""
+    broken = NO_BASH if bash_required and not bash else ""
     if not broken:
         try:
-            ran = every_line(ran, posix_shell(bash))
+            ran = every_line(ran, posix_shell(bash, os.name == "nt"), lambda line: _expand_globs(line, cwd))
         except ValueError as e:
             broken = str(e)
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
@@ -963,7 +960,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         # that disappeared after discovery. All pre-existing OS errors propagate.
         if not (bash_required and bash and cwd.is_dir() and not Path(bash).is_file()):
             raise
-        broken = missing_bash + f" ({str(e).replace(';', '.')})"
+        broken = NO_BASH + f" ({str(e).replace(';', '.')})"
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
