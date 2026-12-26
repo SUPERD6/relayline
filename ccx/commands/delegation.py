@@ -774,7 +774,8 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         if cap:
             jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
     except (holds.Held, PermissionError, ValueError) as e:
-        _bg_refused(p, a, _caller(a.caller), str(e), next_step="tell the person; after their yes run it again")
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="do what it says" if isinstance(e, PermissionError) else
+                    "tell the person; after their yes run it again")
         raise
 
 
