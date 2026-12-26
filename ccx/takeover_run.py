@@ -165,7 +165,7 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
         out["left_out"] = ", ".join(left)
     if without:
         out["without"] = ", ".join(without)
-    if still := still_running(*ended, wait=0):
+    if still := still_running(*ended[:2], {"run_id": record.get("run_id")}, wait=0):         # also what was named before
         out["running"] = still
     return out
 

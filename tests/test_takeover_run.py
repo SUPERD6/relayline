@@ -244,7 +244,7 @@ class TestRun(AdapterEnv):
                 self.assertTrue(pid_alive(pid), "ccx ended it")
                 self.assertEqual([x["pid"] for a in rec["attempts"] for x in a.get("left_running", [])], [pid])
                 prompt = self.calls()[-1]["prompt"]
-                self.assertRegex(prompt, rf"Still running, started by the one before you: .*\({pid}\)")
+                self.assertRegex(prompt, rf"Still running, started by one before you: .*\({pid}\)")
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
 
     def test_one_that_the_job_went_on_beside_keeps_nobody_from_going_on_later(self):
@@ -256,6 +256,7 @@ class TestRun(AdapterEnv):
         self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex", "claude", "antigravity"], rec.get("takeover"))
         self.assertTrue(pid_alive(pid))
         self.assertEqual([[x["pid"] for x in a.get("left_running", [])] for a in rec["attempts"]], [[pid], [], []])
+        self.assertRegex(self.calls()[-1]["prompt"], rf"Still running, started by one before you: .*\({pid}\)")
 
     def test_the_receipt_of_a_fix_round_names_it_too(self):
         from ccx import delegate, wholejob
@@ -267,6 +268,18 @@ class TestRun(AdapterEnv):
                                 {"run_id": "r2", "attempts": [{"agent": "claude"}]})
         self.assertEqual(left_behind(fix), ["4242 (node)"])
         self.assertEqual(wholejob.left_in(fix), [row])                      # for a question about it
+        self.assertEqual(left_behind({**fix, "work_left": 3}), [])          # a damaged record
+
+    def test_the_command_for_a_person_names_what_was_named_before(self):
+        rec = {"run_id": "r1", "mode": "write", "cwd": str(self.repo),
+               "attempts": [{"agent": "codex", "left_running": [{"pid": 4242, "name": "node", "started": "x"}]}, {"agent": "claude"}]}
+        req = mock.Mock(side_message=False, label="", fallback=True, user_words_file=None, task=None, worktree=False, route={},
+                        check=None, max_usd=None, max_tokens=None, reviewer=None, review="auto")
+        with mock.patch("ccx.runners.left_others", return_value=[]), \
+                mock.patch("ccx.runners.still_at_work", return_value=([(4242, "node", "x")], True)):
+            said = takeover_run.by_hand(req, rec, Outcome(ok=False, exit_code=9), "s-1", lambda: "codex", (1, None, rec))
+            self.assertEqual(takeover_run.still_running(1, None, rec, wait=0), [])
+        self.assertEqual(said.get("running"), ["node (4242)"], said)
 
     def test_what_ends_in_time_is_not_named(self):
         with mock.patch("ccx.runners.left_others", side_effect=[[(4242, "node", "")], []]), \

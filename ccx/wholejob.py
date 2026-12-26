@@ -130,7 +130,9 @@ def about_open_work(p, rec: dict) -> bool:
 
 def left_in(rec: dict) -> list[dict]:
     """What the receipt of a later run of the same work names as well (`work_left`): what this one's agents left running."""
-    return [*({"left_running": a["left_running"]} for a in ledger.attempts_of(rec) if a.get("left_running")), *(rec.get("work_left") or [])]
+    before = rec.get("work_left")
+    return [{"left_running": a["left_running"]} for a in (*ledger.attempts_of(rec), *(before if isinstance(before, list) else ()))
+            if isinstance(a, dict) and a.get("left_running")]
 
 
 def carried(rec: dict, work: dict) -> dict:
