@@ -129,7 +129,7 @@ def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
 
 def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str], dict]:
     """(what has been said against the run since its record was read as `rec`, its assessment now for the answer). With its
-    verdict lock held nothing more is said until the merge is done."""
+    verdict lock held no verdict is given until the merge is done."""
     try:
         now = ledger.load_run(p, run_id)
     except (OSError, ValueError) as e:
@@ -311,7 +311,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
     except oslock.Unlockable as e:
         return {**out, "can_merge": False, "why_not": [
-            f"somebody is giving a verdict on this run ({e}), so nothing was merged; the commit {sha[:12]} stays on {branch}: "
+            ("somebody is giving a verdict on this run" if str(e) == "busy" else f"the verdict of this run could not be locked ({e})")
+            + f", so nothing was merged; the commit {sha[:12]} stays on {branch}: "
             + autonomy._retry(run_id, "once that is done", "等那边写完后重新合并这次运行就行")]}
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {autonomy._failed(m)}"]}

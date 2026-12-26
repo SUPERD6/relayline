@@ -117,6 +117,21 @@ class TestGoOn(Writes):
             row, rec = self.ended(row["id"]), ledger.load_run(self.p, self.rounds()[-1])
             self.assertEqual((row["reviewer"], rec["check"]["passed"]), ({"agent": "claude", "model": "opus", "effort": "high"}, True))
 
+    def test_no_reviewer_for_want_of_one_is_not_the_person_s_no(self):
+        nobody = mock.patch("ccx.apistart.same_vendor_reviewers", lambda *a, **k: [])
+        with nobody, mock.patch("ccx.apistart.reviewers", lambda *a, **k: [("claude", "haiku", "low")]):
+            row = self.made(not_these=["claude"])
+        self.assertEqual(ledger.load_run(self.p, row["id"])["review_mode"], "off")
+        for n, to in enumerate(({"to": {"agent": "claude"}}, {})):
+            with writes(f"a.py=x = 1{n}"):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id=f"o{n}", **to)
+            row = self.ended(row["id"])
+        quiet = self.made("c.py=z = 1", task="add z to c.py", no_review=True)
+        with writes("c.py=z = 2"):                         # that is one
+            self.ask("go_on", job=quiet["id"], seen=quiet["rev"], say="more", request_id="q")
+        self.ended(quiet["id"])
+        self.assertEqual([ledger.load_run(self.p, r)["review_mode"] for r in self.rounds()], ["off", "auto", "auto", "off", "off"])
+
     def test_named_as_the_one_who_goes_on_it_takes_part_again(self):
         row = self.made(not_these=["claude"])
         with writes("a.py=x = 4"):

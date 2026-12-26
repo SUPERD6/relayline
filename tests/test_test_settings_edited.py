@@ -244,7 +244,7 @@ def test_settings_moved_away_or_in(tmp_path):
     ("tests/test_a.py", "tests/testing_a.txt", True), ("tests/test_a.py", "old/test_a.py", True),
     ("tests/a_test.py", "tests/a_check.py", True), ("test_a.py", "tests/test_a.py", True),
     ("src/a.test.ts", "src/a.old.ts", True), ("pkg/a_test.go", "pkg/a_old.go", True), ("src/FooTest.java", "src/Foo.java", True),
-    ("tests/smoke.rs", "attic/smoke.rs", True),
+    ("tests/smoke.rs", "attic/smoke.rs", True), ("tests/test_a.py", "tests/Test_a.py", True),
     ("tests/test_a.py", "tests/test_b.py", False), ("src/a.test.ts", "src/b.test.ts", False), ("tests/smoke.rs", "tests/start.rs", False),
     ("tests/helpers.py", "tests/lib/util.py", False), ("tests/data/a.json", "tests/data/b.json", False),
     ("src/latest.py", "src/newest.py", False)])

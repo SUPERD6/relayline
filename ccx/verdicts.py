@@ -29,8 +29,8 @@ def evidence(record: dict) -> str | None:
     if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
     # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
-    # program the run brought in is none
-    if said["check"] in ("passed", "self_checked", "weak") and not record["check"].get("program_from_task_dir"):
+    # program the run brought in is none, nor is one that ran no test
+    if said["check"] in ("passed", "self_checked", "weak") and not any(record["check"].get(k) for k in ("program_from_task_dir", "none_ran")):
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"

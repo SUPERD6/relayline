@@ -1,10 +1,12 @@
 """A run in one folder of a repository: its review is given everything that changed in the repository, and is told by
 name what it is not given."""
+import os
 import subprocess
 
 import pytest
 
 from ccx import changed, review
+from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
 from ccx.workspace import undo_snapshot
@@ -105,6 +107,56 @@ def test_a_name_in_its_own_folder_is_not_taken_for_one_at_the_top(repo, tmp_path
     put(repo, "new.py", "PRIVATE = 1\n")
     text, _ = reviewed(tmp_path, monkeypatch, repo, snap, ["new.py", str(repo / "sub" / "new.py")])
     assert "+made = 1" in text and "PRIVATE" not in text and "Not in the diff above: new.py" in text
+
+
+def test_a_name_it_deleted_or_that_differs_in_case_is_not_one_at_the_top(repo, tmp_path, monkeypatch):
+    put(repo, "sub/gone.txt", "old\n")
+    git(repo, "add", "sub/gone.txt")
+    git(repo, "commit", "-qm", "more")
+    snap = undo_snapshot(repo / "sub")
+    (repo / "sub/gone.txt").unlink()
+    put(repo, "gone.txt", "PRIVATE\n")
+    put(repo, "readme.md", "PRIVATE\n")
+    text, _ = reviewed(tmp_path, monkeypatch, repo, snap, ["gone.txt", *(["README.md"] if os.path.normcase("A") == "A" else [])])
+    assert "PRIVATE" not in text
+
+
+def test_names_are_taken_as_seen_from_the_folder_however_deep(repo, tmp_path, monkeypatch):
+    put(repo, "packages/api/a.py", "x = 1\n")
+    snap = undo_snapshot(repo / "packages/api")
+    put(repo, "packages/shared/new.py", "made = 1\n")
+    put(repo, "shared/new.py", "PRIVATE = 1\n")
+    put(repo, "packages/up.py", "made = 2\n")
+    put(repo, "up.py", "PRIVATE = 2\n")
+    text, said = reviewed(tmp_path, monkeypatch, repo, snap, ["../shared/new.py", "../up.py"], folder="packages/api")
+    assert "+made = 1" in text and "+made = 2" in text and "PRIVATE" not in text
+    assert "packages/" not in said["notes"][0] and "shared/new.py" in said["notes"][0]
+
+
+@pytest.mark.parametrize("claimed, whole", [(["a.py"], "passed"), (None, "unknown")])
+def test_a_pass_is_in_doubt_when_nobody_can_say_whose_the_unseen_file_is(repo, tmp_path, monkeypatch, claimed, whole):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "shared/new.py", "made = 1\n")
+    _, said = reviewed(tmp_path, monkeypatch, repo, snap, claimed)
+    assert "shared/new.py" in said["notes"][0] and review_status({"review": {**said, "independent": True}}) == whole
+
+
+def test_the_run_s_own_folder_comes_first(repo):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "a/z.py", "x = 1\n")
+    git(repo, "add", "a/z.py")
+    put(repo, "sub/a.py", "x = 2\n")
+    put(repo, "sub/new.py", "x = 2\n")
+    diff = changed.changes(repo / "sub", snap)[1]
+    assert diff.index("sub/a.py") < diff.index("b/sub/new.py") < diff.index("a/z.py"), diff
+
+
+def test_new_files_git_could_not_list_stop_the_review(repo, monkeypatch):
+    snap, said = undo_snapshot(repo / "sub"), changed._said
+    monkeypatch.setattr(changed, "_said", lambda cwd, *a, failed=None, **k: (failed.append("timed out"), b"")[1] if "--others" in a and failed is not None
+                        else said(cwd, *a, failed=failed, **k))
+    assert changed.beside(repo / "sub", snap, why := []) == [] and why == ["timed out"]
 
 
 def test_nothing_is_said_when_the_run_was_at_the_top(repo, tmp_path, monkeypatch):

@@ -119,13 +119,14 @@ class Plans:
         with closing(self._db()) as db:
             db.execute("INSERT OR REPLACE INTO wished VALUES (?,?,?)", (place(caller), request, json.dumps(kept_)))
 
-    def held(self, jobs: Starts, runs: list[str]) -> dict:
-        """What holds for the job of these runs, oldest first: what the last of them that was asked for here began with."""
+    def held(self, jobs: Starts, runs: list[str]) -> dict | None:
+        """What holds for the job of these runs, oldest first: what the last of them that was asked for here began with. None:
+        that is not on record."""
         with closing(self._db()) as db:
             for row in filter(None, (jobs._row("jobs", "run_id=?", r) for r in reversed(runs))):
                 if found := db.execute("SELECT wish FROM wished WHERE caller=? AND request=?", (row["sender"], row["request_id"])).fetchone():
                     return json.loads(found[0])
-        return {}
+        return None
 
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
@@ -334,11 +335,11 @@ class Plans:
         priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
         return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 
-    def goes_on(self, args: dict, a: dict, held: dict, who: str, wrote: set[str], root: Path) -> dict:
+    def goes_on(self, args: dict, a: dict, held: dict | None, who: str, wrote: set[str], root: Path, was_off: bool) -> dict:
         """Puts into `args`, with which `who` goes on with a job, what was `held` of the job and is not said anew in `a`. Returns
-        what holds from now on. wrote: who changed files in it so far."""
+        what holds from now on. wrote: who changed files in it so far. was_off: its last round ran with no review."""
         lang, writes = a.get("lang"), args["mode"] == "write"
-        wish = {**held, **{k: a[k] for k in ("reviewer", "check") if a.get(k)}}
+        wish = {**(held or {}), **{k: a[k] for k in ("reviewer", "check") if a.get(k)}}
         if a.get("reviewer"):
             wish.pop("no_review", None)
         if a.get("to"):                                    # named now, it takes part after all
@@ -362,6 +363,8 @@ class Plans:
         elif barred:
             self.reads.rd._timed.pop("cfg", None)
             self._reviewer(args, {"to": who}, {}, barred, self.reads.rd.cfg(), in_git(root), tuple(sorted(wrote - {who})))
+        elif was_off and held is not None:                 # nobody said so: it was only for want of one who may review
+            flags += ["--review", "auto"]
         return wish
 
     def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict, git: bool, wrote: tuple[str, ...] = ()) -> tuple[dict | None, str]:

@@ -3255,7 +3255,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # `ccx verify` (the lead's verdict) adds or corrects this later.
     # Review writes the final kind to the record. The earlier worker outcome can still say ok.
     # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True or (not record.get("check") and
+    checked = check_passed is True and not record["check"].get("none_ran") or (not record.get("check") and
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")

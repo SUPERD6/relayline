@@ -170,12 +170,13 @@ class Does:
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
             held = self.plans.held(jobs, [r["run_id"] for r in f.job.runs])
-            if not held and f.work.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
+            was_off = f.work.get("review_mode") == "off"
+            if held is None and was_off and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
             who = (a.get("to") or {}).get("agent") or str(rec.get("agent") or rec.get("to") or "")
             wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" for x in ledger.attempts_of(r) or [r]}
-            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root)
+            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
             if row["rev"] != a.get("seen", row["rev"]):

@@ -93,6 +93,24 @@ class TestSummarize(unittest.TestCase):
         c = cv.summarize("pytest test_a.py", self.root / "tests", self.root, ["tests/test_a.py"], [])
         self.assertEqual((c["files"], c["edited"], c["basis_changed"]), (["tests/test_a.py"], ["tests/test_a.py"], True))
 
+    def test_what_the_settings_leave_out_was_not_run(self):
+        name = "tests/test_b.py"
+        for file, text in (("pytest.ini", "[pytest]\naddopts = -q --ignore={}\n"), ("tox.ini", "[pytest]\naddopts =\n  -q\n  --ignore={}\n"),
+                           ("setup.cfg", "[tool:pytest]\naddopts = --ignore={}\n"),
+                           ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = '--ignore={}'\n"),
+                           ("pyproject.toml", "[tool.pytest]\naddopts = ['--ignore={}']\n")):
+            (self.root / file).write_text(text.format(name), encoding="utf-8")
+            c = cv.summarize("pytest tests", self.root, self.root, [], [])
+            self.assertEqual((c["left_out"], name in c["files"]), ([name], False), file)
+            self.assertNotIn("left_out", cv.summarize("pytest -o addopts= tests", self.root, self.root, [], []), file)
+            self.assertNotIn("left_out", cv.summarize("python -m unittest discover tests", self.root, self.root, [], []), file)
+            (self.root / file).write_text("[pytest" if file.endswith("ini") else "[", encoding="utf-8")       # nobody can read it
+            self.assertNotIn("left_out", cv.summarize("pytest tests", self.root, self.root, [], []), file)
+            (self.root / file).unlink()
+        (self.root / "tests/conftest.py").write_text("collect_ignore = ['test_b.py']\n", encoding="utf-8")
+        self.assertEqual(cv.summarize("pytest tests/sub", self.root, self.root, [], [])["filtered"], ["collect_ignore in tests/conftest.py"])
+        (self.root / "tests/conftest.py").unlink()
+
     def test_a_file_that_is_left_out_was_not_run(self):
         whole = cv.summarize("pytest tests", self.root, self.root, [], [])
         self.assertGreater(whole["n_files"], 1)

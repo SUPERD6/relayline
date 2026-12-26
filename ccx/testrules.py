@@ -194,10 +194,9 @@ def _changes_the_rules(old: str | None, new: str | None, lines: list[str]) -> bo
 
 def _called(name: str) -> set[str]:
     """The ways a runner knows a file by its name as one with tests."""
-    low = name.lower()
-    if low.endswith(".py"):
-        return ({"pytest"} if low.startswith("test_") or low.endswith("_test.py") else set()) | (
-            {"unittest"} if low.startswith("test") else set())
+    if name.lower().endswith(".py"):                       # in the case they are written, which counts outside Windows
+        return ({"pytest"} if name.startswith("test_") or name.endswith("_test.py") else set()) | (
+            {"unittest"} if name.startswith("test") else set())
     return {"name"} if re.search(r"^[Tt]est|(?:[._-](?:test|spec)s?|[a-z0-9](?:Test|Spec)s?)\.\w+$", name) else set()
 
 

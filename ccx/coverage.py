@@ -8,12 +8,15 @@ behaviour: 1 never ran the test the hidden one corresponds to (`-k` picked other
 the same-named test file. A receipt that says "check passed" should say what it passed on."""
 from __future__ import annotations
 
+import configparser
 import fnmatch
 import os
 import posixpath
 import re
 import shlex
 import subprocess
+import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -155,9 +158,41 @@ def _added(value: str) -> list[str]:
         return value.split()
 
 
-def asked(cmd: str) -> Asked:
+# where pytest looks for its settings, in its order: (file, the table or section in it, does the file alone end the search)
+_SETTINGS = (("pytest.toml", ("pytest",), True), (".pytest.toml", ("pytest",), True), ("pytest.ini", ("pytest",), True),
+             (".pytest.ini", ("pytest",), True), ("pyproject.toml", ("tool", "pytest"), False), ("tox.ini", ("pytest",), False),
+             ("setup.cfg", ("tool:pytest",), False))
+
+
+def addopts(folder: Path, top: Path) -> list[str]:
+    """The options pytest's settings file adds to each run in `folder`: the first one from there up to `top`."""
+    folder, top = folder.resolve(), top.resolve()
+    for d in (folder, *(folder.parents if folder.is_relative_to(top) else ())):
+        for name, at, ends in _SETTINGS:
+            try:
+                text = (d / name).read_text(encoding="utf-8-sig")
+                if name.endswith(".toml"):
+                    found = tomllib.loads(text)
+                    for key in at:
+                        found = found.get(key) or {}
+                    found = {**found, **(found.get("ini_options") or {})}
+                else:
+                    ini = configparser.RawConfigParser(strict=False)
+                    ini.read_string(text)
+                    found = dict(ini[at[0]]) if ini.has_section(at[0]) else {}
+            except (OSError, ValueError, AttributeError, TypeError, configparser.Error):
+                continue
+            if found or ends:
+                said = found.get("addopts") or ""
+                return _added(said) if isinstance(said, str) else [str(x) for x in said]
+        if d == top:
+            break
+    return []
+
+
+def asked(cmd: str, settings: Callable[[str], list[str]] | None = None) -> Asked:
     """What the command's pytest / unittest runs are told to do, as far as the command says it. A `cd DIR` before one
-    makes its paths DIR/..."""
+    makes its paths DIR/... `settings`: gives what pytest's settings add in such a folder ("" is where the check runs)."""
     out: list[str] = []
     filters: list[str] = []
     left_out: list[tuple[str, str]] = []
@@ -183,6 +218,10 @@ def asked(cmd: str) -> Asked:
         for opt, val in given[:]:             # what the settings file adds, given here instead
             if kind == "pytest" and opt in ("-o", "--override-ini") and (val or "").startswith("addopts="):
                 given += _options(kind, _added(val[8:]))[0]
+                break
+        else:
+            if kind == "pytest" and settings:
+                given += _options(kind, settings(base))[0]
         if any(opt in _NO_RUN[kind] for opt, _ in given):
             lists += 1
             continue
@@ -358,6 +397,20 @@ def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo:
     return out
 
 
+def _conftest_ignores(files: list[str], repo: Path) -> list[str]:
+    """The conftest.py files above `files` that can leave some of them out by a list only pytest can work out."""
+    folders = {posixpath.dirname(f) for f in files if not Path(f).is_absolute()}
+    folders |= {"/".join(parts[:i]) for d in folders if (parts := d.split("/")) for i in range(len(parts))}
+    out = []
+    for name in (posixpath.join(d, "conftest.py") for d in sorted(folders)[:200]):
+        try:
+            if re.search(r"^\s*collect_ignore(_glob)?\b", (repo / name).read_text(encoding="utf-8", errors="replace"), re.M):
+                out.append(f"collect_ignore in {name}")
+        except OSError:
+            continue
+    return out
+
+
 def new_tests(diff: str) -> list[str]:
     """Test files the run created (a diff part from /dev/null)."""
     out: list[str] = []
@@ -440,12 +493,13 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
-    r = asked(cmd)
+    r = asked(cmd, lambda base: addopts(cwd / base, repo))
     if nothing := nothing or none_ran(cmd):
         return {"unknown": nothing, "none_ran": True}
     if not r.runs or r.unsure:
+        only_lists = "its test command only lists tests" if r.lists and not r.runs else ""
         touched = list(dict.fromkeys([*(named or []), *edited, *(added or []), *written]))
-        return {"unknown": r.unsure + ": which tests it ran is not known" if r.unsure else NOT_PYTHON,
+        return {"unknown": only_lists or (f"{r.unsure}: which tests it ran is not known" if r.unsure else NOT_PYTHON),
                 **({"touched": touched[:SHOWN]} if touched else {})}
     tgts, filters = r.paths, r.filters
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
@@ -453,6 +507,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
     gone = _ignored(files, r.left_out, cwd, repo) if r.left_out else []
     files = [f for f in files if f not in gone]
+    filters += _conftest_ignores(files, repo)
     keys, away = {_key(f) for f in files}, {_key(f) for f in gone}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 

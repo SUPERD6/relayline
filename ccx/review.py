@@ -12,6 +12,7 @@ vendor on its cheapest rung reviews instead and is marked independent: false (#1
 reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -911,12 +912,18 @@ def _unclaimed(files: list[str], said: set[str]) -> list[str]:
 def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     """(what this run and those it continues say they changed; False when an earlier attempt of another may have changed
     more, see not_named)."""
+    said, alone = _own_words(p, record)
+    return {_norm(x) for x in said}, alone
+
+
+def _own_words(p: Paths, record: dict) -> tuple[set[str], bool]:
+    """_said_changed, the names as they were written."""
     said: set[str] = set()
     rec: dict | None = record
     for _ in range(5):                                       # as far back as workspace.run_snapshot goes
         if not rec:
             break
-        said |= {_norm(str(x)) for x in (rec.get("result") or {}).get("files_changed") or []}
+        said |= {str(x) for x in (rec.get("result") or {}).get("files_changed") or []}
         tries = rec.get("attempts") or []
         if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
                != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
@@ -930,9 +937,31 @@ def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
 
 
 def _named_beside(p: Paths, record: dict, cwd: Path, snap: dict | None, files: list[str]) -> list[str]:
-    """Those of `files` (changed.beside) this work says are its own. A name that is also one in its folder means that one."""
-    said = {x for x in _said_changed(p, record)[0] if not (cwd / x).exists()} if files else set()
-    return [f for f in files if {_norm(f), _norm(str(Path(snap["repo"]) / f))} & said]
+    """Those of `files` (changed.beside) this work says are its own: another one's text goes to nobody. A name is taken as
+    seen from its folder; as seen from the repository's top only when its folder has, and had, none of that name."""
+    if not files:
+        return []
+    top, here = os.path.realpath(snap["repo"]), os.path.realpath(cwd)
+
+    def full(folder: str, name: str) -> str:
+        return os.path.normcase(os.path.normpath(os.path.join(folder, name)))
+    known = {full(top, f): f for f in files}
+    words = {x.replace("\\", "/") for x in _own_words(p, record)[0]}
+    own = {known.get(full(here, x)) for x in words}
+    if from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}:
+        was = {full(top, f) for f in changes(cwd, snap, names_only=True)[0]}
+        own |= {known[full(top, x)] for x in from_top if full(here, x) not in was}
+    return [f for f in files if f in own]
+
+
+def _unseen(review: dict, files: list[str], sure: bool) -> None:
+    """Says in `review` which files the reviewer was not given. sure: the run said what it changed, so they may well be
+    somebody else's; if not, a pass is in doubt."""
+    if files:
+        review["notes"] = [f"[ccx] not shown to the reviewer, as the run did not name them: {_names_of(files)} "
+                           "(outside the run's folder, not tracked by git)", *(review.get("notes") or [])]
+        if not sure:
+            review["status"] = "not all seen"
 
 
 def _task_shown(task: str) -> str:
@@ -1293,7 +1322,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     from .workspace import run_snapshot
     snap = saved.snap if saved else run_snapshot(p, record)
     failed: list[str] = []
-    not_shown = [] if saved else beside(cwd, snap)
+    not_shown = [] if saved else beside(cwd, snap, failed)
     its_own = not_shown if not_shown and worktree_repo(cwd) else _named_beside(p, record, cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
@@ -1433,6 +1462,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
+        _unseen(record["review"], not_shown, True)
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
@@ -1594,9 +1624,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
-    if not_shown:
-        record["review"]["notes"] = [f"[ccx] not shown to the reviewer, as the run did not name them: {_names_of(not_shown)} "
-                                     "(outside the run's folder, not tracked by git)", *(record["review"].get("notes") or [])]
+    _unseen(record["review"], not_shown, res.get("files_changed") is not None and _own_words(p, record)[1])
     name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked

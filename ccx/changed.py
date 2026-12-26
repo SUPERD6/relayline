@@ -185,13 +185,13 @@ def _inside(cwd: Path, failed: list[str] | None = None) -> str:
     return _git(cwd, "rev-parse", "--show-prefix", failed=failed).rstrip("\n")
 
 
-def beside(cwd: Path, snap: dict | None) -> list[str]:
+def beside(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> list[str]:
     """The files outside the run's folder that git does not track and that are new or not as they were since the snapshot.
-    `changes` leaves them out: another session may have made them, and what is in them goes to nobody then."""
-    if not snap or not (here := _inside(cwd)):
+    `changes` leaves them out: another session may have made them, and what is in them goes to nobody then. `failed`: as there."""
+    if not snap or not (here := _inside(cwd, failed)):
         return []
     before, top = _known(snap.get("untracked")), Path(snap["repo"])
-    new = z_names(_said(top, "ls-files", "--others", "--exclude-standard", "--full-name", failed=None))
+    new = z_names(_said(top, "ls-files", "--others", "--exclude-standard", "--full-name", failed=failed))
     return [n for n in dict.fromkeys([*(n for n in new if n not in before), *untracked_changed(snap)])
             if not n.startswith((here, ".ccx/"))]
 
@@ -249,9 +249,12 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             body = ""
         return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note
 
-    diff, lines, unsure = "", {}, []
+    diff, rest, lines, unsure = "", "", {}, []
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
-        diff = _git(cwd, *q, "diff", "--no-relative", base, "--", ":(top)", ":(top,exclude).ccx", *left_out(keys), attrs=base, failed=failed)
+        out, here = (":(top,exclude).ccx", *left_out(keys)), _inside(cwd, failed)
+        diff = _git(cwd, *q, "diff", "--no-relative", base, "--", ".", *out, attrs=base, failed=failed)
+        if here:                                   # after the run's folder: who reads only the beginning reads that
+            rest = _git(cwd, *q, "diff", "--no-relative", base, "--", ":(top)", f":(top,exclude,literal){here}", *out, attrs=base, failed=failed)
     if keys:
         said = _said(cwd, "diff", "--numstat", "--no-relative", "--no-renames", base, "--",
                      *(f":(top,literal){n}" for pair in keys for n in pair if n), attrs=base, failed=failed)
@@ -286,7 +289,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 else:
                     diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
                              + ("" if how == "gone" else text_now(n)))
-    return names, diff if names_only else key_file_notes(keys, lines, old) + diff
+    return names, diff if names_only else key_file_notes(keys, lines, old) + diff + rest
 
 
 def _norm(f: str) -> str:
