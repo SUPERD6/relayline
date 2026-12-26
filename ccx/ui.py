@@ -409,6 +409,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
+    if dry.get("apply_blocked"):
+        raise LookupError(dry["apply_blocked"])
     card = judge(p, run_id)
     if card.get("note") == "j_bad_record":
         raise LookupError(_record_unreadable(run_id))
@@ -425,8 +427,6 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
-    if dry.get("apply_blocked"):
-        raise LookupError(dry["apply_blocked"])
     if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],

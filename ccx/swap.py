@@ -133,7 +133,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
             raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {few(left)}; "
                           f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
         if isinstance(exc, OSError):
-            raise Cannot(f"{exc.strerror or type(exc).__name__}: {begun[-1]}") from exc
+            raise Cannot(f"{exc.strerror or type(exc).__name__}: {name}") from exc
         raise
 
 

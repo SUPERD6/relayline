@@ -1472,13 +1472,14 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("codex", {"files": {"two.py": TWO}})
         self.quota("claude", 1.0)
         second = self.rec(self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")["run_id"])
-        self.assertTrue(json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))["chain_from"])
+        snap = json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))
+        self.assertEqual("chain_from" in snap, cut_off or not edit)          # else it is a work of its own, by Codex alone
         self.assertTrue(owed.is_owed(second), second["review"])
         return second["written"]
 
     def test_who_wrote_what_is_not_guessed_when_somebody_edited_in_between(self):
         self.assertEqual(len(self.on_top_of(edit=False)), 2)
-        self.assertIsNone(self.on_top_of())                              # a new file: undo.json has its name only
+        self.assertEqual([x["agent"] for x in self.on_top_of()], ["codex"])
         self.assertIsNone(self.on_top_of(cut_off=True))
         self.assertIsNone(self.on_top_of(cut_off=True, edit=False))
 
@@ -1488,7 +1489,7 @@ class TestTwoCompaniesWroteIt(Late):
         (self.repo / "two.py").write_text(TWO + "# somebody else's\n", encoding="utf-8")
         self.steps("claude", {"files": {"three.py": "three = 3\n"}})
         later = self.rec(self.j("resume", rec["run_id"], "--review", "on", "write three.py too")["run_id"])
-        self.assertEqual((owed.is_owed(later), later["written"]), (True, None))
+        self.assertEqual((owed.is_owed(later), [x["agent"] for x in later["written"]]), (True, ["claude"]))       # its own part alone
 
     def test_nor_when_somebody_edits_while_it_is_reviewed(self):
         rec = {"run_id": "a", "written_end": "as the agent left it", "attempts": [{"agent": "codex", "vendor": "openai", "ok": True}]}

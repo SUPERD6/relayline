@@ -175,20 +175,48 @@ def test_a_big_file_is_put_back_run_by_run(proj):  # noqa: F811
 
 
 def test_files_past_the_number_that_is_marked(proj):  # noqa: F811
-    """Of these only the time they were written tells: what a run did to them is seen, and put back."""
+    """What a run did to them is seen like in any other: put back run by run, refused when somebody wrote there since."""
     (proj.work / "many").mkdir()
-    proj.put({**{f"many/{i:04}": b"." for i in range(MARKS_MAX)}, "z1.txt": b"one\n", "z2.txt": b"two\n", "z3.txt": b"three\n"})
+    proj.put({**{f"many/{i:04}": b"." for i in range(MARKS_MAX)}, "z1.txt": b"one\n", "z2.txt": b"two\n", "z3.txt": b"three\n", ".zkey.pem": SECRET})
     before = everything_of(proj)
-    run = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt')")
-    assert undo(proj, run)[1]["restore"] == ["z1.txt", "z2.txt"]
-    undone(proj, run, before)
-    run = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt'); open('a.txt','w').write('A')")
-    time.sleep(0.1)
+    first = write(proj, "import os\nopen('z1.txt','w').write('gone wrong'); os.remove('z2.txt')")
+    between = everything_of(proj)
+    second = write(proj, "open('z1.txt','a').write(' twice'); open('a.txt','w').write('A')")
+    assert undo(proj, second)[1]["restore"] == ["a.txt", "z1.txt"]
+    undone(proj, second, between)
+    undone(proj, first, before)
+    run = write(proj, "open('z1.txt','w').write('gone wrong'); open('a.txt','w').write('A')")
+    proj.put({"z3.txt": b"mine\n"})                                         # one that the run left alone
+    undone(proj, run, {**before, "z3.txt": b"mine\n"})
+    run = write(proj, "open('z1.txt','w').write('gone wrong'); open('a.txt','w').write('A')")
     proj.put({"z1.txt": b"mine\n"})
+    refused(proj, run, "z1.txt")
+    f = proj.runs / run / "undo.json"                                       # as an older ccx wrote it down
+    snap = json.loads(f.read_text(encoding="utf-8"))
+    assert snap.pop("rest") == [] and snap["untracked_marks"].pop("z1.txt") and snap["end_marks"].pop("z1.txt")
+    f.write_text(json.dumps(snap), encoding="utf-8")
+    refused(proj, run, "z1.txt")
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "a.txt"])
+def test_a_folder_where_a_file_was_is_said_before_anybody_agrees(proj, name):  # noqa: F811
+    proj.put({"notes.txt": b"mine\n"})
+    run = write(proj, f"import os\nos.remove('{name}'); os.mkdir('{name}'); open('{name}/x','w').write('x'); open('b.txt','w').write('b')")
+    was = everything_of(proj)
+    assert name in undo(proj, run)[1]["apply_blocked"]
+    with pytest.raises(LookupError, match="folder"):
+        ui.undo_preview(Paths(proj.hub), run)
     code, out = undo(proj, run, "--apply")
-    assert out["applied"] is True and "z1.txt" in out["not_checked"] and "z3.txt" not in str(out), out
-    assert everything_of(proj) == {**before, "z1.txt": b"mine\n"}
-    assert json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))["as_before"] is False
+    assert code == 2 and "are folders now" in out["refused"] and everything_of(proj) == was
+
+
+def test_what_has_no_copy_stays_on_the_record(proj):  # noqa: F811
+    """The rest goes; and whoever asks later is told that it was not all."""
+    proj.put({".env": SECRET})
+    run = write(proj, "open('.env','a').write('more'); open('a.txt','w').write('A')")
+    code, out = undo(proj, run, "--apply")
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert code == 2 and out["applied"] is True and note["not_restored"] == [".env"] and note["as_before"] is False
 
 
 def test_only_the_spelling_of_its_name_was_changed(proj):  # noqa: F811

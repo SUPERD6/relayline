@@ -2,6 +2,7 @@
 it tracks; of those it does not track, the copy from before the run (ccx/snapshots.py) has the text."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
@@ -102,34 +103,30 @@ def touched(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tupl
             sorted(n for n in ours if n in clash or end[n] is not _UNKNOWN and end[n] != now.get(n)))
 
 
-def unmarked(repo: Path, rounds: list[tuple[Path, dict]]) -> tuple[dict[str, tuple[Path, None]], list[str], list[str]]:
-    """The files past the number that are marked one by one (ccx/untracked.py), by their write time and the list from the end of
-    the run: ({name: (the folder of the run that found it as it is to be again, no mark)} of those that a run changed or deleted,
-    those of which it cannot be told how they were before the first run, those that somebody may have changed since instead)."""
-    ours, lost, unsure, names = {}, [], [], {}
-    for run_dir, snap in rounds:
-        if isinstance(snap.get("untracked_marks"), dict) and isinstance(snap.get("taken"), (int, float)):
-            for raw in snap.get("untracked") or []:
-                if raw not in snap["untracked_marks"] and _readable(raw) and not (n := unquoted(raw)).startswith(".ccx/") and n[-1:] != "/":
-                    names.setdefault(n, []).append((run_dir, snap))
-    outside = behind_link(repo, list(names))
-    lists = {id(s): {unquoted(x) for x in s["after"].get("untracked") or [] if _readable(x)} if names and isinstance(s.get("after"), dict) else set()
-             for _, s in rounds}
-    for n, at in names.items():
+def mark_rest(repo: Path, run_dir: Path, snap: dict) -> None:
+    """Of the files past the number that are marked one by one when a run starts (ccx/untracked.py), those that are not as they were get
+    their mark into `snap` now, from the copy that was made then. `rest`: those that it does not have, whose names alone are known."""
+    marks, taken = snap.get("untracked_marks"), snap.get("taken")
+    if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
+        return
+    names = {n: raw for raw in snap.get("untracked") or [] if raw not in marks and _readable(raw)
+             and not (n := unquoted(raw)).startswith(".ccx/") and not n.endswith("/")}
+    outside, changed = behind_link(repo, list(names)), {}
+    for n in names:
         try:
             st = None if n in outside else os.lstat(undo_path(repo / n))
-        except OSError:
+        except (OSError, ValueError):
             st = None
-        (run_dir, snap), end = at[0], at[-1][1].get("end_ts") or float("inf")
-        if st and (not stat.S_ISREG(st.st_mode) or st.st_mtime <= snap["taken"]):
-            continue
-        if st and st.st_mtime > end or not st and n in lists[id(at[-1][1])]:
-            unsure.append(n)
-        elif st and st.st_mtime > (snap.get("end_ts") or end) or not st and n in lists[id(snap)]:       # by a later one of them
-            lost.append(n)
-        else:
-            ours[n] = (run_dir, None)
-    return ours, lost, unsure
+        if not st or not stat.S_ISREG(st.st_mode) or max(st.st_mtime, st.st_ctime) > taken:
+            changed[n] = (run_dir, None)
+    known = {}
+    if changed:
+        with contextlib.suppress(OSError):          # of a name that git writes in quotes the copy may have other line ends (ccx/snapshots.py)
+            known = fetch(repo, {n: x for n, x in changed.items() if not n.startswith('"') and "\n" not in n and "\r" not in n})[0]
+    for n, text in known.items():
+        to = text.removeprefix("link ")
+        marks[names[n]] = "sha256 " + text.removesuffix("+x") if to == text else "link " + hashlib.sha256(os.fsencode(to)).hexdigest()
+    snap["rest"] = [names[n] for n in changed if n not in known]
 
 
 def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, bytes]]:
@@ -231,8 +228,12 @@ class Back:
         self.moves = [(n, swap.print_of(far(repo) / n) or None, far(copies) / n, got[n], work / str(i)) for i, n in enumerate(ours)]
 
     def do(self) -> None:
-        swap.swap(far(self.repo), self.moves, f"in {self.copies}")
-        self.done = True
+        self.done = True                            # or some of it: each is looked at before it goes back
+        try:
+            swap.swap(far(self.repo), self.moves, f"in {self.copies}")
+        except swap.Cannot:
+            self.done = False
+            raise
 
 
 def clear(work: Path) -> None:
