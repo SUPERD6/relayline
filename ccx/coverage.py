@@ -15,6 +15,7 @@ import re
 import shlex
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 from .assessment import review_of, review_shown
 from .changed import is_test_file
@@ -34,6 +35,12 @@ _PYTEST_VAL = {"-k", "-m", "-p", "-c", "-o", "-W", "-n", "--rootdir", "--deselec
 _PYTEST_SHORT_VAL = set("kmpcoWn")        # -xk EXPR: a cluster ending in one of these takes the next token
 _UNITTEST_VAL = {"-k", "-s", "-p", "-t", "--start-directory", "--pattern", "--top-level-directory"}
 _FILTERS = {"-k", "-m", "--deselect"}     # options that run only part of what the paths name
+_SOME = {"--lf", "--last-failed", "--sw", "--stepwise", "--stepwise-skip"}      # and those that say so without a value
+_LEFT_OUT = ("--ignore", "--ignore-glob")
+# with one of these no test is run: the tests, or something else, are only listed
+_NO_RUN = {"pytest": {"--collect-only", "--collectonly", "--co", "--setup-only", "--setup-plan", "--fixtures", "--funcargs",
+                      "--fixtures-per-test", "--markers", "--cache-show", "--version", "-V", "--help", "-h"},
+           "unittest": {"--help", "-h"}}
 _DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 _SKIP_DIRS = {".git", ".ccx", "node_modules", ".venv", "venv", "env", "__pycache__", ".tox", "build",
               "dist", "site-packages", ".mypy_cache", ".pytest_cache", "vendor", "target"}
@@ -102,62 +109,100 @@ def _drop_redirects(args: list[str]) -> list[str]:
     return out
 
 
-def parse(cmd: str) -> tuple[list[str], list[str]] | None:
-    """(paths the command's pytest / unittest runs name, relative to where the check runs ('.' when it names none: the
-    whole folder); the filters that run only part of them, e.g. "-k foo"). None when no part of the command is pytest
-    or unittest: then ccx cannot tell what it ran. A `cd DIR` before it makes its paths DIR/..."""
+class Asked(NamedTuple):
+    """What the pytest / unittest runs of a command were told."""
+    paths: list[str]                          # relative to where the check runs ("." : the whole folder)
+    filters: list[str]                        # what runs only part of them, e.g. "-k foo"
+    left_out: list[tuple[str, str]]           # ("--ignore" or "--ignore-glob", path)
+    runs: int                                 # how many of its parts run tests
+    lists: int                                # and how many only list something
+    unsure: str                               # why it cannot be told what they run
+
+
+def _options(kind: str, args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """([(option, its value or None)], the words that are neither)."""
+    vals = _PYTEST_VAL if kind == "pytest" else _UNITTEST_VAL
+    # a short cluster: -ktest_io (value attached), -xk EXPR (no-value flags, then one taking it)
+    short = _PYTEST_SHORT_VAL if kind == "pytest" else {x[1] for x in vals if len(x) == 2}
+    given: list[tuple[str, str | None]] = []
+    words: list[str] = []
+    k = 0
+    while k < len(args):
+        t, nxt = args[k], args[k + 1] if k + 1 < len(args) else ""
+        k += 1
+        if not t.startswith("-"):
+            words.append(t)
+            continue
+        opt, eq, val = t.partition("=")
+        if opt in vals:
+            given.append((opt, val if eq else nxt))
+            k += not eq
+        elif not t.startswith("--") and len(t) > 2 and not eq:
+            at = next((i for i in range(1, len(t)) if t[i] in short), None)
+            given += [("-" + x, None) for x in t[1:at]]
+            if at is not None:
+                given.append(("-" + t[at], t[at + 1:] or nxt))
+                k += not t[at + 1:]
+        else:
+            given.append((opt, None))
+    return given, words
+
+
+def _added(value: str) -> list[str]:
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
+def asked(cmd: str) -> Asked:
+    """What the command's pytest / unittest runs are told to do, as far as the command says it. A `cd DIR` before one
+    makes its paths DIR/..."""
     out: list[str] = []
     filters: list[str] = []
-    seen = False
-    base = ""
+    left_out: list[tuple[str, str]] = []
+    runs = lists = 0
+    base = unsure = ""
     pattern = None
+    always: list[str] = []                    # PYTEST_ADDOPTS, set anywhere before it
+
+    def at(p: str) -> str:
+        return posixpath.normpath(base + p) if base and not p.startswith("/") and ":" not in p[:3] else p
     for toks in _parts(cmd):
         if toks[0] == "cd" and len(toks) == 2:
             d = toks[1] if toks[1].startswith("/") or ":" in toks[1][:3] else base + toks[1]
             d = posixpath.normpath(d)
             base = "" if d == "." else d + "/"
             continue
+        always = next((_added(t.split("=", 1)[1]) for t in toks if t.startswith("PYTEST_ADDOPTS=")), always)
         r = _runner(toks)
         if r is None:
             continue
-        seen = True
         kind, args = r
-        args = _drop_redirects(args)
-        vals = _PYTEST_VAL if kind == "pytest" else _UNITTEST_VAL
-        paths: list[str] = []
+        given, words = _options(kind, [*(always if kind == "pytest" else []), *_drop_redirects(args)])
+        for opt, val in given[:]:             # what the settings file adds, given here instead
+            if kind == "pytest" and opt in ("-o", "--override-ini") and (val or "").startswith("addopts="):
+                given += _options(kind, _added(val[8:]))[0]
+        if any(opt in _NO_RUN[kind] for opt, _ in given):
+            lists += 1
+            continue
+        runs += 1
+        if kind == "pytest" and any(w.startswith("@") for w in words):
+            unsure = "it reads its arguments from a file"
         start = None
-        k = 0
-        while k < len(args):
-            t = args[k]
-            nxt = args[k + 1] if k + 1 < len(args) else ""
-            if t.startswith("-"):
-                opt = t.split("=", 1)[0]
-                eaten = False                       # the value is the next token
-                if opt in vals:
-                    flag = opt
-                    val = t.split("=", 1)[1] if "=" in t else nxt
-                    eaten = "=" not in t
-                elif not t.startswith("--") and len(t) > 2 and "=" not in t:
-                    # a short cluster: -ktest_io (value attached), -xk EXPR (no-value flags, then one taking it)
-                    short = _PYTEST_SHORT_VAL if kind == "pytest" else {x[1] for x in vals if len(x) == 2}
-                    at = next((i for i in range(1, len(t)) if t[i] in short), None)
-                    if at is None:
-                        flag, val = opt, None
-                    else:
-                        flag = "-" + t[at]
-                        val = t[at + 1:] or nxt
-                        eaten = not t[at + 1:]
-                else:
-                    flag, val = opt, None
-                if flag in _FILTERS and val:
-                    filters.append(f"{flag} {val}")
-                if kind == "unittest" and flag in ("-s", "--start-directory") and val:
-                    start = val
-                if kind == "unittest" and flag in ("-p", "--pattern") and val:
-                    pattern = val
-                k += 2 if eaten else 1
-                continue
-            k += 1
+        for opt, val in given:
+            if opt in _FILTERS and val:
+                filters.append(f"{opt} {val}")
+            elif kind == "pytest" and opt in _SOME:
+                filters.append(opt)
+            elif kind == "pytest" and opt in _LEFT_OUT and val:
+                left_out.append((opt, at(val)))
+            elif kind == "unittest" and opt in ("-s", "--start-directory") and val:
+                start = val
+            elif kind == "unittest" and opt in ("-p", "--pattern") and val:
+                pattern = val
+        paths: list[str] = []
+        for t in words:
             if kind == "unittest":
                 if t == "discover":
                     continue
@@ -171,10 +216,44 @@ def parse(cmd: str) -> tuple[list[str], list[str]] | None:
         if kind == "unittest" and not paths:
             paths = [start or "."]
             pattern = pattern or "test*.py"
-        out.extend(posixpath.normpath(base + p) if base and not p.startswith("/") and ":" not in p[:3] else p for p in (paths or ["."]))
+        out.extend(at(p) for p in (paths or ["."]))
     if pattern:
         filters.append(f"pattern {pattern}")
-    return (list(dict.fromkeys(out)), list(dict.fromkeys(filters))) if seen else None
+    return Asked(list(dict.fromkeys(out)), list(dict.fromkeys(filters)), list(dict.fromkeys(left_out)), runs, lists, unsure)
+
+
+def parse(cmd: str) -> tuple[list[str], list[str]] | None:
+    """(the paths, the filters) of `asked`. None when no part of the command runs pytest or unittest: then ccx cannot
+    tell what it ran."""
+    a = asked(cmd)
+    return (a.paths, a.filters) if a.runs else None
+
+
+# the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
+_SUMMARY = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ [a-z]+)\b[^\n]* in \d[\d.]*s\b[^\n]*$", re.M)
+_RAN = re.compile(r"\b\d+ (?:passed|failed|xfailed|xpassed|errors?)\b")
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
+_UNITTEST_SKIPPED = re.compile(r"^OK \(.*?\bskipped=(\d+)", re.M)
+NONE_RAN_NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
+
+
+def none_ran(cmd: str, said: str = "") -> str:
+    """Why this command, which passed, ran no test at all, "" when it may have run one. By what it was told, else by the
+    end of its output (`said`), when that is the output of one test run and nothing else."""
+    if not only_tests(cmd):
+        return ""
+    a = asked(cmd)
+    if a.lists and not a.runs:
+        return "the acceptance command only lists tests, it runs none"
+    if a.runs != 1:
+        return ""
+    ends = _SUMMARY.findall(said)
+    if ends and not any(_RAN.search(x) for x in ends):
+        return f"the acceptance command ran no test ({ends[-1].strip('= ')[:80]})"
+    ran, skipped = _UNITTEST_RAN.findall(said), _UNITTEST_SKIPPED.findall(said)
+    if len(ran) == 1 and (ran == ["0"] or ran == skipped):
+        return "the acceptance command ran no test " + ("(0 tests)" if ran == ["0"] else "(all of them were skipped)")
+    return ""
 
 
 def targets(cmd: str) -> list[str] | None:
@@ -264,6 +343,21 @@ def covered(tgts: list[str], cwd: Path, repo: Path, pattern: str | None = None) 
     return files, dirs, complete
 
 
+def _ignored(files: list[str], left_out: list[tuple[str, str]], cwd: Path, repo: Path) -> list[str]:
+    """Those of `files` (repo paths) that --ignore / --ignore-glob keep pytest from opening."""
+    def plain(p: object) -> str:
+        return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
+    paths = {plain(cwd / x) for opt, x in left_out if opt == "--ignore"}
+    globs = [plain(cwd / x) for opt, x in left_out if opt == "--ignore-glob"]
+    out = []
+    for f in files:
+        full = plain(repo / f)
+        above = [full, *(full.rsplit("/", i)[0] for i in range(1, f.count("/") + 1))]
+        if any(x in paths or any(fnmatch.fnmatchcase(x, g) for g in globs) for x in above):
+            out.append(f)
+    return out
+
+
 def new_tests(diff: str) -> list[str]:
     """Test files the run created (a diff part from /dev/null)."""
     out: list[str] = []
@@ -335,24 +429,31 @@ def _key(f: str) -> str:
     return f.replace("\\", "/").lstrip("./").lower()
 
 
+NOT_PYTHON = "not a pytest / unittest command: which tests it ran is not known"
+
+
 def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[str],
               added: list[str] | None = None, rewritten: list[str] | None = None,
-              named: list[str] | None = None) -> dict:
-    """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?,
+              named: list[str] | None = None, nothing: str = "") -> dict:
+    """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?, "left_out"?,
     "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why,
-    "touched"?} when the command is not pytest / unittest ("touched": what the run wrote or changed of the files the
+    "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
-    r = parse(cmd)
-    if r is None:
+    r = asked(cmd)
+    if nothing := nothing or none_ran(cmd):
+        return {"unknown": nothing, "none_ran": True}
+    if not r.runs or r.unsure:
         touched = list(dict.fromkeys([*(named or []), *edited, *(added or []), *written]))
-        return {"unknown": "not a pytest / unittest command: which tests it ran is not known",
+        return {"unknown": r.unsure + ": which tests it ran is not known" if r.unsure else NOT_PYTHON,
                 **({"touched": touched[:SHOWN]} if touched else {})}
-    tgts, filters = r
+    tgts, filters = r.paths, r.filters
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
     files, dirs, complete = covered(tgts, cwd, repo, pattern)
-    keys = {_key(f) for f in files}
+    gone = _ignored(files, r.left_out, cwd, repo) if r.left_out else []
+    files = [f for f in files if f not in gone]
+    keys, away = {_key(f) for f in files}, {_key(f) for f in gone}
     under = [""] if "." in dirs else [_key(d) for d in dirs]
 
     def inside(f: str) -> bool:
@@ -361,7 +462,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         if name.lstrip(".") in ("conftest.py", "pytest.ini", "pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini"):
             d = folder and folder + "/"                 # fixtures and settings of every test below its folder
             return any(x.startswith(d) for x in keys) or any(u.startswith(d) or d.startswith(u) for u in under)
-        return k.endswith(".py") and (k in keys or any(k.startswith(d) for d in under))
+        return k.endswith(".py") and k not in away and (k in keys or any(k.startswith(d) for d in under))
     ed = [f for f in edited if inside(f)]
     ad = [f for f in (added or []) if inside(f) and f not in ed]
     wr = [f for f in written if inside(f) and f not in ed]
@@ -370,6 +471,8 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         out["dirs"] = dirs
     if not complete:
         out["partial"] = True              # a big folder outside git: the walk stopped, n_files is a floor
+    if gone:
+        out["left_out"] = gone[:SHOWN]     # --ignore: in the folder, and not run
     if filters:
         out["filtered"] = filters[:3]      # -k / -m / --deselect / a node id: only part of those files ran
     if ed:
@@ -406,7 +509,8 @@ def of_run(record: dict, cwd: Path, snap: dict, edited: list[str], diff: str) ->
     chk = record["check"]
     try:
         chk["covers"] = summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), edited, new_tests(diff),
-                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff))
+                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff),
+                                  chk.get("none_ran") or "")
     except Exception:  # noqa: BLE001 — display only; the run's result stands without it
         pass
     if (self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")
@@ -435,7 +539,9 @@ def text(cov: dict | None, limit: int = 3) -> str:
         return ""
     if cov.get("unknown"):
         touched = cov.get("touched") or []
-        return "covers: not known (not pytest / unittest)" + (
+        if cov.get("none_ran"):
+            return f"covers: nothing ({cov['unknown']})"
+        return ("covers: not known (not pytest / unittest)" if cov["unknown"] == NOT_PYTHON else f"covers: not known ({cov['unknown']})") + (
             f" | files the sub-agent wrote or changed that it may have run: {', '.join(touched[:limit])}"
             + (f" +{len(touched) - limit} more" if len(touched) > limit else "") if touched else "")
     files = cov.get("files") or []
@@ -450,6 +556,8 @@ def text(cov: dict | None, limit: int = 3) -> str:
     out = f"covers: {what}"
     if cov.get("filtered"):
         out += f" (only {', '.join(cov['filtered'][:2])})"
+    if cov.get("left_out"):
+        out += f" (without {', '.join(cov['left_out'][:2])}{', ...' if len(cov['left_out']) > 2 else ''})"
     if cov.get("basis_changed"):
         out += f" | basis changed: {', '.join((cov.get('edited') or ['a test'])[:limit])} edited by the sub-agent"
     if cov.get("added_to"):

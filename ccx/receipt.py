@@ -162,7 +162,7 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in

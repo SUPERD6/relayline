@@ -8,6 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import coverage as cv  # noqa: E402
+from ccx.assessment import check_status  # noqa: E402
+from ccx.receipt import evidence  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
@@ -26,6 +28,33 @@ class TestTargets(unittest.TestCase):
         self.assertEqual(cv.parse("pytest -nauto tests/test_x.py"), (["tests/test_x.py"], []))
         self.assertEqual(cv.parse("pytest -xk foo tests/test_x.py"), (["tests/test_x.py"], ["-k foo"]))
         self.assertEqual(cv.targets("cd sub && pytest && cd .. && pytest tests"), ["sub", "tests"])
+
+    def test_what_runs_no_test_is_no_run(self):
+        for cmd in ("pytest --collect-only -q tests/test_x.py", "python -m pytest --co tests", "pytest -qV", "pytest --fixtures",
+                    "PYTEST_ADDOPTS='--collect-only -q' pytest tests", "export PYTEST_ADDOPTS=--co; pytest tests",
+                    "pytest -o addopts=--collect-only tests", "pytest --setup-plan tests | tail -3", "python -m unittest -h"):
+            self.assertIn("only lists", cv.none_ran(cmd), cmd)
+            self.assertIsNone(cv.parse(cmd), cmd)
+        # one part that runs them is enough; a value is no option; and what else a command does is not known
+        for cmd in ("pytest --co tests && pytest tests", "pytest -k --collect-only tests", "pytest tests", "ruff . && pytest --co tests"):
+            self.assertEqual(cv.none_ran(cmd), "", cmd)
+        self.assertEqual(cv.parse("pytest --co tests/b && pytest tests/a"), (["tests/a"], []))
+
+    def test_what_the_output_says_when_the_settings_file_lists_only(self):
+        for said in ("13 tests collected in 0.02s", "===== 2/3 tests collected (1 deselected) in 0.01s =====", "no tests ran in 0.00s",
+                     "sss\n3 skipped in 0.01s", "== 3 skipped, 1 warning in 0.01s ==", "Ran 0 tests in 0.000s\n\nOK",
+                     "Ran 2 tests in 0.000s\n\nOK (skipped=2)"):
+            self.assertIn("ran no test", cv.none_ran("pytest tests", said), said)
+        for said in ("", "3 passed in 0.01s", "=== 1 passed, 3 skipped in 0.01s ===", "1 xfailed in 0.01s", "Ran 2 tests in 0.000s\n\nOK (skipped=1)",
+                     "3 skipped in 0.01s\n1 passed in 0.02s", "I waited 3 skipped steps"):
+            self.assertEqual(cv.none_ran("pytest tests", said), "", said)
+        self.assertEqual(cv.none_ran("pytest tests/a; pytest tests/b", "3 skipped in 0.01s"), "")      # only the end of it may be here
+        self.assertEqual(cv.none_ran("make test", "3 skipped in 0.01s"), "")
+
+    def test_what_may_leave_tests_out(self):
+        self.assertEqual(cv.parse("pytest --lf tests"), (["tests"], ["--lf"]))
+        self.assertEqual(cv.asked("cd sub && pytest --ignore=slow --ignore-glob '*_db.py' .").left_out,
+                         [("--ignore", "sub/slow"), ("--ignore-glob", "sub/*_db.py")])
 
     def test_unittest(self):
         self.assertEqual(cv.targets("python -m unittest -q"), ["."])
@@ -63,6 +92,28 @@ class TestSummarize(unittest.TestCase):
     def test_check_in_a_subfolder_gives_repo_paths(self):
         c = cv.summarize("pytest test_a.py", self.root / "tests", self.root, ["tests/test_a.py"], [])
         self.assertEqual((c["files"], c["edited"], c["basis_changed"]), (["tests/test_a.py"], ["tests/test_a.py"], True))
+
+    def test_a_file_that_is_left_out_was_not_run(self):
+        whole = cv.summarize("pytest tests", self.root, self.root, [], [])
+        self.assertGreater(whole["n_files"], 1)
+        name = whole["files"][0]
+        for opt in (f"--ignore={name}", f"--ignore {self.root / name}", f"--ignore-glob='*{name.rsplit('/', 1)[1]}'"):
+            c = cv.summarize(f"pytest {opt} tests", self.root, self.root, [name], [])
+            self.assertEqual((c["left_out"], c["n_files"]), ([name], whole["n_files"] - 1), opt)
+            self.assertNotIn(name, c["files"])
+            self.assertNotIn("edited", c)
+            self.assertIn(f"without {name}", cv.text(c))
+        c = cv.summarize("pytest --ignore=tests tests", self.root, self.root, [], [])
+        self.assertEqual(c["files"], [])
+        self.assertEqual(evidence({"check": {"passed": True, "covers": c}})["evidence_level"], "unverified")
+
+    def test_a_check_that_ran_none_is_no_evidence(self):
+        c = cv.summarize("pytest --collect-only tests", self.root, self.root, [], [])
+        self.assertTrue(c["none_ran"])
+        self.assertIn("covers: nothing", cv.text(c))
+        self.assertEqual(evidence({"check": {"passed": True, "covers": c}})["evidence_level"], "unverified")
+        c = cv.summarize("pytest @more.txt tests", self.root, self.root, [], [])
+        self.assertIn("reads its arguments", cv.text(c))
 
     def test_basis_changed_and_written(self):
         c = cv.summarize("pytest tests", self.root, self.root, ["tests/test_a.py", "other/test_z.py"],
@@ -171,6 +222,20 @@ class TestReceipt(Env):
         self.assertEqual(out["check"]["covers"], "covers: test_a.py")
         self.assertNotIn("basis_changed", out["check"])
         self.assertNotIn("basis_changed", self.ledger_check())
+
+    def test_a_check_that_only_lists_the_tests_is_weak(self):
+        py = sys.executable.replace("\\", "/")
+        checks = [f'"{py}" -m pytest -q -p no:cacheprovider --collect-only test_a.py', f'"{py}" -m pytest -p no:cacheprovider test_a.py']
+        (self.work / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        for i, check in enumerate(checks):
+            if i:                                   # the same, by the project's own settings
+                (self.work / "pytest.ini").write_text("[pytest]\naddopts = --collect-only\n", encoding="utf-8")
+            out, _ = self.go(f"{self.work / 'a.py'}=x = {i + 2}\n", check)
+            self.assertTrue(out["check"]["passed"], out)
+            self.assertIn("test", out["check"]["weak"])
+            self.assertIn("covers: nothing", out["check"]["covers"])
+            rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual((check_status(rec), evidence(rec)["evidence_level"]), ("weak", "unverified"))
 
 
 if __name__ == "__main__":

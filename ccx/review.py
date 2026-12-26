@@ -447,7 +447,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: " + (check["weak"] if check.get("reached") == "no" else
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or check.get("none_ran") else
                                 "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
@@ -809,6 +809,10 @@ def _covers_line(covers: dict | None) -> str:
         return ""
     if covers.get("unknown"):
         touched = covers.get("touched") or []
+        if covers.get("none_ran"):
+            return f"\nIt is no evidence for the change: {covers['unknown']}."
+        if "pytest" not in covers["unknown"]:
+            return f"\nWhich tests that command runs is not known: {covers['unknown'].split(':')[0]}."
         return "\nWhich tests that command runs is not known (it is not pytest / unittest)." + (
             f" Files the agent wrote or changed that it may run: {_named(touched)}." if touched else "")
     files = covers.get("files") or []
@@ -818,6 +822,8 @@ def _covers_line(covers: dict | None) -> str:
     out = f"\nThe test files it runs: {_named(files)}" + (f" (+{n - 8} more)" if n > 8 else "") + "."
     if covers.get("filtered"):
         out += f" Only the tests selected by {', '.join(f'`{x}`' for x in covers['filtered'][:3])} ran."
+    if covers.get("left_out"):
+        out += f" It was told to leave out: {_named(covers['left_out'])}."
     if covers.get("own_tests_only"):
         out += " Every one of them was written by the agent in this change."
     elif covers.get("written"):
@@ -837,7 +843,8 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         from . import coverage
         return coverage.summarize(check["cmd"], cwd, Path((snap or {}).get("repo") or cwd), edited,
                                   coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff))
+                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff),
+                                  check.get("none_ran") or "")
     except Exception:  # noqa: BLE001 — weak evidence; never stops the review
         return None
 

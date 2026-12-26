@@ -82,7 +82,8 @@ def check_not_counted(record: dict | None) -> str:
     if not record or evidence(record) is not None or check_status(record) != "weak":
         return ""
     return (f"its check passed but is not counted: {task_program(record['check'])}"
-            if record["check"].get("program_from_task_dir") else "")
+            if record["check"].get("program_from_task_dir") else
+            f"its check passed but is not counted: {record['check']['none_ran']}" if record["check"].get("none_ran") else "")
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
