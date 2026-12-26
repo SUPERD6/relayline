@@ -3244,6 +3244,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
     held |= {n for n, r in staged_pairs.items() if r in held}
+    mixed = sorted({*mixed, *(held - {*late_tracked, *staged_pairs})})          # the run's change, and since then a file of the other spelling
     late_tracked = [r for r in restore if r in held or r in late_tracked]
     late_new = [n for n in late_new if n not in pairs and n not in late_tracked]
     new_files = [n for n in new_files if n not in pairs]

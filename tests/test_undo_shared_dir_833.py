@@ -765,6 +765,16 @@ def test_a_case_only_rename_out_of_the_index_keeps_the_rewrite_in_the_copy(env):
     assert [text(f) for f in (repo / ".ccx" / "undo" / RID).iterdir()] == ["rewritten\n"]
 
 
+def not_apart(repo, p, run_dir):
+    """The run's change and a later one are in the same file under two spellings: nothing is touched, and it is named as git has it."""
+    before = {f: text(f) for f in repo.iterdir() if f.is_file()}
+    msg = undo(p, RID)["apply_blocked"]
+    out = undo(p, RID, apply=True)
+    assert out["applied"] is False and out["changed_since"] == ["mine.py"] and "nothing was changed" in out["refused"]
+    assert {f: text(f) for f in repo.iterdir() if f.is_file()} == before and not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+    return msg
+
+
 def test_a_case_only_pair_judged_late_is_left_whole(env):
     repo, p, run_dir = env
     needs_folding(repo)
@@ -772,9 +782,7 @@ def test_a_case_only_pair_judged_late_is_left_whole(env):
     recased(repo)
     end(repo, p, run_dir, ["mine.py"])
     put(repo / "MINE.py", "rewritten\nedited after the run\n")       # #898: unchanged since the end is not late
-    out = undo(p, RID, apply=True)
-    assert out["left_alone"] == ["mine.py"] and out["move_aside"] == [] and out["restore"] == []
-    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "rewritten\nedited after the run\n"
+    not_apart(repo, p, run_dir)
 
 
 def test_a_pair_whose_copy_fails_stays_where_it_is(env, monkeypatch):
@@ -857,25 +865,12 @@ def made_again_in_another_case_after_the_run(repo, p, run_dir, also=()):
     put(repo / "MINE.py", "another session's\n")
 
 
-def test_a_pair_late_on_the_new_side_only_is_left_on_both_sides(env):
+@pytest.mark.parametrize("also", [(), ("other.txt",)])
+def test_a_pair_late_on_the_new_side_only_is_left_on_both_sides(env, also):
     repo, p, run_dir = env
     needs_folding(repo)
-    made_again_in_another_case_after_the_run(repo, p, run_dir, also=("other.txt",))
-    out = undo(p, RID, apply=True)
-    assert (out["restore"], out["move_aside"], out["left_alone"]) == (["other.txt"], [], ["mine.py"])
-    assert text(repo / "MINE.py") == "another session's\n" and text(repo / "other.txt") == "orig\n"
-    assert json.loads(text(run_dir / "undone.json"))["not_undone"] == ["mine.py"]
-
-
-def test_when_every_pair_is_late_nothing_is_done_or_recorded(env):
-    repo, p, run_dir = env
-    needs_folding(repo)
-    made_again_in_another_case_after_the_run(repo, p, run_dir)
-    out = undo(p, RID, apply=True)
-    assert out["applied"] is False and out["left_alone"] == ["mine.py"] and "NOT UNDONE" in out["nothing_to_undo"]
-    assert out["aliases"] == {"MINE.py": "mine.py"} and text(repo / "MINE.py") == "another session's\n"
-    assert "two spellings" in out["nothing_to_undo"] and "MINE.py = mine.py" in out["nothing_to_undo"]
-    assert not (run_dir / "undone.json").exists() and not (repo / ".ccx").exists()
+    made_again_in_another_case_after_the_run(repo, p, run_dir, also=also)
+    not_apart(repo, p, run_dir)
 
 
 def test_a_later_run_s_change_under_the_other_spelling_is_named(env):
@@ -891,8 +886,8 @@ def test_a_later_run_s_change_under_the_other_spelling_is_named(env):
     (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
     put(repo / "MINE.py", "by the follow-up\n")
     mark_run_end(d, repo)
-    msg = undo(p, RID)["nothing_to_undo"]
-    assert "run(s) r833-next went on from this one" in msg and "changed there: MINE.py" in msg
+    msg = not_apart(repo, p, run_dir)
+    assert "r833-next" in msg, msg
 
 
 def unpaired(monkeypatch):

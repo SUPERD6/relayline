@@ -156,16 +156,17 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     _unchanged(repo, False)
     assert src.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
     assert dst.read_bytes() == b"earlier backup" and dst.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
-    assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+    _refused(repo, p, out, NAME, other=False)
+    assert "backed_up" not in out
     if replacement is None:
         assert list(dst.parent.iterdir()) == [dst]
     elif replacement == "old-backup":
         assert (repo.parent / "saved").read_bytes() == WORK
         if os.path.lexists(tmp):
-            assert tmp.samefile(dst) and tmp.parent.name in out["warning"]
+            assert tmp.samefile(dst) and tmp.parent.name in out["refused"]
     else:
         assert tmp.read_bytes() == (b"not ours" if replacement == "ordinary" else WORK)
-        assert tmp.parent.name in out["warning"]
+        assert tmp.parent.name in out["refused"]
         if replacement == "hardlink":
             assert tmp.samefile(src)
 
@@ -216,7 +217,8 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         assert out["backed_up"] == [NAME] and links[dst] == links[src] and src.read_bytes() == b"base"
     else:
         _unchanged(repo, False)
-        assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+        _refused(repo, p, out, NAME, other=False)
+        assert "backed_up" not in out
         if result == "earlier-link":
             assert dst.read_bytes() == b"earlier backup"
         elif result == "wrong-text":
@@ -374,7 +376,8 @@ def test_parent_folders_stay_in_place_during_the_write_and_are_released(env, mon
     out = workspace.undo(p, RID, apply=True)
     if fail:
         _unchanged(repo, index_only)
-        assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+        _refused(repo, p, out, NAME, other=False)
+        assert "backed_up" not in out
         assert not list(dst.parent.iterdir())
     else:
         assert out["backed_up"] == [NAME] and dst.read_bytes() == (STAGED if index_only else WORK)
