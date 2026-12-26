@@ -50,7 +50,6 @@ class TestStopAll(StopEnv):
         for row in out["stopped"]:
             self.assertTrue(row["stopped"] and row["closed_by"], row)
             self.assertFalse(runners.pid_alive(agents[row["run_id"]]))
-            # also the one that was closed by the time its turn came (#2037)
             self.assertNotIn("nothing to stop", row.get("why") or "")
             self.assertEqual((row["kind"], row["killed"]), ("user_stopped", True), row)
             self.assertIn(row["run_id"], row["resume"])

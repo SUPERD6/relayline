@@ -3,6 +3,7 @@ asked to end first, so that it can end such commands itself; what still runs the
 called stopped. Stand-ins only; every process ended here is one whose number a test recorded itself."""
 import json
 import os
+import contextvars
 import secrets
 import signal
 import subprocess
@@ -299,26 +300,29 @@ class TestStopSaysSo(StopEnv):
         out = self.said("--all", code=2)
         self.assertEqual([(r["run_id"], r["left_running"]["others"][0]["pid"]) for r in out["stop_unknown"]], [(rid, pid)])
 
-    def test_many_are_asked_at_once(self):
-        """Not one after the other, each waited for: the last would work on meanwhile."""
-        asked = []
-        for n in range(3):
-            d = self.run_dir(f"2026122{n}-000000-2037")
-            d.mkdir(parents=True)
-            ledger.write_record(d, {"run_id": d.name, "to": "codex", "state": "running", "attempts": [], "ts": 1})
-        with mock.patch.object(stop_mod, "_single", side_effect=lambda p, rid, wait: asked.append(
-                len(list((self.hub / "ccx" / "runs").glob("*/stop.request")))) or {"run_id": rid, "stopped": True}):
-            stop_mod.stop_all(Paths(self.hub), 0)
-        self.assertEqual(asked, [3, 3, 3])
-
-    def test_one_that_started_another_waits_for_it(self):
-        """Its end takes the ccx of what it started along, before that has closed its record."""
-        runs = {"a-2037": None, "b-2037": "a-2037", "c-2037": "b-2037", "d-2037": None}
+    def test_many_are_stopped_side_by_side(self):
+        """Not one after the other, each waited for: the last would work on meanwhile. One that started another waits for
+        it: its end takes the other's ccx along, before that has closed its record."""
+        runs = {"a-2037": None, "b-2037": "a-2037", "c-2037": "b-2037", "d-2037": None, "e-2037": None}
         for rid, parent in runs.items():
             self.run_dir(rid).mkdir(parents=True)
             ledger.write_record(self.run_dir(rid), {"run_id": rid, "to": "codex", "state": "running", "attempts": [],
                                                     "ts": 1, "parent_run": parent})
-        self.assertEqual(stop_mod._ask_first(Paths(self.hub), runs), {"c-2037", "d-2037"})
+        together, ended = threading.Barrier(3, timeout=20), []
+
+        asker = contextvars.ContextVar("asker", default="")
+        asker.set("page")
+
+        def single(p, rid, wait):
+            self.assertEqual(asker.get(), "page")
+            if rid[0] in "cde":
+                together.wait()             # passes only when all three are being stopped at the same time
+            ended.append(rid)
+            return {"run_id": rid, "stopped": True}
+        with mock.patch.object(stop_mod, "_single", side_effect=single):
+            out = stop_mod.stop_all(Paths(self.hub), 0)
+        self.assertEqual({r["run_id"] for r in out["stopped"]}, set(runs))
+        self.assertEqual((set(ended[:3]), ended[3:]), ({"c-2037", "d-2037", "e-2037"}, ["b-2037", "a-2037"]))
 
     def test_its_own_ccx_gone(self):
         rid, pid = self.begin("leaves")
