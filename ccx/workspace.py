@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -1417,6 +1417,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
                 if isinstance(snap.get("untracked_marks"), dict):
                     snap["end_marks"] = marks_of(Path(str(snap["repo"])), snap["untracked_marks"])
+                    snap.update(undoback.keep_ends(Path(str(snap["repo"])), run_dir, snap))
                 if "began" in snap:
                     snap["ended"] = files_id(cwd)
                 first = snap.get("began_in") or (snap.get("chain_gap") or {}).get("after") or run_dir.name
@@ -1576,7 +1577,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_ts", "end_stamps", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
@@ -2027,7 +2028,7 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
                 broken.pop(name, None)
     ended = {name: s for name, s in snaps.items() if _has_end(s)}
     last = max((name[:15] for name in ended), default="")                    # YYYYMMDD-HHMMSS, not a file time
-    names = [name for name in ended if name[:15] == last]                    # (same second: all of them)
+    names = sorted(name for name in ended if name[:15] == last)              # (same second: all of them, the later one last)
     if of is not None:
         of[:] = names
     return [ended[name]["after"] for name in names]
@@ -3192,7 +3193,8 @@ def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
-    All of it or nothing: what the run changed and somebody changed again since stops it (`changed_since`). What else appeared or
+    All of it or nothing: what the run changed and somebody changed again since in the same place stops it (`changed_since`); in
+    other places only the run's part goes (`joined`). What else appeared or
     changed after the run ended is left as it is and listed (`left_alone`, #833).
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
     piece: a merged run (`ccx batch --merge`): only the files that piece declared; never a verdict (a verdict is
@@ -3281,9 +3283,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         flips = {n: flips[n] for n in restrict(list(flips), declared)}
         hidden = restrict(hidden, declared)
     # git does not track these: they were there before, and the run changed or deleted them
-    loose, mixed, no_way_back = {}, [], []
+    loose, mixed, after_it, no_way_back = {}, [], {}, []
     if not git_failed and not keptgit.active():
-        loose, mixed = undoback.touched(repo, [(p.runs / x, s) for x, s in snaps.items()])
+        loose, mixed, after_it = undoback.touched(repo, [(p.runs / x, s) for x, s in snaps.items()])
         # an older ccx did not mark every file (untracked.MARKS_MAX): those that were written since are only named
         no_way_back = sorted({n for s in of_group if (late := untracked_changed(s)) for n in {*late} - {unquoted(x) for x in s["untracked_marks"] if _readable(x)}})
     if declared is not None:
@@ -3303,7 +3305,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     for x in uncertain.intersection(restore):
         if kind[x] != "dir":
             kind[x] = "unknown"
-    late_tracked, late_new, told, carried, unseen = [], [], "", [], []
+    late_tracked, late_new, told, carried, unseen, joined_in = [], [], "", [], [], {}
     if not git_failed:
         late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files, kind,
                                                            {*pairs.values(), *staged_pairs.values()},
@@ -3359,10 +3361,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     left_ends = sorted(set(flips) - set(ours))
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
-    if mixed := [n for n in mixed if kind.get(n) != "dir"]:
+    if mixed := [n for n in mixed if kind.get(n) != "dir"]:              # changed again since: what fits together is taken out all the same
+        joined_in, out_already = undoback.Join(repo, base, ends, of_group, p.runs / began_in, _index_at_start(
+            repo, base, snap.get("head"), snap.get("start_index")), after_it).each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
+        mixed = [n for n in mixed if n not in joined_in and n not in out_already]
+        left, late_tracked, late_new = ([n for n in x if n not in joined_in] for x in (left, late_tracked, late_new))
+    if mixed:
         later = _later_runs(p, run_id, snap, repo, broken, sorted({*left, *mixed, *other_names}), set(joined))
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
-    restore = [x for x in restore if x not in left]
+    restore = [x for x in restore if x not in left and x not in joined_in]
     new_files = [x for x in new_files if x not in left]
     # #1222: the run changed a .gitignore: a file it ignored when the run started was not in the snapshot's list, and
     # looks new now. Judged by the rules of the start (also for what the run put into the index, below); one such
@@ -3419,8 +3426,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         lost += gone_copies
         loose = {n: loose[n] for n in known}
         kept_as_is = [x for x in kept_as_is if x not in loose]
-    out = {"run_id": run_id, "restore": sorted([*restore, *loose]) if loose else restore, "move_aside": new_files, "applied": False,
-           "warning": scope, **({"untracked": sorted(loose)} if loose else {})}
+    own_hand = [*loose, *joined_in]                # what ccx writes itself, not git
+    out = {"run_id": run_id, "restore": sorted([*restore, *own_hand]) if own_hand else restore, "move_aside": new_files, "applied": False,
+           "warning": scope, **({"untracked": sorted(loose)} if loose else {}), **({"joined": sorted(joined_in)} if joined_in else {})}
+    if joined_in:
+        out["joined_note"] = without.note(_names(sorted(joined_in)))
     if busy_run:                                  # #888: the preview works, and says what --apply would meet now
         out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:
@@ -3461,7 +3471,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 "; the runs undone with it are recorded as undone, not as wrong")
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, kind, tuple(sorted(joined)))
                if not git_failed else None)
-    blocked = blocked_parents(repo, [*restore, *loose])
+    blocked = blocked_parents(repo, [*restore, *own_hand])
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and (blocked or conflicts):        # don't promise to restore paths we already know we'll skip
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked) and r not in conflicts]
@@ -3514,7 +3524,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                            "repository (for a link or junction, remove only the link, not what it points to)")
     index_at_plan, stage_only, same_entry, working_at_plan = None, set(), set(), {}
     if not git_failed:
-        index_at_plan = _undo_index(repo, [*restore, *planned])
+        index_at_plan = _undo_index(repo, [*restore, *planned, *joined_in])
         if missing := [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]:
             start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
             stage_only, same_entry = _missing_with_staged_edits(repo, base, start, missing)
@@ -3537,7 +3547,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # git could not list them (base commit gone after a gc or rebase, repo moved): say so, never "nothing to undo"
         out["git_error"] = (f"git could not list the run's files (diff exit {rc_d}, ls-files exit {rc_u}; base "
                             f"{base[:12]}): the lists above may be incomplete")
-    elif not (restore or new_files or unstage or loose) and (left or left_ends or hidden or "cannot_undo" in no_copy):
+    elif not (restore or new_files or unstage or own_hand) and (left or left_ends or hidden or "cannot_undo" in no_copy):
         # everything that differs came after the run, or git was told not to look at it: no file is touched, and the run is not recorded as undone.
         del out["warning"]
         out.pop("also_undone", None)             # nothing is touched, so nothing is undone with it
@@ -3550,7 +3560,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if (apply or grant_preview) and (hidden or "cannot_undo" in no_copy):         # asked to, and it left something that stays
             out["refused"] = f"not applied, nothing was changed: {msg}"
         return out
-    elif not (restore or new_files or unstage or loose):
+    elif not (restore or new_files or unstage or own_hand):
         # nothing to put back: one line instead of a warning about files that are not there (walkthrough 2026-10-29)
         del out["warning"]
         said = [*no_copy.values(), *([ignored_left(ignored_then)] if ignored_then else [])]
@@ -3582,7 +3592,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if blocked or aside:                           # #895, #900: the same, the other way round
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
     # _free_root checks paths *inside* the recovery folder. Check the path to it for copies and moves alike.
-    over = [n for n in loose if os.path.lexists(undo_path(repo / n))]           # what is there now is kept first
+    over = [n for n in own_hand if os.path.lexists(undo_path(repo / n))]           # what is there now is kept first
     needs_recovery = new_files or gone or over or (foreign and foreign["copyable"])
     check_recovery = bool(needs_recovery)
     if check_recovery and (obstacles := blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
@@ -3631,11 +3641,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             except OSError:
                 not_restored.append(rel)
         work = p.runs / run_id / "undo-work"
-        if loose:
+        if own_hand:
             try:
                 for rel in over:
                     _copy_aside(repo / rel, _backup_path(repo, trash / rel, repo / rel, leftovers=leftovers))
-                back = undoback.Back(repo, loose, work, trash)
+                back = undoback.Back(repo, loose, joined_in, work, trash)
             except (OSError, swap.Cannot) as e:
                 undoback.clear(work)
                 return {**out, "refused": f"not applied, no file was put back or moved: {e}. The copies already made are in {trash}"}
@@ -3645,7 +3655,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
         # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
         # Only copies exist so far. #902: and the folder the files are moved into
-        late = blocked_parents(repo, [*restore, *loose])
+        late = blocked_parents(repo, [*restore, *own_hand])
         late_aside = _aside_blocked(repo, new_files, late)
         late_root = blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
         late_trash = late_root or blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
@@ -3716,7 +3726,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                         if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
                             failed_pairs.add(new)
                     # Read the index last, after all filesystem checks, including both spellings of a rename.
-                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
+                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned, *joined_in]))
                     # A different staged blob also differs from its backup. Report the index change.
                     changed_copies.difference_update(changed_index.intersection(gone))
                     not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
@@ -3736,14 +3746,16 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                     return {**out, "not_restored": not_restored, **({"backed_up": backed_up} if backed_up else {}), "refused": f"not applied, no file was put back or moved: undoing only a part would leave the rest of this run in. "
                                               f"{why}. Run {again} once that is dealt with"
                                               + (f". The copies already made are in {trash}" if backed_up else "")}
-                steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned]), back if loose else None)
-                if loose:
+                steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned, *joined_in]), back if own_hand else None,
+                                       {n: x[3] for n, x in joined_in.items() if x[3]})
+                if own_hand:
                     back.do()
                 # that took time: is there still what was copied, and nothing where nothing was?
                 if saved_since := [*(x for x, was in stamps.items() if [_stamp(repo / x), _stamp(trash / x)] != was),
                                    *(x for x, state in _kinds(repo, bare).items() if state != "gone")]:
                     raise undoback.Stop(_not_put_back(saved_since, set(saved_since), set(), set(), [], []), not_restored=saved_since)
                 steps.git_wrote = True
+                steps.join_index()
                 # The working files that keep their index entry go first: right after the check that nothing is there, and,
                 # with a git that has no `restore` (before 2.23), before anything is written.
                 for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours]),
@@ -3818,7 +3830,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_restored", [*hidden, *(n for n in stay if n not in kept_as_is)]), ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         # the page says "as before the work" only by this: nothing is left, and what was put back is the same byte for byte
-        done["as_before"] = all_seen and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
+        if joined_in:
+            done["joined"] = sorted(joined_in)
+        done["as_before"] = all_seen and not joined_in and not (set(done) - {"ts", "wrong", "not_compared", *behind} or not_compared or no_copy or left
                                               or left_ends) and all(
             all((s.get("untracked_marks") or {}).get(n) is not None for n in s.get("untracked") or [] if not n.startswith(".ccx/"))
             and not set(untracked_changed(s)).difference(new_files) for s in of_group)

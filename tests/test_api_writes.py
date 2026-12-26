@@ -806,7 +806,64 @@ class TestAccept(Writes):
         row = self.goes_on(got["job"], "b.py=y = 4", "4", mode="write")                      # only what is new since
         self.assertEqual((row["in_folder"], (self.work / "b.py").read_text()), ("no", "y = 2"))
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="5")["done"]
-        self.assertEqual(((self.work / "b.py").read_text(), "undo" in got["job"]["can"]), ("y = 4", False))
+        self.assertEqual(((self.work / "b.py").read_text(), "undo" in got["job"]["can"]), ("y = 4", True))
+        # and both go out together, from the last one back, and come in again together
+        ask = self.ask("undo", job=row["id"], seen=got["job"]["rev"], request_id="6")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["in_folder"], done["undone"], done["as_before"]),
+                         (False, False, "no", True, True))
+        done = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="7")["done"]
+        self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), done["job"]["in_folder"]), ("y = 4", "z = 3", "yes"))
+        self.assertIn(": 2.", done["say"])
+
+    def test_a_second_round_that_was_cut_off_on_its_way_in_does_not_go_out_alone(self):
+        row = self.copied("b.py=y = 2")
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        row = self.goes_on(got["job"], "c.py=z = 3", "2", mode="write")
+        self.cut("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+        half = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((half["in_folder"], half["can"]), ("unknown", ["accept"]))
+        self.assertIn("Take it first", self.no("cannot", "undo", job=row["id"], seen=half["rev"], request_id="4"))
+        got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="5")["done"]["job"]
+        ask = self.ask("undo", job=row["id"], seen=got["rev"], request_id="6")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["in_folder"], done["undone"]), (False, False, "no", True))
+        # they come in again together, or that is finished first
+        self.cut("undo", job=row["id"], seen=done["rev"], back=True, request_id="7")
+        half = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((half["can"], self.api.call("undo", {"job": row["id"], "seen": half["rev"], "request_id": "8"}, ME)["error"]["code"]), (["accept"], "cannot"))
+        got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="9")["done"]["job"]
+        self.assertEqual(((self.work / "b.py").read_text(), (self.work / "c.py").read_text(), got["in_folder"]), ("y = 2", "z = 3", "yes"))
+        # cut off on the way out: the question names the files of both
+        self.cut("confirm", token=self.ask("undo", job=row["id"], seen=got["rev"], request_id="10")["done"]["confirm"]["token"])
+        half = self.ask("job", id=row["id"])["job"]
+        ask = self.ask("undo", job=row["id"], seen=half["rev"], request_id="11")["done"]["confirm"]
+        self.assertTrue("b.py" in ask["say"] and "c.py" in ask["say"], ask["say"])
+        done = self.ask("confirm", token=ask["token"])["done"]["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "c.py").exists(), done["undone"]), (False, False, True))
+        # an older ccx took only the last round out, and left it at that
+        note = self.p.runs / self.rounds()[-2] / filemoves.TAKEN
+        note.write_text(json.dumps({**json.loads(note.read_text("utf-8")), "in": True}), encoding="utf-8")
+        row = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((row["in_folder"], "undone" in row), ("yes", False))
+
+    def test_the_question_says_of_which_files_only_a_part_goes(self):
+        lines = [f"line {i}\n" for i in range(20)]
+        for args in (("add", "long.txt"), ("commit", "-qm", "long")):
+            (self.work / "long.txt").write_text("".join(lines), encoding="utf-8", newline="")
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        row = self.copied("long.txt=" + "".join(["two\n", *lines[1:]]))
+        got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        ask = self.ask("undo", job=row["id"], seen=got["job"]["rev"], request_id="2")["done"]["confirm"]
+        self.assertNotIn("changed again since", ask["say"])
+        (self.work / "long.txt").write_text("".join(["two\n", *lines[1:19], "mine\n"]), encoding="utf-8", newline="")
+        self.assertIn("error", self.api.call("confirm", {"token": ask["token"]}, ME))             # not what the question said
+        ask = self.ask("undo", job=row["id"], seen=self.ask("job", id=row["id"])["job"]["rev"], request_id="3")["done"]["confirm"]
+        self.assertIn("changed again since", ask["say"])
+        self.ask("confirm", token=ask["token"])
+        self.assertEqual((self.work / "long.txt").read_text(encoding="utf-8"), "".join([*lines[:19], "mine\n"]))
 
     def test_only_what_was_seen_is_taken(self):
         row = self.copied("b.py=y = 2")
@@ -887,14 +944,16 @@ class TestUndo(Writes):
         row = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
         token, real, moves, said = self.ask("undo", job=row["id"], seen=row["rev"], request_id="2")["done"]["confirm"]["token"], filemoves.move_taken, [], []
 
-        def slowly(*args):
+        both = [threading.Thread(target=lambda: said.append(self.ask("confirm", token=token)["done"]["did"])) for _ in range(2)]
+
+        def slowly(*args):                                 # the second yes comes while the first moves files: it waits 2 seconds at most
             moves.append(1)
-            time.sleep(1)
+            if len(moves) == 1:
+                both[1].start()
+                time.sleep(.3)
             return real(*args)
         with mock.patch.object(filemoves, "move_taken", slowly):
-            both = [threading.Thread(target=lambda: said.append(self.ask("confirm", token=token)["done"]["did"])) for _ in range(2)]
-            for t in both:
-                t.start()
+            both[0].start()
             for t in both:
                 t.join()
         self.assertEqual((moves, said), ([1], [True, True]))

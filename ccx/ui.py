@@ -350,7 +350,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note")      # whole lines of the confirm box
+UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note")      # whole lines of the confirm box
 
 
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:

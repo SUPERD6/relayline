@@ -16,7 +16,9 @@ import tempfile
 from typing import TYPE_CHECKING
 
 from .fixrounds import fix_rounds
+from .keyfiles import is_key
 from .paidreview import limits
+from .printed import file_name
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
 from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
@@ -48,13 +50,15 @@ def task_text(p, req, record: dict) -> str:
     return assigned_task(p, req, record)[0]
 
 
-def copy_source(cwd: Path, dest: Path) -> None:
-    """Tracked source + new source only: no builder tests, history or ccx data."""
+def copy_source(cwd: Path, dest: Path) -> list[str]:
+    """Tracked source + new source only: no builder tests, history or ccx data. Returns the files that stayed behind
+    because by their name or folder they may hold a key: a test can fail for want of one, so they are told."""
     from .changed import _git, is_test_file
     names = _git(cwd, "-c", "core.quotepath=off", "ls-files", "--cached", "--others", "--exclude-standard", "--full-name").splitlines()
     # git paths are relative to the repository root, even for a subdirectory cwd.
     root = Path(_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
     dest.mkdir(parents=True, exist_ok=True)
+    left_out = []
     for name in names:
         rel = Path(name)
         if (rel.is_absolute() or ".." in rel.parts or any(x.startswith(".") for x in rel.parts)
@@ -62,10 +66,25 @@ def copy_source(cwd: Path, dest: Path) -> None:
             continue
         src = root / rel
         if src.is_file() and not src.is_symlink() and root.resolve() in src.resolve().parents:
+            if is_key(name):
+                left_out.append(name)
+                continue
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, target)
+    return sorted(left_out)
 
+
+def _named(files: list[str], most: int) -> str:
+    return ", ".join(f"`{file_name(f)}`" for f in files[:most]) + (f" and {len(files) - most} more" if len(files) > most else "")
+
+
+LEFT_OUT = """
+## Not in this folder
+{names}: by their names or folders these may hold a key or a password, so they were not copied. Do not look for them
+anywhere else. A test that needs one cannot work here: do not write it, name it as uncovered. A failure that comes only
+from a missing one is an environment error, not an issue.
+"""
 
 WRITE = """[ccx test review] Independently test this implementation against the task.
 ## Task sources (saved original wording first, then assigned user_task or brief)
@@ -291,7 +310,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     with tempfile.TemporaryDirectory(prefix="ccx-test-review-") as tmp:
         tree = Path(tmp)
         try:
-            copy_source(cwd, tree)
+            left_out = copy_source(cwd, tree)
+            missing = LEFT_OUT.format(names=_named(left_out, 20)) if left_out else ""
+            if left_out:
+                out["left_out"] = left_out
             (tree / "checks").mkdir(exist_ok=True)
             before = {f.relative_to(tree): f.read_bytes() for f in tree.rglob("*") if f.is_file()}
 
@@ -341,7 +363,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 return rev
 
             unfinished = []
-            rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            rev = ask(WRITE.format(task=task_display, contract=contract) + missing, "write")
             if not out["independent"]:
                 return
             if not rev.get("ok"):
@@ -357,7 +379,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
             if out["tests_failed"]:
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
-                rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)) + missing, "read")
                 if not out["independent"]:
                     return
                 confirmed = []
@@ -386,5 +408,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 # #1055: a reviewer that did not finish cannot certify; a failure it confirmed still counts
                 out["verdict"] = "unknown"
                 out["unknown_reasons"].append("reviewer did not finish " + "; ".join(unfinished))
+            if left_out and out["verdict"] == "unknown":
+                out["unknown_reasons"].insert(0, f"left out of the reviewer's folder, as they may hold a key: {_named(left_out, 3)}; "
+                                                 "a test may have needed one")
         except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
             out["unknown_reasons"] = [f"test review unavailable ({type(exc).__name__})"]

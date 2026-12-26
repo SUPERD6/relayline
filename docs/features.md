@@ -344,7 +344,7 @@ Each to-do on the overview (`#/all`) starts with what you need to do (a coloured
 question for you), then the agent's own words, then where it is. A finished write run's card has **Undo this run**
 next to the diff (`ccx undo <id> --apply`: puts back the files from ccx's snapshot, moves new files aside, starts
 nothing, and is not a verdict by itself; all of the run or nothing, see "Copies of the files around a write run"; while the run, or a run that goes on from it, is running, the button and the terminal command both refuse (#888): `ccx stop` it first (it usually also closes a record whose ccx process is gone; a case it does not is #1045); the confirm box lists the files, and when `ccx undo`'s dry run would also
-put back files the run did not change, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; it also refuses, and names the files, when what the run changed was changed again since; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files that were not put back or not moved aside (an older ccx could leave more), or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
+put back files the run did not change, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; it also refuses, and names the files, when what the run changed was changed again since in the same place; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files that were not put back or not moved aside (an older ccx could leave more), or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
 page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
@@ -2493,8 +2493,10 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
 - At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` can still tell
   what *you* changed after the run.
-- **All of it or nothing.** `ccx undo` never takes back a part of a run. When a file the run changed or made was changed again since, by you or
-  by a later run, or one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
+- **All of it or nothing.** `ccx undo` never takes back a part of a run. A file that you or a later run changed again in *other lines* is no
+  obstacle: only what this run did is taken out of it, every later line stays, and `joined` names such files (nobody has checked that what stays still
+  works without it; run your tests). When it was changed again in the same line or the one right next to it, when a file the run made was written in
+  since, when it is no text, when nobody can tell any more which line end was whose (a file with both kinds that was saved with one), when it has rules of its own in `.gitattributes` (`merge`, `filter`, `ident`, `working-tree-encoding`), or when one cannot be put back safely (no copy of what is there now, a changed git index, a file that cannot be read), it touches
   nothing at all, says which files and why (`changed_since`, `refused`), records nothing as undone and ends with exit code 2. When it has to
   stop half-way (a file is in use, a full disk, Ctrl+C), it puts back what it had done already; what it could not, it names (exit code 3). When a later
   run went on from this one, it names the order that takes both back. Files that others changed and this run did not are no reason to
@@ -2583,7 +2585,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 As shipped, a write run in a folder without git starts all the same and cannot be undone. With
 `ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
 project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
-and touches nothing when you changed the same files after the run. Experimental, checked with fake CLIs on Linux only.
+and touches nothing when you changed the same places after the run. Experimental, checked with fake CLIs on Linux only.
 
 - Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
   there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
