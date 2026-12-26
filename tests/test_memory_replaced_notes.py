@@ -281,3 +281,40 @@ def test_equal_notes_of_an_older_version_leave_together_on_compact():
     memory.compact(p)
     text = p.memory_index.read_text(encoding="utf-8")
     assert "prefer beta" in text and "prefer alpha" not in text
+
+
+@pytest.mark.parametrize("fold", [False, True])
+@pytest.mark.parametrize("returned", [False, True])
+def test_legacy_equal_copies_agree_before_and_after_compact(fold, returned):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    if fold:
+        memory.compact(p)
+    old = [{"seq": 2, "text": "prefer alpha"}, {"seq": 3, "text": "prefer beta", "supersedes": 1}]
+    if returned:
+        old.append({"seq": 4, "text": "prefer alpha", "supersedes": 3})
+    with memory.open_append(memory._journal(p)) as f:
+        for e in old:
+            f.write(json.dumps({"by": "claude", "topic": "general", **e}) + "\n")
+    expected = "prefer alpha" if returned else "prefer beta"
+    for view in (memory.live_entries(p), memory.delta(p, "codex"), memory.search(p, ["alpha", "beta"])):
+        assert [e["text"] for e in view] == [expected]
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- " + expected]
+
+
+def test_legacy_replacement_of_two_archived_copies_is_visible_before_compact(monkeypatch):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    with memory.open_append(memory._journal(p)) as f:
+        f.write('{"seq": 2, "text": "prefer alpha", "by": "claude"}\n')
+    memory.compact(p)
+    with memory.open_append(memory._journal(p)) as f:
+        f.write('{"seq": 3, "text": "prefer beta", "by": "claude", "supersedes": 1}\n')
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "archived_entries", lambda p: pytest.fail("no earlier journal candidate"))
+        assert [e["seq"] for e in memory.delta(p, "codex")] == [3]
+        assert memory.delta(p, "codex") == []
+    assert [e["seq"] for e in memory.search(p, ["alpha", "beta"])] == [3]
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer beta"]

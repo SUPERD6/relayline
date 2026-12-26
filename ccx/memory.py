@@ -150,9 +150,16 @@ def _without_notes(text: str, texts: set[str], *, keep_lines: bool = False) -> s
 
 
 def snapshot_for_display(p: Paths, notes: list[dict]) -> str:
-    """Show a reasserted note once, with the newest journal number and labels."""
+    """Show reassertions once. An older snapshot may also still contain a retired journal copy."""
     text = p.memory_index.read_text(encoding="utf-8")
-    return _without_notes(text, {e["text"] for e in notes}, keep_lines=True)
+    shadowed = {e["text"] for e in notes}
+    if NOTES_BEGIN.search(text):
+        journal = entries(p)
+        shadowed.update(e["text"] for e in journal if isinstance(e.get("text"), str))
+        # Search and show also display snapshot lines. Even the very first journal entry can retire one.
+        if archive := _legacy_archive(p, journal, start=None):
+            shadowed.update(_retired_texts(archive, _superseded(archive + journal)))
+    return _without_notes(text, shadowed, keep_lines=True)
 
 
 def _drop_from_snapshot(p: Paths, texts: set[str]) -> bool:
@@ -263,19 +270,39 @@ def verified_at(p: Paths) -> dict[int, str]:
 
 
 def _superseded(es: list[dict]) -> set[int]:
-    """Only a readable replacement can retire a note, even when the replacement itself was later replaced."""
+    """Older writers named only one copy. End its peers at that point, never a later return to the same words."""
     gone = set()
-    for e in es:
-        if type(e.get("supersedes")) is int and isinstance(e.get("text"), str):
-            gone.add(e["supersedes"])
+    words, copies = {}, {}
+    for e in sorted(es, key=lambda e: e["seq"]):
+        if not isinstance(text := e.get("text"), str):
+            continue
+        if type(old := e.get("supersedes")) is int:
             if isinstance(extra := e.get("also_supersedes"), list):
                 gone.update(n for n in extra if type(n) is int)
+            elif old in words and old not in gone:
+                gone.update(copies.pop(words[old], ()))
+            gone.add(old)
+        words[e["seq"]] = text
+        copies.setdefault(text, []).append(e["seq"])
     return gone
 
 
-def _hidden(es: list[dict]) -> set[int]:
+def _legacy_archive(p: Paths, es: list[dict], start: int | None = 0) -> list[dict]:
+    """Resolve old references only if an earlier unread copy might exist. None includes the snapshot."""
+    here = {e["seq"] for e in es}
+    first = 0 if start is None else min((n for n in here if n > start), default=None)
+    if first is None:
+        return []
+    for e in es:
+        if (e["seq"] > first and type(old := e.get("supersedes")) is int and old not in here
+                and "also_supersedes" not in e and isinstance(e.get("text"), str)):
+            return archived_entries(p)
+    return []
+
+
+def _hidden(p: Paths, es: list[dict], start: int = 0) -> set[int]:
     """Equal live notes remain addressable by either number, but only the latest is delivered."""
-    gone = _superseded(es)
+    gone = _superseded(_legacy_archive(p, es, start) + es)
     newest = {}
     for e in es:
         if e["seq"] not in gone and isinstance(text := e.get("text"), str):
@@ -293,7 +320,7 @@ def _retired_texts(archive: list[dict], gone: set[int]) -> set[str]:
 def live_entries(p: Paths, *, report_bad: bool = False) -> list[dict]:
     """Journal notes not replaced by a newer one (`--supersedes N`)."""
     es = entries(p)
-    hidden = _hidden(es)
+    hidden = _hidden(p, es)
     live = [e for e in es if e["seq"] not in hidden]
     return readable(live) if report_bad else [e for e in live if isinstance(e.get("text"), str)]
 
@@ -405,17 +432,18 @@ def _add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
     es = entries(p)
     gone = _superseded(es)
     in_snapshot = text in _snapshot_notes(p)
-    archive = archived_entries(p) if supersedes is not None or (in_snapshot and gone) else []
+    archive = archived_entries(p) if supersedes is not None or (in_snapshot and gone) else _legacy_archive(p, es)
+    if archive:
+        gone = _superseded(archive + es)
     retiring = set()
     if supersedes is not None:
         history = es + archive
         old = next((x for x in history if x["seq"] == supersedes), None)
         if old is None:
             raise ValueError(f"no memory note #{supersedes} to replace")
-        inactive = gone | _superseded(archive)
-        if supersedes not in inactive and isinstance(old.get("text"), str) and old["text"] != text:
+        if supersedes not in gone and isinstance(old.get("text"), str) and old["text"] != text:
             # Resolve live copies once at write time. Reusing an already retired number never retires a later copy.
-            retiring = {x["seq"] for x in history if x["seq"] not in inactive and x.get("text") == old["text"]}
+            retiring = {x["seq"] for x in history if x["seq"] not in gone and x.get("text") == old["text"]}
     # A failed snapshot rewrite can leave a retired line there until the next compact.
     if not retiring and (any(e.get("text") == text and e["seq"] not in gone for e in es)
                          or (in_snapshot and text not in _retired_texts(archive, gone))):
@@ -429,8 +457,8 @@ def _add_locked(p: Paths, text: str, by: str, topic: str, source: str | None,
         e["source"] = source           # where the fact came from (a file, a command, a page)
     if supersedes is not None:
         e["supersedes"] = int(supersedes)
-        if extra := retiring - {supersedes}:
-            e["also_supersedes"] = sorted(extra)
+        # Even an empty list tells a reader it need not look up older copies in the archive.
+        e["also_supersedes"] = sorted(retiring - {supersedes})
     with open_append(_journal(p)) as f:
         f.write(json.dumps(e, ensure_ascii=False) + "\n")
     if retiring and archive:
@@ -458,7 +486,7 @@ def delta(p: Paths, me: str, advance: bool = True, later: list | None = None) ->
         c = load_cursors(p)
         start = max(c.get(me, 0), snapshot_seq(p))
         journal = entries(p)
-        gone = _hidden(journal)
+        gone = _hidden(p, journal, start)
         es = [e for e in journal if e["seq"] > start]
         new, bad = [], []
         for e in es:
@@ -824,8 +852,9 @@ def compact(p: Paths) -> dict:
         blocks: dict[str, list[str]] = {}
         for topic, items in found.items():      # a heading or journal line from before the checks in `add`
             blocks.setdefault(defang(topic_line(topic)), []).extend(items)
-        gone = _superseded(shown)
-        replaced = _retired_texts(archived_entries(p), gone) if gone else set()
+        archive = archived_entries(p) if any(type(e.get("supersedes")) is int for e in shown) else []
+        gone = _superseded(archive + shown)
+        replaced = _retired_texts(archive, gone) if gone else set()
         replaced.update(defang(x["text"]) for x in es if x["seq"] in gone)
         for items in blocks.values():                # a replaced note leaves the snapshot too
             items[:] = [t for t in items if t not in replaced]

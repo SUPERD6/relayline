@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 from . import ghpriv, hookbudget, hooktimeout, memory, oslock, printed
@@ -344,7 +345,7 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
     with _lock(root):
         es = entries(root)
         cur = _cursors(cf)
-        start = cur.get("start:" + reader, cur.get(reader, cur.get(v, 0)))
+        start = max(cur.get("start:" + reader, 0), cur.get(reader, cur.get(v, 0)))
         own = int(cur.get(reader, 0))          # messages to this very session: from its own cursor, never skipped
         new = [e for e in es if e["id"] > start or (e["id"] > own and e.get("to") == reader)]
         out, bad = [], []
@@ -357,8 +358,10 @@ def read(root: Path, reader: str, advance: bool = True, later: list | None = Non
                 out.append(_shown(e))
             except (KeyError, TypeError) as err:
                 bad.append(type(err).__name__)
+        # An older writer using a different lock can append the same number late, even after the next id.
+        out.sort(key=lambda e: e["id"])
         if advance and es and (new or reader not in cur):
-            last = es[-1]["id"]
+            last = max(e["id"] for e in es)
             if later is None:
                 _move(cf, cur, reader, last)
             elif not out:           # nothing to say, so nothing to lose: at once, and a failure is not worth a line
@@ -523,16 +526,30 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
         later: list = []
         if msgs := read(root, reader, later=later):
             out, n = [HEADER], 0
-            for i, e in enumerate(msgs):
-                ln = line(e, limit=budget)
-                if i and n + len(ln) > budget * 0.7:
+            # Leave room for the journal without reading or locking it before the board is saved (#2018).
+            try:
+                has_notes = (_dir(root) / "journal.jsonl").stat().st_size > 0
+            except OSError:
+                has_notes = False
+            room = budget // 2 if has_notes else int(budget * 0.7)
+            i = 0
+            # One cursor covers every copy of an id. Keep the group whole when it fits.
+            for _, group in groupby(msgs, key=lambda e: e["id"]):
+                batch = list(group)
+                limit = room if has_notes else budget
+                lines = [line(e, limit=limit) for e in batch]
+                if len(batch) > 1 and sum(map(len, lines)) > limit:
+                    lines = [line(e, limit=limit // len(batch)) for e in batch]
+                size = sum(len(s) + 1 for s in lines)
+                if i and n + size > room:
                     who = printed.word(reader) if ":" in reader else None
                     cmd = f"ccx board --as {who}" if who else "ccx board"
                     out.append(f"… {len(msgs) - i} more unread: `{cmd}`")
                     later[-1] = partial(later[-1], msgs[i - 1]["id"])
                     break
-                out.append(ln)
-                n += len(ln) + 1
+                out.extend(lines)
+                n += size
+                i += len(batch)
             say("board messages", "\n".join(out), later)
             used = n
     except Busy as e:           # #1526: the cursor did not move: they show at a later turn
@@ -557,7 +574,8 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS, save=None) -> s
             if not extra:
                 continue
             if name == "shared document" and used + len(extra) > budget:
-                extra = extra[: max(0, budget - used)].rsplit("\n", 1)[0] + "\n… (more: .ccx/context.md)"
+                prefix = extra[:max(0, budget - used)].rpartition("\n")[0]
+                extra = (prefix or "[ccx: .ccx/context.md changed]") + "\n… (more: .ccx/context.md)"
             say(name, extra, later)
         except Busy as e:       # #1526: the project journal was busy: its lines come at a later turn (cursor kept)
             hooktimeout.busy(name, e)
@@ -675,9 +693,12 @@ def sync(root: Path, repo: str, host: str, force: bool = False) -> dict:
             with memory.open_append(_file(root)) as f:
                 for h, rid, src in pulled:
                     nid += 1
-                    e = {**{k: src.get(k) for k in ("ts", "from", "via", "to", "thread", "text")}, "id": nid,
-                         "reply_to": _local_reply(src, h, ids), "remote": h, "remote_id": rid}
-                    f.write(json.dumps(e) + "\n")
+                    e = {"id": nid, "reply_to": _local_reply(src, h, ids), "remote": h, "remote_id": rid}
+                    for field in ("ts", "from", "via", "to", "thread", "text"):
+                        value = src.get(field)
+                        # JSON can carry unpaired surrogates. Neither the turn nor the UI can print them.
+                        e[field] = re.sub(r"[\ud800-\udfff]", "�", value) if isinstance(value, str) else None
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
                     ids[h, rid] = nid
                 f.flush()
                 os.fsync(f.fileno())

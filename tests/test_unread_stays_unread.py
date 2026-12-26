@@ -1,7 +1,5 @@
 """#2090: what a turn did not show stays unread, and a synced reply answers only the message it answers."""
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,16 +96,9 @@ def test_oversize_note_points_to_its_full_text_and_does_not_block(tmp_path):
     memory.add(notes, "next-note", "claude")
     first = board.turn_text(tmp_path, "codex")
     assert "start-here" in first and "the-tail" not in first and ".ccx/journal.jsonl" in first
-    if os.name == "nt":
-        cmd = "Get-Content -Encoding UTF8 .ccx/journal.jsonl"
-        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd]
-    else:
-        cmd = "cat .ccx/journal.jsonl"
-        argv = cmd.split()
-    assert f"`{cmd}`" in first
-    full = subprocess.run(argv, cwd=tmp_path, capture_output=True, check=True,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert b"the-tail" in full.stdout
+    journal = tmp_path / ".ccx/journal.jsonl"
+    assert "#1" in first and journal.as_posix() in first.replace("\\", "/")
+    assert "the-tail" in journal.read_text(encoding="utf-8")
     both = first + board.turn_text(tmp_path, "codex")
     assert both.count("start-here") == both.count("next-note") == 1
     assert not board.turn_text(tmp_path, "codex")
@@ -133,6 +124,17 @@ def test_cut_before_mark_repeats_the_prefix_and_damage_does_not_block(tmp_path):
 
 
 class TestCommands(Env):
+    def test_turn_from_a_subfolder_names_the_root_journal(self):
+        project.init(self.work)
+        journal = (self.work / ".ccx/journal.jsonl").resolve()
+        memory.add(project.ProjectPaths(self.work), "start " + "z" * 2000, "claude")
+        self.work = self.work / "nested folder"
+        self.work.mkdir()
+        turn = self.ccx("turn", "--as", "codex", stdin=json.dumps({"cwd": str(self.work)}))
+        self.assertEqual(turn.returncode, 0, turn.stderr)
+        self.assertIn(journal.as_posix(), turn.stdout)
+        self.assertIn("#1", turn.stdout)
+
     def test_turn_then_read_the_rest(self):
         project.init(self.work)
         for i in range(3):
@@ -259,3 +261,53 @@ def test_half_a_character_from_another_computer_does_not_cost_a_turn(tmp_path, m
     monkeypatch.setattr(board, "check_repo", lambda *args: None)
     board.sync(root, "o/board", "a", force=True)
     assert "half" in board.turn_text(root, "codex").encode("utf-8").decode("utf-8")
+
+
+def test_a_turn_cannot_split_messages_with_the_same_number(tmp_path):
+    root = folder(tmp_path)
+    first = board.post(root, "user", "codex", "first-copy " + "x" * 330)
+    with board.journal(root).open("a", encoding="utf-8", newline="") as f:
+        f.write(json.dumps({**first, "text": "other-copy " + "y" * 330}) + "\n")
+    board.post(root, "user", "codex", "following " + "z" * 300)
+    turns = [board.turn_text(root, "codex", budget=600) for _ in range(3)]
+    assert "first-copy" in turns[0] and "other-copy" in turns[0]
+    assert "following" in turns[1] and "copy" not in turns[1]
+    assert not turns[2]
+
+
+def test_changed_document_and_more_notes_have_useful_pointers(tmp_path):
+    root = folder(tmp_path)
+    ctx = root / ".ccx/context.md"
+    ctx.write_text("original", encoding="utf-8")
+    board.context_changes(root, "codex")
+    ctx.write_text("new line", encoding="utf-8")
+    for i in range(2):
+        memory.add(project.ProjectPaths(root), f"note-{i} " + "z" * 1700, "claude")
+    board.post(root, "user", "codex", "incoming " + "x" * 1130)
+    text = board.turn_text(root, "codex")
+    more = next(line for line in text.splitlines() if "more unread project notes" in line)
+    assert "#2" in more and (root / ".ccx/journal.jsonl").as_posix() in more.replace("\\", "/")
+    assert "context.md changed" in text or "new line" in board.turn_text(root, "codex")
+
+
+def test_changed_document_with_no_space_still_says_it_changed(tmp_path):
+    root = folder(tmp_path)
+    ctx = root / ".ccx/context.md"
+    ctx.write_text("old", encoding="utf-8")
+    board.context_changes(root, "codex")
+    ctx.write_text("new", encoding="utf-8")
+    memory.add(project.ProjectPaths(root), "large " + "z" * 1500, "claude")
+    text = board.turn_text(root, "codex", budget=100)
+    assert "context.md changed" in text or "new" in board.context_changes(root, "codex")
+
+
+def test_a_late_duplicate_id_is_grouped_before_the_cursor_advances(tmp_path):
+    root = folder(tmp_path)
+    first = board.post(root, "user", "codex", "earlier " + "x" * 300)
+    board.post(root, "user", "codex", "middle " + "y" * 300)
+    with board.journal(root).open("a", encoding="utf-8", newline="") as f:
+        f.write(json.dumps({**first, "text": "late-copy"}) + "\n")
+    turn = board.turn_text(root, "codex", budget=500)
+    assert "earlier" in turn and "late-copy" in turn
+    assert "middle" in board.turn_text(root, "codex", budget=500)
+    assert not board.turn_text(root, "codex")

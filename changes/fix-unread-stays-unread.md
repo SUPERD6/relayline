@@ -1,2 +1,3 @@
-- Keep board messages and project notes that did not fit in a turn unread. Show where to read an oversized item
-  in full. Synced replies now answer only the original question, even across computers (#2090, refs #1500).
+- Keep undisplayed messages and project notes unread. Deliver messages sharing an id together and respect newer
+  session cursors. Even busy turns show the first pending note, with its number and absolute journal path if cut.
+  Synced replies answer only the original question. Replace unpaired surrogates on import (#2090, refs #1500).

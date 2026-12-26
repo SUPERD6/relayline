@@ -11,7 +11,6 @@ OTHER agent added since its last look, so the project is never re-read from scra
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -233,19 +232,19 @@ def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = Fals
     if in_a_turn and (got := [m for e in new if e["topic"] == "handoff" and (m := to_me.match(e["text"]))]):
         lines.append(f"A handoff to you from {got[-1][1]} waits in {got[-1][2]}. Only if the person wants you to go on with that "
                      "work: read it first, and say in one line how far it got and what is next.")
-    header = sum(len(s) + 1 for s in lines)
-    used += header
+    used += sum(len(s) + 1 for s in lines[1:])  # like the board, count the content after the heading
     for i, e in enumerate(new):
         line = f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}"
         if budget is not None and used + len(line) > budget:
-            if i == 0 and header + len(line) > budget:
-                # Even an otherwise empty turn cannot hold this note. A delta no longer finds it once seen.
-                cat = "Get-Content -Encoding UTF8" if os.name == "nt" else "cat"
-                line = f"- #{e['seq']}: {e['text'][:160]} … (full: `{cat} .ccx/journal.jsonl`)"
+            path = (root / ".ccx" / "journal.jsonl").resolve().as_posix()
+            if i == 0:
+                # A busy board must not starve the journal. The reader may be in a different worktree.
+                size = max(32, min(160, budget - used - len(path) - 28))
+                line = f"- #{e['seq']}: {e['text'][:size]} … (full: {path})"
             else:
-                lines.append(f"… {len(new) - i} more unread project notes next turn (.ccx/journal.jsonl)")
+                lines.append(f"… {len(new) - i} more unread project notes next turn (from #{e['seq']} in {path})")
                 if marks:
-                    marks = [partial(marks[0], new[i - 1]["seq"])] if i else []
+                    marks = [partial(marks[0], new[i - 1]["seq"])]
                 break
         lines.append(line)
         used += len(line) + 1
