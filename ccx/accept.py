@@ -135,13 +135,13 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if not now or now.get("run_id") != (said_run or it["run"]):
         return f"cannot confirm run {said_run or it['run']}, check its record and retry"
     now = wholejob.whole(p, now)             # a question asked after the work is not the work
-    v = now.get("verdict") or {}
+    v, work = now.get("verdict") or {}, now.get("work_run") or now["run_id"]
     if v.get("ok") is False and not v.get("soft"):
-        return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
+        return (f"you rejected this run (`ccx verify {work} --ok 0`): send it back "
                 f"(`ccx resume {now['run_id']} --brief-file FILE`) or verify it ok first")
     if now.get("state") == "running":
         return "its run is still running"
-    if review_running(p, now["run_id"]):
+    if review_running(p, work):
         return "its review is still running: wait for it"
     said = assess(now)
     if late_problems(now, v):

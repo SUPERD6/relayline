@@ -1343,10 +1343,10 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
 
 
 def _settled(run: dict) -> bool:
-    """The lead accepted it, or it was `DONE` and not rejected: what it changed has been looked at."""
+    """The lead accepted it, or its review passed, it was `DONE` and nobody rejected it: what it changed has been looked at."""
     from .leadview import record_headline
     decision = assess(run)["decision"]
-    return decision == "accepted" or decision != "rejected" and record_headline(run) == "DONE"
+    return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 
 def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:

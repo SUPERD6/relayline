@@ -60,8 +60,12 @@ def _closed(work: dict, rec: dict) -> bool:
         return False
 
 
-def _gone(p, run: dict, among=()) -> bool:
-    """Was all that it changed taken back? `among`: later runs of the job, as an undo is noted at one of a chain."""
+def _ids(runs) -> list[str]:
+    return [r["run_id"] for r in runs if isinstance(r.get("run_id"), str)]
+
+
+def _gone(p, run: dict, among: list[str]) -> bool:
+    """Was all that it changed taken back? `among`: the runs of the job, as an undo is noted at one of a chain."""
     by = notin.taken_back(p.runs, run, among)
     return bool(by) and not any((notin.undone(p.runs / by) or {"left": 1}).get(k) for k in (*UNDO_LISTS, "left"))
 
@@ -98,9 +102,10 @@ def _work(p, rec: dict) -> dict | None:
     if rec.get("mode") != "read" or rec.get("state") == "running":
         return None
     try:
-        run = _last_work(_earlier(p, rec), rec)
+        before = list(_earlier(p, rec))
+        run = _last_work(before, rec)
         run = run and last_that_ran(p, run)
-        return None if run is None or _closed(run, rec) or _gone(p, run) else run
+        return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else run
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
         return None
 
@@ -132,8 +137,9 @@ def carried(rec: dict, work: dict) -> dict:
     did = did if isinstance(did, dict) else {}
     if did.get("status") != "done":
         out["result"] = {**result, "status": did.get("status") or "failed", "open_questions": did.get("open_questions") or []}
-    had, same = check_status(work), (rec.get("check") or {}).get("cmd") == (work.get("check") or {}).get("cmd")
-    if work.get("kind") in CHECK_KINDS and rec.get("check") and (had == "missing" or same and had in ("failed", "broken", "unknown")):
+    had, own, was = check_status(work), rec.get("check"), work.get("check")
+    same = isinstance(own, dict) and isinstance(was, dict) and own.get("cmd") == was.get("cmd")
+    if work.get("kind") in CHECK_KINDS and own and (had == "missing" or same and had in ("failed", "broken", "unknown")):
         out |= {"kind": rec.get("kind"), "ok": True}       # its own check is the newer word on the same files
         out.pop("error", None)
     else:
@@ -155,9 +161,10 @@ def with_work(rec: dict, work: dict | None) -> dict:
     return {**rec, "open_before": {**left, "joined": False}} if left else rec
 
 
-def whole_of(runs: list[dict]) -> dict:
+def whole_of(p, runs: list[dict]) -> dict:
     """`whole` for a job whose records are at hand, oldest first."""
-    return with_work(runs[-1], _last_work(reversed(runs[:-1]), runs[-1]))
+    work = _last_work(reversed(runs[:-1]), runs[-1])
+    return with_work(runs[-1], None if work and _gone(p, work, _ids(runs)) else work)
 
 
 def whole(p, rec: dict) -> dict:
@@ -180,30 +187,31 @@ def _open_before(p, prev: dict, joined: bool, fix: bool, snapshot_of) -> dict | 
     """The problems a review found in the work before a run that goes on from `prev`, when nobody has settled them. `joined`: does
     the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the review of
     `prev` found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left."""
-    run, seen = prev, []
-    while isinstance(run, dict) and run.get("run_id") not in seen and len(seen) < 50:
-        seen.append(run.get("run_id"))
+    runs = [prev, *_earlier(p, prev)] if prev else []
+    for run in runs:
         if said(run) is True:
             return None
-        if run.get("mode") == "write" and _gone(p, run, seen):
-            joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
-        elif run.get("mode") == "write":
+        if run.get("mode") != "write":
+            continue
+        if not _gone(p, run, _ids(runs)):
             if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
                 return {**left, "joined": bool(left.get("joined") and joined)}
             if fix or review_status(run) in ("passed", "part", "not-independent", "mutual"):
                 return None
+        if (p.runs / str(run.get("run_id")) / "undo.json").exists():
             joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
-        before = parent(run)
-        try:
-            run = ledger.load_run(p, before) if before else None
-        except (OSError, ValueError):
-            return None
+        else:
+            joined = joined and not run.get("attempts")    # without either it ended before it began to work
     return None
 
 
-def note_before(p, record: dict, prev: dict, snap: dict, snapshot_of) -> None:
-    """`snapshot_of`: workspace.run_snapshot. Into the record of a run that goes on from `prev`: problems found there that are still open. No key: there are none."""
-    stage = record.get("pipeline") or {}                   # a preset pipeline sends its own fix, and has it reviewed next
-    fix = record.get("review_round") or stage.get("stage") == "build (fix)" and stage.get("run") == record["run_id"]
-    if left := _open_before(p, prev, bool(snap.get("chain_from")), bool(fix), snapshot_of):
-        record["open_before"] = left
+def note_before(p, record: dict, prev: dict | None, snap: dict, snapshot_of) -> None:
+    """Into the record of a run that goes on from `prev`: problems found there that are still open (no key: none). `snapshot_of`:
+    workspace.run_snapshot. A damaged record never fails the run: then its review is taken for one of its own part."""
+    try:
+        stage = record.get("pipeline") or {}               # a preset pipeline sends its own fix, and has it reviewed next
+        fix = record.get("review_round") or stage.get("stage") == "build (fix)" and stage.get("run") == record["run_id"]
+        if left := _open_before(p, prev, bool(snap.get("chain_from")), bool(fix), snapshot_of):
+            record["open_before"] = left
+    except Exception as e:  # noqa: BLE001 — as said above
+        record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

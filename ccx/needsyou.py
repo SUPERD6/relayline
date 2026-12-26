@@ -379,7 +379,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
-    gone |= {rid for rid in open_ if (work := wholejob.work_before(p, recs[rid])) and work.get("run_id") in open_}      # a question about it
+    gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)

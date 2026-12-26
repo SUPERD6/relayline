@@ -198,7 +198,7 @@ class Facts:
 
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
-        rec = self.rec = whole_of(job.runs)                # a question about the work does not speak for it
+        rec = self.rec = whole_of(self.p, job.runs)                # a question about the work does not speak for it
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -584,6 +584,10 @@ class Facts:
             return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else None
         return {"not_independent": None if review_status(rec) == "mutual" else "same_company", "skipped": "small"}.get(self.review)
 
+    def _joined(self, rec: dict, later: dict) -> bool:
+        """Did the review of the later round have what this one changed?"""
+        return notin.undo_group(self.p.runs / rec["run_id"]) == notin.undo_group(self.p.runs / later["run_id"])
+
     def findings(self) -> list[dict] | None:
         """Problems the reviews and the last check found; None when nobody looked. `yes` only when a later review passed."""
         out, runs = [], self.job.runs
@@ -591,8 +595,8 @@ class Facts:
             return None
         for i, rec in enumerate(runs):
             review = _dict(rec.get("review"))
-            later = [review_status(r) for r in runs[i + 1:] if r.get("mode") == "write"]       # a question corrects nothing
-            fixed = "yes" if "passed" in later else "unknown" if later else "no"
+            later = [r for r in runs[i + 1:] if r.get("mode") == "write"]                      # a question corrects nothing
+            fixed = "yes" if any(review_status(r) == "passed" and (r.get("review_round") or self._joined(rec, r)) for r in later) else "unknown" if later else "no"
             for text in _list(review.get("issues_full")) or _list(review.get("issues")):
                 said = clean(text)
                 mark, _, rest = said.partition("]")

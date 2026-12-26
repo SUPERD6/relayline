@@ -596,7 +596,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
      and undo count from its own start; what the run before it had changed and nobody committed or put back is then named
-     in `files_before`, as for `ccx run --carry-on`, unless that run was `DONE` or you accepted it (`ccx verify`). With
+     in `files_before`, as for `ccx run --carry-on`, unless that run was `DONE` with a review that passed, or you accepted it (`ccx verify`). With
      files named there a passed review alone does not make it `DONE`, only a passed check does. Accepting the run that is
      named clears its files from the next resume on; what others left is then named. What a run that took over with
      `--carry-on` had found clears when you accept that run itself. When ccx cannot tell, the

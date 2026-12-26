@@ -4,12 +4,13 @@ Every place that shows or settles a job is asked: the receipt, `ccx show`, `ccx 
 tools, the interface of the pages, `ccx q accept`. Real git and the real command line, fake AIs."""
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import assessment, handoff_store, needsyou, review_task, ui, wholejob
+from ccx import assessment, coverage, handoff_store, needsyou, review_task, ui, wholejob
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
 
@@ -190,6 +191,22 @@ class TestEditedInBetween(Whole):
         self.assertIn("only the last part", said)
         self.assertEqual(self.ask("look")["jobs"][0]["taken"], "unreviewed")
 
+    def test_a_check_alone_was_no_review_of_the_first_part(self):
+        """The first part was DONE by a real check, with no review; the second has one. Nor does it count a part later."""
+        (self.work / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+        for args in (["add", "test_a.py"], ["commit", "-qm", "a test"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.work, check=True)
+        check = ("--check", "python -m pytest -q -p no:cacheprovider test_a.py")
+        first = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "off", *check, "make x in a.py", write="a.py=x = 1")
+        self.assertEqual(first["headline"], "DONE")
+        last = first["run_id"]
+        for n in ("b", "c"):
+            (self.work / "old.py").write_text(n, encoding="utf-8")
+            got = self.run_it("resume", last, "--review", "on", f"and y in {n}.py", write=f"{n}.py=y = 1", review="pass")
+            self.assertEqual((got["assessment"]["review"], self.told(got["run_id"])["page"][1]), ("part", "not_reviewed"), n)
+            self.assertIn("a.py", got["files_before"]["files"])
+            last = got["run_id"]
+
     def test_reviewed_before_and_after(self):
         """Each part had its review: nothing was left out."""
         first = self.work_with_problems(review="pass")["run_id"]
@@ -198,13 +215,17 @@ class TestEditedInBetween(Whole):
         self.assertEqual((got["headline"], got["assessment"]["review"]), ("DONE", "passed"))
 
     def test_what_was_taken_back_has_no_problems(self):
-        first = self.work_with_problems()["run_id"]
-        last = max(map(self.rec, self.rounds()), key=lambda r: r["ts"] if r["mode"] == "write" else 0)["run_id"]
-        self.ccx("undo", last, "--apply")
-        self.assertFalse((self.work / "a.py").exists())
-        got = self.run_it("resume", first, "another way", write="b.py=y = 1", review="pass")
-        self.assertNotIn("open_issues", got)
-        self.assertEqual((got["headline"], got["ok"], got["assessment"]["review"]), ("DONE", True, "passed"))
+        for undo_the_fix in (True, False):                 # `ccx undo` takes back both, and notes it at the one it was told
+            with self.subTest(undo_the_fix=undo_the_fix):
+                first = self.work_with_problems()["run_id"]
+                fix = max((r for r in map(self.rec, self.rounds()) if r["mode"] == "write"), key=lambda r: r["ts"])["run_id"]
+                self.ccx("undo", fix if undo_the_fix else first, "--apply")
+                self.assertFalse((self.work / "a.py").exists())
+                asked = self.ask_about(fix)
+                self.assertNotIn("open_issues", self.show(asked["run_id"]))
+                got = self.run_it("resume", fix, "another way", write=f"b.py=y = {undo_the_fix}", review="pass")
+                self.assertNotIn("open_issues", got)
+                self.assertEqual((got["headline"], got["ok"], got["assessment"]["review"]), ("DONE", True, "passed"))
 
     def test_a_review_of_the_whole_settles_it(self):
         """Nobody edited: the next review sees the first change too, and its word counts."""
@@ -249,6 +270,7 @@ def _rec(rid="r1", **more):
 
 
 BAD = {"verdict": "issues", "issues": [FOUND], "by": "claude:haiku:low"}
+P = mock.Mock(runs=Path("no such folder"))
 LEFT = {"run": "r0", "by": "claude:haiku:low", "issues": [FOUND]}
 PASS = {"verdict": "pass", "by": "claude:haiku:low"}
 
@@ -286,11 +308,11 @@ def test_who_speaks_for_a_job():
 @pytest.mark.parametrize("own", [{"ok": False, "kind": "quota"}, {"result": {"status": "blocked"}}, {"verdict": {"ok": False}}])
 def test_a_question_that_failed_hides_no_problems(own):
     work, ask = _rec("r1", review=BAD, kind="review_issues"), {**_rec("r2", mode="read", ts=2.0, resumed_from="r1"), **own}
-    got = wholejob.whole_of([work, ask])
+    got = wholejob.whole_of(P, [work, ask])
     assert (assessment.review_status(got), assessment.open_issues(got)["run"], got["run_id"]) == ("issues", "r1", "r2")
     assert {k: got[k] for k in own} == own and "work_run" not in got                    # and it stays what it is itself
-    assert wholejob.whole_of([{**work, "review": PASS, "kind": "ok"}, ask]) is ask
-    assert wholejob.whole_of([work, {**ask, "state": "running"}]).get("open_before") is None
+    assert wholejob.whole_of(P, [{**work, "review": PASS, "kind": "ok"}, ask]) is ask
+    assert wholejob.whole_of(P, [work, {**ask, "state": "running"}]).get("open_before") is None
 
 
 def test_the_newer_check_counts():
@@ -302,6 +324,18 @@ def test_the_newer_check_counts():
     assert (got["ok"], got["kind"], got["check"]["passed"]) == (True, "ok", True)
     other = wholejob.carried({**ask, "check": {"cmd": "true", "passed": True, "exit": 0}}, work)          # says nothing about that one
     assert (other["ok"], other["kind"], other["check"]) == (False, "check_failed", failed)
+
+
+def test_a_check_of_its_own_and_a_review_of_one_part():
+    rec = _rec(kind="ok_self_checked", review={**PASS, "self_checked": True})
+    assert coverage.reviewed_ok(rec) and not coverage.reviewed_ok({**rec, "files_before": {"run": "r0", "files": ["a.py"]}})
+
+
+def test_a_damaged_record_before_it_fails_no_run():
+    record = {"run_id": "r2"}
+    wholejob.note_before(P, record, {**_rec(), "run_id": None, "review": BAD}, {}, None)
+    assert record["files_before_error"]
+    assert assessment.review_status({**_rec("r2", review=PASS), **record}) != "passed"
 
 
 def test_a_message_answered_in_the_session_is_no_part_of_the_work(tmp_path):
