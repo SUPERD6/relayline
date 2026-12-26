@@ -504,7 +504,7 @@ class Does:
         if rules := touchy(names):
             text += self._say("undo_rules", a, files=line(", ".join(rules[:5]) + ("…" if len(rules) > 5 else ""), 400))
         if shown.get("joined"):
-            text += self._say("undo_joined", a, files=few(shown["joined"]))
+            text += self._say("undo_joined", a, files=line(few(shown["joined"]), 400))
         text += "".join(f" {self._told(shown[k], a)}." for k in (NOT_BACK if shown.get("joined") else SAID) if shown[k])
         text += self._say("undo_named", a, title=f.title())                # an AI may have written it: last, and as a quote
         token = "c-" + uuid.uuid4().hex

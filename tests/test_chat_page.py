@@ -786,6 +786,102 @@ def test_a_reload_while_ccx_does_not_answer_loses_nothing(served, tmp_path, monk
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_second_reload_before_ccx_answered_loses_nothing(served, tmp_path, monkeypatch):
+    b, say = _open(served, tmp_path), "document.getElementById('say')"
+    off = "window.old===undefined && !document.getElementById('offline').hidden"
+    try:
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value='half a sen';w.dispatchEvent(new Event('input'));const s=document.getElementById('say');s.value='Fix the foo';"
+                   "s.dispatchEvent(new Event('input'));const p=document.getElementById('project');p.value='p-docs';p.dispatchEvent(new Event('change'));"
+                   "document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        call = served.api.api.call
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+        for _ in range(3):
+            b.evaluate(RELOAD)
+            b.wait_for(off)
+            assert b.evaluate(say + ".value") == "Fix the foo"               # it does not wait for ccx
+        # looked away and back, and written on, while ccx is silent
+        b.evaluate("(()=>{for(const h of [true,false]){Object.defineProperty(document,'hidden',{value:h,configurable:true});document.dispatchEvent(new Event('visibilitychange'))}"
+                   f"const s={say};s.value+='ter';s.dispatchEvent(new Event('input'))}})()")
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('words')?.value==='half a sen' && {FREE}")
+        assert b.evaluate(f"[{say}.value,document.getElementById('project').value]") == ["Fix the footer", "p-docs"]
+        assert "Codex" in b.evaluate("document.getElementById('who').innerText")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_page_that_loads_unseen_keeps_what_was_written(served, tmp_path):
+    b, say = _open(served, tmp_path), "document.getElementById('say').value"
+    try:
+        b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.call("Page.enable")
+        unseen = b.call("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(document,'hidden',{value:true,configurable:true})"})["identifier"]
+        for _ in range(2):
+            b.evaluate(RELOAD)
+            b.wait_for(f"{FRESH} && document.hidden && {say}==='Claude writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": unseen})
+        b.evaluate("(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))})()")
+        assert not b.evaluate("sessionStorage.getItem('ccx-chat-left')")                 # in sight it is on the page, and nowhere else
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && !!document.querySelector('[data-f=start]') && {FREE} && !sessionStorage.getItem('ccx-chat-left')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_key_that_was_refused_is_not_put_away_after_a_change_either(served, tmp_path):
+    b = _open(served, tmp_path)
+    more = "(()=>{const w=document.getElementById('%s');w.value+='!';w.dispatchEvent(new Event('input'))})()"
+    seen = "(()=>{dispatchEvent(new Event('pagehide'));return sessionStorage.getItem('ccx-chat-left')||''})()"
+    try:
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for(f"!!document.querySelector('#reply [data-f=notsecret]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=takeout]').click()")
+        assert KEY not in b.evaluate(seen)
+        b.evaluate(more % "say")
+        assert KEY not in b.evaluate(seen)
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("document.getElementById('words').value='use %s'" % KEY)
+        b.evaluate(more % "words")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for(f"!!document.querySelector('#jobForm [data-f=notsecret]') && {FREE}")
+        b.evaluate(more % "words")
+        assert KEY not in b.evaluate(seen)
+        # begun anew it is kept again
+        b.evaluate("(()=>{const s=document.getElementById('say');for(const v of ['','Fix the foo']){s.value=v;s.dispatchEvent(new Event('input'))}})()")
+        assert "Fix the foo" in b.evaluate(seen) and KEY not in b.evaluate(seen)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_its_plan_first_also_asks_when_that_was_asked_for_before(served, tmp_path):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate(ASK % "'Codex writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=first]') && {FREE}")
+        api = served.api
+        shown = api.call("plan", {"text": "Codex writes, no review. Fix the footer", "project": "p-shop"})["data"]
+        plan = api.call("plan", {"text": "Codex writes, no review. Fix the footer", "project": "p-shop", "wish": {**shown["wish"], "tell_first": True}})["data"]["plan"]
+        assert api.call("start", {"plan": plan["id"], "request_id": "other"})["ok"]
+        b.evaluate("document.querySelector('[data-f=first]').click()")
+        b.wait_for(f"!!document.querySelector('[data-f=same]') && {FREE}")
+        assert b.evaluate("document.getElementById('say').value") != ""                  # nothing was started
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
     b = _open(served, tmp_path)
     try:

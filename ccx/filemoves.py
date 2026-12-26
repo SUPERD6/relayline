@@ -48,7 +48,7 @@ def _git(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = 
                        **({"stdin": subprocess.DEVNULL} if data is None else {}))
     if r.returncode:
         said = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
-        raise Cannot("git: " + ("; ".join(said[:3])[:400] or f"exit {r.returncode}"))
+        raise Cannot("git: " + ("; ".join(said[:3])[:400] or f"exit {r.returncode}"), said=said)
     return r.stdout
 
 
@@ -61,7 +61,7 @@ def _alone(p, top: Path, what: str, copy: Path | None = None):
     """Nobody else merges, undoes or changes files here, or in the copy they come from, meanwhile."""
     if hold := holds.held(top, "git"):
         cmd = holds.to_type(hold, "git")
-        raise Cannot(holds.said(hold, "git"), cmd and "held", look=holds.plain(hold["look_at"]), cmd=cmd)
+        raise Cannot(holds.said(hold, "git"), cmd and "held", look=holds.plain(hold["look_at"]), cmd=cmd, names=f" ({holds.listed(hold['names'])})" if hold["names"] else "")
     try:
         with landing.landing(p, top, what):
             jobs, unread = nested.look(p)
@@ -339,7 +339,7 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
             try:
                 _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
             except Cannot as exc:                          # it names the places that are not as they were
-                if clash := [n for n in names if f"error: {n}: " in str(exc)]:
+                if clash := [n for n in names if any(x.startswith((f"error: {n}: ", f"error: patch failed: {n}:")) for x in exc.words.get("said", ()))]:
                     raise Cannot(str(exc), "clash", files=few(clash)) from None
                 raise
         items = []

@@ -813,7 +813,7 @@ What you should know before it starts. Words may be added.
 | `cost_unknown` | its cost cannot be told |
 | `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |
 | `says_first` | it only says what it means to do and changes nothing; when you agree, go on from there |
-| `same_running` | a job that was asked for in the same words is at work now: see `same_as` |
+| `same_running` | a job that was asked for in the same words is at work now: see `same_as`. Starting does it a second time, beside that one |
 | `same_done` | a job was asked for in the same words within a day: see `same_as`. Starting does it once more |
 
 ### `word:pace`

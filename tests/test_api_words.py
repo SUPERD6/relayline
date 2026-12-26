@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import ccx
-from ccx import apistart, landing, mcp_jobs
+from ccx import apistart, landing, mcp_jobs, recover
 from ccx.apijobs import told
 from ccx.filemoves import Cannot
 from ccx.handoff_store import Rejected
@@ -72,10 +72,15 @@ class TestTheReadersLanguage(Writes):
         return said
 
     def test_no_second_one_without_a_copy_and_none_of_the_same_task(self):
+        same = {"task": "add x to a.py", "mode": "write", "to": {"agent": "codex"}}
+        old = self.ask("plan", wish=same)["plan"]["id"]                   # when nothing was at work yet: it says nothing of the other
         with writes(**HANGS):
             first = self.begin()
-            plan = self.ask("plan", wish={"task": "add x to a.py", "mode": "write", "to": {"agent": "codex"}})["plan"]["id"]
-            self.assertIn("同一件活正在做", self.chinese("cannot", "start", plan=plan, request_id="b"))
+            self.assertIn("同一件活正在做", self.chinese("cannot", "start", plan=old, request_id="b"))
+            second = self.begin()                                        # who was told of the other can have it done twice
+            self.assertNotEqual(second, first)
+            self.ask("stop", job=second, request_id="y")
+            self.ended(second)
             with mock.patch.object(mcp_jobs, "LIVE", 1):
                 plan = self.ask("plan", wish={"task": "add y to b.py", "mode": "write", "to": {"agent": "codex"}})["plan"]["id"]
                 self.assertIn("已经有 1 件活在做", self.chinese("cannot", "start", plan=plan, request_id="c"))
@@ -98,6 +103,20 @@ class TestTheReadersLanguage(Writes):
             for words in ("没收成，你的文件夹没有动", "撞在一处", name):
                 self.assertIn(words, said)
 
+    def test_every_file_that_does_not_fit_is_named(self):
+        names = ["c.py", "d.py", "e.py"]
+        self.commit(c_py="one", d_py="one", e_py="one")
+        with writes(**HANGS):
+            first = self.begin()
+        with writes("c.py=two;d.py=two;e.py=two"):
+            row = self.ended(self.begin("change them"))
+        self.ask("stop", job=first, request_id="x")
+        self.ended(first)
+        for name in names:
+            (self.work / name).write_text("mine", encoding="utf-8", newline="")
+        said = self.chinese("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="r")
+        self.assertEqual([n for n in names if n in said], names, said)
+
     def test_the_folder_is_in_use(self):
         row = self.copied()
         asked = dict(job=row["id"], seen=row["rev"], ok=True, request_id="1")
@@ -113,13 +132,24 @@ class TestTheReadersLanguage(Writes):
         row = self.made()
         f = self.p.runs / row["id"] / "run.json"
         rec = json.loads(f.read_text(encoding="utf-8"))
-        f.write_text(json.dumps(rec | {"kind": "interrupted", "state": "interrupted", "ok": False, "error": "its ccx process ended before the run finished"}), encoding="utf-8")
-        got = self.ask("job", id=row["id"], lang="zh")
-        self.assertEqual(got["job"]["state"], "interrupted")
-        self.assertNotRegex(got["problem"], ENGLISH)
+
+        def problem(error, lang="zh"):
+            f.write_text(json.dumps(rec | {"kind": "interrupted", "state": "interrupted", "ok": False, "error": error}), encoding="utf-8")
+            got = self.ask("job", id=row["id"], lang=lang)
+            self.assertEqual(got["job"]["state"], "interrupted")
+            return got["problem"]
+        plain = table()["zh"]["api_broke_off"]
+        self.assertEqual(problem(recover.BROKE_OFF + f"continue with `ccx resume {row['id']}`"), plain)
+        for sure in (True, False):                                       # its AI is at work still: that, and how to end it, is not left out
+            said = problem(recover.BROKE_OFF + recover.left_note((4711, sure), row["id"]))
+            self.assertTrue(said.startswith(plain + "\nccx 的原话（英文）："), said)
+            self.assertIn(f"`ccx stop {row['id']}`" if sure else "process 4711", said)
+        full = "the disk was full when it ended (no space); continue with `ccx resume 1`"
+        self.assertEqual((problem(full), problem(full, "en")), ("ccx 的原话（英文）：" + full, full))         # another reason stays the reason
 
     def test_what_has_no_words_here_is_called_its_own(self):
         self.assertEqual(told(ValueError("odd thing"), self.p, "zh"), "ccx 的原话（英文）：odd thing")
+        self.assertEqual(told("cannot read the file 说明.txt", self.p, "zh"), "ccx 的原话（英文）：cannot read the file 说明.txt")      # only a name
         self.assertEqual((told("odd thing", self.p, "en"), told("odd (怪事)", self.p, "zh"), told(None, self.p, "zh")), ("odd thing", "odd (怪事)", ""))
         self.assertEqual(told(Rejected("no answer", "no_answer"), self.p, "zh"), table()["zh"]["api_no_answer"])
 
@@ -146,8 +176,8 @@ def test_every_key_a_refusal_carries_has_its_sentence():
     keys = set()
     for f in CODE.rglob("*.py"):
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("Rejected", "Cannot", "Busy", "Halfway") and len(n.args) > 1:
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("Rejected", "Unsure", "Cannot", "Busy", "Halfway") and len(n.args) > 1:
                 keys |= {x.value for x in ast.walk(n.args[1]) if isinstance(x, ast.Constant)}
-    assert {"no_answer", "too_many", "busy_no_copy", "clash", "held", "busy_landing"} <= keys
+    assert {"no_answer", "too_many", "busy_no_copy", "clash", "held", "busy_landing", "still_at_work", "not_installed", "request_id"} <= keys
     assert not [k for k in keys for lang in ("en", "zh") if "api_" + k not in table()[lang]]
     assert str(Cannot("plain", "clash", files="a")) == "plain"

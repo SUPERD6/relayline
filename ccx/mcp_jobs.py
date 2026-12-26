@@ -334,13 +334,13 @@ class Jobs:
         if a.get("after"):
             last, running = self._record(a["after"])
             if running:
-                raise Rejected(f"{a['after']} is still running: wait for it with ccx_show, or stop it")
+                raise Rejected(f"{a['after']} is still running: wait for it with ccx_show, or stop it", "still_at_work")
             if last.get("work_run"):                           # what is gone on from is the run itself, not what is shown of it
                 last = ledger.load_run(self.p, last["run_id"])
             # a fix round that could not start: what ran before it is what there is to go on from
             last = next((r for r in reversed(self._rounds(last)) if r.get("kind") not in NOTHING_RAN), last)
             if last.get("kind") in NOTHING_RAN or not last.get("cwd"):
-                raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job")
+                raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job", "never_began")
             if not a.get("mode"):
                 mode, why = mode_of_job(self.p, last) or mode, "as the job before"
         if mode == "write" and self.level != "write":
@@ -350,7 +350,7 @@ class Jobs:
         agent = split_spec(a["to"])[0] if a.get("to") else ""
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
-            raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
+            raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work", "not_installed", who=agent)
         from .delegate import require_space
         try:
             require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)
@@ -567,7 +567,7 @@ class Jobs:
     @staticmethod
     def _other_call(rid: str) -> Unsure:
         return Unsure(f"this request_id was used for another call, job {rid}: ccx_show says what became of it. "
-                      "Only for other work use a new one")
+                      "Only for other work use a new one", "request_id")
 
     def _known(self, a: dict) -> dict | None:
         """What became of the same request, when it was sent before and something came of it."""
@@ -751,7 +751,7 @@ class Jobs:
             return False
         if self._live(rid):
             raise Unsure(f"the call that started {rid} was cancelled and the job is being stopped; ask again in a moment, "
-                         "or look with ccx_show")
+                         "or look with ccx_show", "being_stopped")
         from . import recover
         try:
             rec = ledger.load_run(self.p, rid)             # with its sub-agent still at work it is not begun again

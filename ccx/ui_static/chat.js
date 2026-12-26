@@ -63,8 +63,8 @@
   const unanswered = {}, AGAIN_MS = 120000, UNSURE = ["net", "server", "unsure"];
   async function write(name, body) {
     const sign = name + JSON.stringify({...body, seen: undefined}), old = unanswered[sign];
-    const sent = old && name !== "stop" && performance.now() - old.at < AGAIN_MS ? old.sent : {...body, request_id: [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")};
-    unanswered[sign] = {sent, at: performance.now()};
+    const sent = old && name !== "stop" && Date.now() - old.at < AGAIN_MS ? old.sent : {...body, request_id: [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")};
+    unanswered[sign] = {sent, at: Date.now()};
     try { const out = await call(name, sent); delete unanswered[sign]; return out; }
     catch (e) { if (!UNSURE.includes(e.code)) delete unanswered[sign]; throw e; }
   }
@@ -77,7 +77,7 @@
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
   let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
-  const drafts = {}, keyed = new Set();                      // what is being written about a job, and which of it looked like a key
+  const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
   const here = () => data.agents.filter(a => a.installed);
@@ -108,7 +108,6 @@
     draw();
   }
   async function upload(k, f, sure) {
-    if (!f.file) { drop(k, f); return toast(t("file_again", {n: f.name})); }                  // the page was reloaded since: only ccx had it
     f.secret = false; draw();
     let out = {};
     try {
@@ -122,7 +121,14 @@
   }
   /* ccx no longer has one of them (it keeps the newest 100 MB): those that were sent along go there once more. Each is looked
      through for a key again, unless the person said of this very file that it holds none. */
-  const resend = (e, k, asked) => { if (e.code === "files_gone") for (const f of bag(k).filter(f => asked.attached.includes(f.id))) { f.id = null; upload(k, f, f.sure); } };
+  function resend(e, k, asked) {
+    if (e.code !== "files_gone") return;
+    const sent = bag(k).filter(f => asked.attached.includes(f.id)), lost = sent.filter(f => !f.file);          // the page was loaded anew since: only ccx had these
+    bags[k] = bag(k).filter(f => !lost.includes(f));
+    for (const f of sent.filter(f => f.file)) { f.id = null; upload(k, f, f.sure); }
+    if (lost.length) { lostFiles(lost); changed(k); }
+  }
+  function lostFiles(lost) { if (lost.length) toast(t("file_again", {n: lost.map(f => f.name).join(zh() ? "、" : ", ")})); }
   function drop(k, f) { bags[k] = bag(k).filter(x => x !== f); changed(k); }
   const filesView = k => bag(k).length > 0 && h("ul.bag", bag(k).map((f, i) => h("li", {class: f.secret ? "warm" : f.id ? "" : "wait"}, f.view && h("img", {src: f.view, alt: ""}),
     h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => { f.sure = true; upload(k, f, true); }}, t("not_secret")),
@@ -202,12 +208,12 @@
     try {
       const out = await call("plan", {...now, ...flag(now.text)});
       if (mine !== seq) return;
-      answer = out; sent = now; beside = {};
+      answer = out; sent = now; beside = {}; keyed.delete("box");
       if (out.project) $("project").value = wanted = out.project;
       if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
       if (mine !== seq) return;
-      if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
+      if (e.code === "secret") { answer = {secret: true}; sent = now; keyed.add("box"); } else { oops(e); resend(e, "box", now); }
     }
     idle();
   }
@@ -229,7 +235,7 @@
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
-        const same = x => JSON.stringify([x.plan?.by, x.project]);
+        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project]);
         const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
         if (mine !== seq) return;
         answer = next;
@@ -405,7 +411,7 @@
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
       // what was added or written meanwhile stays, for "say more": the question it was typed under is answered
       const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = drafts[k]?.startsWith(say) ? drafts[k].slice(say.length) : drafts[k];
-      bags[k] = []; drafts[k] = "";
+      bags[k] = []; drafts[k] = ""; keyed.delete(k);
       bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + (words || "");
       if (more.length || words) toast(t("left_over"));
       if (still()) closeForm();
@@ -416,7 +422,7 @@
   const settled = () => form?.kind === "answer" && sending !== formKey(form) && !data.needs.some(n => n.id === form.need);
   function formView() {
     delete drawn.formFiles;
-    const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; keyed.delete(formKey(f)); }});
+    const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; if (!box.value) keyed.delete(formKey(f)); }});
     box.value = drafts[formKey(f)] || ""; box.readOnly = locked(formKey(f));
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
@@ -543,26 +549,34 @@
   /* What was written and not sent outlives a reload of the page: it is put away as the page goes, in this tab only, and taken out
      again as it comes back. What looked like a key is not put away, and a file stays by the id ccx knows it by. */
   const LEFT = "ccx-chat-left";
+  let left = null;                 // what was put away, until all of it is back
+  try { left = JSON.parse(store(sessionStorage, LEFT)) || null; } catch { /* nothing there that can be read */ }
+  if (left) {                      // what was written at once, the rest when ccx has said what there is
+    if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
+    Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
+    for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
+    lostFiles(left.files.flatMap(([, l]) => l.filter(f => !f.id)));
+  }
   function putAway() {
     const files = Object.entries(bags).map(([k, l]) => [k, l.map(f => ({name: f.name, size: f.size, id: f.id, sure: f.sure}))]).filter(([, l]) => l.length);
-    const written = Object.entries(drafts).filter(([k, w]) => w && !keyed.has(k)), text = answer?.secret ? "" : $("say").value;
+    const written = Object.entries(drafts).filter(([k, w]) => w && !keyed.has(k)), text = keyed.has("box") ? "" : $("say").value;
+    const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS)), now = {text, files, written, unanswered: asked};
     const {task, ...picked} = wish(), planned = !!(text && answer?.plan);
-    store(sessionStorage, LEFT, text || files.length || written.length || form ? JSON.stringify({text, wish: planned ? answer.wish : picked, planned, own, project: inside(), files, written, form: form && {...form, secret: undefined}}) : "");
+    const all = left ? {...left, ...now} : {...now, wish: planned ? answer.wish : picked, planned, own, project: inside(), form: form && {...form, secret: undefined}};
+    store(sessionStorage, LEFT, text || files.length || written.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {
-    let was;
-    try { was = JSON.parse(store(sessionStorage, LEFT)); } catch { /* nothing there that can be read */ }
-    store(sessionStorage, LEFT, "");
+    while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
+    const was = left;
     if (!was) return;
-    $("say").value = was.text; Object.assign(drafts, Object.fromEntries(was.written));
-    for (const [k, l] of was.files) bags[k] = l.filter(f => f.id);
-    const lost = was.files.flatMap(([, l]) => l.filter(f => !f.id).map(f => f.name));
-    if (lost.length) toast(t("file_again", {n: lost.join(zh() ? "、" : ", ")}));
-    while (!data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
-    if (answer || busy || $("say").value !== was.text) return draw();           // it went on without this
-    if (data.projects.some(p => p.id === was.project)) { $("project").value = wanted = was.project; own = was.own; }
-    if (was.planned) plan({wish: was.wish}); else pick = was.wish;
-    if (was.form?.loose) form = was.form; else if (was.form) { await show(was.form.job); if (job && jobId === was.form.job) form = {...was.form, seen: job.job.rev, by: job.job.by?.agent}; }
+    if (!answer && !busy) {                                  // else it went on without this
+      if (data.projects.some(p => p.id === was.project)) { $("project").value = wanted = was.project; own = was.own; }
+      if (was.planned && $("say").value === was.text) plan({wish: was.wish}); else if (!was.planned) pick = was.wish;
+    }
+    const f = was.form;
+    if (f?.loose) form = f; else if (f) { await show(f.job); if (job && jobId === f.job) form = {...f, seen: job.job.rev, by: job.job.by?.agent}; }
+    left = null;
+    if (!document.hidden) store(sessionStorage, LEFT, "");   // on the page again, and nowhere else
     draw();
     if (form) $("words").focus();
   }
@@ -571,7 +585,7 @@
   $("box").addEventListener("submit", e => { e.preventDefault(); if (!busy) again(); });
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
-  $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
+  $("say").addEventListener("input", () => { if (!$("say").value) keyed.delete("box"); if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));
@@ -590,7 +604,7 @@
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 
   const beat = () => fetch("/api/alive" + (document.hidden ? "?hidden=1" : ""), {method: "POST", headers: {"X-CCX-Token": key}}).catch(() => {});
-  document.addEventListener("visibilitychange", () => { beat(); if (document.hidden) putAway(); else { store(sessionStorage, LEFT, ""); load(); } });
+  document.addEventListener("visibilitychange", () => { beat(); if (document.hidden) putAway(); else { if (!left) store(sessionStorage, LEFT, ""); load(); } });
   setInterval(beat, 10000); setInterval(() => { if (!document.hidden) draw(); }, 30000);
   beat(); draw(); await load(); $("say").focus(); await takeOut(); follow();
 })();

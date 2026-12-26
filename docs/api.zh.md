@@ -794,7 +794,7 @@ ccx 认识的一个项目。
 | `cost_unknown` | 说不准要花多少 |
 | `not_split` | 你要拆开做：ccx 还不会拆，由一家全做 |
 | `says_first` | 这次它只说打算，不动文件；你同意了再接着做 |
-| `same_running` | 同一句话的一件活正在做，看 same_as |
+| `same_running` | 同一句话的一件活正在做，看 same_as。开工就是在它旁边再做一遍 |
 | `same_done` | 一天之内已经用同一句话派过一件，看 same_as。开工就是再做一遍 |
 
 ### `word:pace`

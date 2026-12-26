@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import filemoves, handdown, keptgit, ledger, notin, projects, viewdata, workbench
+from . import filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
 from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
@@ -51,7 +51,12 @@ def told(what, p, lang: str | None) -> str:
     if key := getattr(what, "key", None):
         return say("api_" + key, p, lang=lang, **{k: clean(v) for k, v in what.words.items()})
     text = clean(what)
-    return say("api_own_words", p, lang=lang, text=text) if text and (lang or current(p)) == "zh" and not re.search("[\u4e00-\u9fff]", text) else text
+    return say("api_own_words", p, lang=lang, text=text) if text and (lang or current(p)) == "zh" and _english(text) else text
+
+
+def _english(text: str) -> bool:
+    """No Chinese in it, or none but a name: some lines of ccx say it in both, the Chinese in brackets."""
+    return not re.search("[\u4e00-\u9fff]", text) or bool(re.search(r"[A-Za-z]+(?: [A-Za-z]+){3}", text)) and not re.search("[(（][^()（）]*[\u4e00-\u9fff]", text)
 
 
 def word(said: str) -> str:
@@ -711,12 +716,17 @@ class Facts:
         rec, res = self.rec, _dict(self.rec.get("result"))
         files, source = self.changed_files() if self.work.get("mode") == "write" and not self.running else (None, None)
         problem = None if self.running or self.state in ("done", "said_done") or not rec.get("error") else (
-            self.say("broke_off") if self.state == "interrupted" else self.told(rec["error"]))
+            self.told(rec["error"]) if self.state != "interrupted" or not str(rec["error"]).startswith(recover.BROKE_OFF) else self._broke_off(str(rec["error"])))
         return kept({
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
             "reviewer_said": clean(review_of(rec).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
             "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})
+
+    def _broke_off(self, error: str) -> str:
+        """Without the command that goes on with it, which is a button here; what it says of an AI that is still at work stays."""
+        rest = error.removeprefix(recover.BROKE_OFF)
+        return self.say("broke_off") + ("" if rest.startswith("continue with ") else "\n" + self.told(rest))
 
     def text(self, what: str) -> str:
         """One long text in full, keys blacked out."""

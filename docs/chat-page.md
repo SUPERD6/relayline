@@ -30,7 +30,8 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **The same words again:** when a job was asked for in the very same words in that project within a day, the plan says so, and offers to look at that one
   or to do it once more. One that failed, was stopped, turned down or undone does not count: that is to be done again.
 - **A reload loses nothing you wrote:** the text in the box, what you picked, a half-written answer and files that were already added are there again,
-  in the same tab, as long as this `ccx ui` runs. They are kept by the browser for that tab only; what was refused as a key is not kept. A file that was still on its way has to be
+  in the same tab, as long as this `ccx ui` runs. They are kept by the browser for that tab only; where a key was refused, nothing is kept until
+  that text was sent or the box emptied. A file that was still on its way has to be
   added again, and the page names it.
 - **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
   task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it

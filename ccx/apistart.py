@@ -301,6 +301,8 @@ class Plans:
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
         same = self._same(everything["facts"], project["id"], wish["task"], mode)
+        if same and same.running:                          # it is started only by who was told: ccx is not to turn it down for that
+            a["flags"].append("--again")
         for name, applies in (("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
