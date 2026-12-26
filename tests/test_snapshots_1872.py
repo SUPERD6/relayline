@@ -342,7 +342,7 @@ def test_the_second_copy_says_what_changed(p, repo):
     put(repo, "own.txt", "untracked\n"), put(repo, "ä b.txt", "x\n")
     run = Run(p, repo, both=True)
     put(repo, "own.txt", "changed\n"), put(repo, "new 新.py", "n\n"), (repo / "d/b.txt").unlink()
-    assert list(run.end()) == ["not_put_back"]
+    assert run.end() == {}
     rec = run.last()
     assert (rec["when"], rec["store"], rec["in_copy"]) == ("end", "repo", False)
     assert rec["files_changed"] == ["d/b.txt", "new 新.py", "own.txt"]
@@ -554,13 +554,13 @@ def test_an_ignored_key_file_that_came_and_went(p, repo):
     assert "cannot_undo" not in said and ".env" in said["not_checked"], said
 
 
-def test_an_undo_names_it_where_the_rest_was_changed_later(p, repo):
+def test_an_undo_is_refused_where_the_rest_was_changed_later(p, repo):
     put(repo, ".env", FAKE)
     run = Run(p, repo)
     put(repo, ".env", "changed\n"), put(repo, "a.py", "by the run\n"), run.end()
     put(repo, "a.py", "by the person\n")
     said = ws.undo(p, run.id)
-    assert not said["restore"] and ".env (" in said["nothing_to_undo"] and "a.py" in said["nothing_to_undo"], said
+    assert not said["restore"] and said["changed_since"] == ["a.py"] and "a.py" in said["apply_blocked"], said
 
 
 def test_an_undo_says_that_the_first_copy_was_not_made(p, repo):
@@ -578,16 +578,25 @@ def test_a_file_that_was_not_in_git_can_be_fetched_from_the_copy(p, repo):
     run = Run(p, repo)
     for name in list(before)[:3]:
         put(repo, name, "the sub-agent was here\n")
-    said = run.end()["not_put_back"]
-    assert "same.txt" not in said and "mixed.txt" in said
-    forty_days_later(repo)
-    ws.undo(p, run.id, apply=True)
-    assert run.first["tree"] in said
-    for name in list(before)[:3]:                        # as docs/features.md says
+    run.end(), forty_days_later(repo)
+    for name in list(before)[:3]:                        # by hand, as docs/features.md says
         has = git(repo, "ls-tree", "--name-only", "-z", run.first["exact"], "--", name)
         git(repo, "-c", "core.autocrlf=false", "restore", f"--source={run.first['exact' if has else 'tree']}", "--", name)
     assert {n: (repo / n).read_bytes() for n in before} == before
     assert git(repo, "status", "--porcelain", "-uno") == ""
+
+
+def test_a_file_that_was_not_in_git_is_put_back_weeks_later(p, repo):
+    git(repo, "config", "core.autocrlf", "true")
+    before = {"notes 笔记.txt": b"one\r\ntwo\r\n", "lf.txt": b"x\n", "mixed.txt": b"one\r\ntwo\n", "same.txt": b"s\n"}
+    for name, data in before.items():
+        put(repo, name, data)
+    run = Run(p, repo)
+    for name in list(before)[:3]:
+        put(repo, name, "the sub-agent was here\n")
+    run.end(), forty_days_later(repo)
+    assert sorted(ws.undo(p, run.id, apply=True)["untracked"]) == sorted(list(before)[:3])
+    assert {n: (repo / n).read_bytes() for n in before} == before
 
 
 def test_each_run_of_a_chain_speaks_for_itself(p, repo):
@@ -597,17 +606,17 @@ def test_each_run_of_a_chain_speaks_for_itself(p, repo):
     one = Run(p, repo)
     put(repo, "one.txt", "second\n"), put(repo, ".env", "changed\n"), (repo / "gone.txt").unlink()
     said = one.end()
-    assert "one.txt" in said["not_put_back"] and "gone.txt" in said["not_put_back"] and ".env" in said["cannot_undo"]
+    assert ".env" in said["cannot_undo"]
     two = Run(p, repo, after=one)
     assert json.loads((two.dir / "undo.json").read_text(encoding="utf-8"))["chain_from"] == one.id
     put(repo, "two.txt", "second\n")
     last = two.end()
     assert last["earlier_runs"] == {one.id: said}
-    assert "two.txt" in last["not_put_back"] and "one.txt" not in last["not_put_back"] and "cannot_undo" not in last
+    assert "cannot_undo" not in last
     three = Run(p, repo, after=two)
     put(repo, "one.txt", "third\n")
     final = three.end()
-    assert list(final["earlier_runs"]) == [one.id, two.id] and "one.txt" in final["not_put_back"]
+    assert list(final["earlier_runs"]) == [one.id]              # the second had nothing to say
     assert git(repo, "show", f"{one.first['tree']}:one.txt") == "first"
     assert git(repo, "show", f"{three.first['tree']}:one.txt") == "second"
 
@@ -627,7 +636,6 @@ def test_after_a_run_that_was_cut_off_nothing_is_blamed_on_the_next_one(p, repo)
     assert list(said) == ["earlier_runs"] and list(said["earlier_runs"]) == [zero.id, cut.id]
     assert said["earlier_runs"][zero.id] == zeroth
     assert cut.first["tree"] in said["earlier_runs"][cut.id]["not_checked"]
-    assert not (last.dir / sn.INDEX).exists()
 
 
 def test_what_was_said_is_kept_when_the_chain_is_broken(p, repo):
@@ -651,25 +659,6 @@ def test_an_earlier_record_that_is_gone_costs_only_itself(p, repo):
     assert list(said) == [one.id, two.id] and "cannot be read" in said[one.id]["not_checked"]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="no such names there")
-def test_a_name_that_is_no_text_does_not_hide_the_others(p, repo):
-    put(repo, "one.txt", "x\n"), put(repo, os.fsdecode(b"\xff.txt"), "x\n")
-    run = Run(p, repo)
-    put(repo, "one.txt", "y\n"), put(repo, os.fsdecode(b"\xff.txt"), "y\n")
-    said = run.end()["not_put_back"]
-    assert "one.txt" in said and "377.txt" in said
-
-
-def test_a_file_put_back_by_the_fix_is_no_loss(p, repo):
-    put(repo, "gone.txt", "first\n")
-    one = Run(p, repo)
-    (repo / "gone.txt").unlink()
-    one.end()
-    two = Run(p, repo, after=one)
-    put(repo, "gone.txt", "first\n")
-    assert list(two.end()) == ["earlier_runs"]
-
-
 def test_the_last_of_very_many_is_checked_too(p, repo, monkeypatch):
     monkeypatch.setattr(sn, "BIG_BYTES", 10)
     for i in range(events.LIST_MAX + 5):
@@ -678,7 +667,7 @@ def test_the_last_of_very_many_is_checked_too(p, repo, monkeypatch):
     put(repo, f"data/{events.LIST_MAX + 4:04}.bin", "the sub-agent was here\n")
     assert f"{events.LIST_MAX + 4:04}.bin" in run.end()["cannot_undo"]
     said = sn.finish(p, run.dir, repo, False)             # by the record alone: it has room for 200
-    assert ": 5 more" in said["not_checked"] and "list of the copied files is gone" in said["copies_unknown"]
+    assert ": 5 more" in said["not_checked"] and "copies_unknown" not in said
 
 
 def test_no_undo_is_not_called_one_when_the_folder_was_not_copied_either(p, repo):

@@ -44,7 +44,6 @@ HASH_BYTES = 200 << 20               # read for the fingerprints of the big ones
 FILES_MAX, BYTES_MAX = 50_000, 2 << 30          # over this many files, or bytes git does not have: no copy of the folder
 COPY_S, MERGE_S = 120.0, 60.0        # seconds for all git calls of one copy, of one merge of packs
 PACKS_MAX = 50
-INDEX = "copy.index"                 # git's index of the copy a run started from, in the run's folder until the run ends
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
 
@@ -356,9 +355,8 @@ def _keep(store: Store, ids: list[str], note: str) -> list[str]:
     return keys
 
 
-def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) -> dict:
-    """Copy the folder, and what `ids` lead to -> what goes into the record. Raises Failed. `index`: where to leave git's
-    index of the copy."""
+def _copy(store: Store, ids: list[str], note: str, ends: bool = False) -> dict:
+    """Copy the folder, and what `ids` lead to -> what goes into the record (`ends`: see _folder). Raises Failed."""
     g = Git(store, COPY_S)
     objects = _own(g, "objects")
     # git's own name for a folder of objects on the way in: `git prune` clears one up that a killed ccx leaves here
@@ -374,7 +372,7 @@ def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) ->
         aside = g.but(GIT_INDEX_FILE=str(tmp / "index"), GIT_OBJECT_DIRECTORY=str(own),
                       GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(objects), *([more] if more else [])]))
         try:
-            got = _folder(aside, tmp, head, skip, bool(index))
+            got = _folder(aside, tmp, head, skip, ends)
         except Failed as e:                         # what the undo goes by is kept all the same
             got = {"tree": None, "no_tree": str(e)}
         rows = [row for _, row in skip]             # keys first: a line of events.jsonl has room for 200
@@ -386,9 +384,6 @@ def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) ->
         g.until = max(g.until, time.monotonic() + COPY_S / 4)
         _pack(g.but(GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(own), *([more] if more else [])])),
               objects, tmp, want, _less(g, head), note)
-        if index and got["tree"]:
-            with suppress(OSError):                 # _loose_changed then has nothing to go by, and says so
-                shutil.copy2(tmp / "index", index)
         return {"commit": head, "store": "repo", "folder": str(store.top), **got}
     finally:
         wipe(tmp)
@@ -436,7 +431,7 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
         store = open_store(cwd)
         if store is None:
             return None
-        rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start", run_dir / INDEX)
+        rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start", True)
         if ends := rec.pop("ends", None):
             with suppress(OSError):
                 atomic_json(run_dir / lineends.FILE, ends)
@@ -491,8 +486,6 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False, first: dict | None = No
 
 def late(p: Paths, run_id: str) -> None:
     """The second copy of a run that was closed without one (recover.close_dead), if they are on. Never raises."""
-    with suppress(OSError):
-        (p.runs / run_id / INDEX).unlink(missing_ok=True)
     with suppress(Exception):                       # noqa: BLE001 — the run is closed either way
         run_dir, rec = p.runs / run_id, ledger.load_run(p, run_id)
         if (rec.get("mode") == "write" and rec.get("cwd") and rec.get("state") != "running"
@@ -545,18 +538,6 @@ def _commits(g: Git, was: str | None, now: str | None, had: int | None) -> dict:
             **({"merged_in": came, "merged_files": sorted({record_name(n) for n in names})} if came else {})}
 
 
-def _loose_changed(run_dir: Path, first: dict) -> list[str]:
-    """The files that git did not track, that this run changed or removed and that the undo leaves alone. Told by the copy
-    this very run started from, whatever ran before it. Raises Failed."""
-    snap = _undo_json(run_dir)
-    if not (run_dir / INDEX).is_file():
-        raise Failed("the list of the copied files is gone")
-    g = Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": os.path.abspath(run_dir / INDEX)})
-    g.run("update-index", "-q", "--refresh")        # exit 1: some have changed, which is what is asked next
-    there = set(snap.get("untracked") or [])        # a new one of an earlier run of the chain is moved aside
-    return [x for x in map(record_name, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
-
-
 def _earlier(p: Paths, run_dir: Path) -> dict:
     """{run: what was said at its end} of the runs this one went on from: a fix round's receipt is the only one the lead
     sees."""
@@ -596,8 +577,6 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = 
             _finish(p, run_dir, cwd, both, first, out)
     except Exception as e:                          # noqa: BLE001
         out["copies_unknown"] = f"ccx could not look at the copies of this run: {why_of(e)}"
-    with suppress(OSError):
-        (run_dir / INDEX).unlink(missing_ok=True)
     return out
 
 
@@ -659,11 +638,6 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
                 f"ccx keeps {size >> 20} MB of copies in this project's git folder and never deletes them; tell the person "
                 "once. To let git clean them up: delete the pack-*.keep files that begin with `ccx-snapshot` in "
                 "`git rev-parse --git-path objects/pack`, never the packs themselves (副本占地方了；要清只删这些 .keep 文件)")
-    if first.get("tree") and (held := _loose_changed(run_dir, first)):
-        out["not_put_back"] = (
-            f"not in git, so `ccx undo` leaves them as this run left them: {holds.listed(held)}. Their text from before it is "
-            f"in the copy, tree {first['tree']}; how to fetch it: docs/features.md, \"Copies of the files around a write "
-            "run\" (没进 git 的，撤回不会动它；原来的内容在副本里)")
 
 
 # ---- many small packs into one ----

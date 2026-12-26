@@ -1,13 +1,10 @@
 """Files that come into the project folder at the person's word: what a job made in a copy of its own (`take`), and what an
 undo took away (`bring_back`). What the folder will hold is made beside it first; then every file is looked at once more and
-they are all changed (`_swap`), each with a copy of what was there. What goes wrong half-way is put back, and what was cut off
+they are all changed (`swap`), each with a copy of what was there. What goes wrong half-way is put back, and what was cut off
 goes on when it is asked for again. Nothing is committed, and no edit made since is written over."""
 from __future__ import annotations
 
 import contextlib
-import errno
-import filecmp
-import hashlib
 import json
 import os
 import shutil
@@ -19,9 +16,9 @@ from pathlib import Path
 from . import holds, landing, ledger, nested
 from .gitpaths import unquoted, worktree_repo
 from .jsonfile import atomic_json
-from .logfile import replace
 from .runners import git_exe, real_objects
-from .untracked import behind_link, untracked_by_run
+from .swap import Cannot, Halfway, copy_file, few, print_of, swap
+from .untracked import untracked_by_run
 from .workspace import _names_of, full_tree, git_base, run_snapshot
 
 TAKEN, ALONG, UNDONE = "taken.json", "taken-with.json", "undone.json"          # ALONG: {run: the later round that took it in}
@@ -30,16 +27,8 @@ NAMES = 200                                # names kept for the page
 INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
 
 
-class Cannot(Exception):
-    """Nothing was changed; the words say why."""
-
-
 class Busy(Cannot):
     """Somebody else is at these files: it can be asked again in a moment."""
-
-
-class Halfway(Exception):
-    """It stopped with some files changed, and they could not all be put back; the words say which."""
 
 
 def _json(f: Path) -> dict:
@@ -64,10 +53,6 @@ def _top(folder: Path) -> Path:
     return Path(os.fsdecode(_git(folder, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve()
 
 
-def _few(names: list[str]) -> str:
-    return ", ".join(names[:5]) + ("\u2026" if len(names) > 5 else "")
-
-
 @contextlib.contextmanager
 def _alone(p, top: Path, what: str, copy: Path | None = None):
     """Nobody else merges, undoes or changes files here, or in the copy they come from, meanwhile."""
@@ -89,118 +74,6 @@ def _within(cwd: str, top: Path, copy: Path | None) -> bool:
     return copy is not None and at.is_relative_to(copy) or not worktree_repo(cwd) and at.is_relative_to(top)
 
 
-# ---- change files together ----
-
-def _print(f: Path) -> str | None:
-    """What is at this place: None when nothing is, "" when it is neither a file nor a link."""
-    try:
-        st = os.lstat(f)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    if stat.S_ISLNK(st.st_mode):
-        return "link " + os.readlink(f)
-    if not stat.S_ISREG(st.st_mode):
-        return ""
-    with f.open("rb") as text:
-        return hashlib.file_digest(text, "sha256").hexdigest() + ("+x" if os.name != "nt" and st.st_mode & 0o100 else "")
-
-
-def _copy(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst, follow_symlinks=False)
-
-
-def _remove(top: Path, f: Path) -> None:
-    """The file, and the folders that are empty without it, as git does."""
-    f.unlink(missing_ok=True)
-    for folder in f.parents:
-        if folder == top:
-            break
-        try:
-            folder.rmdir()
-        except OSError:
-            break
-
-
-def _beside(target: Path) -> Path:
-    return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
-
-
-def _place(src: Path, target: Path) -> None:
-    if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `_swap` looked
-        for folder, _, _ in os.walk(target, topdown=False):
-            os.rmdir(folder)
-    new = _beside(target)
-    try:
-        _copy(src, new)
-        if not src.is_symlink() and not filecmp.cmp(src, new, shallow=False):
-            raise OSError(errno.EIO, "what was written is not what was kept")
-        replace(new, target)
-    finally:
-        with contextlib.suppress(OSError):
-            new.unlink()
-
-
-def _swap(top: Path, moves: list[tuple]) -> None:
-    """moves: (name, what is there, a copy of that, what is to be there, a copy of that) for each file. A file that is as it
-    is to be already is one that a call which was cut off had done."""
-    def in_way(name: str) -> bool:
-        """A folder where a file goes, with something in it that does not go away, or a file where a folder has to be."""
-        for up in Path(name).parents:
-            if str(up) != "." and os.path.lexists(top / up) and not (top / up).is_dir() and up.as_posix() not in gone:
-                return True
-        if _print(top / name) != "":
-            return False
-        return not (top / name).is_dir() or any((Path(at) / x).relative_to(top).as_posix() not in gone
-                                                for at, folders, files in os.walk(top / name)
-                                                for x in (*files, *(d for d in folders if (Path(at) / d).is_symlink())))
-    gone = {n for n, _, _, to, _ in moves if to is None}
-    now = {n: _print(top / n) or None for n, *_ in moves}
-    linked = behind_link(top, [n for n in now if not any(up.as_posix() in gone for up in Path(n).parents)])
-    if other := [n for n, was, _, to, _ in moves if n in linked or now[n] not in (was, to) or to and in_way(n)]:
-        raise Cannot("changed since, or in the way: " + _few(other))
-    todo = [m for m in moves if now[m[0]] != m[3]]
-    if lost := [n for n, was, old, to, new in todo if was and _print(old) != was or to and _print(new) != to]:
-        raise Cannot(f"the copy of {lost[0]} is not there any more")
-    for name in now:                                       # one that was killed while it wrote a file left this
-        with contextlib.suppress(OSError):
-            _beside(top / name).unlink()
-    begun = []
-    try:
-        for name, _, _, to, new in sorted(todo, key=lambda m: m[3] is not None):       # what goes away first
-            if (_print(top / name) or None) != now[name]:                              # saved while the others were moved
-                raise Cannot("changed since: " + name)
-            begun.append(name)
-            if to:
-                _place(new, top / name)
-            else:
-                _remove(top, top / name)
-    except BaseException as exc:
-        left = _put_back(top, [m for m in todo if m[0] in begun])
-        if left:
-            raise Halfway(f"it stopped half-way ({getattr(exc, 'strerror', None) or type(exc).__name__}), and these could not be put back: {_few(left)}; "
-                          f"what they held is kept with the records of the job ({todo[0][2].parent.name})") from exc
-        if isinstance(exc, OSError):
-            raise Cannot(f"{exc.strerror or type(exc).__name__}: {begun[-1]}") from exc
-        raise
-
-
-def _put_back(top: Path, moves: list[tuple]) -> list[str]:
-    """What it was again, where nobody has saved something else since; the names of the others."""
-    left = []
-    for name, was, old, to, _ in sorted(moves, key=lambda m: m[1] is not None):
-        try:
-            if (there := _print(top / name) or None) == was:
-                continue
-            if there != to:
-                left.append(name)
-            else:
-                _place(old, top / name) if was else _remove(top, top / name)
-        except OSError:
-            left.append(name)
-    return left
-
-
 # ---- what a job made in a copy ----
 
 def taken(p, rec: dict) -> dict:
@@ -217,11 +90,11 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
               *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[1 if into else 0]) for i, (n, was, now) in enumerate(state["items"])]
     before = (d / TAKEN).exists()
     maybe = [n for n, *_ in moves] if "to" in state else state.get("left") or []      # it was cut off before: any of them may be the
-    left = [n for n, was, _, to, _ in moves if n in maybe and (_print(top / n) or None) not in (was, to)]      # person's by now, and stays
+    left = [n for n, was, _, to, _ in moves if n in maybe and (print_of(top / n) or None) not in (was, to)]      # person's by now, and stays
     moves = [m for m in moves if m[0] not in left]
     atomic_json(d / TAKEN, {**state, "to": into})
     try:
-        _swap(top, moves)
+        swap(top, moves)
     except (Cannot, OSError):                              # an OSError here is one from before any file was moved
         with contextlib.suppress(OSError):
             if before:
@@ -261,9 +134,9 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
-        raise Cannot(INNER + _few(inner))
+        raise Cannot(INNER + few(inner))
     if edited:
-        raise Cannot(f"changed in its copy after it ended: {_few(sorted(edited))}")
+        raise Cannot(f"changed in its copy after it ended: {few(sorted(edited))}")
     return late
 
 
@@ -357,7 +230,7 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     into copies of the files. [[name, its print in WAS, its print in NOW]]"""
     changes = _changes(copy, base, made)
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
-        raise Cannot(INNER + _few(inner))
+        raise Cannot(INNER + few(inner))
     names, work = sorted(changes), d / "taken-work"
     for folder in (d / WAS, d / NOW, work):
         shutil.rmtree(folder, ignore_errors=True)
@@ -365,15 +238,15 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     try:
         was = []
         for i, name in enumerate(names):
-            if there := _print(top / name):
-                _copy(top / name, d / WAS / str(i))
-                there = _print(d / WAS / str(i))
-                _copy(d / WAS / str(i), work / name)
+            if there := print_of(top / name):
+                copy_file(top / name, d / WAS / str(i))
+                there = print_of(d / WAS / str(i))
+                copy_file(d / WAS / str(i), work / name)
             was.append(there or None)
         for folder in {up for n in names for up in Path(n).parents}:        # how git reads line ends there
             rules = folder / ".gitattributes"
             if rules.as_posix() not in changes and (top / rules).is_file() and not (work / folder).is_file():
-                _copy(top / rules, work / rules)
+                copy_file(top / rules, work / rules)
         store = os.fsdecode(_git(top, "rev-parse", "--absolute-git-dir").rstrip(b"\r\n"))
         patch = _git(copy, "diff", "--binary", "-U3", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
                      "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", base, made, "--")
@@ -381,8 +254,8 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
             _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
         items = []
         for i, name in enumerate(names):
-            if now := _print(work / name) or None:
-                _copy(work / name, d / NOW / str(i))
+            if now := print_of(work / name) or None:
+                copy_file(work / name, d / NOW / str(i))
                 if was[i] and not was[i].startswith("link ") and not now.startswith("link "):       # its mode stays the person's
                     mode = stat.S_IMODE(os.lstat(d / WAS / str(i)).st_mode) & ~0o111
                     os.chmod(d / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
@@ -410,7 +283,7 @@ def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
     atomic_json(p.runs / run_id / "back.json", {
         "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
-        "put_back": {n: [n in kept, _print(repo / n)] for n in out["restore"] if n not in left}})
+        "put_back": {n: [n in kept, print_of(repo / n)] for n in out["restore"] if n not in left}})
 
 
 def _undo_note(p, run_id: str) -> dict:
@@ -439,13 +312,13 @@ def bring_back(p, run_id: str) -> int:
         moves = []
         for i, name in enumerate(dict.fromkeys((*there, *note["moved"]))):
             was, old = there.get(name), d / "undone-was" / str(i)
-            if was and _print(repo / name) == was != _print(old):
-                _copy(repo / name, old)
-            if (to := _print(copies / name) if name in kept else None) or name not in kept:
+            if was and print_of(repo / name) == was != print_of(old):
+                copy_file(repo / name, old)
+            if (to := print_of(copies / name) if name in kept else None) or name not in kept:
                 moves.append((name, was, old, to, copies / name))
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
-        _swap(repo, moves)
+        swap(repo, moves)
         with _afterwards():
             for rid in (*note["with"], run_id):
                 with contextlib.suppress(FileNotFoundError):

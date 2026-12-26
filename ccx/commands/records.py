@@ -5,7 +5,8 @@ import os
 import time
 from pathlib import Path
 
-from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged, wholejob
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged,
+                wholejob, workspace)
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -99,12 +100,10 @@ def cmd_undo(a) -> int:
         return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
-    if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
-        return 2
-    if a.apply and a.wrong:
+    if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
-    return 0
+    return workspace.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:

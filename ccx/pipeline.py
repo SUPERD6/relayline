@@ -1080,9 +1080,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                     f"{', '.join(_few(got['unclear']))}"]
         both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
         if both:
-            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
-                                "is (it changed after the run ended) and says so in its preview: take the stage's part "
-                                "of it back by hand")
+            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` of this stage changes nothing while "
+                                "that is so (all of a run or nothing), and says so in its preview: take the stage's part "
+                                "back by hand")
         same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
         if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)

@@ -94,9 +94,9 @@ def test_a_file_edited_after_the_run_ended_is_left_as_it_is_here_too(fresh):
     finish(repo, p, d)
     write(repo / "b.py", "v3, by you, after the run\n")
     dry = undo(p, RID)
-    assert (dry["restore"], dry["left_alone"]) == (["a.py"], ["b.py"])
+    assert (dry["restore"], dry["changed_since"]) == ([], ["b.py"])
     undo(p, RID, apply=True)
-    assert read(repo / "a.py") == "v1\n" and read(repo / "b.py") == "v3, by you, after the run\n"
+    assert read(repo / "a.py") == "v2, by the run\n" and read(repo / "b.py") == "v3, by you, after the run\n"
 
 
 def test_a_snapshot_without_a_start_tree_is_refused_not_reported_as_done(fresh):

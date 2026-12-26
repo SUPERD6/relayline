@@ -165,19 +165,13 @@ def test_a_blocked_index_only_file_keeps_its_only_copy(env, existed):
     out = undo(p, RID, apply=True)
     assert read(repo / "d") == "later file"
     assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
+    assert not out["applied"] and read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
     if not existed:
-        assert not out["applied"] and "not real folders now: d." in out["refused"]
-        assert read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
+        assert "not real folders now: d." in out["refused"]
         return
     assert dry["move_aside"] == [] and "cannot inspect" in dry["warning"]
     assert "takes them out of the index" not in dry["warning"]
-    assert out["applied"] and out["not_restored"] == [name] and "NOT put back" in out["warning"]
-    if os.name == "nt":
-        assert f"Kept in the git index: {name}" in out["warning"]
-    assert out["backed_up"] == ["mine.py"] and read(trash(repo) / "mine.py") == "another edit"
-    assert read(repo / "mine.py") == "orig\n"
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
-    assert done["not_restored"] == [name] and "left_untracked" not in done
+    assert out["not_restored"] == [name] and "NOT put back" in out["refused"]
 
 
 @pytest.mark.parametrize("original", ["untracked", "new", "gitlink"])
@@ -199,16 +193,16 @@ def test_a_directory_is_not_a_copy_of_a_staged_file(env, original):
 
     dry = undo(p, RID)
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
     assert (repo / name).is_dir() and not list((repo / name).iterdir()) and dry["move_aside"] == []
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
     if original == "gitlink":
+        assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
+        done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
         assert name not in index(repo) and "not_restored" not in out and done["left_untracked"] == [name]
     else:
         assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
         assert "takes them out of the index" not in dry["warning"] and name in dry["warning"]
-        assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
-        assert f"Kept in the git index: {name}" in out["warning"]
+        assert out["not_restored"] == [name] and name in out["refused"]
+        assert read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
 
 
 @pytest.mark.parametrize("existed", [True, False], ids=["untracked", "new"])
@@ -231,10 +225,8 @@ def test_a_directory_replacing_a_staged_file_after_preview_keeps_the_index(env, 
 
     out = workspace._undo(p, RID, apply=True, check_plan=replace)
     assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
-    assert (repo / name).is_dir() and out["move_aside"] == [] and read(repo / "mine.py") == "orig\n"
-    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
-    assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
-    assert f"Kept in the git index: {name}" in out["warning"]
+    assert (repo / name).is_dir() and read(repo / "mine.py") == "independent"
+    assert out["not_restored"] == [name] and name in out["refused"] and not (run_dir / "undone.json").exists()
 
 
 def test_the_page_sends_a_file_only_taken_out_of_the_index_to_the_terminal(env):
@@ -255,7 +247,7 @@ def test_a_staged_new_file_edited_after_the_run_ended_is_left_whole(env):
     end(repo, p, run_dir, ["new.txt"])
     write(repo / "new.txt", "from the run\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["new.txt"] and "unstage" not in dry and dry["move_aside"] == []
+    assert dry["changed_since"] == ["new.txt"] and "unstage" not in dry and dry["move_aside"] == []
     undo(p, RID, apply=True)
     assert read(repo / "new.txt") == "from the run\nyours, after it\n" and "new.txt" in index(repo)
 
@@ -270,13 +262,11 @@ def test_a_failed_checkout_says_what_git_said_and_changes_no_file(env):
     lock = Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
     lock.write_text("", encoding="utf-8")                   # another git command is running: checkout must fail
     try:
-        with pytest.raises(RuntimeError) as e:
-            undo(p, RID, apply=True)
+        out = undo(p, RID, apply=True)
     finally:
         lock.unlink()
-    msg = str(e.value)
-    assert msg.startswith("git checkout failed") and "index.lock" in msg        # git's own reason, not empty
-    assert "no file was moved aside or taken out of the index" in msg and str(trash(repo)) in msg
+    assert out["applied"] is False and "git checkout failed" in out["refused"] and "index.lock" in out["refused"]      # git's own reason
+    assert "every file is as it was" in out["refused"] and str(trash(repo)) in out["refused"]
     assert read(repo / "mine.py") == "by the run\n" and read(repo / "new.txt") == "from the run\n"
     assert "new.txt" in index(repo) and not (run_dir / "undone.json").exists()
     out = undo(p, RID, apply=True)                         # nothing in the way any more: it goes through
@@ -308,9 +298,9 @@ def test_a_name_made_again_and_edited_after_the_run_is_left_whole(env):
     end(repo, p, run_dir, ["mine.py", "b.txt"])
     write(repo / "mine.py", "RECREATED\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["mine.py"] and "mine.py" not in dry["restore"] + dry["move_aside"]
+    assert dry["changed_since"] == ["mine.py"] and dry["restore"] == dry["move_aside"] == []
     undo(p, RID, apply=True)
-    assert read(repo / "mine.py") == "RECREATED\nyours, after it\n" and not (repo / "b.txt").exists()
+    assert read(repo / "mine.py") == "RECREATED\nyours, after it\n" and read(repo / "b.txt") == "orig\n"
 
 
 def test_with_diff_renames_set_in_the_config_the_old_name_is_still_listed(env):
@@ -361,7 +351,7 @@ def test_a_file_taken_out_of_the_index_and_edited_after_the_run_is_still_left(en
     end(repo, p, run_dir, ["mine.py"])
     write(repo / "mine.py", "rewritten by the run\nyours, after it\n")
     dry = undo(p, RID)
-    assert dry["left_alone"] == ["mine.py"] and LATE in dry["nothing_to_undo"]
+    assert dry["changed_since"] == ["mine.py"]
     undo(p, RID, apply=True)
     assert read(repo / "mine.py") == "rewritten by the run\nyours, after it\n"
 
@@ -408,10 +398,7 @@ def test_a_case_only_git_mv_edited_after_the_run_keeps_the_edit(env):
     end(repo, p, run_dir, ["Mine.py"])
     write(repo / "Mine.py", "yours, after the run\n")
     dry = undo(p, RID)
-    if case_insensitive(repo):                # one file: left whole, its index entry too
-        assert dry["left_alone"] == ["Mine.py", "mine.py"] and "nothing_to_undo" in dry
-    else:                                     # two files: the gone old name comes back, the edited one stays
-        assert dry["left_alone"] == ["Mine.py"] and dry["restore"] == ["mine.py"]
+    assert dry["changed_since"] == ["Mine.py"] and dry["restore"] == []        # one file or two: the old name does not come back alone
     undo(p, RID, apply=True)
     assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "yours, after the run\n"
     assert "Mine.py" in index(repo)
@@ -496,16 +483,10 @@ def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, 
             patch.setattr(workspace, "_same_files", pair)
         out = undo(p, RID, apply=True)
     assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "working"
-    assert index(repo) == ["Mine.py", "later.txt", "other.txt"] and git(repo, "show", ":0:Mine.py") == "staged"
+    assert index(repo) == ["Mine.py", "later.txt", "new.txt", "other.txt"] and git(repo, "show", ":0:Mine.py") == "staged"
     assert failed and out.get("aliases") == {"Mine.py": "mine.py"}
-    assert out["applied"] and sorted(out["not_restored"]) == ["Mine.py", "mine.py"] and out["move_aside"] == ["new.txt"]
-    assert "only that index entry goes" not in out["warning"]
-    assert "also puts back into the git index" not in out["warning"]
-    if os.name == "nt":
-        assert out["warning"].endswith("Kept in the git index: Mine.py")
-    assert out["backed_up"] == ["other.txt"] and read(repo / "other.txt") == "orig\n"
-    assert read(trash(repo) / "other.txt") == "another edit" and read(trash(repo) / "new.txt") == "new"
-    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+    assert out["applied"] is False and {"Mine.py", "mine.py"} >= set(out["not_restored"]) != set() and "refused" in out
+    assert read(repo / "other.txt") == "another edit" and read(repo / "new.txt") == "new" and not (run_dir / "undone.json").exists()
 
 
 # ---- review of #1209 -------------------------------------------------------------------------------------------
@@ -556,7 +537,7 @@ def test_what_was_only_taken_out_of_the_index_is_recorded_and_the_page_says_part
     assert pc["undo_left"] == {"left_untracked": ["notes.txt"], "left_untracked_n": 1}
 
 
-def test_a_failed_update_index_says_what_was_put_back_and_moves_nothing(env, monkeypatch):
+def test_a_failed_update_index_takes_back_what_was_put_back_and_moves_nothing(env, monkeypatch):
     from ccx import workspace
     repo, p, run_dir = env
     start(repo, run_dir)
@@ -569,12 +550,12 @@ def test_a_failed_update_index_says_what_was_put_back_and_moves_nothing(env, mon
     def failing(cwd, *args):
         return (128, "fatal: simulated") if "update-index" in args else real(cwd, *args)
     monkeypatch.setattr(workspace, "_git_said", failing)
-    with pytest.raises(RuntimeError) as e:
-        undo(p, RID, apply=True)
-    msg = str(e.value)
-    assert msg.startswith("git update-index failed: new.txt are still in the git index and no new file was moved")
-    assert "put back already: mine.py" in msg and "fatal: simulated" in msg and str(trash(repo)) in msg
-    assert read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "by the run\n"
+    git(repo, "add", "mine.py")
+    was = git(repo, "ls-files", "-s")
+    out = undo(p, RID, apply=True)
+    assert "git update-index failed: fatal: simulated" in out["refused"] and str(trash(repo)) in out["refused"]
+    assert git(repo, "ls-files", "-s") == was and status(repo) == ["A  new.txt", "M  mine.py"]
+    assert read(repo / "mine.py") == read(trash(repo) / "mine.py") == "by the run\n"
     assert read(repo / "new.txt") == "from the run\n" and "new.txt" in index(repo)
     assert not (run_dir / "undone.json").exists()
 
@@ -632,9 +613,8 @@ def test_missing_case_pair_at_backup_time_keeps_the_staged_spelling(env):
     out = workspace._undo(p, RID, apply=True, check_plan=moved)
     assert "Mine.py" in index(repo) and git(repo, "show", ":0:Mine.py") == "staged"
     assert not (repo / "Mine.py").exists()
-    assert read(repo / "other.txt") == "orig\n" and out["backed_up"] == ["other.txt"]
-    assert sorted(out["not_restored"]) == ["Mine.py", "mine.py"]
-    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+    assert read(repo / "other.txt") == "independent" and out["backed_up"] == ["other.txt"]
+    assert sorted(out["not_restored"]) == ["Mine.py", "mine.py"] and out["applied"] is False and not (run_dir / "undone.json").exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows recovery copies")
@@ -671,6 +651,6 @@ def test_an_edit_after_backup_is_preserved_with_its_index_entry(env, monkeypatch
     out = undo(p, RID, apply=True)
     assert changed == [True] and read(repo / name) == "updated"
     assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
-    assert "mine.py" in out["not_restored"] and read(repo / "other.txt") == "orig\n"
+    assert "mine.py" in out["not_restored"] and out["applied"] is False and read(repo / "other.txt") == "independent"
     if renamed:
-        assert name in out["not_restored"] and "only that index entry goes" not in out["warning"]
+        assert name in out["not_restored"]
