@@ -230,24 +230,35 @@ def found_in(work: dict) -> dict | None:
 def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of, fixed) -> dict | None:
     """The problems a review found in the work before a run, when nobody has settled them. `runs`: that work, newest first.
     `fixed`: did the review after this fix of a pipeline pass? `joined`: does the change of that run, and so its review, begin where that work did? `fix`: ccx sent it to put right what the
-    review of the newest found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left."""
+    review of the newest found, and the review of the fix is about just that. What was taken back (`ccx undo`) has no problems left.
+    Those of the work itself come before those of a message answered on the way, which say nothing of it."""
+    of_the_answer = None
     for run in runs:
         aside = is_side(run)                               # a message that was answered: it settles nothing but itself
         if said(run) is True and not aside:
-            return None
+            return of_the_answer
         if run.get("mode") != "write":
             continue
         if said(run) is not True and not _gone(p, run, _ids(runs)):
             if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
-                return {**left, "joined": bool(left.get("joined") and joined)}
-            if not aside and (fix or its_own(run) and fixed(p, run) or review_status(run) in ("passed", "part", "not-independent", "mutual")):
-                return None
+                left = {**left, "joined": bool(left.get("joined") and joined)}
+                if not aside:
+                    return left
+                of_the_answer = of_the_answer or left
+            elif not aside and (fix or its_own(run) and fixed(p, run) or review_status(run) in ("passed", "part", "not-independent", "mutual")):
+                return of_the_answer
         fix = fix and not aside                            # what was fixed is in the answer: the work before it is as it was
         if (p.runs / str(run.get("run_id")) / "undo.json").exists():
             joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
         else:
             joined = joined and not run.get("attempts")    # without either it ended before it began to work
-    return None
+    return of_the_answer
+
+
+def _found_here(runs: list[dict]) -> list[dict]:
+    """These runs without the problems they knew of from before: those are of the job, and looked at with it."""
+    ids = _ids(runs)
+    return [r if (r.get("open_before") or {}).get("run") in ids else {**r, "open_before": None} for r in runs]
 
 
 def its_own(record: dict) -> bool:
@@ -393,7 +404,7 @@ def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of, fixe
     fixed = fixed or (lambda _, fix: bool(fix["pipeline"].get("passed")))
     try:
         left = _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of, fixed)
-        found = ((_open_before(p, group, False, False, snapshot_of, fixed), _ids(group)) for group in asides)       # (one may name what was open before it)
-        record["open_before"] = left or next((x for x, ids in found if x and x.get("run") in ids), None)
+        found = (_open_before(p, _found_here(group), False, False, snapshot_of, fixed) for group in asides)
+        record["open_before"] = left or next(filter(None, found), None)
     except Exception as e:  # noqa: BLE001 — as said above
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

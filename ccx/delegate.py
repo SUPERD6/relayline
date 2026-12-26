@@ -1378,7 +1378,7 @@ def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: 
         runs = wholejob.work_so_far(p, record, prev, known)
         runs = [*map(wholejob.Earlier(p, {rid: r for rid, r in job.items() if r}), runs)]
         since = max((jobcost.when(r) for r in runs if r.get("mode") == "write" and _settled(r) and not wholejob.is_side(r)), default=())
-        asides = [group for group in asides if jobcost.when(group[0]) > since]       # whoever was settled after one was told of it
+        asides = [late for group in asides if (late := [r for r in group if jobcost.when(r) > since])]       # whoever was settled after one was told of it
         record["files_before"] = _left_by_the_ones_before(p, runs, snap, asides) or {}
         if lost := _not_known(p, job, runs, snap):
             record["files_before_error"] = f"the record of a run of this job cannot be read: {', '.join(lost)[:200]}"

@@ -189,6 +189,40 @@ class TestAMessageAnsweredInTheSession(Whole):
         got = self.on(first, 2)
         self.assertEqual((got["assessment"]["review"], got["files_before"]["files"]), ("part", ["s.py"]))
 
+    def test_problems_of_its_fix_round_stay_known_when_the_work_was_accepted(self):
+        for n, committed in enumerate((False, True)):
+            with self.subTest(committed=committed):
+                first = self.work_with_problems(review="issues,issues", write=f"a{n}.py=x = 1")["run_id"]
+                (self.log.parent / "fake-review-count").unlink(missing_ok=True)
+                self.answer(first, f"s{n}.py=s = 1", "issues,issues")
+                fix = max(self.rounds())
+                self.assertEqual(self.rec(fix)["open_before"]["run"] in (first, fix), True)
+                self.ccx("verify", first, "--ok", "1")
+                if committed:
+                    self.commit(**{f"s{n}_py": "s = 1", f"a{n}_py": "x = 1"})
+                got = self.on(first, n)
+                self.assertEqual((got["assessment"]["review"], got["open_issues"]["run"]), ("issues", fix))
+                self.ccx("verify", got["run_id"], "--ok", "1")
+
+    def test_problems_of_the_work_stay_known_when_it_has_its_own(self):
+        self.no_fix_rounds()
+        first = self.work_with_problems()["run_id"]
+        self.commit(a_py="x = 1")
+        said = self.answer(first, "s.py=s = 1", "issues")
+        got = self.on(said, 1)
+        self.assertEqual((got["assessment"]["review"], got["open_issues"]["run"]), ("issues", first))
+        got = self.on(got["run_id"], 2)
+        self.assertEqual((got["assessment"]["review"], got["open_issues"]["run"]), ("issues", first))
+
+    def test_accepted_with_a_later_run_it_is_not_named_again(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        said = self.answer(first, "s.py=s = 1", "not-run")
+        after = self.on(first, 1)
+        self.assertEqual(after["files_before"]["files"], ["s.py"])
+        self.ccx("verify", after["run_id"], "--ok", "1")
+        self.run_it("resume", said, "--review", "off", "and y", write="b2.py=y = 1")
+        self.assertNotIn("s.py", (self.on(after["run_id"], 3).get("files_before") or {}).get("files", ()))
+
     def test_accepted_it_settles_nothing_of_the_work(self):
         first = self.work_with_problems("--review", "off")["run_id"]
         said = self.answer(first, "s.py=s = 1")
