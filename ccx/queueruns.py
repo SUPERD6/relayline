@@ -34,6 +34,14 @@ def _current_receipt(p, it: dict, rec: dict) -> bool:
     return rec.get("result") is None or receipt_matches(p, rec, rec["result"], rid)
 
 
+def _names(rec: Path, iid: str) -> bool:
+    """Does what is left of a damaged record name this piece? One of other work stays damaged, and must not hold this up for ever."""
+    try:
+        return f'"q:{iid}"'.encode() in rec.read_bytes()
+    except OSError:
+        return True
+
+
 def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
     """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
     first run and a review's fix round. Found from the runs folder because the item hears of them only when
@@ -50,14 +58,16 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
             continue
         try:
             rec = ledger.read_record(d / "run.json")
+            if not isinstance(rec, dict):
+                raise ValueError("no record")
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
-        except PermissionError:
-            if unread is not None:
-                unread.append(d.name)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError) as e:                 # refused, or damaged: whose it is and how it ended is not known
+            if unread is not None and (isinstance(e, OSError) or d.name == it.get("live") or _names(d / "run.json", it["id"])):
+                unread.append(d.name)
     return _by_start(out)
 
 

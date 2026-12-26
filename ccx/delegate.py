@@ -347,6 +347,8 @@ def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
     check_started_at (wall clock) and check_seconds (the check's own measure; None when no command ran)."""
     attempt["check_started_at"] = started_at
     attempt["check_seconds"] = chk.get("seconds")
+    if not chk.get("passed"):                           # why this one did not do, also when a stronger model goes on (nod.py)
+        attempt["check_said"] = {k: chk[k] for k in ("tail", "exit", "tail_cut") if chk.get(k) is not None}
 
 
 def stall_seconds(cfg: dict) -> float:
@@ -788,7 +790,8 @@ def max_escalations(req: Request, cfg: dict) -> int:
     if req.pinned:
         return 0
     escalate = cfg["defaults"].get("auto_escalate", True) if req.escalate is None else req.escalate
-    return int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    most = int(cfg["defaults"].get("max_escalations", 1)) if escalate else 0
+    return most if isinstance(escalate, bool) else min(most, int(escalate))         # a number: no more than so many
 
 
 def _first_step(req: Request, requested: dict | None = None, p: Paths | None = None) -> str:
@@ -1677,6 +1680,15 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     return closed
 
 
+def _escalations_left(req: Request, record: dict) -> bool | int | None:
+    """Of a number of times that the job may go on with a stronger model, what its first run has not used. Another
+    model after a limit counts as well here: rather one start too few."""
+    if req.escalate is None or isinstance(req.escalate, bool):
+        return req.escalate
+    rungs = [a.get("rung") for a in record.get("attempts") or [] if a.get("rung")]
+    return max(0, req.escalate - sum(a != b for a, b in zip(rungs, rungs[1:])))
+
+
 def fix_request(req: Request, record: dict, git_config: dict | None = None, walk_setup: dict | None = None) -> Request:
     """The request that hands a review's problems back to the sub-session that wrote the change (`record`, run on `req`)."""
     return Request(to=req.to, brief=fix_brief(record["review"], bool(req.check)) + (REVIEW_LINE if req.finish_note else ""),
@@ -1684,7 +1696,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
                    check_not_run=req.check_not_run, check_origin=req.check_origin,
                    check_spec=req.check_spec,
-                   escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                   escalate=_escalations_left(req, record),      # #1058: --no-escalate holds for the fix round too
                    # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
                    # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
                    allow_subagents=req.allow_subagents, subagents=req.subagents,
