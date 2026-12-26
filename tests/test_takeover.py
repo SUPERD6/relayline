@@ -283,6 +283,12 @@ class TestCodexToClaude(Base):
         self.codex(lines)
         self.assertNotIn("codex's session", self.delta("claude"))
 
+    def test_codex_own_review_is_not_offered(self):
+        lines = codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd)
+        lines[0]["payload"]["source"] = {"subagent": "review"}
+        self.codex(lines)
+        self.assertNotIn("codex's session", self.delta("claude"))
+
     def test_the_same_session_stopping_again_in_a_later_turn_is_offered_again(self):
         f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         self.assertIn(STOPPED_CODEX, self.delta("claude"))

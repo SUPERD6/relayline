@@ -80,13 +80,13 @@ def _main(f: Path, here) -> tuple[str, str] | None:
     """(session id, the folder it was opened in) when f is a main (not ccx-run, not spawned) session begun in exactly
     one of these folders."""
     from ..transcript import _resolved
-    from ..usage import codex_headless, codex_parent
+    from ..usage import codex_headless, codex_spawned
     try:
         meta = _first(f)
         opened = _resolved(meta.get("cwd"))
         if not meta or opened not in here:
             return None
-        if codex_headless(meta) or codex_parent(meta):
+        if codex_headless(meta) or codex_spawned(meta):
             return None
     except (OSError, ValueError, UnicodeError, AttributeError, TypeError, RecursionError):
         return None

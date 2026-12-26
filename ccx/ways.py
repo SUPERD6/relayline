@@ -158,7 +158,8 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
     first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
     earlier attempt of it did not, #1121), began (agent, model and effort of the first attempt that says something about
-    its model). Evaluation runs (ledger.is_eval) only with include_evals."""
+    its model), by_first (what was judged right is the head run's own work). A run that is `continued` is a piece of its
+    own: another task in the same session. Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
@@ -167,28 +168,23 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
     by_id = {r["run_id"]: r for r in recs}
-    follow: dict[str, int] = {}
-    for r in recs:
-        base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
-        seen = set()
-        while base in by_id and base not in seen:       # walk up to the head of the chain
-            seen.add(base)
-            nxt = by_id[base].get("review_of") or (by_id[base].get("resumed_from")
-                                                  if not by_id[base].get("continued") else None)
-            if nxt not in by_id:
-                break
-            base = nxt
-        if base:
-            follow[base] = follow.get(base, 0) + 1
+    went_on = lambda r: None if r.get("continued") else r.get("resumed_from")      # noqa: E731 — continued: another task
+    chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
+    for r in sorted(recs, key=lambda r: str(r["run_id"])):
+        at, seen = r["run_id"], set()
+        while (up := by_id.get(at) and (by_id[at].get("review_of") or went_on(by_id[at]))) and at not in seen:
+            seen.add(at)
+            at = up
+        if at != r["run_id"]:
+            chains.setdefault(at, []).append(r)
     verdicts = _verdicts(p)
     out = []
     for r in recs:
-        if r.get("review_of") or (r.get("resumed_from") and not r.get("continued")):
+        if r.get("review_of") or went_on(r):
             continue
-        chain = [r["run_id"]] + [x["run_id"] for x in recs
-                                 if x.get("review_of") == r["run_id"] or x.get("resumed_from") == r["run_id"]]
-        v = next((verdicts[x] for x in reversed(chain) if x in verdicts), None)
-        n_follow = follow.get(r["run_id"], 0)
+        later = chains.get(r["run_id"], [])
+        v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)
+        n_follow = len(later)
         review_fix = (r.get("review") or {}).get("verdict") == "issues"
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
@@ -205,6 +201,9 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             partial = (r.get("result") or {}).get("status") == "partial"
             row["first_right"] = bool(first_v and first_v.get("ok")) and not n_follow and not review_fix \
                 and not partial
+            # did what routing picked get it done itself? Not when what was judged is what a later round made of it
+            row["by_first"] = (not any(map(went_on, later)) if first_v is None or row["opening_failed"] and later
+                               else bool(first_v.get("ok")))
             row["rework"] = bool(n_follow or review_fix or not v.get("ok") or partial)
             if partial:
                 row["partial"] = True
