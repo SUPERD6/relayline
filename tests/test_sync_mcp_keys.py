@@ -44,7 +44,7 @@ def test_a_command_with_a_key(args):
     ["--token-file=/home/x/t", "serve"], ["-v", "/home/me/.aws/credentials:/root/.aws/credentials:ro"], ["--user", "node:node"],
     ["--config", '{"apiKey":""}'], ["-e", "TOKEN=", "img"], [f"https://raw.githubusercontent.com/o/r/{HEX}01234567/s.py"],
     ["ssh://git@github.com/o/r"], ["postgresql://postgres@localhost/db"],
-    ["--api-key", "MY_API_KEY"], ["-e", "TOKEN=GITHUB_TOKEN_2"], ["--key-env", "AZ12_XY34_9876"]])
+    ["--api-key", "MY_API_KEY"], ["-e", "TOKEN=GITHUB_TOKEN_2"], ["--bearer-token-env-var", "MY_SERVICE"], ["--rooms", "a", "--actor-id", "5"], ["--key-env", "AZ12_XY34_9876"]])
 def test_a_command_without_one(args):
     assert not key_in_command("npx", args)
 
@@ -119,7 +119,7 @@ def test_a_connection_to_ccx_stays_with_its_tool(tools):
 
 @pytest.mark.parametrize("command, args", [
     ("python", ["C:\\x\\CCX\\MCP_HANDOFF.py", "serve", "--state", "s", "--room", "work", "--actor", "codex", "--rules-ok"]),
-    ("my-start.cmd", ["serve", "--room", "work", "--actor", "codex"]), ("cmd", ["/c", "python -m ccx.Mcp_Handoff serve --actor codex"])])
+    ("my-start.cmd", ["serve", "--room", "work", "--actor", "codex"]), ("my-start.cmd", ["practice", "--folder", "d", "--actor=home"]), ("cmd", ["/c", "python -m ccx.Mcp_Handoff serve --actor codex"])])
 def test_a_connection_to_ccx_is_known_however_it_is_written(tools, command, args):
     p, ran, run = tools
     assert "made for one tool" in run({"ccx": (command, args)})[1] and ran == [] and not p.mcp_registry.exists()

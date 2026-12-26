@@ -276,6 +276,7 @@ class TestRefusedFirst(Env):
             out = self.ccx("batch", str(plan), *more)
             self.assertIn("cannot run every line of this --check", out.stdout, out.stderr)
             self.assertIn('"refused": "check"', out.stdout)
+            self.assertEqual(out.returncode, 2)
         self.assertTrue(self.calls() and "look at t1" not in json.dumps(self.calls()))
 
     def test_a_check_that_came_another_way(self):

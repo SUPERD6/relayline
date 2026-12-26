@@ -56,6 +56,10 @@ def test_a_type_and_the_next_word_are_no_password(text):
     ('{\\"db_password\\": \\"hunter2\\"}', '{\\"db_password\\": \\"[redacted]\\"}'), ("--password “小猫 爱吃鱼” x", "--password [redacted] x"),
     ('"password": "a\\"hunter2", "x": "y"', '"password": "[redacted]", "x": "y"'), ('"api_key": 12345678,', '"api_key": [redacted],'),
     ("Authorization: Bearer 小猫hunter2 x", "Authorization: [redacted] x"), ("password：“小猫 hunter2”，好", "password：[redacted]，好"), ("password：`hunter2` 好", "password：[redacted] 好"),
+    ("password＝hunter2secret x", "password＝[redacted] x"), ("password＝测试123", "password＝[redacted]"), ("--password＝hunter2 x", "--password＝[redacted] x"), ("password = 测试123", "password = [redacted]"),
+    ("--password Hunter测试123 x", "--password [redacted] x"), ("--password 小猫！2024 x", "--password [redacted] x"), ('{"invalid_password": "测试hunter2"}', '{"invalid_password": "[redacted]"}'),
+    ("**Password:** hunter2secret", "**Password:** [redacted]"), ("**password**: hunter2secret", "**password**: [redacted]"), ("`password`: `hunter2secret`", "`password`: [redacted]"),
+    ("password: `hunter2 horse battery` x", "[redacted] x"), ("password: “hunter2 horse” x", "[redacted] x"),
     # in backticks, as Markdown has it
     ("tool --password `hunter2` x", "tool --password [redacted] x"), ("--password=`hunter2` x", "--[redacted] x"), ("--password `hunter2 and more` x", "--password [redacted] x"),
     ("--password `小猫爱吃鱼`，然后", "--password [redacted]，然后"), ("--password ``hunter2`` x", "--password [redacted] x"), ("--password `hunter2", "--password [redacted]"),
@@ -69,7 +73,11 @@ def test_a_password_in_chinese_or_in_backticks(text, left):
 @pytest.mark.parametrize("text", [
     "--password 参数要改名", "--password 是必填的，别漏", "--token 不能为空", "用 `--password` 选项", "`--password` 和 `--token` 都要", "把 --token 改成 --key", "--password 后面要跟空格",
     "密码是 测试123", "省 token：中间损耗尽量少", "token：Claude 用了一半", "mysql -p 然后输入", "password: `str`", "--password `str` 类型", "run `x --password ` and `y`",
-    "secret 这个词", '{"max_tokens": 4096, "token": null}', '{"password": "string"}', '{"no_token": "This address has no token", "review_pass": "通过"}', "看https://a.com这里，找@张三", "password=你的密码", "用 --token 时会报错"])
+    "secret 这个词", '{"max_tokens": 4096, "token": null}', '{"password": "string"}', '{"no_token": "This address has no token", "review_pass": "通过"}', "看https://a.com这里，找@张三", "password=你的密码", "用 --token 时会报错",
+    *(f"--password {x}" for x in ("为空时会报错", "不正确", "密码不能为空", "至少8位", "已过期", "通过环境变量传入", "仅用于测试", "应该放在后面", "里有空格", "由服务端生成", "密钥从环境变量读", "值为空", "客户端生成的")),
+    "mysql -uroot -p 进入数据库", "mysql -p 回车后输入密码", "Connect with `mysql -u root -p`.", "set `--password=`, then restart", "用`mysql -uroot -p`，然后执行`show tables`",
+    "把`DB_PASS=`改成`DB_PASS=`", "`--key=`、`--pass=`", "`--key=`/`--pass=`", '{"invalid_token": "令牌无效，请重新登录"}', '{"missing_api_key": "未配置密钥"}',
+    '{"password": "密码", "forgot_password": "忘记密码？"}', '{"invalid_password": "The password is wrong"}', "**Password:** required", "`password`: `string`"])
 def test_chinese_about_an_option_is_no_password(text):
     assert transcript.redact_words(text) == text
 
@@ -160,7 +168,7 @@ def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
     transcript.redact_words("Authorization: " + "*(" * 4000)
-    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b"):
+    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b", "https://:::", "`a` password=`x23456789012345678901 "):
         transcript.redact_words(begun * 3000)
     assert time.process_time() - began < 5
 

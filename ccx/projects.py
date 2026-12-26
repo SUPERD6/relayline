@@ -919,7 +919,8 @@ def resolve(cat: dict, words: str) -> dict:
     e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")
-    if e:
+    # a path kept from the scan may be a link that leads somewhere else by now
+    if e and not (_is_absolute(words) and os.path.isdir(words.strip()) and _real(words.strip()) != _real(e["path"])):
         return e
     if _is_absolute(words):                 # a folder is that folder, never one with a name like it
         around = [e for e in fold(cat).get("projects") or [] if _real(words) != _real(e["path"])
