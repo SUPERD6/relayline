@@ -118,34 +118,53 @@ LOG = "open('build.log','w').write('log\\n'); open('a.txt','w').write('two\\n')"
 
 
 @pytest.mark.parametrize("where", [".gitignore", ".git/info/exclude"])
-@pytest.mark.parametrize("wrote", [False, True])
-def test_a_file_the_run_made_that_git_ignores_since(proj, where, wrote):  # noqa: F811
-    run = write(proj, LOG)
-    before = everything_of(proj)
+@pytest.mark.parametrize("given", [False, True])
+def test_a_file_the_run_made_that_git_ignores_since_is_named_and_stays(proj, where, given):  # noqa: F811
+    """Whether it was there before, or was written since, is not known for sure."""
+    run = write(proj, LOG + ("; import subprocess as s; s.run(['git','add','-f','build.log'])" if given else ""))
+    proj.git("reset", "-q")
     (proj.work / where).parent.mkdir(exist_ok=True)
     with (proj.work / where).open("a", encoding="utf-8") as f:
         f.write("*.log\n")
-    if wrote:
-        (proj.work / "build.log").write_text("mine\n", encoding="utf-8")
-        return refused(proj, run, "build.log")
+    code, look = undo(proj, run)
+    assert look["left_ignored"] == ["build.log"] and "build.log" in look["warning"] and look["restore"] == ["a.txt"]
     code, out = undo(proj, run, "--apply")
-    assert (code, out["applied"], out["move_aside"]) == (0, True, ["build.log"]) and not (proj.work / "build.log").exists()
-    assert set(before) - set(everything_of(proj)) == {"build.log"}
+    note = json.loads((proj.runs / run / "undone.json").read_text(encoding="utf-8"))
+    assert (code, out["applied"], note["left_ignored"], note["as_before"]) == (2, True, ["build.log"], False) and (proj.work / "build.log").exists()
 
 
 def test_a_later_round_made_git_ignore_what_an_earlier_one_made(proj):  # noqa: F811
-    before = everything_of(proj)
     first = write(proj, LOG)
-    run = write(proj, "open('.gitignore','a').write('*.log\\n')", "resume", first, "--review", "off", "again")
-    assert undone(proj, run, before)["move_aside"] == ["build.log"]
-
-
-def test_an_ignored_file_that_the_run_gave_to_git_and_you_took_out_is_named(proj):  # noqa: F811
-    proj.commit({".gitignore": "*.log\n"})
-    run = write(proj, LOG + "; import subprocess as s; s.run(['git','add','-f','build.log'])")
-    proj.git("reset", "-q")
+    run = write(proj, "open('.gitignore','a').write('*.log\\n'); open('build.log','w').write('again')", "resume", first, "--review", "off", "again")
+    assert "build.log" in ui.undo_preview(Paths(proj.hub), run)["not_checked"]
     code, out = undo(proj, run, "--apply")
-    assert code == 2 and out["applied"] is True and out["left_untracked"] == ["build.log"] and (proj.work / "build.log").exists()
+    assert (code, out["applied"], out["left_ignored"]) == (2, True, ["build.log"]) and (proj.work / "a.txt").read_text() == "one\n"
+
+
+def test_only_a_file_that_git_ignores_was_given_to_it(proj):  # noqa: F811
+    proj.commit({".gitignore": "*.log\n"})
+    run = write(proj, "open('build.log','w').write('x'); import subprocess as s; s.run(['git','add','-f','build.log'])")
+    proj.git("reset", "-q")
+    assert "build.log" in undo(proj, run)[1]["nothing_to_undo"]
+
+
+@pytest.mark.parametrize("what", ["secret.env", "vendor/x"])
+def test_an_ignored_file_of_yours_that_the_run_showed_to_git_for_a_while_stays(proj, what):  # noqa: F811
+    if what == "secret.env":
+        proj.commit({".gitignore": "secret.env\n"})
+        proj.put({what: b"mine\n"})
+        do = "open('.gitignore','w').write('')"
+    else:
+        proj.git("init", "-q", "vendor")
+        proj.put({what: b"mine\n"})
+        do = "import shutil; shutil.rmtree('vendor/.git', onerror=lambda f, p, e: (__import__('os').chmod(p, 0o700), f(p)))"
+    run = write(proj, do + "; open('a.txt','w').write('two\\n')")
+    if what == "secret.env":
+        proj.git("checkout", ".gitignore")
+    else:
+        (proj.work / ".git/info/exclude").write_text("vendor/\n", encoding="utf-8")
+    undo(proj, run, "--apply")
+    assert (proj.work / what).read_bytes() == b"mine\n" and (proj.work / "a.txt").read_text() == "one\n"
 
 
 REPO = """import subprocess as s
@@ -199,6 +218,26 @@ def test_line_ends_the_run_changed_in_a_file_that_was_saved_since(proj, then):  
         refused(proj, run, "b.txt")
     else:
         undone(proj, run, before)
+
+
+def test_a_file_that_you_had_git_put_back_yourself_does_not_stop_the_rest(proj):  # noqa: F811
+    proj.git("config", "core.autocrlf", "true")
+    (proj.work / "b.txt").write_bytes(b"one\ntwo\n")
+    proj.git("add", "b.txt")
+    proj.git("commit", "-qm", "b")
+    run = write(proj, "open('b.txt','wb').write(b'other\\n'); open('a.txt','w').write('two\\n')")
+    proj.git("checkout", "b.txt")
+    code, out = undo(proj, run, "--apply")
+    assert (code, out["applied"], out["restore"], out["line_ends_left"]) == (0, True, ["a.txt"], ["b.txt"])
+
+
+def test_a_file_that_a_later_round_put_back_and_you_changed_does_not_stop_the_rest(proj):  # noqa: F811
+    proj.commit({"b.txt": "b\n"})
+    first = write(proj, "open('b.txt','w').write('other\\n'); open('a.txt','w').write('two\\n')")
+    run = write(proj, "open('b.txt','w').write('b\\n')", "resume", first, "--review", "off", "again")
+    proj.put({"b.txt": b"mine\n"})
+    code, out = undo(proj, run, "--apply")
+    assert (code, out["applied"], out["left_alone"]) == (0, True, ["b.txt"]) and (proj.work / "a.txt").read_text() == "one\n"
 
 
 def test_a_second_undo_leaves_a_new_file_of_the_same_name(proj):  # noqa: F811

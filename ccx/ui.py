@@ -360,7 +360,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
     from .landed import undo
-    from .workspace import chain_running
+    from .workspace import _ignored_left, chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -400,12 +400,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
                           f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
-    ignored = dry.get("left_ignored") or []
-    if ignored:                               # #1222: the confirm box has no place to say what stays: terminal
-        more = f" and {len(ignored) - 5} more" if len(ignored) > 5 else ""
-        raise LookupError("undo would leave files as they are that git ignored when the run started (or that cannot "
-                          f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
-                          f"`ccx undo {run_id}` in a terminal lists everything first")
+    if ignored := dry.get("left_ignored"):    # #1222
+        dry["not_checked"] = ". ".join(filter(None, (dry.get("not_checked"), _ignored_left(ignored))))
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
     if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
