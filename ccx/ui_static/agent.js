@@ -464,10 +464,23 @@
     }
   }
 
+  /* what waits for the person and is no run, piece or message (data.asks), as the ordinary overview tells it */
+  function renderAsk(box, a) {
+    const p = {w: a.who, look: a.look_at, do: a.do, path: a.path}, row = add(box, "article");
+    add(row, "strong", t("ask_t_" + a.kind, p));
+    add(row, "p", [a.project, a.title].filter(Boolean).join(" · "));
+    add(row, "p", t("ask_" + a.need, p));
+    if (a.cmd) add(row, "code", a.cmd);
+    if (a.url) add(row, "p", a.url);
+    if (a.kind === "job" && !["job_other", "job_again"].includes(a.need)) add(row, "p", t("ask_again", p));
+    if (a.kind === "big") add(row, "p", t("ask_leave"));
+  }
+
   function renderDecisions(data) {
     const box = $("decisions");
     try {
       box.replaceChildren();
+      for (const a of data.asks) if (!a.test) renderAsk(box, a);
       eachPiece(data, (pr, task, p) => {
         if (!p.act) return;
         const row = add(box, "article");
@@ -483,7 +496,8 @@
       }
     } catch (_) { unavailable(box); }
     keepReplies(box);
-    if (!box.childElementCount) add(box, "p", t("af_clear"));
+    if (data.unreadable_lines) add(box, "p", t("unreadable_lines", {n: data.unreadable_lines}));
+    else if (!box.childElementCount) add(box, "p", t("af_clear"));
   }
 
   function renderTasks(data) {
@@ -547,8 +561,8 @@
       for (const pr of data.projects) {
         for (const task of pr.tasks) {
           if (task.budget == null) continue;
-          const left = (task.budget - (task.spent || 0)).toFixed(2);
-          add(box, "p", taskTitle(pr, task) + " · $" + left);
+          const left = "$" + (task.budget - (task.spent || 0)).toFixed(2);
+          add(box, "p", taskTitle(pr, task) + " · " + (task.spent_unknown ? t("af_left_most", {left, count: task.spent_unknown}) : left));
         }
       }
       if (!box.childElementCount) add(box, "p", t("af_unlimited"));
