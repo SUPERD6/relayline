@@ -17,7 +17,7 @@ from test_ccx import FAKES
 from test_stop import StopEnv, wait_for
 from test_stop_kills_check import clean_up, recorded, still_alive
 
-from ccx import runners
+from ccx import guardrails, runners, wholejob
 from ccx import ledger, stop as stop_mod
 from ccx.cliparts import Invocation
 from ccx.config import Paths
@@ -250,12 +250,24 @@ class TestStopSaysSo(StopEnv):
         rec = wait_for(lambda: (r := self.record(rid)).get("state") == "stopped" and r)
         self.assertEqual([x["pid"] for x in rec["attempts"][-1]["left_running"]], [pid])
         self.assertIn(f"{pid} (", compact(rec)["needs_lead"])
+        # nor by whoever asks what it did, and its folder is not cleared away under that program
+        asked = {**rec, "run_id": "r-ask", "mode": "read", "ok": True, "kind": "ok", "state": "finished", "result": {"status": "done", "summary": "x"},
+                 "attempts": [{k: v for k, v in a.items() if k != "left_running"} for a in rec["attempts"]]}
+        told = compact(wholejob.carried(asked, rec))
+        self.assertEqual((told["kind"], told["work_run"]["run"]), ("user_stopped", rid))
+        self.assertIn(f"programs that run started were still running after it was stopped, ccx does not end them: {pid} (", told["needs_lead"])
+        failed = compact({**rec, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["off by one"]}})
+        self.assertIn("off by one", failed["needs_lead"])
+        self.assertIn(f"{pid} (", failed["needs_lead"])
+        p = Paths(self.hub)
+        self.assertTrue(guardrails._at_work(p, rec, p.runs / rid))
         rec["attempts"][-1].pop("left_running")
         self.assertNotIn("still running after it was stopped", compact(rec).get("needs_lead") or "")
         # asked again it does not say that there is nothing, until that is so
         self.assertEqual(self.said(rid, code=2)["left_running"]["others"][0]["pid"], pid)
         clean_up(self.work / "late.pid")
         self.assertTrue(wait_for(lambda: not pid_alive(pid)))
+        self.assertFalse(guardrails._at_work(p, self.record(rid), p.runs / rid))
         out = self.said(rid, code=2)
         self.assertIn("nothing to stop", out["why"])
         self.assertNotIn("left_running", out)

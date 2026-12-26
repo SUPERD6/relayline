@@ -177,6 +177,12 @@ def evidence(record: dict) -> dict:
             "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
 
 
+def left_behind(record: dict) -> list[str]:
+    """What a stop of this run did not reach (runners.still_at_work), or of the work it was asked about (wholejob.carried)."""
+    left = left_of([*ledger.attempts_of(record), *(record.get("work_left") or [])])
+    return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
+
+
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
     from .leadview import who_changed
@@ -364,12 +370,6 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
-    if left := left_of(ledger.attempts_of(record)):
-        # it was stopped, and these were out of reach (runners.still_at_work)
-        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
-            "programs it started were still running after it was stopped, ccx does not end them: "
-            + ", ".join(f"{n} ({name or '?'})" for n, name, _ in left[:3]) + (" ..." if left[3:] else "")
-            + ". Look at them first: they may still change files")
     if record.get("agent_not_proven"):
         out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):
@@ -416,6 +416,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
         out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
                              f"{record['fix_round_not_started']}. The person decides")[:300]
+    if left := left_behind(record):
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+            f"programs {'that run' if record.get('work_run') else 'it'} started were still running after it was stopped, ccx does "
+            f"not end them: {', '.join(left)}. Look at them first: they may still change files")
     if left := open_issues(record):                # found in an earlier run of the same work (ccx/wholejob.py)
         out["open_issues"] = {k: left.get(k) for k in ("run", "by", "issues")}
         note = (f"open_issues: the review of run {left.get('run')}, which this one goes on from, found problems and no "

@@ -43,7 +43,7 @@ ccx project close --apply --anyway   # although something is unfinished: that st
 ccx project reopen                   # gives it back
 ```
 
-- **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works, and while a late review is being made. Without `--anyway` it also
+- **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works or that was stopped while a program it had started goes on (Linux, macOS), and while a late review is being made. Without `--anyway` it also
   refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), one that stopped to ask something or before it was done (quota, a model that is full or not there, login, budget, time, a crash, or something on this computer) and nobody went on with, judged or set aside, a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
   queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read. With
   `--anyway` those stay where they are, the worktrees they need too.
