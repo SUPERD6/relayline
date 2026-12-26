@@ -98,16 +98,17 @@ def _in_words() -> tuple[re.Pattern, ...]:
     numbers = rf"\d[\d.]*(?::\d+)+(?:/\w+)?{stop}"                                     # `-p 3306:3306`, `-u 1000:1000`
     is_address = r"""\\?["']?(?:[a-z]:[\\/]|(?:[a-z]+=)?[a-z][a-z0-9+.-]*://)"""       # with the rest of a name: `-url=https://…`
     user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
-    auth = rf"""[^\s"'`\\,;|{end}]+"""
+    opens = r"""["'`\\(\u2018\u201c\u3000-\u303f\uff08]"""                                # quotes and brackets before a value
+    auth = rf"""{opens}*(?!{opens}|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    folder = r"(?!(?-i:(?<![A-Z_])PWD|(?<=OLD)PWD)=(?:[\\/.~$]|[a-z]:))"
     return tuple(re.compile(x, re.I) for x in (
-        r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
-        rf"(?<!pwd(?==[\\/.~$]))(?<!pwd(?==[a-z]:))={is_type}{value}",
-        rf"{option}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:[ \t]*=[ \t]*|[ \t]+{next_word}){value})",
+        folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
+        rf"={is_type}{value}",
+        rf"{option}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:[ \t]*=(?:[ \t]+{next_word})?|[ \t]+(?!=){next_word}){value})",
         rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'])?[ \t]*[=:][ \t]*(?:\\?["'])?{next_word}(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?!https?:|[&>]){next_word}"""
-        rf"""["'`]?{auth})?)""",
+        rf"""{word}authorization(?:\\?["'])?[ \t]*[=:][ \t]*(?:\\?["'])?(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{auth})?)""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
         *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
@@ -139,7 +140,7 @@ def without_keys(text: str) -> str:
 
 
 # a mask that is there already: all of a value but for marks, up to where the next thing begins
-_DONE = re.compile(rf"""(?:{_CALLED})?\[redacted\](?=[^\w\s]*(?:$|[{_CHINESE}])|[&;,][\w.-]+=|\\[nrt])""")
+_DONE = re.compile(rf"""(?:{_CALLED})?\[redacted\](?=[^\w\s]*(?:$|[{_CHINESE}])|&[\w.-]+=[^=]|\\[nrt])""")
 
 
 def _found(kind: re.Pattern, text: str):
