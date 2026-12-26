@@ -242,6 +242,7 @@ def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of, fixe
                 return {**left, "joined": bool(left.get("joined") and joined)}
             if not aside and (fix or its_own(run) and fixed(p, run) or review_status(run) in ("passed", "part", "not-independent", "mutual")):
                 return None
+        fix = fix and not aside                            # what was fixed is in the answer: the work before it is as it was
         if (p.runs / str(run.get("run_id")) / "undo.json").exists():
             joined = joined and bool((snapshot_of(p, run) or {}).get("chain_from"))
         else:
@@ -392,6 +393,7 @@ def note_before(p, record: dict, runs: list[dict], snap: dict, snapshot_of, fixe
     fixed = fixed or (lambda _, fix: bool(fix["pipeline"].get("passed")))
     try:
         left = _open_before(p, runs, bool(snap.get("chain_from")), bool(record.get("review_round") or its_own(record)), snapshot_of, fixed)
-        record["open_before"] = left or next(filter(None, (_open_before(p, group, False, False, snapshot_of, fixed) for group in asides)), None)
+        found = ((_open_before(p, group, False, False, snapshot_of, fixed), _ids(group)) for group in asides)       # (one may name what was open before it)
+        record["open_before"] = left or next((x for x, ids in found if x and x.get("run") in ids), None)
     except Exception as e:  # noqa: BLE001 — as said above
         record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"

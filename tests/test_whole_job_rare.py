@@ -172,6 +172,23 @@ class TestAMessageAnsweredInTheSession(Whole):
                 self.assertEqual((got["assessment"]["review"], got["open_issues"]["issues"]), ("issues", [FOUND]))
                 self.ccx("verify", got["run_id"], "--ok", "1")
 
+    def test_going_on_from_its_fix_round(self):
+        first = self.work_with_problems(review="issues,issues")["run_id"]
+        (self.log.parent / "fake-review-count").unlink(missing_ok=True)
+        self.answer(first, "s.py=s = 1", "issues,pass")
+        fix = max(self.rounds())
+        self.assertNotEqual(self.rec(fix)["resumed_from"], first)
+        got = self.on(fix, 1)
+        self.assertEqual((got["assessment"]["review"], got["open_issues"]["issues"]), ("issues", [FOUND]))
+
+    def test_what_went_on_from_it_was_reviewed_in_its_own_part_only(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        said = self.answer(first, "s.py=s = 1", "not-run")
+        self.edited(first)                                  # so the next one counts from its own start
+        self.assertEqual(self.on(said, 1)["assessment"]["review"], "part")
+        got = self.on(first, 2)
+        self.assertEqual((got["assessment"]["review"], got["files_before"]["files"]), ("part", ["s.py"]))
+
     def test_accepted_it_settles_nothing_of_the_work(self):
         first = self.work_with_problems("--review", "off")["run_id"]
         said = self.answer(first, "s.py=s = 1")

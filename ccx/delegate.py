@@ -1421,19 +1421,20 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     from .timeouts import told
     top = str(snap["repo"])
     left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
-    # what was there before a message was answered is of `runs`: neither named twice, nor held against the answer's own review
-    asides = [[{k: v for k, v in run.items() if k not in ("files_before", "files_before_error", "open_before")} for run in group] for group in asides]
-    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False)])
+    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False, aside=True)])
 
 
-def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool) -> list[tuple[str, set[str], bool]]:
-    """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run."""
+def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False) -> list[tuple[str, set[str], bool]]:
+    """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run. `aside`: a message
+    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review."""
     from .timeouts import changed_by, left_as_found, left_by
     left = []
     for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
         settled = run.get("mode") == "write" and _settled(run)
         if settled and not wholejob.is_side(run):   # (the answer to a message settles nothing but itself)
             break
+        if aside and run.get("mode") == "write":
+            settled = settled or _settled({k: v for k, v in run.items() if k not in ("files_before", "files_before_error", "open_before")})
         if run.get("mode") == "write":
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
@@ -1441,7 +1442,7 @@ def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool) -> list[tu
                     left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
                 joined = bool(own and own.get("chain_from"))
         # it took over (`--carry-on`), or the record of the one before it is gone
-        if (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
+        if not aside and (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):
             first = str(found.get("run"))
             left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
     return left
