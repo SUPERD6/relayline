@@ -1288,7 +1288,7 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
         takeover_run.held_to(record, spec, first)           # now, not when it stops: the run after this one goes by it too
 
 
-FOUND_THEN = "\n\nWhat a review of it had found by then, given to the agent of that time to fix:\n"
+FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
 
 
 def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "", start: str | None = None) -> str:
@@ -1317,7 +1317,8 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
     for x, where, found in asked:
         take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
-        parts.append(f"{FOUND_THEN if found else ASKED_THEN}{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+        head = f"\n\n{FOUND}\n" if found else ASKED_THEN
+        parts.append(head + x[:take] + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
