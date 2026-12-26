@@ -343,3 +343,40 @@ def test_a_shared_number_does_not_end_an_unrelated_note():
             f.write(json.dumps({"seq": 5, "by": "claude", "topic": "general", "text": text}) + "\n")
     memory.add(p, "prefer beta", by="claude", supersedes=1)
     assert "unrelated" in [e["text"] for e in memory.live_entries(p)]
+
+
+def test_interrupted_legacy_compact_does_not_bring_back_a_copy(monkeypatch):
+    p = paths()
+    memory.add(p, "prefer alpha", by="claude")
+    memory.compact(p)
+    with memory.open_append(memory._journal(p)) as f:
+        f.write('{"seq": 2, "text": "prefer alpha", "by": "claude"}\n')
+        f.write('{"seq": 3, "text": "prefer beta", "by": "claude", "supersedes": 1}\n')
+    def interrupt(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            memory.compact(p)
+    assert [e["seq"] for e in memory.live_entries(p)] == [3]
+    memory.compact(p)
+    assert [e["text"] for e in memory.search(p, ["alpha", "beta"])] == ["- prefer beta"]
+
+
+def test_legacy_equal_copy_with_shared_number_is_not_inferred(notes):
+    memory.add(notes, "alpha", by="claude")
+    with memory.open_append(memory._journal(notes)) as f:
+        f.write('{"seq": 2, "text": "unrelated"}\n{"seq": 2, "text": "alpha"}\n')
+        f.write('{"seq": 3, "text": "beta", "supersedes": 1}\n')
+    assert "unrelated" in [e["text"] for e in memory.live_entries(notes)]
+
+
+def test_reused_replacement_number_does_not_revive_an_archived_target(notes):
+    memory.add(notes, "alpha", by="claude")
+    memory.add(notes, "beta", by="claude", supersedes=1)
+    memory.compact(notes)
+    with memory.open_append(memory._journal(notes)) as f:
+        f.write('{"seq": 2, "text": "different"}\n{"seq": 3, "text": "alpha"}\n')
+    memory.add(notes, "gamma", by="claude", supersedes=1)
+    assert "alpha" in [e["text"] for e in memory.live_entries(notes)]

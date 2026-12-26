@@ -18,6 +18,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 from . import memory, oslock, tailread
@@ -227,27 +228,32 @@ def delta_text(root: Path, me: str, advance: bool = True, in_a_turn: bool = Fals
     new = memory.delta(ProjectPaths(root), me, advance=advance, later=marks)
     if not new:
         return ""
+    new.sort(key=lambda e: e["seq"])
     lines = [f"[ccx project {root.name}: new since your last session]"]
     to_me = re.compile(rf"Handoff (\S+) -> (?:{re.escape(me)}|any): .*\(full text: (\S+)\)$", re.S)
     if in_a_turn and (got := [m for e in new if e["topic"] == "handoff" and (m := to_me.match(e["text"]))]):
         lines.append(f"A handoff to you from {got[-1][1]} waits in {got[-1][2]}. Only if the person wants you to go on with that "
                      "work: read it first, and say in one line how far it got and what is next.")
     used += sum(len(s) + 1 for s in lines[1:])  # like the board, count the content after the heading
-    for i, e in enumerate(new):
-        line = f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}"
-        if budget is not None and used + len(line) > budget:
+    i = 0
+    for seq, group in groupby(new, key=lambda e: e["seq"]):
+        batch = list(group)  # A single cursor cannot stop between two notes sharing a number.
+        rows = [f"- #{seq} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}" for e in batch]
+        if budget is not None and used + len("\n".join(rows)) > budget:
             path = (root / ".ccx" / "journal.jsonl").resolve().as_posix()
             if i == 0:
                 # A busy board must not starve the journal. The reader may be in a different worktree.
-                size = max(32, min(160, budget - used - len(path) - 28))
-                line = f"- #{e['seq']}: {e['text'][:size]} … (full: {path})"
+                size = max(32, min(160, (budget - used - len(path)) // len(batch) - 28))
+                rows = [f"- #{seq}: {e['text'][:size]} …" for e in batch]
+                rows[-1] += f" (full: {path})"
             else:
-                lines.append(f"… {len(new) - i} more unread project notes next turn (from #{e['seq']} in {path})")
+                lines.append(f"… {len(new) - i} more unread project notes next turn (from #{seq} in {path})")
                 if marks:
                     marks = [partial(marks[0], new[i - 1]["seq"])]
                 break
-        lines.append(line)
-        used += len(line) + 1
+        lines.extend(rows)
+        used += sum(len(row) + 1 for row in rows)
+        i += len(batch)
     if budget is not None and marks:
         if later is None:
             marks[0]()
