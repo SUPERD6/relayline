@@ -456,7 +456,7 @@ def test_a_command_in_one_line_is_shown_as_a_line(tmp_path, line):
 
 
 KEPT = ["./run.sh", "node", "--use-token x", "-c", "--name", "it's", 'say "a b"', "A='token=\"x' ./b.sh", 'token="x', "Authorization:", "-p",
-        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example/p?token=x", "y" * 40 + 'token=x"', 'c"',
+        "Authorization: Digest", "-u", "me:x", "TOKEN=x", "--key x", "mysql", "https://me:pw@h.example.com/p?token=x", "y" * 40 + 'token=x"', 'c"',
         'token="b p://x",c@./run.sh', 'token="b p://x"']
 TAKEN = [["--password=q1 q2"], ["--api-key=q1 q2"], ["--header=Authorization: Digest q1 q2"], ['--token=q1 "q2'], ["--secret=q1, q2"],
          ["--credentials", "q1 q2"], ["--authorization", "q1 -p q2"], ["--key", "q1 'q2"], ["--header", "X-Auth-Key: q1 q2"], ["--key=q1,q2"]]
