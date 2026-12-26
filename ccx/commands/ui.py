@@ -79,7 +79,8 @@ def _serve(p, project, days: float, a) -> int:
         return 0
     chat, made_up = getattr(a, "chat", False), getattr(a, "demo", False)
     here = _opened_in(getattr(a, "project", None)) if chat and not made_up else None
-    if sys.stderr is None:                # opened from the desktop icon: no terminal to say anything in
+    quiet = sys.stderr is None            # opened from the desktop icon: no terminal to say anything in
+    if quiet:
         try:
             p.state.mkdir(parents=True, exist_ok=True)
             sys.stdout = sys.stderr = open(p.state / "ui-window.log", "w", encoding="utf-8", buffering=1)
@@ -87,9 +88,11 @@ def _serve(p, project, days: float, a) -> int:
             pass
     srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None),
                 api=lambda: _chat(p, made_up, here) if chat else _interface(p))
-    print(f"ccx ui: {srv.url}", flush=True)
-    print(f"next: open {srv.url} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr,
-          flush=True)
+    at = srv.url.partition("#")[0] if quiet else srv.url      # a file that stays gets the bare address: the page is opened from here
+    print(f"ccx ui: {at}", flush=True)
+    kind = " --chat" if chat else " --workbench" if workbench else ""
+    print(f"next: if no window opened, click the icon again, or type ccx ui{kind} in a terminal" if quiet else
+          f"next: open {at} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr, flush=True)
     print(("the chat page (experimental) on made-up data: nothing there starts an AI or costs anything" if chat and made_up else
            "the chat page (experimental): a job starts, and uses your quota, once you have seen who would do it and clicked" if chat else
            "the workbench (experimental): a reply, an accept or a return is previewed and written on a second click; "
