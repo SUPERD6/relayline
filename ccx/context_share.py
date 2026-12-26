@@ -20,6 +20,7 @@ Formats read (checked against real files, 2026-10-25):
     todo_write (todos)."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -760,7 +761,7 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
     began, disk = dict(cur), dict(cur)  # a save in the middle of a turn must not move another tool's cursor: `disk` is what is there
 
     def save(agent: str, part: dict) -> None:
-        disk[agent] = part
+        disk[agent] = copy.deepcopy(part)      # as it is now: what is still read into it may hold whole replies
         _save_cursor(cf, disk)
     lines, now, subs = [], time.time(), None
     for agent in shared() if others is None else others:
