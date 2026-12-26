@@ -616,7 +616,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
      Any unconfirmed stop gives exit 2. Follow each `hint`. On Linux and macOS a run that had already been stopped or cut
      off is under `stop_unknown` too while a program it started still runs on this computer (`left_running.others`, with
-     the limits given there), each time you ask (#2078). So is one that went on with another agent after a limit, for what
+     the limits given there), each time you ask (#2078). So is one that may write and went on with another agent after a limit, for what
      the first had left running. A server that a run left when it ended by itself is not. `note` says when ccx could not
      look at all programs. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
