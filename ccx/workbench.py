@@ -45,7 +45,7 @@ def _dict(x) -> dict:
 
 
 def _text(x, limit=2000) -> str:
-    return viewdata._clip(str(x or ""), limit)
+    return viewdata._clip(viewdata.said(x), limit)
 
 
 def _modified(path):
@@ -226,6 +226,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
            "model": _text(worker.get("model") or rec.get("model"), 128), "mode": rec.get("mode") or item.get("mode"),
            "facts": facts}
     if pending := queue.open_question(item):
+        pending = queue_decisions.shown(pending)
         # A new question is news even when the person has seen this piece before.
         row.update(key=_digest(pid, "question", pending["id"]),
                    status=status if status in ("conflict", "rework") else "asks", actions=[],
@@ -319,6 +320,8 @@ class Entry:
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
         result, review = _dict(rec.get("result")), review_of(rec)
+        check = _dict(rec.get("check"))
+        check = viewdata.check_view(check and {**check, "tail": viewdata.said(check.get("tail"))})         # before it is cut there
         verdict = self.verdict or {}
         related = []
         for other in entries.values():
@@ -334,8 +337,9 @@ class Entry:
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
                 "files": (result.get("files_changed") or [])[:viewdata.JUDGE_FILES_MAX],
-                "verification": _text(result.get("verification")), "check": viewdata.check_view(_dict(rec.get("check"))),
-                "reviewer": _text(review.get("by")), "issues": (review.get("issues") or [])[:50],
+                "verification": _text(result.get("verification")),
+                "check": check and {k: viewdata.said(v) if isinstance(v, str) else v for k, v in check.items()},
+                "reviewer": _text(review.get("by")), "issues": [viewdata.said(x) if isinstance(x, str) else x for x in (review.get("issues") or [])[:50]],
                 "note": _text(verdict.get("note")), "reason": verdict.get("reason"),
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
