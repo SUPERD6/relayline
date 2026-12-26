@@ -88,7 +88,7 @@ def _begun_key(text: str, at: int) -> int:
     number, a time, a name; then a blank line is none to look at either. Of the words after it nothing is taken."""
     def words(s: str) -> str:
         return re.sub(r"[\W\d_]+", " ", s).strip()
-    end, begun, put, other = at, False, "", 0            # put: the words that stood before its lines; other: rows since the last
+    end, begun, put, short, other = at, False, "", "", 0            # put: the words that stood before its lines; other: rows since the last
     stop = following.start() if (following := _PEM_FIRST.search(text, at)) else len(text)
     while at < stop and other <= 4:                     # a header and a blank line may come first
         m = _ROW.match(text, at, stop)
@@ -109,10 +109,9 @@ def _begun_key(text: str, at: int) -> int:
         last = _END_OF_KEY.fullmatch(row)
         if last and begun and words(last["before"]) == put:
             return m.start(1) + last.end("v")
-        if (last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])):
-            end = m.start(1) + last.end("v")
-            if not (n := _ROW.match(text, at, stop)) or not n[1].startswith(row.rstrip()):
-                return end                              # all of a key that is there, not what stands before each line of it
+        if (last and not begun and m.start(1) > m.start() and not re.search(r"[0-9]|[A-Za-z]{2}", last["before"]) and _MIXED.search(last["v"])
+                and row.startswith(short)):             # all of a key that is there, or what stands before each line of it
+            end, short = m.start(1) + last.end("v"), row.rstrip()
         if begun and first < len(row) and words(row) != put:
             break
         other += 1

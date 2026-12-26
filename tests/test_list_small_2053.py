@@ -427,6 +427,9 @@ def test_a_key_in_code_on_one_line_and_in_narrow_lines():
                  f"{HEAD.format('')},{','.join(lines)}",
                  f"{HEAD.format('')} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF {' '.join(lines)} was not accepted"):
         assert not shown(lines, without_keys(text)), without_keys(text)
+    for name in ("L{}: ", "Task{}: ", "L{} | "):         # another one before each line, and a blank line first
+        rows = [name.format(i + 10) + x for i, x in enumerate([HEAD.format(""), "", *lines])]
+        assert not shown(lines, without_keys("\n".join(rows))), without_keys("\n".join(rows))
     for before in PREFIXES:
         lines = lines_of(148, 24)
         left = without_keys("\n".join(before + x for x in [HEAD.format(""), *lines]))
