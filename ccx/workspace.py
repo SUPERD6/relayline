@@ -1238,8 +1238,9 @@ def _index_tree(top: Path) -> str | None:
     if rc != 0 or not real:
         return None
     src = Path(real) if Path(real).is_absolute() else top / real
-    d = tempfile.mkdtemp(prefix="ccx-index-")
+    d = ""
     try:
+        d = tempfile.mkdtemp(prefix="ccx-index-")
         if src.is_file():
             shutil.copy2(src, Path(d) / "index")
         r = subprocess.run([git_exe(top), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
@@ -1249,7 +1250,8 @@ def _index_tree(top: Path) -> str | None:
     except OSError:
         return None
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        if d:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _unborn(snap: dict) -> bool:
@@ -3430,7 +3432,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     restaged = {}
     if piece is None and ends and _git(repo, "rev-parse", "HEAD")[1] == snap.get("head"):         # `git add -A`, say, of what it did not write
         with suppress(OSError, subprocess.CalledProcessError):
-            restaged = undoback.staged_by_runs(repo, index_start, snaps[ended_by[-1]].get("end_index"), lambda names: _undo_index(repo, names))
+            restaged = undoback.staged_by_runs(repo, of_group, lambda names: _undo_index(repo, names))
             restaged = {n: x for n, x in restaged.items() if n not in {*restore, *unstage, *joined_in, *left}}
     planned = [x for x in unstage if x not in unknown and x not in folders]
     # Include entries left alone after the run and entries outside --piece. Their paths are still in the index.
@@ -3539,6 +3541,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["warning"] += f". Folders now occupy these staged paths, so --apply refuses: {_names(folders)}"
     if conflicts:
         out["warning"] += f". --apply refuses, because putting these back would remove a git index entry that is to stay: {_names(conflicts)}"
+    if restaged and "warning" in out:
+        out["warning"] += f". The run staged these files besides its own; what was staged of them before is staged again, the files stay as they are: {_names(sorted(restaged))}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "

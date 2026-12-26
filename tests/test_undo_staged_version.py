@@ -100,6 +100,31 @@ def test_staged_between_two_rounds_of_the_same_work(proj):  # noqa: F811
     assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
 
 
+@pytest.mark.parametrize("adds", [False, True])
+def test_staged_between_two_rounds_of_a_file_that_the_work_never_touches(proj, adds):  # noqa: F811
+    """With `git add -A` in the second round, too: what the person had staged is as far back as it goes."""
+    start(proj)
+    proj.put({"b.txt": b"b\n", "c.txt": LINES})
+    proj.git("add", "b.txt", "c.txt")
+    proj.git("commit", "-qm", "b, c")
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = staged(proj, "c.txt")
+    write(proj, "open('b.txt','w').write('B')" + ("; import subprocess; subprocess.run(['git','add','-A'])" if adds else ""),
+          "resume", run, "--mode", "write", "--review", "off", "go on")
+    assert (staged(proj, "c.txt") == held) is not adds
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and (proj.work / "b.txt").read_bytes() == b"b\n", out
+    assert staged(proj, "c.txt") == held and "mine" in held and (proj.work / "c.txt").read_bytes() == LINES, out
+
+
+def test_no_room_for_a_copy_of_the_index_costs_no_undo(proj, monkeypatch):  # noqa: F811
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("tempfile.mkdtemp", full)
+    assert workspace._index_tree(proj.work) is None
+
+
 @pytest.mark.parametrize("where", [10, 30])
 def test_a_file_that_git_did_not_track_before(proj, where):  # noqa: F811
     proj.put({"notes.txt": LINES})
@@ -124,6 +149,8 @@ def test_the_run_staged_a_file_that_it_did_not_write(proj):  # noqa: F811
     was = (proj.work / "a.txt").read_bytes()
     run = write(proj, "open('b.txt','w').write('B'); import subprocess; subprocess.run(['git','add','-A'])")
     assert proj.git("ls-files", "-s") != held
+    code, out = undo(proj, run)
+    assert "staged again" in out["warning"] and "a.txt" in out["warning"], out
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == was and proj.git("ls-files", "-s") == held, out
 
