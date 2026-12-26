@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import ledger, notin, workspace
 from .gitpaths import _owner
-from .wholejob import is_side, parent, speaks
+from .wholejob import asked_about, is_side, parent, speaks
 
 
 def side_derived(rid, observed):
@@ -58,6 +58,14 @@ def checkpoint(rec):
         return (str(base), state, sig)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
         return ("", "unknown", "")
+
+
+def _line(rid: str, observed) -> list[dict]:
+    """The run and what it goes on from, oldest first: another run of the same step is not what it is about."""
+    line = [rid]
+    while isinstance(before := parent(observed[line[-1]][1]), str) and before in observed and before not in line:
+        line.append(before)
+    return [observed[i][1] for i in reversed(line)]
 
 
 def same_work(observed):
@@ -116,10 +124,7 @@ def same_work(observed):
             if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         if latest:                       # a question asked after the work does not speak for it
-            asked = [latest]             # and what it goes on from: another run of the same step is not what it is about
-            while isinstance(before := parent(observed[asked[-1]][1]), str) and before in observed and before not in asked:
-                asked.append(before)
-            work = speaks([observed[i][1] for i in reversed(asked)])
+            work = speaks(_line(latest, observed))
             latest = work["run_id"] if work else latest
         found.append((group, latest))
     return derived, found
@@ -148,10 +153,8 @@ def protect(rows, observed, runs):
         if len(group) < 2:
             continue
         target = next((e for e in entries if e.row["run_id"] == latest), None)
-        seen = set()
-        while target is not None and target.dropped and latest not in seen:          # what it asked about stands for the group
-            seen.add(latest)
-            latest = parent(observed[latest][1])
+        if target is not None and target.dropped and (work := asked_about(_line(latest, observed))):          # that stands for the group
+            latest = work["run_id"]
             target = next((e for e in entries if e.row["run_id"] == latest), None)
         running = sorted(i for i in group if observed[i][1].get("state") == "running")
         for entry in entries:

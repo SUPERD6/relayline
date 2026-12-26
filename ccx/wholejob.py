@@ -107,9 +107,14 @@ def _earlier(p, rec: dict, up=parent):
         before = up(run)
 
 
+def asked_about(runs: list[dict]) -> dict | None:
+    """Of the runs of one job, oldest first: the work that the last one asked about."""
+    return _last_work(reversed(runs[:-1]), runs[-1])
+
+
 def speaks(runs: list[dict]) -> dict | None:
     """Of the runs of one job, oldest first: the one its state is read from when that is not the last. None: the last."""
-    return _last_work(reversed(runs[:-1]), runs[-1]) if runs and only_looked(runs[-1]) else None
+    return asked_about(runs) if runs and only_looked(runs[-1]) else None
 
 
 def _work(p, rec: dict) -> dict | None:

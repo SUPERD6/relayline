@@ -212,9 +212,10 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
     status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
     # a question that waits or broke off, about work that was judged since: that dropped it, and the work speaks for itself
-    dropped = status in ("asks", "quota", "blocked", "partial") and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own)
+    dropped = (status in ("asks", "quota", "blocked", "partial", "stale", "rework") and not queue.open_question(item)
+               and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own))
     if dropped:
-        status = "history"
+        status, actions = "history", []
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:

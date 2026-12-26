@@ -224,6 +224,24 @@ class TestAQuestionThatStopped(Whole):
                         self.assertEqual(rows[first]["status"], "rework")
                         ledger.write_record(self.p.runs / first, rec)
 
+    def test_the_work_stands_for_questions_in_a_row(self):
+        """One was answered, the next one stopped, then the work was judged: that is what is left to see, and what a later review finds in it."""
+        rows = lambda: {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+        for status, more in (("blocked", {}), ("quota", {}), ("quota", {"kind": "user_stopped", "stop_requested": True})):
+            with self.subTest(status, **more):
+                first = self.work_with_problems(review="pass", write=f"{status}{len(more)}.py=x = 1")["run_id"]
+                answered = self.ask_about(first)["run_id"]
+                asked = self.stopped(answered, status)
+                ledger.write_record(self.p.runs / asked, {**self.rec(asked), **more})
+                self.assertNotEqual(rows()[asked]["status"], "history")
+                self.ccx("verify", first, "--ok", "1")
+                now = rows()
+                self.assertEqual([(now[i]["status"], now[i]["actions"]) for i in (first, answered, asked)], [("accepted", []), ("history", []), ("history", [])])
+                rec = self.rec(first)
+                ledger.write_record(self.p.runs / first, {**rec, "fix_round_not_started": "x", "review": {
+                    "by": "claude", "verdict": "issues", "issues": ["[must] x"], "late": True, "at": time.time() + 60}})
+                self.assertEqual(rows()[first]["status"], "rework")
+
     def test_a_question_that_was_stopped(self):
         """Nothing waits for the person then, and the button is there all the same: so are the problems."""
         first = self.work_with_problems("--worktree")["run_id"]
