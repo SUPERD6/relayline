@@ -261,7 +261,7 @@ say why.
 |---|---|---|
 | `defaults.timeout_sec` (1800) | per-attempt timeout ([timeouts](timeouts.md)) | Shipped |
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
-| `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
+| `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled`; once it is certain that all of it is over another agent of `defaults.crash_fallback` goes on ([details](timeouts.md#stall-detection-experimental-off-by-default)) | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
 | `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |

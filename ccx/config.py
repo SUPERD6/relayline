@@ -313,7 +313,7 @@ def module_names() -> set[str]:
     return {*MODULES, *modules.available(module_roots(p)), *modules_agreed(p)}
 
 
-MODULE_DAILY_USD = 1.0                   # as the shipped providers; [pay_per_token.<name>] daily_usd changes it
+DAILY_USD = 1.0                          # of an agent billed per token whose settings name no daily_usd
 BUILT_IN = DELEGATE_AGENTS
 MODULES = modules_on()
 MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
@@ -369,7 +369,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     for name, module in (MODULES if str(p.hub) == MODULES_HUB else {}).items():     # its own read / write arguments; the person's files go over them
         cfg.setdefault("permissions", {})[name] = copy.deepcopy(module["permissions"])
         if module["billing"] == "per_token":
-            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": MODULE_DAILY_USD}
+            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": DAILY_USD}
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
@@ -543,12 +543,21 @@ def provider_of(cfg: dict, agent: str) -> dict | None:
     return (cfg.get("providers") or {}).get(agent)
 
 
+def _billing(cfg: dict, agent: str) -> dict | None:
+    pv = provider_of(cfg, agent)
+    return (cfg.get("pay_per_token") or {}).get(agent) if pv is None else pv
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
-    daily_usd for an agent billed per token by itself (dsh). None = no cap (subscription agents)."""
-    pv = provider_of(cfg, agent) or ((cfg.get("pay_per_token") or {}).get(agent)) or {}
-    cap = pv.get("daily_usd")
-    return None if cap is None else float(cap)
+    daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
+    (subscription agents)."""
+    own = _billing(cfg, agent)
+    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+
+
+def daily_cap_written(cfg: dict, agent: str) -> bool:
+    return "daily_usd" in (_billing(cfg, agent) or {})
 
 
 def unknown_run_usd(cfg: dict, agent: str) -> float:

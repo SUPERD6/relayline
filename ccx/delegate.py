@@ -3054,7 +3054,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-        stuck = _stuck(req, oc, status, cheap_dispatch)
+        beside = takeover.not_over(oc, ended, cfg) if takeover.fell_silent(oc) and not stop_file.exists() else None
+        stuck = not beside and _stuck(req, oc, status, cheap_dispatch)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
@@ -3069,9 +3070,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
-        if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
-            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if takeover.refused_login(oc) else {})}
-            stay, left = stays, None if stays else takeover.still_running(*ended)
+        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
+            stay = "; ".join(filter(None, (stays, beside)))
+            left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)
             fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too
             next_prompt = takeover_prompt(oc) if fb and not held else None
@@ -3088,8 +3090,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
             if held:
                 oc, stay = _git_stop(oc, record), gitconfig.said_held(record["git_held"])
-                if left:                # it may be what changed them, and may do so again after the person has looked
-                    stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
+                if left or beside:      # it may be what changed them, and may do so again after the person has looked
+                    stay = f"{beside or takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
                 p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
             takeover.nobody_went_on(record, {**note, "not_switched": not_switched})
