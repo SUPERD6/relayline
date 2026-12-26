@@ -11,7 +11,7 @@ from .. import repofiles  # noqa: F401  fills holds.fingerprints and holds.now_t
 from ..lang import LANGS, current, say
 from ..lead import a_person
 from .common import _out
-from .list_on import allowed
+from .list_on import allowed, not_allowed
 
 
 def _clean(x):
@@ -60,9 +60,10 @@ def _may_change(a, folders: list[str]) -> int:
         if said is None and not a_person():
             raise ValueError(f"only the person can say yes: ask them to type `{firstchange.line(folder)}` in a terminal")
         if said == "" or firstchange.yes_typed(folder):
+            before = not_allowed()
             firstchange.settle(folder)
             yes.append(folder)
-            on += [folder] if allowed(Path(folder)) else []
+            on += [folder] if allowed(before) else []
     _out({"may_change": [holds.plain(x) for x in yes], "not_agreed": [holds.plain(x) for x in asked if x not in yes],
           "next": "send the job again" + ("; what is on a list goes on by itself" if on else "") if yes else "nothing changed"})
     return 0 if len(yes) == len(asked) else 2

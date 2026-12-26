@@ -969,7 +969,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         from .delegation import Doing, done_before
         name = same_task.key_of({**it, "mode": m["mode"], "mode_source": m["source"]}, root)
         last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
-        if last and any(last[0] in (x.get("run"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
+        if last and any(last[0] in (x.get("run"), x.get("live"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
             last = None                    # another piece of this list, in the same words: it is meant
         before = done_before(p, last)
         try:

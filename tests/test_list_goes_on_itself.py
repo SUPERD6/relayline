@@ -81,6 +81,15 @@ class AnAnswer(_TheList):
             said = self.ccx("held", str(self.work.parent), "--kind", "first", "--ok")[1]        # one yes for all below it
         self.assertEqual((said["next"], self.status(one), self.asked("one")), ("send the job again; what is on a list goes on by itself", "unverified", 1), said)
 
+    def test_a_yes_for_another_project_is_none(self):
+        """Its list waits as before: neither tried again nor said to go on."""
+        self.asking()
+        with mock.patch.object(firstchange, "needed", lambda cwd: True), mock.patch.object(list_on, "news", side_effect=AssertionError), \
+                mock.patch.object(nod, "look_again", side_effect=AssertionError) as again:
+            self.assertEqual(list_on.not_allowed(), [self.work.resolve()])
+            self.assertFalse(list_on.allowed(list_on.not_allowed()))
+            again.assert_not_called()
+
     def test_a_new_yes_after_a_stop_is_no_start(self):
         def anew(one):
             nod.stopped(self.work)
