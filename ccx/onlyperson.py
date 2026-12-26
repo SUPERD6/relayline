@@ -4,7 +4,8 @@ project's files, and clearing files or records away.
 A sub-agent ccx started can type any ccx command. The ones in TABLE are not done for it: what it asked for is kept in
 `<hub>/ccx/only-person/<id>.json`, and ccx/waiting.py shows it to the person with the line to type if they agree. A leading
 AI at the person's own terminal cannot be told from the person for certain, so it is not stopped: what it did is written to
-`done.jsonl` there, and the next session's start tells the person (`to_tell`). None of this holds a program that sets out
+`done.jsonl` there, and the next session's start tells the person (`to_tell`). What it asks for and ccx never does for it, a merge
+into a protected branch by `ccx autonomy merge`, waits on the same list (`leave`). None of this holds a program that sets out
 to pass ccx by (docs/threat-model.md).
 
 "yes" is a word said for the person or for the lead who judges the work: it is not kept, and only a sub-agent that is
@@ -328,6 +329,24 @@ def _through(a, argv: list[str], run) -> int:
     return 0 if code == LOOKED else code
 
 
+def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
+    """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
+    with what speaks `against` it. False: it could not be."""
+    from types import SimpleNamespace
+    row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
+    said = [printed.one_line(x, 160) for x in against[:5]] + ([f"{len(against) - 5} more (`ccx autonomy merge {about[0]}`)"] if len(against) > 5 else [])
+    return _keep(p, {**row, "about": about, "against": "; ".join(said)}, "", who_types())
+
+
+def settled(p, runs: set[str]) -> None:
+    """These were taken in, whatever line did it: nothing about them waits any more (`leave`). A run that went on
+    from one after it was asked for is not known here: that request goes by itself after DAYS."""
+    for row in waiting(p)[0]:
+        if isinstance(about := row.get("about"), list) and any(isinstance(x, str) and x in runs for x in about):
+            with contextlib.suppress(OSError):
+                _file(p, row["id"]).unlink(missing_ok=True)
+
+
 def did(line: str, ok: bool = True) -> None:
     """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
@@ -428,7 +447,8 @@ def waiting(p) -> tuple[list[dict], int]:
             row = json.loads(f.read_text(encoding="utf-8"))
             if not (row["what"] in WORDS and row["id"] == f.stem and isinstance(row["line"], str | None)
                     and (row["line"] is None or _whole(row["line"]))
-                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))):
+                    and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))
+                    and isinstance(row.get("against", ""), str)):
                 raise ValueError("not a request")
             if time.time() - _then(row["at"]) < DAYS * 86400:
                 out.append(row)

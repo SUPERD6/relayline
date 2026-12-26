@@ -434,7 +434,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
         autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
 
     def by_hand() -> str:
-        return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
+        return (f"{autonomy.by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
                 f"`{_by_hand_said(it)}`")
 
     keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)

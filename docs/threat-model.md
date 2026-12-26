@@ -132,7 +132,8 @@ desktop.
   session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or face before these, but
   for naming another AI or model
   ([person check](grants.md#person-check-windows-hello), experimental, off by default). When nobody answers that window, what the AI
-  asked for is listed under "waiting for you" as above.
+  asked for is listed under "waiting for you" as above. So is a merge into a protected branch that it asks for with
+  `ccx autonomy merge --apply`, which never does that itself.
 - **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
   recognizes.
 - **What a repository brings:** the `mode`, `review`, `worktree` and `check` in its `.ccx/roles.toml` never make a run looser
