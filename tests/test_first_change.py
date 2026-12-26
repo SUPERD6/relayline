@@ -287,6 +287,34 @@ class TestCommands(AdapterEnv):
             self.assertRegex(r.stdout + r.stderr, "--kind first --ok")
         self.assertEqual(len(self.calls()), n)
 
+    def test_a_task_from_a_pipe_waits_too_and_arrives_whole_after_the_yes(self):
+        text = "add half.py\n第二行 \"quoted\" $HOME\n"
+        behind = [*WRITE[:1], "--bg", "--wait", "90", *WRITE[1:-1], "-"]
+        r = self.ccx(*behind, stdin=text)
+        self.assertRegex(r.stdout + r.stderr, "--kind first --ok")
+        self.assertEqual(self.calls(), [])
+        self.agreed()
+        r = self.ccx(*behind, stdin=text)
+        self.assertEqual(json.loads(r.stdout)["status"], "done", r.stdout + r.stderr)
+        self.assertIn("第二行 \"quoted\" $HOME", self.calls()[-1]["prompt"])
+
+    def test_nobody_is_asked_for_a_follow_up_that_is_not_there(self):
+        self.agreed()
+        first = json.loads(self.ccx(*WRITE).stdout)["run_id"]
+        with mock.patch.object(onlyperson, "first_change", side_effect=AssertionError("asked")), mock.patch.dict(os.environ, self.env), \
+                mock.patch("sys.stdin") as sits, contextlib.chdir(self.work), mock.patch.object(sys, "argv", ["ccx"]):
+            sits.isatty.return_value = True
+            with self.assertRaises((ValueError, SystemExit)) as e:
+                raise SystemExit(cli.main(["resume", "--bg", first, "-"]))
+        self.assertNotIn(e.exception.args, ((0,), (None,)))
+
+    def test_nobody_is_asked_for_a_check_that_cannot_run(self):
+        for argv in (("way", "--preset", "code", "--yes"), ("way", "--yes")):
+            r = self.ccx(*argv, "--from", "claude", "--check", "echo 'a\necho b", "add a line to it")
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("cannot run every line", r.stdout + r.stderr)
+            self.assertNotIn("--kind first", r.stdout + r.stderr)
+
     def test_a_list_of_pieces(self):
         self.assertEqual(self.ccx("q", "add", "add a line", "--to", "codex", "--mode", "write").returncode, 0)
         r = self.ccx("q", "run")
@@ -315,6 +343,8 @@ class TestCommands(AdapterEnv):
 
 @pytest.mark.usefixtures("asked")
 class TestConnected(JobsEnv):
+    agreed = False
+
     def test_an_ai_connected_over_mcp_is_told_who_can_say_yes_and_goes_on_after(self):
         self.env.pop("PYTHONPATH", None)
         c = self.client("write")

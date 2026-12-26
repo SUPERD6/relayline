@@ -313,7 +313,7 @@ def module_names() -> set[str]:
     return {*MODULES, *modules.available(module_roots(p)), *modules_agreed(p)}
 
 
-MODULE_DAILY_USD = 1.0                   # as the shipped providers; [pay_per_token.<name>] daily_usd changes it
+DAILY_USD = 1.0                          # of an agent billed per token whose settings name no daily_usd
 BUILT_IN = DELEGATE_AGENTS
 MODULES = modules_on()
 MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
@@ -369,7 +369,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     for name, module in (MODULES if str(p.hub) == MODULES_HUB else {}).items():     # its own read / write arguments; the person's files go over them
         cfg.setdefault("permissions", {})[name] = copy.deepcopy(module["permissions"])
         if module["billing"] == "per_token":
-            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": MODULE_DAILY_USD}
+            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": DAILY_USD}
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
@@ -543,12 +543,25 @@ def provider_of(cfg: dict, agent: str) -> dict | None:
     return (cfg.get("providers") or {}).get(agent)
 
 
+def billing_table(cfg: dict, agent: str) -> dict | None:
+    """What the settings say of an agent billed per token; None: no such entry. One that is no table is refused."""
+    pv = provider_of(cfg, agent)
+    own, table = ((cfg.get("pay_per_token") or {}).get(agent), "pay_per_token") if pv is None else (pv, "providers")
+    if own is not None and not isinstance(own, dict):
+        raise ValueError(f"[{table}] {agent} = {own!r} is not a table: write [{table}.{agent}] with daily_usd = <USD> under it, or take the line out")
+    return own
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
-    daily_usd for an agent billed per token by itself (dsh). None = no cap (subscription agents)."""
-    pv = provider_of(cfg, agent) or ((cfg.get("pay_per_token") or {}).get(agent)) or {}
-    cap = pv.get("daily_usd")
-    return None if cap is None else float(cap)
+    daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
+    (subscription agents)."""
+    own = billing_table(cfg, agent)
+    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+
+
+def daily_cap_written(cfg: dict, agent: str) -> bool:
+    return "daily_usd" in (billing_table(cfg, agent) or {})
 
 
 def unknown_run_usd(cfg: dict, agent: str) -> float:

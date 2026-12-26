@@ -150,7 +150,7 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
         if n + 1 < len(had) and x["end"] in LEFT and not (full_ones and x["end"] == "capacity"):
             left.append(how_left(x))
     left += [f"{m} was at capacity" for m in moves if m.split(":")[0] not in [x["agent"] for x in had]]
-    here = sum(x["end"] in ("quota", "error", "login") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
+    here = sum(x["end"] in ("quota", "error", "login", "stalled") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
     for name, end in (("quota_fallback", "quota"), ("takeover", "error")):                          # a record of before that list
         if (move := entry(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
             left.append(how_left({"agent": move.get("from"), "end": end}))
@@ -173,7 +173,8 @@ def move_note(res: dict) -> str | None:
     if quota_reassigned(res):
         return f"reassigned {fallback['from']}→{fallback['to']} (quota)"
     if (res.get("takeover") or {}).get("to"):
-        return f"{res['takeover']['from']} {'was logged out' if res['takeover'].get('logged_out') else 'stopped midway'}, {res['takeover']['to']} went on"
+        from .takeover_run import how_noted
+        return f"{how_noted(res['takeover'])}, {res['takeover']['to']} went on"
     if crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
                         and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
         return f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)"
@@ -210,7 +211,8 @@ def receipt_notes(res: dict) -> list[str]:
     took = res.get("takeover") or {}
     for x in (took, took.get("then") or {}):
         if x.get("not_switched"):
-            notes.append(f"{x['from']} {'was logged out' if x.get('logged_out') else 'stopped midway'}; {x['not_switched']}")
+            from .takeover_run import how_noted
+            notes.append(f"{how_noted(x)}; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
     if res.get("went_on"):

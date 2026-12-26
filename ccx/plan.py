@@ -66,7 +66,6 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     # that leaves none (_switch_candidates, no_switch_reason; #1199 step 4).
     eligible_agents = ready_agents or agents
     agents = eligible_agents + [ag for ag in agents if ag not in eligible_agents]
-    opts = cfg.get("quota") or {}
     # nearly used up, and then for real money: never picked, whatever quota.routing says, unless the person agreed
     over = {ag: got for ag in agents if (got := available.over_plan(p, cfg, ag))}
     held = {ag for ag, (paid, _, _) in over.items() if overflow.held(paid)}
@@ -80,7 +79,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
         if ag in (given or {}):
             wins = {"given": {"used": given[ag], "projected": given[ag]}}
         hit = [w for w in wins.values() if w.get("used") is not None and
-               quota.is_tight(w, float(opts.get("avoid_above", 0.8)))]
+               quota.is_tight(w, quota.avoid_above(cfg))]
         if hit:
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),
@@ -166,7 +165,7 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif used_up := daymoney.left(p, cfg, ag)[1]:
             today = True
-            why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
+            why = why or used_up + ("" if daymoney.TILL_READ in used_up else "; raise it, wait until tomorrow, or pick another agent")
         else:
             keep.append(spec)
     if not keep:

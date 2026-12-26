@@ -1,5 +1,6 @@
-"""The person's own PRIVATE GitHub repository, through the `gh` CLI: shared by the board's fallback (ccx/board.py)
-and the task intake (ccx/intake.py). Every write goes only to a repository that `gh repo view` says is PRIVATE."""
+"""The person's own PRIVATE GitHub repository, through the `gh` CLI: shared by the board's fallback (ccx/board.py),
+the task intake (ccx/intake.py) and `ccx report --publish` (ccx/publish.py). Every write goes only to a repository that
+`gh repo view` says is PRIVATE."""
 from __future__ import annotations
 
 import re

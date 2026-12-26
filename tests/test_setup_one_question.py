@@ -54,6 +54,22 @@ class SetupQuestions(Env):
             self.assertIn(want, joined)
         self.assertNotIn("recommended settings", joined)
 
+    def test_a_hub_of_this_shell_only_is_not_made_the_permanent_one(self):
+        f, mine = config.user_config_file(), self.hub.parent / "mine"
+        for kept in (None, f"hub = '{mine}'\n"):
+            for how in ({"yes": True}, {"answers": ["y"]}, {"advanced": True, "answers": ["", "y", "n", "n", "n", "n"]}):
+                f.unlink(missing_ok=True)
+                if kept:
+                    f.write_text(kept, encoding="utf-8")
+                rc, _, out = self.run_setup(how.get("answers", []), **{k: v for k, v in how.items() if k != "answers"})
+                self.assertEqual((rc, f.read_text(encoding="utf-8") if f.exists() else None), (0, kept), out)
+                self.assertIn("CCX_HUB", out)
+                self.assertTrue((self.hub / "ccx" / "README.md").exists())               # and it is the one set up
+        self.assertFalse(mine.exists())
+        f.unlink()
+        self.assertEqual(self.run_setup([], yes=True, hub=str(mine))[0], 0)              # named: kept
+        self.assertIn(str(mine.resolve()), f.read_text(encoding="utf-8"))
+
     def test_relay_stays_off_by_default(self):
         rc, _, out = self.run_setup(["y"])
         self.assertEqual(rc, 0, out)

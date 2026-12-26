@@ -4,10 +4,14 @@
 
 Copies site/ and the images in docs/assets/, and makes the sample dashboard (_site/demo/) with the real
 `ccx report`, run on a throwaway hub filled by a few tasks against the stand-in CLIs in tests/fakes — no tokens,
-no personal data."""
+no personal data.
+
+It is built beside `--out` and put there when it is whole. A folder that holds anything this script did not write as it is
+now is left alone: the build stops before it starts."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -18,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
+MADE = ".built-by-ccx.json"
 sys.path.insert(0, str(ROOT))
 from ccx import firstchange  # noqa: E402
 
@@ -76,16 +81,70 @@ def sample_dashboard(out: Path) -> None:
     out.write_text(html.replace("<body>", "<body>" + note, 1) if "<body>" in html else note + html, encoding="utf-8")
 
 
+def _sums(folder: Path) -> dict[str, str]:
+    """What is in it: each file by its content, a link by being one; folders only when they are empty."""
+    out = {}
+    for f in folder.rglob("*"):
+        name = f.relative_to(folder).as_posix()
+        if f.is_symlink() or not f.is_dir():
+            out[name] = "link" if f.is_symlink() else hashlib.sha256(f.read_bytes()).hexdigest()
+        elif not any(f.iterdir()):
+            out[name] = "folder"
+    return out
+
+
+def not_ours(out: Path) -> str:
+    """What is at `out` that this script did not write, '' when it may be replaced."""
+    if out.is_symlink() or out.exists() and not out.is_dir():
+        return "it is a link or a file"
+    if not out.exists() or not any(out.iterdir()):
+        return ""
+    try:
+        wrote = json.loads((out / MADE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        wrote = None
+    if not isinstance(wrote, dict):
+        return f"it has no {MADE}, the list this script leaves of what it wrote"
+    other = sorted(k for k, v in _sums(out).items() if k != MADE and wrote.get(k) != v)
+    return f"added or changed since: {', '.join(other[:5])}{' ...' if len(other) > 5 else ''}" if other else ""
+
+
+def look(out: Path) -> None:
+    if why := not_ours(out):
+        raise SystemExit(f"{out} is not only what this script built ({why}). Nothing was built or removed: give --out a new or "
+                         "an empty folder, or move this one away yourself")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "_site"))
-    out = Path(ap.parse_args().out).resolve()   # absolute: ccx report runs in a temp folder (the Pages workflow passes "_site")
-    if out.exists():
-        shutil.rmtree(out)
-    shutil.copytree(ROOT / "site", out)
-    shutil.copytree(ROOT / "docs" / "assets", out / "assets")
-    sample_dashboard(out / "demo" / "index.html")
-    (out / ".nojekyll").write_text("", encoding="utf-8")       # serve files as they are
+    given = Path(ap.parse_args().out)
+    out = given.parent.resolve() / given.name if given.name not in ("", "..") else given.resolve()    # a link stays one
+    look(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ccx-site-", dir=out.parent) as d:
+        new = Path(d) / "new"
+        shutil.copytree(ROOT / "site", new)
+        shutil.copytree(ROOT / "docs" / "assets", new / "assets")
+        sample_dashboard(new / "demo" / "index.html")
+        (new / ".nojekyll").write_text("", encoding="utf-8")       # serve files as they are
+        (new / MADE).write_text(json.dumps(_sums(new), indent=1, sort_keys=True), encoding="utf-8", newline="\n")
+        look(out)                                                  # again: the build took a while
+        old = Path(d + "-old")                                     # not in `d`, which goes away whatever happens
+        if out.exists():
+            out.rename(old)
+        try:
+            new.rename(out)
+        except OSError as e:
+            if old.exists():
+                try:
+                    old.rename(out)
+                except OSError:
+                    raise SystemExit(f"could not put the new site at {out} ({e}), nor the old one back: it is at {old}") from e
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+        if old.exists():
+            print(f"the new site is in place; what is left of the old one can be removed: {old}", file=sys.stderr)
     print("built", out, "->", sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()))
     return 0
 

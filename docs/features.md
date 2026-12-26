@@ -614,7 +614,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
        new part, only what was asked for that part.
    - `ccx stop --all` (experimental, fake CLIs only) first pauses dispatch in this hub, then stops
      running delegations and queues (on Linux and macOS up to 8 unrelated ones side by side). Its JSON groups evidence under `stopped` and `stop_unknown`.
-     Any unconfirmed stop gives exit 2. Follow each `hint`. The `unreachable` list covers four kinds of work
+     Any unconfirmed stop gives exit 2. Follow each `hint`. On Linux and macOS a run that had already been stopped or cut
+     off is under `stop_unknown` too while a program it started still runs on this computer (`left_running.others`, with
+     the limits given there), each time you ask (#2078). So is one that may write and went on with another agent after a limit, for what
+     the first had left running. A server that a run left when it ended by itself is not. `note` says when ccx could not
+     look at all programs. The `unreachable` list covers four kinds of work
      you must stop yourself. Stop threads and scheduled tasks in their apps, sessions started outside ccx in
      their app or terminal, and agents already launched by `ccx relay continue <packet> --launch` in their terminal.
      Even after a restart or an unconfirmed stop, new dispatch (including resume, queue, batch, relay
@@ -966,7 +970,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | memory snapshot "1" | `memory/MEMORY.md` | Claude: `@import` in `~/.claude/CLAUDE.md`; Codex: a managed block in `AGENTS.md` |
 | memory increments "+2" | `memory/journal.jsonl` + `ccx/cursors.json` | a SessionStart hook runs `ccx mem delta --as <me>`: only the other side's new lines, once |
 | skills | one copy each (`hub/skills/`) | linked into both tools (junction / symlink) |
-| MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add` |
+| MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add`; one whose command seems to hold a key or a password, or that is one tool's connection to ccx, it only names |
 | project background | `<project>/.ccx/context.md` | every brief points to it; the sub-agent reads it itself |
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
@@ -1604,14 +1608,27 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
+`daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
-`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+`--max-usd` asks for, else at most half of what is left that day. A quarter of each cap (`daily_usd` and `paid_daily_usd`) is
+kept for the request a run is in when the rest is used up, whose cost is known only afterwards: with 2 USD, runs stop and none
+begins at 1.50. A request that costs more than that quarter by itself, or several runs in their last request at once, can still
+go over. `ccx ask` and other one-off questions to such an agent keep their session file, which is where ccx reads what they use;
+`sessions.archive` treats it like any other. While the record of a run that was at work today cannot be read (locked or damaged),
+all of the day's money counts as taken and nothing billed per token begins (a damaged one: until midnight); the message names the run.
+A cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own. A run
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`).
+Not held while it works, so that one attempt can pass the cap: an agent that reports its usage only at its end
+(Gemini CLI, a module without `usage_log`; ccx says so when it starts), one whose session file is not found, cannot be opened or records
+usage in a form ccx does not know, and one that works on after its ccx is gone. What it reports at its end counts for the next run;
+when it reports nothing, or its ccx is gone, its whole part counts, and what it spent above that is not known and not counted. Not counted at all: what is
+spent with that key outside ccx, or by a ccx with another hub (on another computer, say).
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1888,7 +1905,7 @@ Defaults in `<hub>/ccx/tiers.toml` (or the user config):
 [quota]
 auto_refresh_min = 60  # 0 or false disables automatic refresh; --refresh still works
 probe_timeout = 15    # seconds per probe
-avoid_above = 0.8
+avoid_above = 0.8     # a share, 0 to 1
 routing = "on"        # "off" disables the new quota ordering
 ```
 
@@ -1942,7 +1959,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
 `off` / `on`: you looked at the switch. The stricter one holds: `on` before what ccx read, a reading that says on before `off`. `ok`: it may go on for real money, always.
 A day: until the end of that day; the refusal prints this form with the day of the reset. Only you agree to it: typed by an AI that ccx
 started, the command waits for you instead ([threat model](threat-model.md)). A run under way is not cut off at the line: when it ends over it, the receipt's
-`paid_overflow` says so, and with the quota used up also that it may have cost real money. A stronger model of another tool is looked at again when its turn comes:
+`paid_overflow` says so, and with the quota used up also that it may have cost real money. Every further attempt of a run is looked at again when its turn comes, of the same tool too:
 one that would go on for money is passed over (`passed_over` in the receipt) or, with nobody after it, the run ends there. Tested with fake CLIs only.
 
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
@@ -1964,7 +1981,13 @@ other agent with its own reason. The rules:
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
-  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that was still
+  at work when its time was up (`defaults.timeout_sec`) is not left: the job may just be too long, and it stops there and says so.
+- **One that is stuck without output is replaced** when you set `run.stall_minutes` (0 = off as shipped): ccx ends it, and when it is certain that
+  nothing of it is at work any more another agent goes on, between those `defaults.crash_fallback` names, as after a sudden stop
+  (`stuck without output` in the first line). Not certain: a program it started still runs, or ccx could not look at everything
+  (`tree_job`). Then the job stops there and `takeover.not_switched` says why. What ccx cannot know is under
+  [stall detection](timeouts.md#stall-detection-experimental-off-by-default). Tried with fake CLIs only.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -2006,7 +2029,7 @@ other agent with its own reason. The rules:
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).
 - **What the first one left running.** Before another agent goes on, ccx gives programs the first one started up to 5 seconds
-  to end. After a sudden stop nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
+  to end. After a sudden stop, or one that was stuck, nobody goes on while one still runs: `takeover.not_switched` names it. After a quota
   stop or with a model at capacity the job goes on all the same, as a server left running must not hold it up: the next
   agent is told which programs still run and to look at them before it edits, and they are in `left_running` of the
   first one's attempt and in the receipt's `needs_lead`, also after a fix round; when a later agent then stops suddenly, they
@@ -2019,7 +2042,7 @@ other agent with its own reason. The rules:
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop, and one that was stuck, go by
 `defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the

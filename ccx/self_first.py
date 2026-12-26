@@ -21,7 +21,7 @@ def decision(p, cfg: dict, spec: dict, caller: str) -> dict | None:
         except (OSError, ValueError):
             ctx = None
     ctx_limit = int(((cfg.get("policy") or {}).get("bands") or {}).get("lead_ctx_large", 150000))
-    limit = float((cfg.get("quota") or {}).get("avoid_above", 0.8))
+    limit = quota.avoid_above(cfg)
     try:
         pressure = quota.pressure(p, spec.get("quota"))
     except (OSError, ValueError):

@@ -398,6 +398,7 @@ def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[st
 def session_runs(p, session: str | None, limit: int = 5) -> str:
     """The last `ccx run`s this conversation started: id, model, result, check, verdict, summary (from the ledger)."""
     from .. import ledger
+    from ..transcript import redact_words
     if not session:
         return ""
     rows = ledger.rows(p)
@@ -414,7 +415,7 @@ def session_runs(p, session: str | None, limit: int = 5) -> str:
         check = ("no check" if not chk else "check passed" if chk.get("passed") else
                  "check stopped (no result)" if chk.get("stopped") else "check FAILED")
         judged = "dismissed" if r.get("dismissed") else "unjudged" if not v else (("right" if v.get("ok") else "wrong") + (" (probable)" if v.get("soft") else ""))
-        summary = " ".join(str(res.get("summary") or rec.get("error") or "").split())[:200]
+        summary = " ".join(redact_words(str(res.get("summary") or rec.get("error") or "")).split())[:200]
         out.append(f"- `{r['run_id']}` {r.get('to')} {last.get('model') or ''}: {r.get('status')}, {check}, {judged}"
                    + (f" — {summary}" if summary else ""))
     return "\n".join(out)

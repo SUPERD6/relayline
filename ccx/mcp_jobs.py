@@ -20,13 +20,14 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
+from .metering import own_usd
 from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
@@ -181,9 +182,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import amount, go_on, said       # in tokens when it was the project's `[run] max_tokens`
         if hit.get("day"):
-            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {go_on(hit)}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -461,7 +462,7 @@ class Jobs:
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
-            rules = projects.approval_rules(entry) if entry else []
+            rules = projects.approval_rules(projects.with_rules_now(projects.with_rules_now(entry, entry["path"]), place)) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
                 return self._refused({"approval_rules": rules}) | (
@@ -945,7 +946,7 @@ class Jobs:
         rung, cfg = [{"agent": agent, "model": model}], config.load_config(self.p)
         via = (cfg.get("providers") or {}).get(agent)              # a provider runs on another agent's CLI
         runs_on = via.get("agent", "claude") if via else agent
-        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0),
+        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0, daily=daymoney.held(cfg, rung)),
                      "max_usd_unpriced": livecap.unpriced(self.p, self.max_usd, rung, 0)})
 
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
@@ -1387,8 +1388,7 @@ class Jobs:
     @staticmethod
     def _usd(rec: dict) -> float:
         chain = (rec.get("cost_chain") or {}).get("ae_usd")
-        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
-            (rec.get("review") or {}).get("usd") or 0)
+        return chain if chain is not None else own_usd(rec)
 
     def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown

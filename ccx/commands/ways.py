@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import jobcost, onlyperson, ways
+from ..check_shell import refuse_unless_every_line_runs
 from ..config import load_config, paths
 from ..delegate import depth_guard
 from ..request import Request
@@ -137,6 +138,7 @@ def _preset(a, p) -> int:
 
 def cmd_way(a) -> int:
     p = paths()
+    refuse_unless_every_line_runs(getattr(a, "check", None))      # before the person is asked for anything
     if getattr(a, "preset", None) is not None:
         return _preset(a, p)
     if getattr(a, "max_usd", None) is not None:

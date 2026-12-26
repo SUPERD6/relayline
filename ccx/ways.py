@@ -430,7 +430,9 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     `label` goes on the build runs (e.g. eval-... so H9 and probable verdicts leave an evaluation out)."""
     import uuid
     from . import review
+    from .check_shell import refuse_unless_every_line_runs
     from .review_task import name_edit_of_run, rules_of_run
+    refuse_unless_every_line_runs(check)
     if runner is None:
         from .delegate import Request, run as delegate_run
 

@@ -5,7 +5,7 @@ stop, a new lead, `ccx_run after=...`). One shape for all of them, so nobody wri
 reads, at most LIMIT characters. Read-only: no file is written, and what cannot be read is left out, never an error.
 
 The files come from git, not from what the last agent says it did. Its words (summary, next step), the reviewer's
-and the check's output are quoted as data, with secrets masked (transcript.redact), on one line each or behind a
+and the check's output are quoted as data, with secrets masked (transcript.redact_words), on one line each or behind a
 `| ` margin so they cannot pass for a heading of this packet."""
 from __future__ import annotations
 
@@ -38,16 +38,16 @@ def _plain(text) -> str:
 
 def _line(text, size: int, tail: bool = False) -> str:
     """Someone else's words on one line: secrets masked, line breaks gone, cut to `size` (`tail`: the end is kept)."""
-    from .transcript import redact
-    s = " ".join(redact(_plain(text)).split())
+    from .transcript import redact_words
+    s = " ".join(redact_words(_plain(text)).split())
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
 
 
 def _block(text, size: int, tail: bool = False) -> str:
-    from .transcript import redact
-    s = redact(_plain(text)).replace("\r\n", "\n").strip()
+    from .transcript import redact_words
+    s = redact_words(_plain(text)).replace("\r\n", "\n").strip()
     if len(s) <= size:
         return s
     return "…" + s[-(size - 1):] if tail else s[:size - 1] + "…"
@@ -273,7 +273,7 @@ def task_text(p: Paths, prev: dict) -> str | None:
         seen.add(rid)
         try:
             text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             text = ""
         if text.strip():
             return text.strip()

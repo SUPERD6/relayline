@@ -124,7 +124,7 @@ def test_a_made_up_word_is_none(root, window, monkeypatch, word):
 def test_the_word_goes_to_the_detached_half_alone_and_only_after_a_yes(root, window, monkeypatch):
     from ccx.commands import delegation
     given = []
-    monkeypatch.setattr(common, "detach", lambda argv, log, env: given.append(env) or subprocess.Popen([sys.executable, "-c", ""]))
+    monkeypatch.setattr(common, "detach", lambda argv, log, env, **_: given.append(env) or subprocess.Popen([sys.executable, "-c", ""]))
     delegation._background(["run", "--bg", "x"], paths())
     jobcost.look(paths(), None, {"max_usd": 9, "caps_given": ("max_usd",), "caps_named": ("max_usd",)}, ask=True)
     delegation._background(["run", "--bg", "x"], paths())
