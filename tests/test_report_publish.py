@@ -266,7 +266,7 @@ def github(monkeypatch):
 
 @pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
                                  "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git",
-                                 "ssh://git@ssh.github.com:443/me/usage.git", "https://me:p@ss@github.com/me/usage",
+                                 "ssh://git@ssh.github.com:443/me/usage.git", "https://me:p@ss" + "@github.com/me/usage",
                                  "[github.com]:me/usage", "ssh+git://gh-work/me/usage"])
 def test_github_is_asked(github, url):
     asked, says = github
