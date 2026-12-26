@@ -497,7 +497,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             elif x["state"] == "unconfirmed":
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
-                               f"the diff (`ccx show {rec['run_id']}`)" + (f"; {unbegun}" if unbegun and not asked else ""))
+                               f"the files `ccx show {rec['run_id']}` names, with `git diff`" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif _own_files([x]):
                 out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:

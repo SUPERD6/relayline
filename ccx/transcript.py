@@ -224,6 +224,11 @@ def masked(x):
     return [masked(v) for v in x] if isinstance(x, (list, tuple)) else x
 
 
+def cut(text: str, n: int) -> str:
+    """The first `n` characters. One that is longer has its secrets masked first: half a key would not be known as one."""
+    return text if len(text) <= n else redact_words(text, commits=True)[:n]
+
+
 def check_tail(check: dict) -> str:
     """The end of what a check printed, with secrets masked. One that was cut begins anywhere, in a key too: from its second word on."""
     tail = str(check.get("tail") or "")

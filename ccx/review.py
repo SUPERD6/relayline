@@ -1230,6 +1230,7 @@ def downgrade(v: dict) -> dict:
     lacking = without_repro(v)
     if not lacking:
         return v
+    from .transcript import cut
     full = v.get("issues_full") or v.get("issues") or []
     kept = [x for x in full if x not in lacking]
     should = ["[should] " + re.sub(r"^[\s*_`>-]*(\[(must|should|note)\][*_`]*)?\s*", "", x, flags=re.I) for x in lacking]
@@ -1237,12 +1238,12 @@ def downgrade(v: dict) -> dict:
     out["downgraded"] = len(lacking)
     out["downgraded_items"] = lacking[:MAX_ISSUES]          # the reviewer's own words, for audit
     if kept:
-        out.update(verdict="issues", issues=[x[:ISSUE_CHARS] for x in kept])
+        out.update(verdict="issues", issues=[cut(x, ISSUE_CHARS) for x in kept])
         if any(len(x) > ISSUE_CHARS for x in kept):
             out["issues_full"] = kept
-        out["notes"] = ([x[:ISSUE_CHARS] for x in should] + (v.get("notes") or []))[:3]
+        out["notes"] = ([cut(x, ISSUE_CHARS) for x in should] + (v.get("notes") or []))[:3]
     else:
-        out.update(verdict="pass", issues=[], notes=([x[:ISSUE_CHARS] for x in should] + (v.get("notes") or []))[:3])
+        out.update(verdict="pass", issues=[], notes=([cut(x, ISSUE_CHARS) for x in should] + (v.get("notes") or []))[:3])
     return out
 
 
@@ -1251,6 +1252,7 @@ def verdict(result: dict | None) -> dict:
     needs_lead); issues_full when one was longer (the same items up to ISSUE_FULL_CHARS each: what a fix round is
     handed, so the reviewer's fix and test notes reach the fixer whole); summary (400 characters; summary_full
     when longer)."""
+    from .transcript import cut
     r = result or {}
     s = (r.get("summary") or "").strip()
     m = _PREFIX.match(s)
@@ -1261,7 +1263,7 @@ def verdict(result: dict | None) -> dict:
         # under a pass only a line of its own: "REVIEW: pass, [must] from round 1 is fixed" names no problem
         lines = _TAG_SPLIT.split(s)[1:] if v == "pass" else [s]
         in_summary = [x for x in _items(lines)[1] if x.startswith("[must]")]
-    full = [x[:ISSUE_FULL_CHARS] for x in in_summary + full]
+    full = [cut(x, ISSUE_FULL_CHARS) for x in in_summary + full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
     non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
@@ -1282,7 +1284,7 @@ def verdict(result: dict | None) -> dict:
         if not picked:
             v = "pass"
     picked = [] if v == "pass" else picked[:MAX_ISSUES]
-    out = {"verdict": v, "issues": [x[:ISSUE_CHARS] for x in picked], "summary": s[:400]}
+    out = {"verdict": v, "issues": [cut(x, ISSUE_CHARS) for x in picked], "summary": cut(s, 400)}
     if any(len(x) > ISSUE_CHARS for x in picked):
         out["issues_full"] = picked
     if len(s) > 400:
@@ -1292,7 +1294,7 @@ def verdict(result: dict | None) -> dict:
     # #1437: a problem listed without a [must] beside one with it starts no fix round, but is not lost either
     left = full if v == "pass" else [x for x in non_notes if x not in picked] if must_full else []
     if left:
-        out["notes"] = [x[:ISSUE_CHARS] for x in left[:3]]
+        out["notes"] = [cut(x, ISSUE_CHARS) for x in left[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:

@@ -6,9 +6,10 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from ccx import discuss, receipt, transcript, wake
+from ccx import discuss, leadview, receipt, transcript, wake
 from ccx.commands.common import answer_out, lead_out
 from ccx.config import paths
+from ccx.review import verdict
 from test_ccx import Env
 
 KEY = "sk-" + "a1B2c3D4" * 5
@@ -100,9 +101,16 @@ def test_every_text_that_is_handed_back():
 
 
 def test_masked_before_it_is_cut():
+    long = "x" * 285 + " " + KEY
+    done = {"run_id": "r", "agent": "codex", "ok": True, "status": "done", "summary": long, "files_changed": ["a.py"], "check": {"cmd": "t", "passed": True, "exit": 0}}
+    assert leadview.render(done, {})[1]                                       # one line, with the summary cut
+    assert KEY[:8] not in printed(lead_out, done)
+    review = verdict({"summary": "REVIEW: issues", "open_questions": ["[must] " + long, "[note] " + long]})
+    assert KEY in review["issues_full"][0] and KEY[:8] not in json.dumps({**review, "issues_full": None})
     rec = {"run_id": "r", "to": "codex", "tier": "T1", "ok": False, "state": "finished", "kind": "review_failed", "cwd": "", "attempts": [],
-           "result": {"status": "done", "summary": "x"}, "review": {"verdict": "issues", "by": "claude", "issues": ["x" * 270 + " " + KEY]}}
-    assert KEY[:8] not in receipt.compact(rec)["needs_lead"]
+           "result": {"status": "done", "summary": long[150:]}, "review": {**review, "by": "claude"}}
+    out = receipt.compact(rec)
+    assert KEY[:8] not in out["needs_lead"] and KEY[:8] not in "".join(receipt.human_summary(rec, out))
     assert KEY[:8] not in discuss._clip("x" * 30 + " " + KEY, 40) and discuss._clip(SAID, 200) == SAID
     assert KEY[:8] not in wake.final_line(paths(), "none", ValueError("x" * 275 + " " + KEY))
 

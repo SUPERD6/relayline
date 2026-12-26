@@ -118,9 +118,9 @@ def roles(names: list[str]) -> dict[str, str]:
 
 
 def _clip(s: str, n: int) -> str:
-    from .transcript import masked
+    from .transcript import cut
     s = " ".join(str(s or "").split())
-    return s if len(s) <= n else masked(s)[: n - 1] + "…"         # half a key would not be known as one
+    return s if len(s) <= n else cut(s, n - 1) + "…"
 
 
 def points(result: dict | None) -> tuple[str, list[str]]:

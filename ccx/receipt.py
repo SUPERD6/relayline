@@ -185,7 +185,7 @@ def left_behind(record: dict) -> list[str]:
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small. Its words are as they were said: who prints it masks them."""
-    from .transcript import masked
+    from .transcript import cut, masked
     from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
@@ -400,7 +400,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
                 out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
-                                     + "test review Unknown: " + masked("; ".join(rv.get("unknown_reasons") or []))[:240])
+                                     + "test review Unknown: " + cut("; ".join(rv.get("unknown_reasons") or []), 240))
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
@@ -413,7 +413,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("kind") == "review_failed":
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
-        out["needs_lead"] = masked(f"review_failed: {first}")[:300]
+        out["needs_lead"] = cut(f"review_failed: {first}", 300)
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
         out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
                              f"{record['fix_round_not_started']}. The person decides")[:300]
@@ -717,8 +717,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     if res.get("who_changed"):                # who it was, in full and first: not the short form as well
         notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
+    from .transcript import cut
     said = " ".join(str(res.get("summary") or "").split())
-    said = said if len(said) <= 160 else said[:157] + "..."
+    said = said if len(said) <= 160 else cut(said, 157) + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
     elif not res.get("ok") and res.get("kind") not in ("check_failed", BASELINE_FAILED):

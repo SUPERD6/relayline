@@ -877,6 +877,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
     max_usd, cap_since: `ccx q run --max-usd`, and when it was said if the alarm says it again; the piece keeps what
     `wq.named_cap` makes of it."""
+    from ..transcript import cut
     rec, live = None, None
     published = finished = False
     batch = (got or {}).get("batch")
@@ -1117,7 +1118,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                 **earlier))
         except OUT_OF_REACH as e2:
-            left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+            left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
         if got is not None:
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
@@ -1134,7 +1135,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                     _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                         **earlier))
             except OUT_OF_REACH as e2:
-                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+                left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
@@ -1146,7 +1147,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
-        why = f"{type(e).__name__}: {e}"[:300]
+        why = cut(f"{type(e).__name__}: {e}", 300)
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
                 more = ("the run ended and its record is kept, but the queue could not be updated. Once nothing holds "
@@ -1175,7 +1176,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             try:
                 _until_in_reach(lambda: _write_back(p, root, it["id"], live if published else None, **back))
             except OUT_OF_REACH as e2:
-                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+                left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
             return {"id": it["id"], "skipped": said, **left}
         row = {"id": it["id"], "status": "failed", "error": why}
         ran = {}
@@ -1204,7 +1205,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if got is not None:
                 got["again"] = again
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
-            row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
+            row["not_recorded"] = cut(f"{type(e2).__name__}: {e2}", 300)
         return row
     finally:
         resources.release(p, (got or {}).get("claim"))             # the port, database or file is free again

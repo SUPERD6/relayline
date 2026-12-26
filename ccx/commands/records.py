@@ -248,6 +248,7 @@ def cmd_show(a) -> int:
     ids = a.run_id
     if a.any:
         # several runs in flight: hand back every one that has finished (blocking with --wait until one has)
+        from ..transcript import masked
         t0 = time.time()
         done, running = wait_any(p, ids, a.wait if a.wait is not None else 0.0)
         # running: the ids as asked, so the next call still reports the chain (asked -> fix round) and the lead
@@ -255,7 +256,7 @@ def cmd_show(a) -> int:
         running = [asked for asked, _ in running]
         cfg = load_config(p)
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
-                            leadview.render(_result(rec, asked, rid, False, cfg), cfg)[0]) for asked, rec, rid in done],
+                            leadview.render(masked(_result(rec, asked, rid, False, cfg)), cfg)[0]) for asked, rec, rid in done],
                "running": running,
                "waited_s": round(time.time() - t0, 1)}
         if running:

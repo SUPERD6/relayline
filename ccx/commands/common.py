@@ -42,8 +42,8 @@ def lead_out(res: dict, cfg: dict | None = None) -> None:
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
-    obj, one = leadview.render(res, cfg)
-    print(leadview.dumps(leadview.with_headline(masked(obj)), one))
+    obj, one = leadview.render(masked(res), cfg)            # before a long text is cut
+    print(leadview.dumps(leadview.with_headline(obj), one))
 
 
 def human_tail(lines: list[str], stream=None) -> None:
@@ -55,7 +55,8 @@ def human_tail(lines: list[str], stream=None) -> None:
     except (AttributeError, ValueError, OSError):
         tty = False
     if tty and lines:
-        print("\n" + "\n".join(lines), file=stream)
+        from ..transcript import masked
+        print("\n" + "\n".join(masked(lines)), file=stream)
 
 
 def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None, lone: bool = False):

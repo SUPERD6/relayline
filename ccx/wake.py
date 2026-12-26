@@ -213,7 +213,7 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     nothing to do: its wait shows that run, not the pieces that now wait for it."""
     from .board import MARK
     from .transcript import masked
-    out = {"ask": masked(f"it ended without a result: {crash!r}")[:300]} if out is None else out
+    out = masked({"ask": f"it ended without a result: {crash!r}"} if out is None else out)        # cut below
     ids: dict[str, list] = {}
     for r in out.get("results") or []:
         kind = r.get("status") or ("split" if r.get("split_into") else "skipped" if r.get("skipped") else "other")
