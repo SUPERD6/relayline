@@ -839,7 +839,7 @@
   function drawConv(pid, th) {
     const ta = $("saytext"), focused = ta && document.activeElement === ta, a = focused ? ta.selectionStart : 0, b = focused ? ta.selectionEnd : 0;
     const keep = window.scrollY;
-    $("main").innerHTML = renderConv(pid, th) + chatPanel();
+    replaceMain(renderConv(pid, th) + chatPanel());
     const nt = $("saytext");
     if (focused && nt) { nt.focus(); try { nt.setSelectionRange(a, b); } catch (e) { /* ok */ } }
     window.scrollTo(0, keep);
@@ -1015,7 +1015,7 @@
   }
   function drawTokens() {
     const keep = window.scrollY;
-    $("main").innerHTML = renderTokens();
+    replaceMain(renderTokens());
     window.scrollTo(0, keep);
   }
 
@@ -1553,7 +1553,7 @@
     renderSide(r);
     if (sameRoute && document.activeElement && document.activeElement.id === "chat-input" && document.querySelector(".ui-chat")) return;
     const main = $("main");
-    if (r[0] === "runs") { main.innerHTML = r[1] ? runPageHTML(r[1]) : runListHTML(); return; }
+    if (r[0] === "runs") { replaceMain(r[1] ? runPageHTML(r[1]) : runListHTML()); return; }
     if (r[0] === "discuss") { main.innerHTML = discHTML(r[1]); return; }
     if (r[0] === "conv") { drawConv(r[1], r[2]); return; }
     if (r[0] === "tokens") {
@@ -1562,14 +1562,12 @@
       if (!sameRoute && params.get("project") === "all") TOKPROJ = "all";
       drawTokens(); return;
     }
-    if (r[0] === "quota") { main.innerHTML = banner() + `<h1>${t("quota")}</h1>` + quotaHTML(); return; }
+    if (r[0] === "quota") { replaceMain(banner() + `<h1>${t("quota")}</h1>` + quotaHTML()); return; }
     const pr = r.length ? findProject(r[0]) : null;
     const tk = pr && r[1] ? findTask(pr, r[1]) : null;
     if (r[0] === "all") {
       const active = document.activeElement, waitingLink = active?.matches("#waiting > a");
-      main.innerHTML = renderOverview(); placeToday(); paintAct();
-      // A data refresh must not send the next Tab back to the search field.
-      if (sameRoute && active?.tagName === "H1") focusContent(false);
+      replaceMain(renderOverview()); placeToday(); paintAct();
       if (sameRoute && waitingLink) {
         [...main.querySelectorAll("#waiting > a")].find(a => a.href === active.href)?.focus({preventScroll: true});
       }
@@ -1593,8 +1591,16 @@
   }
 
   /* ---------- events (one listener; no inline handlers, the page's CSP forbids them) ---------- */
+  // Read focus at replacement time, not when the request started. The user may have moved on.
+  let headingHash = "";
+  function replaceMain(html) {
+    const keepHeading = headingHash === location.hash && document.activeElement?.matches("#main > h1");
+    $("main").innerHTML = html;
+    if (keepHeading) focusContent(false);
+  }
   function focusContent(scroll = true) {
     const main = $("main"), heading = main.querySelector("h1") || main;
+    headingHash = location.hash;
     heading.tabIndex = -1;
     heading.focus({preventScroll: true});
     if (scroll) main.scrollIntoView({block: "start"});
@@ -1672,8 +1678,9 @@
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && narrow.matches && $("side").classList.contains("expanded")) {
-      toggleMenu(false); $("nav-menu").focus(); return;
+    if (e.key === "Escape" && narrow.matches && $("side").classList.contains("expanded") && $("side").contains(e.target)) {
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+      e.preventDefault(); toggleMenu(false); $("nav-menu").focus(); return;
     }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".piece[data-sel]")) { e.preventDefault(); e.target.click(); }
     /* j / k: the next / previous piece that waits for you (not while typing) */

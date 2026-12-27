@@ -8,72 +8,159 @@ from test_demo import built, server  # noqa: F401 (fixtures)
 from test_ui_runs import HeadlessBrowser
 
 
-@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for overview layout and keyboard navigation")
-def test_overview_first_screen_and_navigation(server, monkeypatch, tmp_path):  # noqa: F811
-    srv, _, _ = server
-    rows = []
-    monkeypatch.setattr(ui, "quota_view", lambda *args, **kwargs: rows)
-    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "overview")
+pytestmark = pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for overview layout and keyboard navigation")
+OVERVIEW = '#nav a[href="#/all"]'
 
-    def key(name, code):
+
+class OverviewBrowser(HeadlessBrowser):
+    def key(self, name, code):
         for event in ("keyDown", "keyUp"):
             text = "\r" if event == "keyDown" and name == "Enter" else ""
-            b.call("Input.dispatchKeyEvent", dict(type=event, key=name, code=name, windowsVirtualKeyCode=code, text=text))
+            self.call("Input.dispatchKeyEvent", dict(type=event, key=name, code=name, windowsVirtualKeyCode=code, text=text))
 
-    def tab_to(selector):
+    def tab_to(self, selector):
         for _ in range(30):
-            key("Tab", 9)
-            if b.evaluate(f"document.activeElement.matches('{selector}')"):
+            self.key("Tab", 9)
+            if self.evaluate(f"document.activeElement.matches('{selector}')"):
                 return
         pytest.fail(f"Cannot tab to {selector}")
 
-    overview = '#nav a[href="#/all"]'
+    def navigate(self, selector):
+        self.evaluate("document.querySelector('#search').focus()")
+        if selector.startswith("#nav-more"):
+            self.tab_to("#nav-menu")
+            self.key("Enter", 13)
+        self.tab_to(selector)
+        self.key("Enter", 13)
+
+
+@pytest.fixture
+def browser(server, monkeypatch, tmp_path):  # noqa: F811
+    srv, _, _ = server
+    rows = []
+    monkeypatch.setattr(ui, "quota_view", lambda *args, **kwargs: rows)
+    b = OverviewBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "overview")
     try:
         b.call("Emulation.setScrollbarsHidden", {"hidden": True})
+        b.call("Emulation.setDeviceMetricsOverride", dict(width=375, height=812, deviceScaleFactor=1, mobile=False))
         b.call("Page.navigate", {"url": srv.url + "&/all"})
         b.wait_for("!!document.querySelector('.todo > a')")
-        for lang, used in (("en", None), ("zh", 0.47)):
-            rows[:] = [dict(agent=f"vendor-{i}", reader=used is not None, used=used, projected=1.08)
-                       for i in range(9)]
-            b.evaluate(f"localStorage.setItem('ccx-lang','{lang}')")
-            b.call("Page.reload")
-            b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.todo > a')"
-                       " && document.querySelectorAll('#quota-panel .quota-window').length === 9")
-            for width in (320, 375, 1440):
-                height = 900 if width == 1440 else 812
-                b.call("Emulation.setDeviceMetricsOverride", dict(width=width, height=height, deviceScaleFactor=1, mobile=False))
-                b.wait_for("(document.querySelector('.todo').offsetTop < document.querySelector('.today').offsetTop)"
-                           + (" === true" if width < 720 else " === false"))
-                b.evaluate("scrollTo(0,0)")
-                assert b.evaluate("document.documentElement.scrollWidth") == width
-                assert b.evaluate("document.querySelector('.todo > a').getBoundingClientRect().bottom") <= height
-                assert b.evaluate("!!document.querySelector('#quota-panel .quota-window').offsetWidth") == (width == 1440)
-                b.evaluate("document.querySelector('#search').focus()")
-                tab_to(overview)
-                key("Enter", 13)  # same hash
-                b.wait_for("document.activeElement.matches('main h1')")
-                key("Tab", 9)
-                first = ".todo > a" if width < 720 else ".today a"
-                assert b.evaluate(f"document.activeElement.matches('{first}')")
-                b.evaluate("document.querySelector('#search').focus()")
-                tab_to('#nav a[href="#/quota"]' if width < 720 else '.today a[href="#/quota"]')
-                key("Enter", 13)
-                b.wait_for("document.querySelectorAll('main .quota-window').length === 9")
-                assert b.evaluate("document.activeElement.matches('main h1')")
-                assert b.evaluate("document.querySelector('main').innerText.includes('47%')") == (used is not None)
-                assert b.evaluate("document.documentElement.scrollWidth") == width
-                b.evaluate("document.querySelector('#search').focus()")
-                tab_to(overview)
-                key("Enter", 13)
-                b.wait_for("!!document.querySelector('.todo > a') && document.activeElement.matches('main h1')")
-                if width < 720:
-                    b.evaluate("document.querySelector('#search').focus()")
-                    tab_to("#nav button")
-                    key("Enter", 13)
-                    assert b.evaluate("document.activeElement.matches('#nav button[aria-expanded=true]')")
-                    tab_to("#nav .proj")
-                    assert b.evaluate("[...document.querySelectorAll('.tools button')].filter(x=>x.offsetWidth).length") == 3
-                    key("Escape", 27)
-                    assert b.evaluate("document.activeElement.matches('#nav button[aria-expanded=false]')")
+        yield b, rows
     finally:
         b.close()
+
+
+def test_overview_first_screen_and_navigation(browser):
+    b, rows = browser
+    for lang, used in (("en", None), ("zh", 0.47), ("en", 0.47), ("zh", None)):
+        rows[:] = [dict(agent=f"vendor-{i}", reader=used is not None, used=used, projected=1.08)
+                   for i in range(9)]
+        b.evaluate(f"localStorage.setItem('ccx-lang','{lang}')")
+        b.call("Page.reload")
+        b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.todo > a')"
+                   " && document.querySelectorAll('#quota-panel .quota-window').length === 9")
+        for width in (320, 375, 1440):
+            height = 900 if width == 1440 else 812
+            b.call("Emulation.setDeviceMetricsOverride", dict(width=width, height=height, deviceScaleFactor=1, mobile=False))
+            b.wait_for("(document.querySelector('.todo').offsetTop < document.querySelector('.today').offsetTop)"
+                       + (" === true" if width < 720 else " === false"))
+            b.evaluate("scrollTo(0,0)")
+            assert b.evaluate("document.documentElement.scrollWidth") == width
+            assert b.evaluate("document.querySelector('.todo > a').getBoundingClientRect().bottom") <= height
+            assert b.evaluate("!!document.querySelector('#quota-panel .quota-window').offsetWidth") == (width == 1440)
+            b.evaluate("document.querySelector('#search').focus()")
+            b.tab_to(OVERVIEW)
+            b.key("Enter", 13)  # same hash
+            b.wait_for("document.activeElement.matches('main h1')")
+            b.key("Tab", 9)
+            first = ".todo > a" if width < 720 else ".today a"
+            assert b.evaluate(f"document.activeElement.matches('{first}')")
+            b.evaluate("document.querySelector('#search').focus()")
+            b.tab_to('#nav a[href="#/quota"]' if width < 720 else '.today a[href="#/quota"]')
+            b.key("Enter", 13)
+            b.wait_for("document.querySelectorAll('main .quota-window').length === 9")
+            assert b.evaluate("document.activeElement.matches('main h1')")
+            assert b.evaluate("document.querySelector('main').innerText.includes('47%')") == (used is not None)
+            assert b.evaluate("document.documentElement.scrollWidth") == width
+            b.evaluate("document.querySelector('#search').focus()")
+            b.tab_to(OVERVIEW)
+            b.key("Enter", 13)
+            b.wait_for("!!document.querySelector('.todo > a') && document.activeElement.matches('main h1')")
+            if width < 720:
+                b.evaluate("document.querySelector('#search').focus()")
+                b.tab_to("#nav button")
+                b.key("Enter", 13)
+                assert b.evaluate("document.activeElement.matches('#nav button[aria-expanded=true]')")
+                b.tab_to("#nav .proj")
+                assert b.evaluate("[...document.querySelectorAll('.tools button')].filter(x=>x.offsetWidth).length") == 3
+                b.key("Escape", 27)
+                assert b.evaluate("document.activeElement.matches('#nav button[aria-expanded=false]')")
+
+
+def test_async_navigation_keeps_the_heading_only_until_the_user_moves(browser):
+    b, _ = browser
+    # Hold the actual loopback replies until we inspect the loading page and choose where to leave focus.
+    for move in (False, True):
+        if move:
+            b.call("Page.reload")
+            b.wait_for("!window.held && !!document.querySelector('#waiting > a')")
+        b.evaluate("""(() => {
+          const real = window.fetch;
+          window.held = [];
+          window.fetch = async (path, opts) => {
+            const response = await real(path, opts);
+            if (['/api/conv/', '/api/tokens?', '/api/runs?'].some(p => path.startsWith(p)))
+              await new Promise(resolve => held.push(resolve));
+            return response;
+          };
+        })()""")
+        for link, ready, first in (
+            ('#waiting > a[href^="#/conv/"]', '#saytext', 'main a[href^="/runs/"]'),
+            ('#nav-more a[href="#/tokens"]', '#tokproj', '[data-tperiod]'),
+            ('#nav-more a[href="/#/runs"]', '.run-table tbody a', '[data-runfilter=project]'),
+        ):
+            b.navigate(link)
+            b.wait_for("held.length && document.activeElement.matches('main h1')")
+            assert not b.evaluate(f"!!document.querySelector('{ready}')")
+            if move:
+                b.tab_to("#search")
+            b.evaluate("held.splice(0).forEach(release => release())")
+            b.wait_for(f"!!document.querySelector('{ready}')")
+            if move:
+                assert b.evaluate("document.activeElement.id") == "search", link
+            else:
+                assert b.evaluate("document.activeElement.matches('main h1')"), link
+                b.key("Tab", 9)
+                assert b.evaluate(f"document.activeElement.matches('{first}')"), (
+                    link, b.evaluate("document.activeElement.outerHTML.slice(0, 150)"))
+                if ready == "#saytext":
+                    b.tab_to("#saytext")  # after the demo's run notices
+            b.navigate(OVERVIEW)
+            b.wait_for("!!document.querySelector('#waiting > a')")
+
+
+def test_menu_escape_respects_the_editor_and_composition(browser):
+    b, _ = browser
+    b.navigate("#nav-more .proj")
+    b.wait_for("!!document.querySelector('main #leadpanel') && document.activeElement.matches('main h1')")
+    b.navigate(OVERVIEW)
+    b.wait_for("!!document.querySelector('#waiting > a')")
+    b.navigate('#waiting > a[href^="#/conv/"]')
+    b.wait_for("!!document.querySelector('#saytext')")
+    b.navigate("#nav-menu")
+    b.tab_to("#saytext")
+    b.call("Input.insertText", {"text": "unsent draft"})
+    b.key("Escape", 27)
+    assert b.evaluate("document.activeElement.id === 'saytext' && document.activeElement.value === 'unsent draft'")
+    b.evaluate("document.querySelector('#search').focus()")
+    b.evaluate("document.activeElement.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
+    b.key("Escape", 27)
+    assert b.evaluate("document.activeElement.id") == "search"
+    b.evaluate("document.activeElement.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))")
+    b.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, isComposing:true}))")
+    assert b.evaluate("document.activeElement.id") == "search"
+    b.evaluate("document.activeElement.addEventListener('keydown', e => e.preventDefault(), {once:true})")
+    b.key("Escape", 27)
+    assert b.evaluate("document.activeElement.id") == "search"
+    b.key("Escape", 27)
+    assert b.evaluate("document.activeElement.matches('#nav-menu[aria-expanded=false]')")
