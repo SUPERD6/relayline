@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import doctor, relaypack, takeover_run
+from ccx import doctor, ledger, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
@@ -1084,6 +1084,77 @@ def test_only_what_is_done_is_called_done(tmp_path, result, check, state):
     assert got["from"]["state"] == state and text.startswith(relaypack.HEADER)
     assert "Done by" not in text and f"Not finished by: codex ({state}: " in text
     assert "- which database?" in text and 'Its last words: "half of it"' in text
+
+
+def a_job(tmp_path, *runs):
+    """The packet after the last of these runs, r1, r2, ...: each went on from the one before it."""
+    p = Paths(tmp_path / "hub")
+    for i, run in enumerate(runs, 1):
+        rec = {"run_id": f"r{i}", "ts": i, "task_id": "r1", "mode": "write", "state": "finished", "ok": True, "kind": "ok", "agent": f"a{i}",
+               "resumed_from": f"r{i - 1}" if i > 1 else None, "resume_chain": i - 1, **run}
+        rec["result"] = {"status": "done", "summary": f"words of {i}", "open_questions": [f"question {i}?"], "next_step": ""} | run.get("result", {}) \
+            if run.get("result", {}) is not None else None
+        ledger.write_record(p.runs / f"r{i}", rec)
+    got = relaypack.build(p, rec, tmp_path)
+    return got, relaypack.render(got)
+
+
+ASKED = {"mode": "read"}
+
+
+@pytest.mark.parametrize("work, state", [
+    ({"result": {"status": "partial"}}, "reported partial"), ({"result": {"status": "blocked"}}, "reported blocked"),
+    ({"result": {"status": "failed"}}, "reported failed"), ({"check": {"cmd": "pytest", "passed": False, "tail": "2 failed"}}, "check failed"),
+    ({"verdict": {"ok": False, "ts": 9, "note": "no tests"}}, "turned down"), ({"result": {"status": "partial"}, "verdict": {"ok": True, "ts": 1.5}}, "reported partial"),
+    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
+@pytest.mark.parametrize("since", [(ASKED,), (ASKED, ASKED), ({"resume_chain": 0},), (ASKED | {"verdict": {"ok": True, "ts": 9}},)],
+                         ids=["asked", "asked twice", "a message", "the answer was accepted"])
+def test_an_answer_about_the_work_does_not_finish_it(tmp_path, work, state, since):
+    got, text = a_job(tmp_path, work, *since)
+    last = len(since) + 1
+    assert (got["from"]["state"], got["from"]["agent"], got["asked"]["agent"]) == (state, "a1", f"a{last}")
+    assert text.startswith(relaypack.HEADER) and "Done by" not in text and f'who said: "words of {last}"' in text
+    assert ("question 1?" in text) == (state != "quota") and f"question {last}?" not in text
+    if state != "quota":
+        assert 'Its last words: "words of 1"' in text and "What was left open (unless answered since):" in text
+
+
+def test_work_that_is_done_stays_done_after_a_question(tmp_path):
+    for i, work in enumerate(({}, {"check": {"cmd": "pytest", "passed": True}}, {"mode": "read"})):
+        got, text = a_job(tmp_path / str(i), work, ASKED)
+        assert text.startswith(relaypack.DONE) and "\nDone by: a2 (finished)" in text and "asked" not in got and "open" not in got
+    got, text = a_job(tmp_path / "again", {"result": {"status": "partial"}}, ASKED, {}, ASKED)      # it was finished on the way
+    assert "\nDone by: a4 (finished)" in text and "question" not in text
+
+
+def test_a_question_that_waits_or_broke_off_hides_no_other(tmp_path):
+    got, text = a_job(tmp_path / "1", {"result": {"status": "partial"}}, ASKED | {"result": {"status": "blocked"}})
+    assert got["from"]["state"] == "reported partial" and got["open"] == ["question 1?", "question 2?"]
+    got, text = a_job(tmp_path / "2", {}, ASKED | {"result": {"status": "blocked"}})
+    assert got["from"]["state"] == "reported blocked" and got["open"] == ["question 2?"] and "Done by" not in text
+
+
+def test_one_that_was_cut_off_without_a_word_passes_on_what_was_left_open(tmp_path):
+    got, text = a_job(tmp_path, {"result": {"status": "partial", "next_step": "ask"}}, {"state": "failed", "ok": False, "kind": "quota", "result": None})
+    assert (got["from"]["state"], got["from"]["agent"], got["told"], got["next"]) == ("quota", "a2", "words of 1", "ask")
+    assert "- question 1?" in text and 'The one before it said: "words of 1"' in text and "Its last words" not in text
+
+
+def test_a_newer_check_of_the_same_command_counts(tmp_path):
+    failed = {"check": {"cmd": "pytest", "passed": False}}
+    for i, (cmd, state) in enumerate((("pytest", "finished"), ("true", "check failed"))):
+        assert a_job(tmp_path / str(i), failed, ASKED | {"check": {"cmd": cmd, "passed": True}})[0]["from"]["state"] == state
+
+
+def test_work_that_was_taken_back_or_cannot_be_read_is_not_done(tmp_path):
+    p = Paths(tmp_path / "hub")
+    a_job(tmp_path, {}, ASKED)
+    (p.runs / "r1" / "undone.json").write_text(json.dumps({"deleted": ["a.py"]}), encoding="utf-8")
+    rec = ledger.load_run(p, "r2")
+    assert relaypack.build(p, rec, tmp_path)["from"]["state"] == "taken back"
+    (p.runs / "r1" / "run.json").write_text("{", encoding="utf-8")
+    got = relaypack.build(p, rec, tmp_path)
+    assert got["from"]["state"] == "not known" and "Done by" not in relaypack.render(got)
 
 
 def pack(tmp_path, **rec):

@@ -134,6 +134,24 @@ def work_before(p, rec: dict) -> dict | None:
     return _work(p, rec) if only_looked(rec) else None
 
 
+def works_of(p, rec: dict) -> tuple[list[dict], str]:
+    """For whoever goes on from `rec`: the runs of its job that did the work, newest first, itself included when it is one; and what
+    is to be known of that beside their records: "taken back" (`ccx undo`), "not known" (the record of one before it cannot be read, and
+    there is none that can) or "". The answer to a question or to a message is no work. Whether somebody judged them is not
+    asked here: what they said they did not do is not done by that."""
+    try:
+        runs = [rec, *_earlier(p, rec, before)]
+        works = [r for r in runs if _worked(r) and not is_side(r)]
+        if not works:
+            up = before(runs[-1])
+            return [], "not known" if up is not None and up not in _ids(runs) else ""
+        if works[0] is not rec:
+            works[0] = last_that_ran(p, works[0])
+        return works, "taken back" if _gone(p, works[0], _ids(runs)) else ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return [], "not known"
+
+
 def mode_of_job(p, rec: dict) -> str | None:
     """What going on with it means when nobody says: a question about work that changes files does not turn it into reading."""
     return "write" if any(map(_worked, (rec, *_earlier(p, rec)))) else rec.get("mode")

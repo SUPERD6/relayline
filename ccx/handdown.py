@@ -171,7 +171,7 @@ def _piece(p, it: dict, root: Path, runs: dict) -> str:
     said = str(_result(rec).get("summary") or it.get("summary") or "")
     undone, names, source = _left(p, mine, root)
     lines = [f"{it['id']} {_line(it.get('title'), TITLE)}" + (f" (run {rid})" if rec else ""),
-             "state: " + unsure + _stands(it, rec and wholejob.Earlier(p)(rec), rid, undone)]
+             "state: " + unsure + _stands(it, rec and wholejob.whole(p, rec), rid, undone)]
     if names:
         more = f" and {len(names) - FILES} more" if len(names) > FILES else ""
         lines.append("changed: " + ", ".join(_line(n, NAME) for n in names[:FILES]) + more + (f" ({source})" if source else ""))
