@@ -36,6 +36,12 @@ def parent(rec: dict) -> str | None:
     return rec.get("resumed_from") or rec.get("review_of")
 
 
+def only_an_answer(rec: dict | None, first: dict | None) -> bool:
+    """Did `rec`, which goes on from the write run `first`, only read? Then it is no newer version of that work, whatever was said
+    of it: a yes to it is a yes to what it told."""
+    return (rec or {}).get("mode") == "read" and (first or {}).get("mode") != "read"
+
+
 def said(rec: dict) -> bool | None:
     """What a person or the lead said of this run; None also when only ccx has drawn its own conclusion."""
     v = rec.get("verdict")

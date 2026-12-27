@@ -377,6 +377,9 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     nothing else has a repair."""
     if it.get("verdict") is not False:
         return False, None
+    first = ledger.look_record(p.runs / str(it.get("run")) / "run.json")[0] if p and record.get("mode") == "read" else None
+    if first and wholejob.only_an_answer(record, first):    # a question about it repairs nothing
+        return False, None
     redo, unknown = _redo_of(p, record, _settled(it))
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
@@ -393,6 +396,7 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
     others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
+              and not wholejob.only_an_answer(rec, record)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
     def at(rec: dict) -> float:

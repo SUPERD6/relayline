@@ -239,6 +239,40 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertEqual(self.ready(), [])
         self.assertIn(new, self.row(a))
 
+    def asked(self, run_id, new_id, later=1.0):
+        """A question about run_id, answered: it goes on from it and only reads."""
+        return self.redo(run_id, new_id, later, mode="read", check=None, review={"verdict": "not-run"},
+                         result={"status": "done", "summary": "that is why"})
+
+    def test_a_yes_to_an_answer_lets_no_rejected_work_in(self):
+        self.repo()
+        a = self.piece("one", {"a.txt": "a\n"})
+        run = self.items()[a]["run"]
+        self.verdict(run, False)
+        answer = self.asked(run, "20271029-120500-ask")
+        self.verdict(answer, True)
+        self.assertIs(self.items()[a].get("verdict"), False)
+        self.assertIn(f"`ccx verify {run} --ok 0`", self.row(a))
+        self.assertIn(f"you rejected this run (`ccx verify {run} --ok 0`)", self.accept(a, code=2)["refused"][0]["why"])
+        self.assertFalse((self.work / "a.txt").exists())
+        # work that went on from the answer is the work done again, and an answer after that stands in nobody's way
+        again = self.redo(answer, "20271029-120600-fix", 2.0, mode="write", result={"status": "done", "summary": "x"})
+        self.asked(again, "20271029-120700-ask", 3.0)
+        self.verdict(again, True)
+        self.assertIs(self.items()[a].get("verdict"), True)
+        self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
+
+    def test_a_no_to_an_answer_turns_no_work_down(self):
+        a, b, run = self.first_done_second_waiting()
+        self.verdict(self.asked(run, "20271029-120500-ask"), False)
+        self.assertEqual(self.ready(), [b])
+
+    def test_a_question_is_answered_again_by_reading(self):
+        a, b, run = self.first_done_second_waiting("--mode", "read")
+        self.verdict(run, False)
+        self.verdict(self.redo(run, "20271029-120500-again"), True)
+        self.assertEqual(self.ready(), [b])
+
     def test_a_redo_still_running_keeps_holding(self):
         a, _, run = self.first_done_second_waiting()
         self.verdict(run, False)
