@@ -370,11 +370,13 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     for folders in (near, [x for x in main if x != top] if top in near or top == home else []):
         for f in folders:
             e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
-            own = hub_level(p, e, e["name"])
-            if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
-                out.append(level_for(e, p, {"autonomy": {"level": "L2"}}))
-                if not own.get("lowers"):                   # else it may be about another folder: look further out too
-                    break
+            astray = e["name"] and projects.leads_elsewhere(e, str(f))     # as in `plain_l0`
+            for of in (e, {"name": None, "path": str(f)}) if astray else (e,):
+                own = hub_level(p, of, of["name"])
+                if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
+                    out.append(level_for(of, p, {"autonomy": {"level": "L2"}}))
+            if (own.get("level") or folders is not near) and not own.get("lowers") and not astray:
+                break                                       # else it may be about another folder: look further out too
     return out
 
 

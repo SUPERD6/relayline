@@ -1097,6 +1097,12 @@ class TestJobs(JobsEnv):
             job = self._jobs()
             self.assertIsNone(job._consent("read", None))
             self.assertIn("ccx autonomy set L2", str(job._consent("write", None)))           # L1, the default, holds here
+            self.assertEqual(self.ccx("autonomy", "set", "L2").returncode, 0)
+            self.assertIsNone(job._consent("write", None))
+            rows = json.loads(listed.read_text(encoding="utf-8"))["projects"]
+            listed.write_text(json.dumps({**cat, "projects": [*rows, {"name": "top", "path": str(self.top)}]}), encoding="utf-8")
+            self.assertEqual(self.ccx("autonomy", "set", "L1", "--project", "top").returncode, 0)
+            self.assertIn("L1", str(job._consent("write", None)))                             # and that of the project around it
 
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
