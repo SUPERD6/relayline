@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import FAKES, Env
 
-from ccx import firstchange, holds, leadview, needsyou, remotemain, verdicts, waiting, wholejob
+from ccx import firstchange, holds, leadview, needsyou, queue, remotemain, verdicts, waiting, wholejob
 from ccx.config import load_config, paths
 
 # A stand-in that, the first time it is asked, works in a shell of its own before it answers: each line of $DOES is a git command. "other:" before one plays
@@ -246,7 +246,7 @@ class TestWhatMoved(Project):
         with mock.patch.dict(os.environ, self.env):
             for h in holds.holds("main"):
                 holds.let_go(h)
-            self.assertTrue(needsyou._asks(rec, None, time.time(), None))         # the work itself is left to judge
+            self.assertEqual(needsyou._asks(rec, None, time.time(), None)["what"], "a_review_failed")        # the work itself is left to judge
         out, rec = self.work_on(push, "--check", f'"{sys.executable}" -c "import sys; sys.exit(1)"')
         self.assertEqual(rec["kind"], "check_failed", out)                        # said as well, not instead
         self.assertIn("origin/main", out["needs_lead"])
@@ -290,6 +290,12 @@ class TestWhatMoved(Project):
         self.assertEqual(one["status"], "blocked", one)
         self.assertIn("origin/main", one["needs_lead"])
         self.assertEqual(json.loads(self.ccx("q", "run").stdout)["results"], [])     # and not tried again
+        queue.update(self.repo, one["id"], status="doing", live=one["run"], run=None)             # `ccx q run` was gone before it could write that down
+        self.env["CCX_CLAUDE_BIN"] = str(Path(self.tmp.name) / "nobody.py")
+        again = json.loads(self.ccx("q", "resume").stdout)["results"]
+        self.assertEqual([(x["status"], x["run"], x["restored"]) for x in again], [("blocked", one["run"], "decide")], again)
+        self.assertIn("origin/main", again[0]["needs_lead"])
+        self.assertFalse(queue.load(self.repo)["items"][one["id"]].get("failures"))
 
     def test_a_session_handed_over(self):
         self.work = self.repo

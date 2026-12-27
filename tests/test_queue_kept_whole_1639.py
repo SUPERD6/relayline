@@ -307,6 +307,20 @@ def test_resume_finds_a_run_named_long_before_its_row_was_written(root, monkeypa
     assert [r["run_id"] for r in workqueue.item_runs(p, root, items(root)["q1"])] == [rid]
 
 
+def test_resume_leaves_to_a_person_what_no_other_try_can_settle(root, monkeypatch, capsys):
+    p, rid = paths(), time.strftime("%Y%m%d-%H%M%S") + "-0001"
+    wq.update(root, "q1", status="doing", live=rid)
+    rec = _run_of(root, p, {"status": "done", "summary": "ok"}, ok=False)(SimpleNamespace(run_id=rid, label="q:q1"), p)
+    (p.runs / rid / "run.json").write_text(json.dumps({**rec, "kind": "check_baseline_failed"}), encoding="utf-8")
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
+    from ccx import cli
+    monkeypatch.chdir(root)
+    assert cli.main(["q", "resume"]) == 0
+    row = json.loads(capsys.readouterr().out)["results"][0]
+    assert (row["status"], row["run"], row["restored"]) == ("blocked", rid, "decide")
+    assert items(root)["q1"]["status"] == "blocked" and not items(root)["q1"].get("failures")
+
+
 def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch, capsys):
     p = paths()
     now = time.strftime("%Y%m%d-%H%M%S")
