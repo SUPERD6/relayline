@@ -89,7 +89,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `intake` | not recommended (give the lead session the issue link instead): tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
-| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` added; what was changed since, or has no record, stays and is named; dry run unless `--apply` | Shipped |
+| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |

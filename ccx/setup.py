@@ -59,7 +59,7 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none and that
+    """The suggested first delegation, what the first one that writes will ask, and, for a tool that ships no model while the tiers table gives it none and that
     cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
     from .agents import has_model, model_hint, own_model
     from .config import load_config
@@ -71,6 +71,8 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = {}
     if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
+    out.append(indent + "it only reads. Before a job that may change files in a project, ccx asks you once: in your terminal, "
+                        "or with a line for you to type when an AI started it")
     return out
 
 
@@ -351,7 +353,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     if not w.yes and not advanced and w.interactive:
         # the one question of the default path; everything below then takes the recommended answer
         if w.ask("Set up with the recommended settings (the hub already set, or the default one; wire the tools you "
-                 "have; health check. Every changed file is backed up, `ccx uninstall` removes it again)?",
+                 "have; health check. Every changed file is backed up, `ccx uninstall --apply` takes it out again)?",
                  default=True):
             w.quick = True
         elif w.interactive:                  # a real no; input ended (EOF) falls through to the printed plan
@@ -412,7 +414,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
                 w.say("  ! " + x)
         w.say("  done")
     elif plan.actions:
-        w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall` removes it again)")
+        w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall --apply` takes it out again)")
 
     w.step(5, "Health check")
     from .doctor import doctor
@@ -590,7 +592,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
     steps = [*_login_todo(logged_out),
              'create the hub skeleton (only adds files): ccx init' + ("" if lent else f' --hub {printed.folder(where)}' + _force(where)),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
-             "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
+             "make those changes (each changed file is backed up; `ccx uninstall --apply` takes them out): ccx sync --apply",
              "health check: ccx doctor",
              *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
                for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]

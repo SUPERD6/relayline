@@ -171,6 +171,21 @@ class TestUninstallOwn(Env):
         self.assertRegex(out, "no record.*" + re.escape(str(other)) + ".*" + re.escape(str(link)))
         self.assertRegex(out, "put aside for it is " + re.escape(str(aside)))
 
+    def test_a_noted_link_that_leads_elsewhere_stays_and_what_was_put_aside_for_it_is_named(self):
+        from ccx.sync import _link, _unlink
+        own, link = self.p.skills / "agent-delegate", self.p.skills / "task-split"
+        own.mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            install._skills_install(self.p, True, apply=True)
+        aside = next((self.p.state / "skill-backups").iterdir())
+        for turned in (own, link):
+            _unlink(turned)
+            _link(self.home_codex / "skills" / "mine", turned)
+        out = self.uninstall()
+        self.assertTrue(own.exists() and link.exists() and aside.is_dir())
+        self.assertRegex(out, "WARN .*agent-delegate was made by ccx.*left there. The folder .* put aside for it is " + re.escape(str(aside)))
+        self.assertRegex(out, r"WARN .*task-split was made by ccx.*left there\n")
+
     def test_links_of_the_person_s_own_sync_are_not_called_unknown(self):
         from ccx.sync import _link
         layout = self.hub / "ccx" / "layout.toml"
