@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import (autonomy, available, firstchange, jobcost, lead, ledger, listwake, oslock, overflow, projects, queue,
-                snapshots, standby, stop, wholejob)
+                recover, sessionguard, snapshots, standby, stop, wholejob)
 from ..assessment import why_stop
 from ..config import hub_env, load_config
 from ..delegate import depth_guard
@@ -188,8 +188,10 @@ def _permitted(p, it, prev):
     if stop.asked(p, source) or (source.get("verdict") or {}).get("ok") is False:
         raise ValueError("the original run was stopped or rejected")
     stop.dispatch_guard(p, it["anchor"])
-    if not (latest := jobcost.last_id(p, prev["session_id"])) or latest != prev["run_id"]:
-        raise ValueError("the conversation moved on or its latest receipt is missing")
+    if (latest := jobcost.last_id(p, prev["session_id"])) != prev["run_id"]:
+        if latest and jobcost.when(ledger.load_run(p, latest)) > jobcost.when(prev):
+            raise ValueError("the conversation moved on")
+        raise ValueError("the previous run is missing from the ledger")
     if why := standby.paid(prev, cfg) or standby.taken_out(p, prev):
         raise ValueError(why)
     if why := available.why_not_paid(p, cfg, prev.get("agent") or prev["to"], prev.get("model")):
@@ -248,6 +250,19 @@ def _dispatch(p, a, it, prev, resume):
     return resume(p, a, prev, req, queued=True)
 
 
+def _still_closing(p, rec):
+    # The run writes its finished record, books the row and finally releases the session, in that order.
+    folder, sid = p.runs / rec["run_id"], rec.get("session_id")
+    if not sid or not recover.being_closed(folder):
+        return False
+    latest = jobcost.last_in(p, sid)
+    if latest and jobcost.when(latest) > jobcost.when(rec):
+        return False
+    if not latest or latest["run_id"] != rec["run_id"]:
+        return not (folder / "final.row").exists()
+    return bool(sessionguard.held_elsewhere(p, sid))
+
+
 def _drain(p, a, resume, anchor, lock, waiter_factory):
     swept = 0
     waiter = None
@@ -283,7 +298,7 @@ def _drain(p, a, resume, anchor, lock, waiter_factory):
             if not waiter or waiter.run_id != rid:
                 waiter = waiter_factory(p, rid)
             rec = waiter.poll()
-            if rec is None:
+            if rec is None or _still_closing(p, rec):
                 time.sleep(POLL_SEC / 4)
                 continue
             if not it.get("run"):

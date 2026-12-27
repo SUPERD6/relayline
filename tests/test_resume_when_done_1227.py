@@ -289,6 +289,41 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.assertEqual(self.j("show", self.rid)["follow_ups"][0]["status"], "unknown")
         self.assertEqual(len(self.calls()), 1)
 
+    def test_finished_receipt_can_precede_its_ledger_row(self):
+        from ccx.commands import follow_ups
+        running = self.rec(self.rid)
+        self.write(self.done)
+        self.rid = ledger.new_run_id(self.p)
+        fields = dict(run_id=self.rid, dispatch_id=self.rid, ts=time.time())
+        self.done = {**self.done, **fields}
+        self.write({**running, **fields})
+        self.without_waiter("after booking")
+        self.assertTrue(ledger.claim_final(self.p.runs / self.rid, "run"))
+        self.write(self.done)
+        # One poll sees the preceding row in this session. Publish the current row at the first wait.
+        def publish(_):
+            self.assertEqual(len(self.calls()), 1)
+            self.assertFalse((self.p.runs / self.rid / "final.row").exists())
+            ledger.append(self.p, self.done)
+
+        a = cli.parse(["resume", self.rid, "--drain-follow-ups"])
+        with mock.patch.dict("os.environ", self.env, clear=True), redirect_stdout(StringIO()) as out:
+            with mock.patch.object(follow_ups, "time", wraps=time) as clock:
+                clock.sleep.side_effect = publish
+                self.assertEqual(a.fn(a), 0, out.getvalue())
+                clock.sleep.assert_called_once()
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.rec(json.loads(out.getvalue())["follow_ups"][0]["run"])["resumed_from"], self.rid)
+
+    def test_missing_booked_receipt_stays_blocked(self):
+        self.write(dict(self.rec(self.rid), session_id="missing"))
+        self.without_waiter("never send")
+        self.write(dict(self.done, session_id="missing"))
+        out = self.j("resume", self.rid, "--drain-follow-ups", code=2)
+        self.assertEqual(out["follow_ups"][0]["status"], "blocked")
+        self.assertIn("missing from the ledger", out["follow_ups"][0]["why"])
+        self.assertEqual(len(self.calls()), 1)
+
     def test_a_manual_resume_prevents_replaying_older_instructions(self):
         self.without_waiter("old instructions")
         self.write(self.done)
