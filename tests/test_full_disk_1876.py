@@ -69,8 +69,11 @@ class Disk:
                 os.close(fd)
                 raise OSError(errno.ENOSPC, "full")
             return real_fdopen(fd, mode, *a, **k)
+        # it takes `dir_fd` where the real one does: ccx asks that once, and keeps the answer, before it looks at other programs
+        there = os.supports_dir_fd | ({os_opened} if real_os in os.supports_dir_fd else set())
         with mock.patch.object(builtins, "open", opened), mock.patch.object(io, "open", opened), \
-                mock.patch.object(os, "open", os_opened), mock.patch.object(os, "fdopen", fdopened):
+                mock.patch.object(os, "open", os_opened), mock.patch.object(os, "fdopen", fdopened), \
+                mock.patch.object(os, "supports_dir_fd", there):
             yield
 
 
