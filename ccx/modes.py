@@ -205,12 +205,22 @@ def _spares(t: str, m) -> tuple[str, int]:
     return next(k for k in ("all", "part", "rest") if k in kinds), end
 
 
+def _protected_object(t: str, start: int, end: int) -> str:
+    """A comma or 'and' may introduce another protected object, not a new order."""
+    while more := _AND.match(t, end):
+        after = t[more.end():]
+        if _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
+            break
+        end = _OBJECT_ENDS.search(t, more.end()).start()
+    return t[start:end].strip()
+
+
 def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     scope = " ".join(protected).casefold()
     targets = [word.casefold() for word in direct.groups() if word]
-    if direct["product"]:
-        targets.extend(("version", "版本"))
+    if direct["product"] and (re.search(r"\bversions?\b", scope) or "版本" in scope):
+        return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
     terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
     return bool(_UNCLEAR_SCOPE.search(scope)) or any(word in scope for word in targets + terms)
@@ -228,7 +238,7 @@ def _limits(t: str) -> tuple[str, str]:
     if not limits:
         return "", ""
 
-    protected = tuple(t[m.end():end].strip() for m, end in limits)
+    protected = tuple(_protected_object(t, m.end(), end) for m, end in limits)
     first, stop = limits[0]
     if len(limits) == 1:
         # Require one complete order on one side and nothing else on the other.

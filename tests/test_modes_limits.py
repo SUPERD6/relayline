@@ -103,6 +103,22 @@ def test_upgrade_and_news_with_the_same_local_limit(limit):
     assert resolve_mode(None, f"Update from the client: {limit}")["mode"] == "read"
 
 
+@pytest.mark.parametrize(("limit", "expected"), [
+    ("tests and Python versions", "read"),
+    ("tests and docs and versions", "read"),
+    ("tests, docs, and Python", "read"),
+    ("tests and 3.12", "read"),
+    ("the conversion tests", "write"),
+    ("tests and the conversion scripts", "write"),
+    ("tests and Node.js", "write"),
+    ("the version file", "read"),
+])
+def test_upgrade_checks_all_named_objects_without_matching_inside_conversion(limit, expected):
+    order = f"Please update from Python 3.11 to Python 3.12, don't touch {limit}"
+    assert resolve_mode(None, order)["mode"] == expected
+    assert resolve_mode("read", order)["mode"] == "read"
+
+
 @pytest.mark.parametrize("limit", ["不要修改其他文件", "别改测试文件", "别动接口", "别改测试和文档"])
 def test_edits_and_reports_with_the_same_local_limit(limit):
     for edit in ("把标题改成蓝色再测一下", "修复无法发布"):
