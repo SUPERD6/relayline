@@ -56,13 +56,18 @@ def no_result(rec: dict) -> bool:
     return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
 
 
+def to_be_seen(rec: dict) -> bool:
+    """A person looks first: nothing does the work again meanwhile."""
+    return rec.get("kind") in ("check_baseline_failed", "main_moved") or no_result(rec)
+
+
 def how_it_ended(rec: dict) -> tuple[str, str | None]:
     """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") in ("check_baseline_failed", "main_moved") or no_result(rec):
-        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if to_be_seen(rec):
+        return "blocked", None
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None

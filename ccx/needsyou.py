@@ -21,7 +21,7 @@ def is_test(rec: dict, roots: list[Path]) -> bool:
     return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
 
 
-LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
+LEAD_FIXES = ("Run {rid} did not pass its independent review: check each [must] item in "
               "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
               "then `ccx verify {rid} --ok 1|0`.")
 
@@ -182,6 +182,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         if any(h["run_id"] == rid for h in holds.holds("main") if h.get("run_id")):
             return None                              # the hold is on the list itself (waiting.py)
         was = rec.get("main_moved_from") or "ok"             # the person looked: what the run itself asks for is left
+        was = "review_failed" if was == "review_issues" else was          # no fix round follows by itself now
         return _asks({**rec, "kind": was, "ok": True, "error": None}, verdict, now, beat)
     if kind == "main_moved":
         moved = [x["branch"] for x in rec["remote_main"]["moved"] if x["here"]]
