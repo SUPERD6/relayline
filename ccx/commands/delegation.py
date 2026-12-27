@@ -756,19 +756,25 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         first = e.run_id
         if a.again or first and first in _ancestors(p, os.environ.get("CCX_PARENT_RUN")):
             return False, None                   # a sub-agent of that run: waiting for it would never end; depth_guard's
-        why = f"{e}; it was not given out a second time"
-        nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
-        again = "to run it a second time all the same, add --again"
-        if getattr(a, "grant", None) is not None:
-            again += " (a grant is for one exact command: ask for a new one that has it)"
-        _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
-        # as `--bg` answers for a run it started, so that whoever asked goes on with that one
-        _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
-              "why": why, "again": again,
-              "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
-              "next": nxt})
-        human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
+        _being_done(p, a, e)
         return True, None
+
+
+def _being_done(p, a, e) -> None:
+    """Tell the lead that another run is doing this (`e`, same_task.Going): this one starts nothing."""
+    first = e.run_id
+    why = f"{e}; it was not given out a second time"
+    nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
+    again = "to run it a second time all the same, add --again"
+    if getattr(a, "grant", None) is not None:
+        again += " (a grant is for one exact command: ask for a new one that has it)"
+    _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
+    # as `--bg` answers for a run it started, so that whoever asked goes on with that one
+    _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
+          "why": why, "again": again,
+          "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
+          "next": nxt})
+    human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
 
 
 def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False) -> None:
@@ -787,19 +793,28 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         raise
 
 
-def _step_key(task: str, step, cwd) -> str:
+def _step_key(task: str, step, cwd, *, resumed: bool = False) -> str:
     from .. import same_task
-    return same_task.key_of({"brief": f"step {step} of {task}"}, canonical(learn.cp_root(Path(cwd or os.getcwd()))))
+    cwd = cwd or os.getcwd()
+    root = _home_of(task, cwd) or canonical(learn.cp_root(Path(cwd)))
+    return same_task.key_of({"brief": f"{'resume ' if resumed else ''}step {step} of {task}"}, root)
 
 
 @contextmanager
-def step_held(p, task: str, step, cwd, rid: str | None):
+def step_held(p, task: str, step, cwd, rid: str | None, *, again: bool = False, look: bool = False):
     """For the length of a run of this step, also while it is prepared and has no record yet: `ccx task resume` starts nothing then.
-    A run beside another one of the same step goes on as well, it is a part of it."""
+    A run beside another one of the same step goes on as well, it is a part of it. Beside a `ccx task resume`, which does
+    the whole step, it does not (same_task.Going), but `again`, and what that one's own sub-agent gives out. `look`: only that."""
     from .. import same_task
     with ExitStack() as held:
-        with suppress(same_task.Going):
-            held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd), rid))
+        try:
+            if not look:
+                held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd), rid, inside=True))
+        except same_task.Going:
+            look = True
+        if look and not again and not os.environ.get("CCX_PARENT_RUN"):
+            with same_task.hold(p, _step_key(task, step, cwd, resumed=True)):
+                pass
         yield
 
 
@@ -881,8 +896,13 @@ def _run_task(a, admission, held) -> int:
         going, own_id = _still_going(p, a, held)
         if going:
             return 0
-        if a.task and a.step and not a.bg:
-            held.enter_context(step_held(p, a.task, a.step, a.cwd, own_id or os.environ.get("CCX_RUN_ID")))
+        if a.task and a.step:
+            from ..same_task import Going
+            try:                                 # under --bg a look only: the detached child holds it
+                held.enter_context(step_held(p, a.task, a.step, a.cwd, own_id or os.environ.get("CCX_RUN_ID"), again=a.again, look=a.bg))
+            except Going as e:
+                _being_done(p, a, e)
+                return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
     pre = getattr(a, "preflight_files", None)
@@ -1341,6 +1361,12 @@ def cmd_ask(a) -> int:
     return 0 if c["ok"] else 2
 
 
+def _drop_empty(p, rid: str) -> None:
+    """The folder of a run id that was drawn and not used."""
+    with suppress(OSError):
+        (p.runs / rid).rmdir()
+
+
 def _run_records(p, unread: list):
     """Every run record that can be read; `unread` gets the names of the others (#1566)."""
     patience = ledger.Patience()
@@ -1363,7 +1389,7 @@ def _review_asked(p, row: dict) -> dict:
             "risk": row.get("risk")}
 
 
-def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
+def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -> int:
     f = p.runs / last["run_id"] / "brief.md"
     own = f.read_text(encoding="utf-8") if f.exists() else step["title"]
     text = (f"{own}\n\n(An earlier attempt at this step, run {last['run_id']}, was cut off before its session "
@@ -1382,7 +1408,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
-    rec = _run_step(req, p, last)
+    rec = _run_step(req, p, last, begin)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
     return 0 if rec["ok"] else 2
@@ -1417,9 +1443,10 @@ def _same_job(p, last: dict) -> dict:
             **({"mcp": rec["mcp_asked"]} if rec.get("mcp_asked") else {})}
 
 
-def _run_step(req, p, before: dict) -> dict:
-    """The step goes on as the same job: with its cap, and what it has cost."""
+def _run_step(req, p, before: dict, begin=None) -> dict:
+    """The step goes on as the same job: with its cap, and what it has cost. `begin`: draws its run id."""
     try:
+        req.run_id = begin and begin()
         if not req.resume_run:                   # started anew from its brief: no record will tie the two
             try:
                 before = {**ledger.load_run(p, before["run_id"]), "run_id": before["run_id"]}
@@ -1433,32 +1460,33 @@ def _run_step(req, p, before: dict) -> dict:
                          "(0 = no limit)") from None
 
 
-def _of_project(root: Path, task: str, session: str | None = None):
-    """Is this row or record a run of `task` in the project whose tasks are at `root`? It is of the nearest project at or above
-    the folder it worked in that has the task; a worktree, also one of ccx that is gone, counts as its repository. Where none
-    has it, the run whose session is noted with the step is ours. What cannot be looked at is not."""
-    asked: dict[str, Path | None | bool] = {}
-    home = canonical(root)
-
+def _home_of(task: str, cwd) -> Path | None | bool:
+    """The nearest project at or above this folder that has the task; a worktree, also one of ccx that is gone, counts as its
+    repository. None: none has it. False: that cannot be looked at."""
     def has(d: Path) -> bool:
         try:
             return stat.S_ISDIR(os.stat(d / ".ccx" / "tasks" / task).st_mode)
         except (FileNotFoundError, NotADirectoryError):
             return False
+    with suppress(OSError, ValueError, RuntimeError):
+        at = canonical(worktree_repo(cwd) or cwd)
+        top = canonical(learn.cp_root(at)) if at.is_dir() else at
+        return next((d for d in (top, at, *at.parents) if has(d)), None)
+    return False
 
-    def whose(cwd: str) -> Path | None | bool:
-        with suppress(OSError, ValueError, RuntimeError):
-            at = canonical(worktree_repo(cwd) or cwd)
-            top = canonical(learn.cp_root(at)) if at.is_dir() else at
-            return next((d for d in (top, at, *at.parents) if has(d)), None)
-        return False
+
+def _of_project(root: Path, task: str, session: str | None = None):
+    """Is this row or record a run of `task` in the project whose tasks are at `root` (`_home_of`)? Where none
+    has it, the run whose session is noted with the step is ours. What cannot be looked at is not."""
+    asked: dict[str, Path | None | bool] = {}
+    home = canonical(root)
 
     def one(row: dict) -> bool:
         cwd = row.get("cwd")
         if not isinstance(cwd, str) or not cwd:
             return False
         if cwd not in asked:
-            asked[cwd] = whose(cwd)
+            asked[cwd] = _home_of(task, cwd)
         return asked[cwd] == home or asked[cwd] is None and bool(session) and row.get("session_id") == session
     return one
 
@@ -1492,10 +1520,18 @@ def _cmd_task(a, held) -> int:
     from .. import nested, same_task
     from ..delegate import refuse_if_busy
     try:
-        held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root)))
+        notes = [held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root, resumed=mark))) for mark in (False, True)]
     except same_task.Going as e:
         raise ValueError(f"somebody is going on with step {nxt['n']} of {a.task} right now"
                          + (f", run {e.run_id}: `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
+
+    def begin() -> str:
+        """The id of the run, drawn when it is sure that one starts, for whoever is turned away meanwhile."""
+        rid = ledger.new_run_id(p)
+        held.callback(lambda: _drop_empty(p, rid))
+        for note in notes:
+            note(rid)
+        return rid
     for rec in its(nested.look(p)[0]):           # one that has just started has no session yet, and is no less at work
         refuse_if_busy(p, rec, then=f"ccx task resume {a.task}")
     runs = its(ledger.rows(p))
@@ -1514,7 +1550,7 @@ def _cmd_task(a, held) -> int:
     if not runs and started:
         # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
         # resume, so start the step again from the person's brief instead of only printing advice
-        return _restart_step(p, a, root, nxt, started[-1], brief)
+        return _restart_step(p, a, root, nxt, started[-1], brief, begin)
     if not runs:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
@@ -1545,13 +1581,13 @@ def _cmd_task(a, held) -> int:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
         req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller), **_same_job(p, last), cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
-        rec = _run_step(req, p, last)
+        rec = _run_step(req, p, last, begin)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
         req = Request(to=last["to"], brief=f"Continue step {nxt['n']} ({nxt['title']}) from where you stopped. "
                       "Do not redo finished work.", resume_run=last["run_id"], caller=_caller(a.caller),
                       review=None)    # None: the run's own review setting (ccx/delegate.py run)
-        rec = _run_step(req, p, last)
+        rec = _run_step(req, p, last, begin)
         out = compact(wholejob.whole(p, rec)) | {"resumed": last["run_id"]}
     _out(out)
     return 0 if rec["ok"] else 2
@@ -1959,7 +1995,7 @@ def cmd_batch(a) -> int:
         apply_mode(t)                            # a task without "mode" gets it from its brief
     twins, asked = {}, {}                        # {the number of a task that asks for the same as an earlier one: that one's name}
     for i, t in enumerate(tasks):
-        work = json.dumps({k: v for k, v in t.items() if k not in ("id", "deps", "depends_on", "minutes")}, sort_keys=True)
+        work = json.dumps({k: v for k, v in t.items() if k not in ("id", "deps", "depends_on", "minutes", "again")}, sort_keys=True)
         if work in asked and not t.get("again"):
             twins[i] = asked[work]
         asked.setdefault(work, t.get("id") or f"#{i}")
@@ -1991,7 +2027,7 @@ def cmd_batch(a) -> int:
             shared.append(t.get("id") or f"#{i}")
         return git and tidy
     from .. import folderhold, same_task
-    turns, names, before, mine = folderhold.Turns(), {}, {}, set()
+    turns, names, before, mine, again = folderhold.Turns(), {}, {}, set(), set()
     no_net: list[str] = []                       # a run that met a computer without a network: nothing more is started
     env_hit: list[str] = []                      # in lanes: a piece whose sub-agent could not start a process on this machine
 
@@ -2019,18 +2055,17 @@ def cmd_batch(a) -> int:
                     said = done_before(p, last) if (last := same_task.last(p, name)) and last[0] not in mine else None
                     try:
                         held.enter_context(same_task.hold_here(p, name, rid))
+                        if r.task and r.step:
+                            held.enter_context(step_held(p, r.task, r.step, r.cwd, rid, again=id(r) in again))
                     except same_task.Going as e:
                         doing[id(r)] = Doing(e)
                         continue
                     free.append(r)
-                    if r.task and r.step:
-                        held.enter_context(step_held(p, r.task, r.step, r.cwd, rid))
                     if said:
                         before[shown] = said
                 return do(free, rid) if free else None, doing
             finally:
-                with suppress(OSError):
-                    (p.runs / rid).rmdir()       # nothing came of it: an empty one only
+                _drop_empty(p, rid)              # nothing came of it
 
     def run_as(r, rid: str) -> dict:
         r.run_id = rid
@@ -2089,6 +2124,8 @@ def cmd_batch(a) -> int:
                 skipped.append({"id": t.get("id"), "advice": str(e), "refused": "reviewer"})
                 continue
         r.worktree = isolate(i, t)
+        if t.get("again"):
+            again.add(id(r))
         names[id(r)] = same_task.key_of(t, r.cwd), t.get("id") or f"#{i}"
         req_tasks.append(t)
         reqs.append(r)

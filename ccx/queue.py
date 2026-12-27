@@ -727,12 +727,13 @@ def _title(brief, size: int = 60) -> str:
 
 
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
-              piece_of: tuple[str, str, str] | None = None, once: bool = False, **extra) -> dict:
+              piece_of: tuple[str, str, str] | None = None, once: bool = False, among=None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
     caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639). For a
     request asked before (see add()), the piece already there, with `already_queued`: nothing to write.
     `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan.
-    `once`: so is one that asks for the same as a piece still to be done; under a request id of its own only within the plan."""
+    `once`: so is one that asks for the same as a piece still to be done; under a request id of its own only within the plan.
+    `among`: only the pieces with these ids are looked at."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
@@ -749,7 +750,7 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
     if request_id is not None and (old := _asked_before(q, request_id, digest) or _waiting_twin(q, it)):
         q["items"].setdefault(old["id"], old)              # the next piece of the plan may wait for it
         return {**old, "already_queued": True}
-    if once and (old := _twin(q, it, piece_of and f"{piece_of[0]}#")):
+    if once and (old := _twin(q, it, piece_of and f"{piece_of[0]}#", among)):
         return {**old, "already_queued": True, "twin": True}
     if unknown := [d for d in deps if d not in q["items"]]:
         raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
@@ -761,13 +762,13 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
 NOT_THE_WORK = ("id", "ts", "ev", "status", "depth", "minutes", "budget_usd", "request_id", "request_digest", "mode_from", "to_confirm")
 
 
-def _twin(q: dict, want: dict, plan: str | None) -> dict | None:
+def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
     """The piece that asks for the very same (title, words, check, files, what it waits for...) and will be done by itself or is
     at work: not a finished one, nor one that was stopped or waits for the lead. What waits for `ccx q confirm` may never count."""
     def work(it: dict) -> dict:
-        return {k: sorted(v) if k == "deps" else v for k, v in it.items() if k in asked and v not in (None, [], "")}
+        return {k: sorted(map(str, v)) if k == "deps" and isinstance(v, list) else v for k, v in it.items() if k in asked and v not in (None, [], "")}
     asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps"} - {*NOT_THE_WORK}
-    mine = [] if want.get("request_id") and not plan else q["items"].values()
+    mine = [] if want.get("request_id") and not plan else [q["items"][i] for i in (q["items"] if among is None else among)]
     return next((it for it in mine if (               # that plan was asked for once, however long ago
         str(it.get("request_id") or "").startswith(plan) if plan else it["status"] in ("todo", "doing", "split", "dep_blocked"))
         and work(it) == work(want)), None)
@@ -1636,7 +1637,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len(pieces))        # of the cap: worked out at each start, may_cost
+    share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len({json.dumps([p["title"], p["brief"], p["deps"]]) for p in pieces}))        # of the cap: worked out at each start, may_cost
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1646,11 +1647,13 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
-                           to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"))
+                           to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"),
+                           once=True, among=tuple(ids))         # a part named twice is one part
             ids.append(it["id"])
-            rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
+            if not it.get("twin"):
+                rows.append({"ev": "add", **it, "part": True})  # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
-                                    "summary": f"split into {', '.join(ids)}"}])
+                                    "summary": f"split into {', '.join(dict.fromkeys(ids))}"}])
     return ids
 
 
@@ -1748,6 +1751,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                         "reads them per task")
     ids: dict[str, str] = {}
     rows = []
+    before = list(q["items"])
     there: set[str] = set()
     twins: list[str] = []
     for k in order:
@@ -1756,7 +1760,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        words = {json.dumps([o.get(f) for f in NOT_KEPT_FIELDS], default=str) for o in tasks
+        ways = {json.dumps([o.get(f) for f in NOT_KEPT_FIELDS], default=str) for o in tasks
                  if (o.get("brief"), o.get("title")) == (t.get("brief"), t.get("title"))}
         it = new_item(q, str(t.get("title") or _title(own)), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
@@ -1764,7 +1768,9 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                        budget_usd=t.get("budget_usd", t.get("budget")),
-                       piece_of=(request_id, digest, k) if digest else None, once=once and not t.get("again") and len(words) < 2)      # else told apart by what was dropped
+                       piece_of=(request_id, digest, k) if digest else None, once=once and not t.get("again"),
+                       # told apart in this plan by what was dropped: each may be one that was there before, no two the same one
+                       among=[i for i in before if i not in ids.values()] if len(ways) > 1 else None)
         ids[k] = it["id"]
         if it.get("already_queued"):
             there.add(k)

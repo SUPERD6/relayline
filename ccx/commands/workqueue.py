@@ -73,8 +73,8 @@ def _cmd_q(a) -> int:
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
                     request_id=a.request_id, once=not a.again)
         if it.pop("twin", None):
-            it["why"] = (f"{it['id']} asks for the same, word for word, and is still to be done: nothing was added; `--again` has "
-                         "it done once more")
+            it["why"] = (f"{it['id']} asks for the same, word for word, and is still to be done: nothing was added, and what else you typed "
+                         "(a budget, minutes) is not taken over; `--again` has it done once more")
         elif a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)

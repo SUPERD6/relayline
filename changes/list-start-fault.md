@@ -18,4 +18,5 @@
   still to be done names that one and adds nothing, and so does a plan (`ccx batch`: `done_once`). `ccx q add --again`, or
   `"again": true` in the plan, has it done again.
 - `ccx task resume` sees a run of that step at work also while ccx prepares it (its copy of the project, its files),
-  before its AI starts. In those seconds it started a second AI on the same step.
+  before its AI starts. In those seconds it started a second AI on the same step. The other way round too: `ccx run` and
+  a `ccx batch` task for a step that `ccx task resume` is doing start nothing, unless with `--again` (`"again": true`).

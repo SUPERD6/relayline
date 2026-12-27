@@ -923,7 +923,7 @@ ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of
 its ccx process; where the file system cannot lock, both run as before. `ccx batch` and `ccx q run` ask in the same way: a piece that
 somebody else is doing right now is not started, its row has `skipped` and `same_task`, and a piece of a list stays open
 for the next `ccx q run` (the one at work does not look at it again; under a yes the next starts by itself where `run.go_on` is on). The same work twice, word for word, in one plan of `ccx batch` is done once (`done_once`), and `ccx q add` of a piece the list has already and will still do adds nothing (`already_queued`); `"again": true` in the plan, or `ccx q add --again`, has it done again. `ccx task resume` starts nothing while that
-step is being done.
+step is being done, and a `ccx run` or a `ccx batch` task for a step that `ccx task resume` is doing starts only with `--again` (`"again": true`). Two `ccx run` for one step are two parts of it: both run.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the

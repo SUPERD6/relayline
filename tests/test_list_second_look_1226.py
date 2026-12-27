@@ -169,6 +169,17 @@ class TestTheSameWorkTwice(QEnv):
         out = self.q("add", "--plan", self.file({"tasks": [{**x, "model": "a"}, {**x, "model": "b"}]}))
         self.assertEqual(len(out["added"]), 2)
 
+        again = self.q("add", "--plan", self.file({"tasks": [{**x, "model": "a"}, {**x, "model": "b"}]}))
+        self.assertEqual((again["added"], sorted(again["already_queued"])), ([], sorted(out["added"])))
+
+    def test_a_part_named_twice_is_one_part(self):
+        whole = wq.add(self.work, "all", "all", mode="read", budget_usd=1.0)
+        same = {"title": "a", "brief": "do a", "deps": []}
+        ids = wq.add_split(self.work, whole, [same, {**same}, {"title": "b", "brief": "do b", "deps": [1]}])
+        items = self.items()
+        self.assertEqual((ids[0], len(set(ids)), len(items)), (ids[1], 2, 3))
+        self.assertEqual((items[ids[2]]["deps"], items[ids[0]]["budget_usd"]), ([ids[0]], 0.5))
+
     def test_in_a_plan(self):
         x = {"brief": "do x", "mode": "read"}
         plan = {"tasks": [{"id": "a", **x}, {"id": "b", **x}, {"id": "c", "brief": "after b", "deps": ["b"]},
@@ -233,6 +244,56 @@ class TestAStepThatIsBeingPrepared(Busy):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn(f"step 1 of {task} right now, run 20261226-000000-aaaa", r.stdout + r.stderr)
         self.assertEqual(len(list(self.top.glob("seen-*"))), seen)
+
+    def cut_off(self):
+        """A task whose first step was begun and cut off, and what `ccx run` was given for it."""
+        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"], cwd=self.work,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        more = ["--from", "claude", "--to", "codex", "--minutes", "60", "--review", "off", "--mode", "read", "--task", task, "--step", "1"]
+        self.go_file.touch()
+        self.assertEqual(self.ccx("run", *more, "look at a.py").returncode, 0)
+        f = next((self.hub / "ccx" / "runs").glob("*/run.json"))
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "kind": "interrupted"}), encoding="utf-8")
+        self.go_file.unlink()
+        for f in self.top.glob("seen-*"):
+            f.unlink()
+        return task, more
+
+    def test_nothing_starts_beside_the_one_who_goes_on_with_it(self):
+        """The other way round: that one does the whole step, so a run of it is no other part."""
+        task, more = self.cut_off()
+        at_work = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "task", "resume", task], cwd=self.work, env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.started.append(at_work)
+        self.working()
+        for how in ([], ["--bg"]):
+            r = self.ccx("run", *more, *how, "look at a.py")
+            out = json.loads(r.stdout)
+            self.assertIs(out["delegated"], False, out)
+            self.assertIn("--again", out["again"])
+            self.assertTrue((self.hub / "ccx" / "runs" / out["same_task"] / "run.json").exists())
+        plan = self.top / "plan.json"
+        one = {"brief": "look at b.py", "mode": "read", "to": "codex", "task": task, "step": 1, "review": "off", "minutes": 60}
+        plan.write_text(json.dumps({"tasks": [one]}), encoding="utf-8")
+        self.assertIn("same_task", json.loads(self.ccx("batch", str(plan), "--from", "claude").stdout)["results"][0])
+        self.assertEqual(len(list(self.top.glob("seen-*"))), 1)
+        with patch.dict(os.environ, {**self.env, "CCX_PARENT_RUN": "r1"}), delegation.step_held(paths(), task, 1, self.work, "r2"):
+            pass                                                     # what its own sub-agent gives out is part of it
+        self.go_file.touch()
+        r = self.ccx("run", *more, "--again", "look at a.py")
+        self.assertEqual((r.returncode, len(list(self.top.glob("seen-*")))), (0, 2), r.stdout + r.stderr)
+        self.assertEqual(at_work.wait(timeout=60), 0)
+        self.assertEqual([d.name for d in (self.hub / "ccx" / "runs").iterdir() if not any(d.iterdir())], [])
+
+    def test_from_a_folder_of_the_project_and_inside_a_run(self):
+        task, _ = self.cut_off()
+        (self.work / "sub").mkdir()
+        self.go_file.touch()
+        for where, more in ((self.work / "sub", {}), (self.work, {"CCX_PARENT_RUN": "r1"})):
+            with patch.dict(os.environ, {**self.env, **more}), delegation.step_held(paths(), task, 1, where, "r2"):
+                r = self.ccx("task", "resume", task)
+            self.assertIn("right now, run r2", r.stdout + r.stderr)
+        self.assertEqual(list(self.top.glob("seen-*")), [])
 
     def test_a_run_of_it_holds_it(self):
         with patch.object(delegation, "step_held", side_effect=RuntimeError("asked")) as asked, patch.dict(os.environ, self.env):

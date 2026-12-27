@@ -266,7 +266,7 @@ class TestQueueDay(Day):
         self.add("one")
         self.q("run", "--from", "claude", **HANG)                                         # the day's money is gone
         plan = self.work / "plan.json"
-        plan.write_text(json.dumps({"tasks": [{"brief": f"look at {to}.py", "mode": "read", "minutes": 5, "to": to, "review": "off"}
+        plan.write_text(json.dumps({"tasks": [{"brief": f"look at {to}.py", "mode": "read", "minutes": 5, "to": to, "review": "off", "again": True}
                                               for to in ("codex", "deepseek", "codex")]}), encoding="utf-8")
         rows = self.go("batch", str(plan), "--from", "claude")["results"]
         self.assertEqual([x["ok"] for x in rows], [True, False, True], rows)
