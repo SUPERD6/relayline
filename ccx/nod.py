@@ -416,14 +416,16 @@ def _ended(it: dict, rec: dict, fixed: dict | None) -> list[dict]:
     if not done or done[-1] is not not_looked_at(rec):
         return [_round(it, rec, x) for x in done]
     passed = " and its check passed" if (rec.get("check") or {}).get("passed") else ""
+    gone = "it was stopped" if rec.get("kind") == "user_stopped" else "ccx was gone"
     return [*(_round(it, rec, x) for x in done[:-1]),
-            _round(it, rec, done[-1], f"it had ended{passed}, but ccx was gone before that was looked at") | {"same": None}]
+            _round(it, rec, done[-1], f"it had ended{passed}, but {gone} before that was looked at") | {"same": None}]
 
 
 def cut(nod: Nod | None, it: dict, rec: dict, cfg: dict, fixed: dict | None = None) -> dict:
     """A piece found `doing` with nobody at work on it (`rec`: the run it was in) goes on, with a yes or without: what was
     tried before ccx was gone counts. Under a yes not without end, when it is the piece that ends ccx."""
-    if went := _ended(it, rec, fixed):
+    counted = any(x.get("run") and x.get("run") == rec.get("run_id") for x in it.get("tries") or [])       # it was written down before
+    if not counted and (went := _ended(it, rec, fixed)):
         fields = _count(it, went, cfg)
         if fields["status"] == "todo":
             return fields
@@ -468,9 +470,10 @@ def tried(it: dict) -> str:
 
 
 def given_up(q: dict) -> dict[str, dict]:
-    """{piece: how often it was tried and why not} for those no `q run` tries again."""
+    """{piece: how often it was tried and why not} for those no `q run` tries again. Not one that is blocked for something else than
+    its tries (it asks, or waits for a look)."""
     return {i: {"tries": len(t), "why": t[-1]["why"]} for i in q["order"]
-            if (it := q["items"][i])["status"] in ("failed", "blocked") and not wq.is_stopped(it) and (t := it.get("tries"))}
+            if ((it := q["items"][i])["status"] == "failed" or it["status"] == "blocked" and it.get("why") == PARTIAL) and (t := it.get("tries"))}
 
 
 # ---------------------------------------------------------------- when the list goes on

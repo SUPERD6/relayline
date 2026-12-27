@@ -130,6 +130,24 @@ class TestRounds(ListEnv):
         self.ccx("q", "run", *KEEP)
         self.failed_rounds(i, 4, "here", "tree", "leaf")
 
+    def test_a_stop_while_the_check_runs_is_no_failed_check(self):
+        i, run = self.checked(True, 1, ",,,,")
+        try:
+            self.assertTrue(wait_for(lambda: (self.work / "pid").exists() and (self.work / "pid").read_text(), 60))
+            self.ccx("stop", self.item(i)["live"])
+        finally:
+            run.wait(60)
+        it = self.item(i)
+        self.assertEqual((it["status"], it["why"], [t["why"] for t in it["tries"]]),
+                         ("blocked", "stopped", ["it had ended, but it was stopped before that was looked at"]), it)
+
+    def test_one_that_is_blocked_is_not_given_up_for_what_failed_before(self):
+        self.as_shipped()
+        self.answers(one=[*others("here"), ASKS])
+        i = self.add("one")
+        out = self.run_list()
+        self.assertEqual((self.item(i)["status"], self.item(i)["failures"], out.get("given_up")), ("blocked", 1, None), out)
+
     def test_ccx_killed_in_the_round_after_a_review(self):
         """What failed before the work that was reviewed counts; the round that was cut off goes on."""
         for yes in (True, False):
@@ -156,8 +174,8 @@ class TestRounds(ListEnv):
                 self.setUp()
 
     # ---------------------------------------------------------------- ccx is gone while a check runs
-    def cut_at(self, yes, hang_at, says):
-        """A piece whose n-th check never comes to its end: ccx is killed then, and the list started again. -> its id"""
+    def checked(self, yes, hang_at, says):
+        """A list of one piece whose n-th check never comes to its end, and the `ccx q run` that works on it."""
         self.as_shipped()
         self.env.update(HANG_AT=str(hang_at), SAYS=says)
         (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "off"\n', encoding="utf-8")
@@ -166,7 +184,11 @@ class TestRounds(ListEnv):
         i = self.add("one", "--check", f'"{sys.executable}" chk.py', mode="write")
         if yes:
             self.q("nod")
-        run = self.list_runs()
+        return i, self.list_runs()
+
+    def cut_at(self, yes, hang_at, says):
+        """ccx is killed while that check runs. -> the piece"""
+        i, run = self.checked(yes, hang_at, says)
         try:
             self.assertTrue(wait_for(lambda: (self.work / "pid").exists() and (self.work / "pid").read_text(), 60))
         finally:
@@ -256,6 +278,12 @@ def test_a_round_after_a_review_belongs_to_the_try_it_corrects():
     assert len(nod._ended({}, {"attempts": [row("ok", **said("E 2"))]}, first)) == 2
     ask = nod.enough({"failures": 1, "tries": [{"same": "x"}]}, CFG)
     assert not ask({"attempts": [row("ok", **said("E 2"))]}) and ask({"attempts": [row("ok", **said("E 2"))]}, first)
+
+
+def test_one_that_was_written_down_before_is_not_counted_again():
+    rec = {"run_id": "r", "attempts": [row("check_failed", **said("E 1")), row("killed")]}
+    assert nod.cut(None, {}, rec, CFG)["failures"] == 1
+    assert nod.cut(None, {"failures": 1, "tries": [{"run": "r", "same": "x"}]}, rec, CFG) == {}
 
 
 def test_two_failed_checks_of_an_older_ccx_are_not_the_same_error():

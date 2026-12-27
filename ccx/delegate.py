@@ -376,7 +376,7 @@ def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
     check_started_at (wall clock) and check_seconds (the check's own measure; None when no command ran)."""
     attempt["check_started_at"] = started_at
     attempt["check_seconds"] = chk.get("seconds")
-    if not chk.get("passed"):                           # why this one did not do, also when a stronger model goes on (nod.py)
+    if not chk.get("passed") and not chk.get("stopped"):         # why this one did not do, also when a stronger model goes on (nod.py)
         attempt["check_said"] = {k: chk[k] for k in ("tail", "exit", "tail_cut") if chk.get(k) is not None}
 
 
@@ -3004,7 +3004,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        wanted = not _enough(req, record) and readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
+        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"], _enough(req, record))
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)

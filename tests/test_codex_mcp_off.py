@@ -201,6 +201,9 @@ class TestDelegatedCodexRun(AdapterEnv):
     def test_the_run_ends_before_it_goes_on_with_them(self):
         from ccx import leadview, readmcp
         rec = {"attempts": [{"agent": "codex"}], "mcp_off": ["papers"]}
+        last = {"mcp_off": ["papers"], "attempts": [{"agent": "codex", "kind": "ok"}]}         # it may not be called again now
+        self.assertEqual(readmcp.go_on(last, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low", True), [])
+        self.assertEqual((last["mcp_asked"], last["mcp_retry"]["started"]), ("codex", False))        # who goes on later has them
         self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
         went, other = json.loads(json.dumps([rec, rec]))
         with mock.patch.dict(os.environ, {"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}):
