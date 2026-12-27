@@ -604,6 +604,7 @@
     if (ACT === a) paintAct();
   }
   async function runAct() {
+    retireStaleAcceptance();
     if (!ACT || ACT.stage !== "confirm") return;
     const a = ACT; a.stage = "busy"; paintAct();
     let r;
@@ -1140,10 +1141,10 @@
     if (!node && pr.lead_switch) h += `<p class="stat"><a href="${leadHref(pr)}">${t("sw_title")} ›</a></p>`;
     h += `</div><aside class="drawer card" id="drawer"></aside></div>`;
     if (!sel || !findPiece(list, sel)) sel = needs.length ? needs[0].id : null;
-    const old = $("drawer");
-    const busy = old && (old.contains(document.activeElement) || !!(old.querySelector("#reasons") || {}).innerHTML);
+    const old = $("drawer"), focused = document.activeElement;
+    const busy = old && (old.contains(focused) || !!(old.querySelector("#reasons") || {}).innerHTML);
     $("main").innerHTML = h;
-    renderDrawer(list, base, old, busy);
+    renderDrawer(list, base, old, busy, focused);
     paintAct();
   }
   /* the fields that change every poll while a run goes on: a panel someone is using keeps its old copy of them */
@@ -1177,14 +1178,32 @@
   }
   // A late diff or a refreshed record can change the decision while its preview is open.
   function staleAcceptance(p, label) {
-    return ["b_ok", "b_q_merge"].includes(label) && !verified(p);
+    return ["b_ok", "b_q_merge"].includes(label) && (!p?.act || !verified(p));
   }
-  function renderDrawer(list, base, old, busy) {
+  // Remove the old decision without replacing the input being composed. Either response can arrive first.
+  function retireStaleAcceptance() {
+    if (!ACT && !chosen) return;
+    const key = ACT?.key || $("drawer")?.querySelector("[data-actbox]")?.dataset.actbox;
+    if (!key) return;
+    const w = where(key), task = findTask(findProject(w.project), w.task);
+    const p = task && findPiece(task.pieces, w.piece)?.p;
+    if (ACT && staleAcceptance(p, ACT.label)) { ACT = null; paintAct(); }
+    if (chosen && staleAcceptance(p, chosen.label)) {
+      chosen = null;
+      const c = $("cmd");
+      if (c) { c.hidden = true; c.replaceChildren(); }
+    }
+  }
+  function renderDrawer(list, base, old, busy, focused = document.activeElement) {
     const d = $("drawer"); if (!d) return;
     const f = sel ? findPiece(list, sel) : null;
     const jd = f && JUDGE[judgeKey(f.p)] ? 1 : 0;
     const sig = JSON.stringify([LANG, sel, f && f.p, jd]), stable = JSON.stringify([LANG, sel, f && stableOf(f.p), jd]);
-    if (old && (sig === drawerSig || (busy && stable === drawerStable))) { d.replaceWith(old); return; }
+    if (old && d !== old && (sig === drawerSig || (busy && stable === drawerStable))) {
+      d.replaceWith(old);
+      if (old.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     drawerSig = sig; drawerStable = stable;
     if (!f) { d.innerHTML = `<p class="empty">${t("pick")}</p>`; return; }
     const p = f.p, a = p.act;
@@ -1240,9 +1259,19 @@
       if (!a && p.status === "run") h += `<p class="cost">${t("ctl_running")}</p>`;
       h += `<div id="reasons"></div><div class="cmd" data-actbox="${esc(key)}" hidden></div><div class="cmd" id="cmd" hidden></div>`;
     }
+    // A poll may redraw this panel before the delayed diff callback. Keep a reason only
+    // for the same project, task, run attempt and return button.
+    const target = JSON.stringify([LANG, key, judgeKey(p), a?.buttons?.map(b => [b.label, b.cmd])]);
+    const reasons = a?.reasons && old?.dataset.reasonTarget === target && old.querySelector("#reasons");
+    d.dataset.reasonTarget = target;
     d.innerHTML = h;
-    wantJudge(p, key);
+    wantJudge(p);
     paintAct();
+    if (reasons?.childElementCount && d.querySelector("#reasons")) {
+      d.querySelector("#reasons").replaceWith(reasons);
+      if (reasons.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     if (ACT && ACT.key === key) return;
     if (a && chosen && chosen.sel === p.id) fillCmd(chosen.label, chosen.cmd, chosen.prose);
     else if (a && (SNAP || !a.buttons[firstAction].run)) showCmd(p, firstAction, true);
@@ -1251,7 +1280,7 @@
      Every name, output and diff line is data written by others (a file may be called <img onerror=...>): esc() always. */
   const JUDGE = {}, JBUSY = {}, JFILES = 40;
   function judgeKey(p) { return p && p.run_id ? p.run_id + ":" + p.status + ":" + (p.attempts || 0) + ":" + (p.rounds || 0) : ""; }
-  function wantJudge(p, key) {
+  function wantJudge(p) {
     const k = judgeKey(p);
     if (SNAP || !k || p.live || JUDGE[k] || JBUSY[k]) return;
     JBUSY[k] = 1;
@@ -1261,23 +1290,14 @@
         delete JBUSY[k];
         // Expire an ordinary confirmation immediately. Rebuilding the drawer can interrupt an IME.
         const sameRun = cur => cur && sel === p.id && judgeKey(findPiece(cur.list, sel)?.p) === k;
-        if (ACT?.key === key && staleAcceptance(p, ACT.label) && sameRun(currentList())) {
-          ACT = null;
-          paintAct();
-        }
+        retireStaleAcceptance();
         await composed();
         const cur = currentList(), d = $("drawer");
         if (!sameRun(cur) || !d) return;
         const focused = document.activeElement;
         if (d.contains(focused) && !JUDGE[k].mismatch) return;
-        // Refresh the decision even with focus in the drawer, preserving a draft return reason.
-        const reasons = d.querySelector("#reasons");
         drawerSig = "";
-        renderDrawer(cur.list, cur.base, null, false);
-        if (reasons?.childElementCount) {
-          d.querySelector("#reasons")?.replaceWith(reasons);
-          if (reasons.contains(focused)) focused.focus({preventScroll: true});
-        }
+        renderDrawer(cur.list, cur.base, d, false, focused);
       });
   }
   function diffLines(s) {
@@ -1742,6 +1762,7 @@
     const got = await api("/api/data");
     const changed = stableSig(got) !== stableSig(ALL) || OFFLINE;
     ALL = got; D = view(got); OFFLINE = false; lastOk = Date.now();
+    retireStaleAcceptance();
     return changed;
   }
   /* U5: new to-dos are read out by screen readers through the one live region outside the redrawn page */

@@ -954,7 +954,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.skipif(not HAS_GIT, reason="the file comparison needs git")
-@pytest.mark.parametrize("draft", [False, True, "ime"])
+@pytest.mark.parametrize("draft", [False, True, "ime", "ime-poll", "ime-refresh"])
 def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, monkeypatch, draft):
     from ccx import ledger
     from test_ui_runs import HeadlessBrowser
@@ -992,7 +992,8 @@ def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, 
             b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
             b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
             b.evaluate("document.querySelector('#drawer [data-do=act-run]').focus()")
-        if draft == "ime":
+        composing = isinstance(draft, str)
+        if composing:
             # A preview may still be open when the person goes back to typing a return reason.
             b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
             b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
@@ -1011,13 +1012,31 @@ def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, 
                 Response.prototype.json = async function() {
                     const data = await json.call(this);
                     if (data.mismatch) ime.received = true;
+                    if (ime.poll && data.projects) {
+                        const piece = data.projects.flatMap(p => p.tasks).flatMap(t => t.pieces)
+                            .find(p => p.run_id === "demo-r-review");
+                        if (piece) {
+                            if (ime.poll === "ime-poll") piece.acceptance_hint = "verify";
+                            else data.poll_s = 4.5;  // unrelated change that also schedules a redraw
+                            ime.updated = true;
+                        }
+                    }
                     return data;
                 };
             })()""")
             b.call("Input.imeSetComposition", {"text": "hedui", "selectionStart": 5, "selectionEnd": 5})
             b.wait_for("ime.started")
+            if draft != "ime":
+                b.evaluate(f"ime.poll = {json.dumps(draft)}")
+                b.wait_for("ime.updated")
+                # A refresh can invalidate the preview before the diff request comes back.
+                if draft == "ime-poll":
+                    assert not b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
+                else:
+                    assert b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
+                assert b.evaluate("!ime.detached && !ime.ended && document.activeElement === ime.note")
         release.set()
-        if draft == "ime":
+        if composing:
             b.wait_for("ime.received && !document.querySelector('#drawer [data-do=act-run]')")
             assert b.evaluate("!ime.detached && !ime.ended && ime.note.isConnected && document.activeElement === ime.note")
             b.call("Input.insertText", {"text": "核对价格"})
@@ -1025,7 +1044,7 @@ def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, 
         b.wait_for("!!document.querySelector('#drawer .mismatch')")
         assert not b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
         assert not b.evaluate("document.querySelector('#drawer [data-btn=a0]').matches('.good,.primary')")
-        if draft == "ime":
+        if composing:
             assert b.evaluate("document.activeElement === ime.note && ime.note.value === '核对价格'")
             return
         if draft:
