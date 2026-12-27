@@ -47,16 +47,19 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
-_PLAIN = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|" + _AT + r"A(?:SIA|BIA|CCA)(?=[A-Z]*[0-9])[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
+_PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
           r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
-          r"|github_pat_[A-Za-z0-9_]{20,}|" + _AT + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
-          r"|(?<![_-])" + _AT + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
+          r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
+          r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
+          # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
+          r"|(?=[AGeghnrsxy])" + _AT + r"(?:"
+          r"sk-[A-Za-z0-9_-]{16,}|A(?:SIA|BIA|CCA)(?=[A-Z]*[0-9])[0-9A-Z]{16}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+          r"|(?<![_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
           # Hugging Face, npm, xAI, Groq; GitLab; Google (a sign-in, what renews it, a client's secret); Bedrock; Z.ai
-          r"|" + _AT + r"(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|" + _AT + r"gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
-          r"|" + _AT + r"ya29\.[A-Za-z0-9_.-]{20,}|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|" + _AT + r"GOCSPX-[A-Za-z0-9_-]{20,}"
-          r"|" + _AT + r"ABSK[A-Za-z0-9+/]{40,}={0,2}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
+          r"|(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
+          r"|ya29\.[A-Za-z0-9_.-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|ABSK[A-Za-z0-9+/]{40,}={0,2}"
           # what renews a ChatGPT sign-in: with a digit and a capital, so not a long name in code
-          r"|" + _AT + r"rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,}")
+          r"|rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,})")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 _KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
 KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
@@ -195,7 +198,7 @@ _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
 _WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
-_AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
+_AGREED_TO = (*_BUT_COMMITS, _Later(_CALLED + r"\S{6,}"), _SECRET_QUOTED, *COMMAND_SECRETS)      # keys by their looks only once: that takes longest
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
 # `document` and `file` have no such mark and are left in: a block too many is better than words lost. Looked up 2026-12-26

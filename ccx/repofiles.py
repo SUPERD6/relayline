@@ -458,8 +458,10 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 # --- the question before a start ------------------------------------------------------------------------------------
 
 def _flat(text: str) -> str:
-    return " ".join("".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", text)
-                            if c.isspace() or not unicodedata.category(c).startswith("C")).split())
+    text = _LOGIN_IN_URL.sub(r"\1", text)
+    if not text.isprintable():                          # else there is no such character, and nothing blank but spaces
+        text = "".join(" " if c.isspace() else c for c in text if c.isspace() or not unicodedata.category(c).startswith("C"))
+    return " ".join(text.split())
 
 
 def _clean(text: str) -> str:
