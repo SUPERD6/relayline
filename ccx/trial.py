@@ -28,7 +28,6 @@ from .readscope import once
 ARMS = ("self", "delegated", "native")
 TAIL_S = 600              # the lead reads and checks a delegated result in about this long after it returns
 SOON_S = 60               # a run that starts this soon after the one before it is ccx's own next round, not the lead's asking
-UNSAID = "?"              # the conversation of a self-run whose row does not say it
 OLD_PRICE = "priced by an older ccx: one price for all its requests, whatever their model and length"
 MIN_PER_ARM = 10          # below this, the numbers are shown but not called a result
 
@@ -97,13 +96,22 @@ def _counts(p: Paths, t: dict) -> dict[str, dict[str, int]]:
         arm = "self" if r.get("type") == "selfrun" else "delegated"
         c = out.setdefault(r.get("bucket") or bucket(r.get("kind"), r.get("b")), {"self": 0, "delegated": 0})
         c[arm] += 1
-    for f in (p.state / "ab").glob("*.json") if (p.state / "ab").exists() else ():   # still-open self-runs
+    for s in _open_samples(p):
+        if s.get("trial") == t["id"]:
+            out.setdefault(s.get("bucket", "?"), {"self": 0, "delegated": 0})["self"] += 1
+    return out
+
+
+def _open_samples(p: Paths) -> list[dict]:
+    """The self-runs that `ccx ab done` has not closed."""
+    out = []
+    for f in (p.state / "ab").glob("*.json") if (p.state / "ab").exists() else ():
         try:
             s = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if s.get("trial") == t["id"]:
-            out.setdefault(s.get("bucket", "?"), {"self": 0, "delegated": 0})["self"] += 1
+        if isinstance(s, dict):
+            out.append(s)
     return out
 
 
@@ -146,16 +154,16 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     tok, usd, n = 0, 0.0, 0
     from .context import request_usd, turn_tokens
     for e in evs:
-        said = (None, UNSAID, e.get("session"), e.get("parent"))         # a conversation and its own built-in helpers
+        said = (None, e.get("session"), e.get("parent"))         # a conversation and its own built-in helpers
         began = max((at for a, b, at, s, _ in mine if a <= e["ts"] <= b and s in said), default=None)
         if began is None:
             continue
         since = [s for a, b, at, s, x in others if (began, me) < (at, x) and a <= e["ts"] <= b and s in said]
-        if UNSAID in since:
-            return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
-                    "unmeasured": "a self-run of an older ccx, which did not say whose turns it has, began in its time"}
-        if since:
+        if any(since):
             continue                       # a task begun since: it counts there
+        if since:                          # `ccx ask`, `ccx batch`, a list's pieces, an older ccx: may be of this conversation
+            return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                    "unmeasured": "another task was begun in its time, and its record does not say in which conversation"}
         used = turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
         price = request_usd(p, agent, e.get("model"), e["usage"])
         if price is None:                  # as $0 it would make handing over look cheaper
@@ -193,10 +201,11 @@ def _at_work(job: list[dict]) -> list[tuple]:
     return out
 
 
-def task_times(rows: list[dict], jobs: dict[str, list[dict]], now: float) -> dict[str, list[tuple]]:
-    """By lead, when a turn of it belongs to which task: (start, end, when the lead began it, in which conversation, the
-    task), of every delegated task of these ledger rows, whatever it was for, and of every self-run. The conversation is
-    None when it is not known, UNSAID for a self-run of an older ccx, which kept no word of it."""
+def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: float) -> dict[str, list[tuple]]:
+    """By lead, when a turn of it belongs to which task: (start, end, when the lead began it, in which conversation or None
+    when that is not known, the task), of every delegated task of these ledger rows, whatever it was for, and of every
+    self-run, also one that `ccx ab done` has not closed."""
+    from .ledger import is_finite_num
     out: dict[str, list[tuple]] = {}
     for rid, job in jobs.items():
         lead = next((r for r in job if r["run_id"] == rid), job[0])
@@ -205,7 +214,10 @@ def task_times(rows: list[dict], jobs: dict[str, list[dict]], now: float) -> dic
     for r in rows:
         if r.get("type") == "selfrun":
             a, b = _self_time(r)
-            out.setdefault(str(r.get("agent")), []).append((a, b, a, r.get("lead_session", UNSAID), str(r.get("ab_id"))))
+            out.setdefault(str(r.get("agent")), []).append((a, b, a, r.get("lead_session"), str(r.get("ab_id"))))
+    for s in _open_samples(p):
+        if is_finite_num(s.get("ts")):
+            out.setdefault(str(s.get("caller")), []).append((s["ts"], now, s["ts"], s.get("lead_session"), str(s.get("id"))))
     return out
 
 
@@ -229,11 +241,21 @@ def left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
         return OLD_PRICE
     if not r.get("messages") or not ledger.is_finite_num(r.get("ae_usd")):
         return "no lead turns found in its time"
-    start, end = _self_time(r)
-    said = r.get("lead_session")
-    if any(start < x[2] < end and x[4] != str(r.get("ab_id")) and (said is None or x[3] in (None, UNSAID, said))
-           for x in times.get(str(r.get("agent")), ())):
-        return "another task was begun in its time"               # its sample has the turns of both
+    return _mixed(times.get(str(r.get("agent")), ()), *_self_time(r), r.get("lead_session"), str(r.get("ab_id")))
+
+
+def _mixed(times: list[tuple], start: float, end: float, session: str | None, me: str = "") -> str | None:
+    """Said when another task was begun from start to end, maybe in this conversation: what it used has the turns of both."""
+    return next(("another task was begun in its time" for _, _, at, s, x in times
+                 if start < at < end and x != me and (s is None or session in (None, s))), None)
+
+
+def _tag_left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
+    from .ledger import is_finite_num
+    if not r.get("by_request"):
+        return OLD_PRICE
+    if is_finite_num(r.get("first")) and is_finite_num(r.get("last")):
+        return _mixed(times.get(str(r.get("agent")), ()), r["first"], r["last"], r.get("session"))
     return None
 
 
@@ -250,7 +272,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     # until this returns, so it grows with the history since the trial's first run.
     memo: dict = {}
     jobs = jobcost.whole(p, rows)
-    times = task_times(rows, jobs, now)
+    times = task_times(p, rows, jobs, now)
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r["usage4"] if ledger._are_tokens(r.get("usage4")) else {}
@@ -289,7 +311,7 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
                        | ({"unmeasured": r["unmeasured"]} if r.get("unmeasured") else
                           {"unmeasured": "no price for its model when it was tagged"}       # a row of an older ccx
                           if any(r.get(f"{side}_tokens") and not r.get(f"{side}_usd") for side in ("lead", "sub")) else
-                          {} if r.get("by_request") else {"unmeasured": OLD_PRICE})
+                          {"unmeasured": why} if (why := _tag_left_out(r, times)) else {})
                        | {"ok": bool(r.get("ok")), "judged": "none" if r.get("ok") is None else "lead"})
     return out
 

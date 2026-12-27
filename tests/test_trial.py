@@ -250,9 +250,43 @@ class TestTrial(ReportEnv):
         ledger.append_event(p, {"type": "selfrun", "ab_id": "x", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "b": 4,
                                 "ok": True, "ts": now - 4600, "seconds": 300, "ae_usd": 0.005, "usage4": {"input_tokens": 50_000},
                                 "model": "claude-haiku-5-5"})
-        self.assertEqual(["older ccx" in (s.get("unmeasured") or "") for s in trial.samples(p, t)], [True, True])
+        said = [s.get("unmeasured") or "" for s in trial.samples(p, t)]
+        self.assertIn("does not say in which conversation", said[0])
+        self.assertIn("older ccx", said[1])
         got = report.collect(p, days=1, include_lead=False)["selfruns"]
         self.assertEqual([r["ae_usd"] for r in got], [None])                    # the A/B card leaves out the same
+
+    def test_a_task_that_does_not_say_its_conversation_takes_no_turn_silently(self):
+        """`ccx ask`, `ccx batch` and a list's pieces do not: the lead's turn may be for them or not."""
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        row = {"bucket": "code:b4", "seconds": 60, "caller": "claude", "to": "codex", "status": "done", "ae_usd": 0.05}
+        ledger.append_event(p, {**row, "run_id": "r1", "trial": t["id"], "ts": now - 5000, "lead_session": "lead-1"})
+        self.own("lead-1", now - 5000, (50, 100_000), (200, 200_000))
+        ledger.append_event(p, {**row, "run_id": "ask", "ts": now - 4700, "seconds": 20})         # begun after both turns
+        got, = trial.samples(p, t)
+        self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.11, None))
+        ledger.append_event(p, {**row, "run_id": "ask2", "ts": now - 4900, "seconds": 20})
+        got, = trial.samples(p, t)
+        self.assertIn("does not say in which conversation", got["unmeasured"])
+        ledger.append_event(p, {**row, "run_id": "r2", "ts": now - 4850, "lead_session": "lead-1"})       # the turn is this one's
+        got, = trial.samples(p, t)
+        self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.01, None))
+
+    def test_a_self_run_nobody_closed_has_its_turns(self):
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        ledger.append_event(p, {"run_id": "r1", "trial": t["id"], "bucket": "code:b4", "ts": now - 5000, "seconds": 60,
+                                "caller": "claude", "to": "codex", "status": "done", "lead_session": "lead-1", "ae_usd": 0.05})
+        self.own("lead-1", now - 5000, (50, 100_000), (200, 200_000))
+        (p.state / "ab").mkdir(parents=True)
+        (p.state / "ab" / "x.json").write_text(json.dumps({"id": "x", "caller": "claude", "ts": now - 4900, "b": 4,
+                                                           "trial": t["id"], "bucket": "code:b4", "lead_session": "lead-1"}), encoding="utf-8")
+        got, = trial.samples(p, t)
+        self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.01, None))
+        # a conversation tagged as one the lead did itself, with a task handed out from it, has the turns of both
+        self.j("trial", "tag", "--arm", "self", "--session", "lead-1", "--kind", "code", "--b", "4")
+        self.assertEqual(trial.samples(p, t)[1]["unmeasured"], "another task was begun in its time")
 
     def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
         from unittest import mock
@@ -271,6 +305,9 @@ class TestTrial(ReportEnv):
         real = learn.price_usd
         with mock.patch.object(learn, "price_usd", lambda p, a, m, *r, **k: None if "opus" in (m or "") else real(p, a, m, *r, **k)):
             self.assertIsNone(summary("claude-opus-5-5")["totals"]["lead_one_rung_down_saving"])
+        with mock.patch.object(learn, "price_usd", lambda p, a, m, *r, **k: None if m == "sonnet" else real(p, a, m, *r, **k)):
+            self.assertIsNone(summary("claude-opus-5-5")["totals"]["lead_one_rung_down_saving"])      # nor below it
+        self.assertEqual(summary("claude-haiku-5-5")["totals"]["lead_one_rung_down_saving"], 0)         # the lowest already
         # a helper of the lead whose cost is not known is no cheap task
         helpers = [{**ev, "role": "builtin", "parent": "s", "session": m, "model": m} for m in ("claude-opus-5-5", "claude-unheard-of-9")]
         with mock.patch.object(usage, "lead_events", return_value=(helpers, [])):

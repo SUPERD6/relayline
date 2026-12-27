@@ -126,8 +126,8 @@ def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
 
 
 def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
-    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
-            and (until is None or when(r) < when(until))] if session else []
+    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and isinstance(r.get("sessions"), list)
+            and session in r["sessions"] and (until is None or when(r) < when(until))] if session else []
     return max(rows, key=when)["run_id"] if rows else None
 
 

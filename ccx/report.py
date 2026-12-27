@@ -144,7 +144,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
     if selfruns:                 # one whose cost is not known, or has another task's in it, is none to compare with
         from . import trial
-        times = trial.task_times(every, jobcost.whole(p, every), time.time())
+        times = trial.task_times(p, every, jobcost.whole(p, every), time.time())
         selfruns = [{**r, "ae_usd": None} if trial.left_out(r, times) else r for r in selfruns]
     sub_sessions = ledger.run_sessions(every)
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
@@ -377,13 +377,16 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
     from .tiermodels import _rung_of
     ladders = tiermodels.ladder(cfg)
-    down_saving = None if lead_turns and all(x[2] for x in lead_turns) else 0.0
+    down, unknown_down = [], False
     for e in (x for x in data["events"] if x["role"] == "lead"):
         rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
             lower = request_usd(p, e["agent"], ladder[ladder.index(rung) + 1], e["usage"])
             if lower is not None and not e.get("open"):
-                down_saving += e["ae"] - lower
+                down.append(e["ae"] - lower)
+                continue
+        unknown_down |= bool(e.get("open") or rung and rung != ladder[-1])
+    down_saving = None if not down and (unknown_down or not lead_turns) else round(sum(down), 2)
 
     # A/B: measured self-runs vs delegated runs of similar difficulty
     ab = []
@@ -473,7 +476,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "saving_note": None if measured else MEASURED_NOTE, "quota_stops": limit_hits,
                    "lead_turns": len(lead_turns), "lead_turn_tokens_median": mid[0] if mid else None,
                    "lead_turn_ae_median": round(mid[1], 4) if mid and not mid[2] else None,
-                   "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns and down_saving is not None else None},
+                   "lead_one_rung_down_saving": down_saving},
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
                      "events": v["n"], **{k: v[k] for k, _ in BUCKETS},

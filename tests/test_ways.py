@@ -232,6 +232,13 @@ class TestTrack(unittest.TestCase):
             got = accuracy.calibration([a], time.time())["this"]
             self.assertEqual((got["n"], got["brier"]), (1, 0.81))
 
+    def test_a_damaged_row_does_not_stop_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            ledger.append_event(p, {"run_id": "20260101-000000-z", "to": "codex", "sessions": 5, "ts": time.time()})
+            _run(p, "20260101-000001-a", "codex", route={"kind": "code", "carried_on": {"session": "s1"}})
+            self.assertEqual(len(ways.pieces(p)), 1)
+
     def test_an_answer_to_a_message_is_no_follow_up(self):
         with tempfile.TemporaryDirectory() as td:
             p = Paths(Path(td))

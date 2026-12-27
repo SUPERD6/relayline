@@ -10,7 +10,8 @@
 - **`ccx trial`: a turn of the lead counts for one task.** With two tasks open at once, the turns in both times were
   counted twice; they count for the one the lead began last. A self-run in whose time another task was begun, or
   of which no turn was found, is left out of the comparison and says why. So is every self-run and `ccx trial tag` row
-  of an older ccx (it took one price for all requests), and a delegated task in whose time such a self-run began.
+  of an older ccx (it took one price for all requests), and a delegated task when a later task may have some of its turns
+  and does not say its conversation (`ccx ask`, `ccx batch` and a list's pieces do not).
   `ccx report` leaves out the same self-runs.
 - **A self-run sample (`defaults.ab_self_rate`) counts its own conversation only**, as one of `ccx trial` did; the
   turns of other conversations open at the time were in it too.
