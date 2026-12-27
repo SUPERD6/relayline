@@ -306,7 +306,10 @@ class TestWhatMoved(Project):
         self.assertEqual(record["remote_main"], {"moved": [{"branch": "origin/main", "from": None, "to": self.tip(), "here": True}]})
 
     def test_a_job_given_up_while_the_first_answer_is_waited_for_starts_no_ai(self):
-        asked, answers = (Path(self.tmp.name) / x for x in ("asked", "answers"))
+        asked, answers, waits = (Path(self.tmp.name) / x for x in ("asked", "answers", "waits.py"))
+        root = str(Path(__file__).resolve().parent.parent)         # a slow computer needs more than 5 seconds to give it up in
+        waits.write_text(f"import runpy, sys\nsys.path.insert(0, {root!r})\nfrom ccx import remotemain\nremotemain.FIRST = 60.0\n"
+                         f"runpy.run_path({os.path.join(root, 'ccx.py')!r}, run_name='__main__')\n", encoding="utf-8")
         git(self.repo, "config", "remote.origin.uploadpack", f"touch '{asked.as_posix()}'; i=0; "
             f"while ! test -e '{answers.as_posix()}' && test $i -lt 600; do sleep 0.1; i=$((i+1)); done; git-upload-pack")
         for more in (["--abandon"], ["--wait", "0"]):
@@ -316,7 +319,7 @@ class TestWhatMoved(Project):
                 asked.unlink(missing_ok=True)
                 answers.unlink(missing_ok=True)
                 self.env.update(DOES="git|status", FAKE_WRITE="new.py=x = 1")
-                job = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "run", "--to", "claude", "--mode", "write", "--review", "off", "add new.py"],
+                job = subprocess.Popen([sys.executable, str(waits), "run", "--to", "claude", "--mode", "write", "--review", "off", "add new.py"],
                                        cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 try:
                     until = time.monotonic() + 60
