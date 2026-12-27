@@ -27,6 +27,8 @@ def test_first_write_explains_how_to_retry(page):
     held, text = example(page, "ccx held ")
     assert held.path and held.kind == "first" and held.ok
     assert "[y/N]" in text and re.search("script|脚本", text)
+    assert "--bg" in text
+    assert "Windows Hello" in text
     assert re.search("does not start|won't start|不会启动|不会开始", text, re.I)
     assert re.search("retry|rerun|重试|重新|再派", text, re.I)
 
