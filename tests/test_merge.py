@@ -365,7 +365,7 @@ class _Fake:
 
     def _check(self, cmd):
         ok = self.checks.pop(0)
-        return {"cmd": cmd, "passed": ok, "exit": 0 if ok else 1, "tail": "boom"}
+        return {"cmd": cmd, "passed": bool(ok), "exit": 0 if ok else 1, "tail": "boom", **(ok if isinstance(ok, dict) else {})}
 
     def _run(self, r, p):
         kind, summary = self.runs.pop(0)
@@ -475,6 +475,32 @@ def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
                         checks=[True, False, True, False, True], runs=[(None, "")])
     # a: passed, then after the follow-up (which fixed b) its check fails: the last result counts
     assert out["results"][0]["ok"] is False and out["results"][0]["check"]["passed"] is False
+
+
+NOTHING = {"none_ran": "it only lists tests", "weak": "it only lists tests", "note": "says nothing"}
+
+
+@pytest.mark.parametrize("why", [NOTHING, {"program_from_task_dir": "check.sh"}])
+def test_a_check_that_shows_nothing_does_not_make_a_piece_done(monkeypatch, why):
+    M = rec("M", None, "[a] done: x\n[b] done: x")
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[why, True])
+    a, b = out["results"]
+    assert (a["ok"], a["piece_state"], a["kind"], a["status"], b["ok"]) == (False, "unverified", "unverified", "unverified", True)
+    assert "is not counted" in a["hint"] and "ccx show M" in a["hint"] and why.items() <= a["check"].items()
+    assert fake.started == []                                       # the work is not done again for it
+    assert [x["state"] for x in fake.records["events"][0]["pieces"]] == ["unverified", "done"]
+    out, _ = _finish(monkeypatch, {**M, "review": {"verdict": "pass", "independent": True}}, [req("a", check="c")], checks=[why])
+    assert out["results"][0]["ok"] and out["results"][0]["check"].items() >= why.items()           # as in a queue: a review saw all of it
+
+
+def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
+    fake = _Fake(monkeypatch, [NOTHING, False, False, True], [(None, "")] * 2)
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: usual(r, p) | ({} if r.resume_run else {"mode": "write", "check": {"cmd": "c", "passed": True, "exit": 0, **NOTHING}}))
+    out = merge.finish(rec("M"), [req("a", check="c"), req("b", check="d")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["ok"], a["piece_state"]) == (True, "done") and len(fake.started) == 2        # its last check ran tests
+    assert (b["ok"], b["kind"], b["spun_off"]) == (False, "unverified", True) and "ccx show R2" in b["hint"]
 
 
 def test_a_run_without_a_result_leaves_unchecked_pieces_not_run(monkeypatch):

@@ -19,6 +19,12 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
+def shows_nothing(check: dict) -> str:
+    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
+    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
+
+
 def evidence(record: dict) -> str | None:
     """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
     The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
@@ -28,9 +34,7 @@ def evidence(record: dict) -> str | None:
         return "your verdict: ok"
     if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
-    # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
-    # program the run brought in is none, nor is one that ran no test
-    if said["check"] in ("passed", "self_checked", "weak") and not any(record["check"].get(k) for k in ("program_from_task_dir", "none_ran")):
+    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
@@ -76,14 +80,16 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
     return "done", None
 
 
+NOT_COUNTED = "its check passed but is not counted: "
+
+
 def check_not_counted(record: dict | None) -> str:
     """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
     it, the piece looks stuck although its check passed."""
     if not record or evidence(record) is not None or check_status(record) != "weak":
         return ""
-    return (f"its check passed but is not counted: {task_program(record['check'])}"
-            if record["check"].get("program_from_task_dir") else
-            f"its check passed but is not counted: {record['check']['none_ran']}" if record["check"].get("none_ran") else "")
+    why = shows_nothing(record["check"])
+    return f"{NOT_COUNTED}{why}" if why else ""
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:

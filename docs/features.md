@@ -1807,7 +1807,8 @@ batch that share folder, agent, model rung or tier, worktree and namecheck setti
 plan `files` stays the routing estimate) run as one run of up to `max_pieces` (5) pieces and `total_minutes` (15).
 That run never escalates and starts no sub-agents of its own. Afterwards each piece is judged on its own: by its
 `check` when it has one (whatever the run's overall status), else by its own `[id] done|partial|failed` line in the
-summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). Pieces not done get one
+summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). A piece whose check
+passed but ran no test (`--collect-only`, say) is `unverified`: not done unless a review passed the whole diff, and not redone. Pieces not done get one
 follow-up in the same session; a piece whose check still fails, or that still reports failed or partial, becomes a
 run of its own on the usual ladder. If the run stopped for a reason a retry would meet again (quota, login, `ccx
 stop`, timeout, the machine, budget), nothing more starts: those pieces are `not_run`, for `ccx resume` of the run
