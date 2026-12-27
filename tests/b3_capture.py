@@ -16,6 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _restore_env import restore_env
+
 FAKES = Path(__file__).resolve().parent / "fakes"
 ENV_KEYS = ("HOME", "USERPROFILE", "CODEX_HOME", "DSH_HOME", "GIT_CONFIG_GLOBAL", "CCX_AGENT_HOME",
             "CCX_CLAUDE_SETTING_SOURCES", "CCX_CLAUDE_NO_SKILLS", "CCX_CODEX_ISOLATE")
@@ -117,8 +119,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                            if p.ledger.exists() else None}}
     finally:
         delegate.execute = real_execute
-        os.environ.clear()
-        os.environ.update(keep)
+        restore_env(keep)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

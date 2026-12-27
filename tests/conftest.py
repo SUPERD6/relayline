@@ -45,6 +45,17 @@ except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
 
+try:
+    from _restore_env import restore_env
+except ModuleNotFoundError as e:
+    if e.name != "_restore_env":
+        raise
+
+    def restore_env(env):   # old eval checkouts get this conftest alone, without the test helpers
+        for var in os.environ.keys() - env.keys():
+            os.environ.pop(var, None)
+        os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+
 
 # The temp folders of tests that passed go when the run ends. Before, a full run left hundreds from
 # tempfile.mkdtemp(), and with a new --basetemp for each run (pytest clears its own place only) every tmp_path as
@@ -137,9 +148,7 @@ def _env_put_back():
     run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
     env = dict(os.environ)
     yield
-    for var in os.environ.keys() - env.keys():
-        os.environ.pop(var, None)
-    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+    restore_env(env)
 
 
 @pytest.fixture(autouse=True)

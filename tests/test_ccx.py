@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
 sys.path.insert(0, str(ROOT))
 
+from _restore_env import restore_env  # noqa: E402
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import pid_alive, same_process, unreaped  # noqa: E402
@@ -84,8 +85,7 @@ class Env(unittest.TestCase):
         os.environ.update({k: v for k, v in self.env.items() if k.startswith(("CCX_", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG", "DSH_HOME"))})
 
     def tearDown(self):
-        os.environ.clear()
-        os.environ.update(self._old)
+        restore_env(self._old)
         import time
         end = time.monotonic() + 20
         while (left := self._still_closing()) and time.monotonic() < end:
