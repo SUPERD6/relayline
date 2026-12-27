@@ -55,9 +55,10 @@ def _hub(p: Paths) -> Iterator[str]:
     at = Path(os.path.abspath(Path(named).expanduser())) if named and isinstance(named, str) else None
     same = at is not None and at.resolve() == hub.resolve()
     away = "ccx cannot reach it now (on a drive that is not connected?), so it cannot say what is in it"
+    keep = "until you have looked: it says where that folder is"
     if no_hub(p) and not (same and hub.is_dir()):                           # `p` is only the default one then
         if at:
-            yield f"{at}: your hub, with the record of every job. {away}. Keep {f} until you have looked: it says where that folder is"
+            yield f"{at}: your hub, with the record of every job" + ("" if at.is_dir() else f". {away}") + f". Keep {f} {keep}"
         else:
             yield (f"your hub, the folder with the record of every job: {f} says where it is, and ccx cannot read that file. Look in it "
                    "before you delete anything")
@@ -69,8 +70,14 @@ def _hub(p: Paths) -> Iterator[str]:
     elif hub_named():
         yield f"{hub}: the hub that CCX_HUB names, with the record of every job, if it was not deleted. {away}"
     if f.is_file():
-        yield f"{f}: " + (f"names another hub, {named}, with records of its own; both stay" if at and not same else
-                          "says where your hub is. Delete it when that folder is gone")
+        if at and not same:
+            yield f"{f}: names another hub, {named}, with records of its own; both stay"
+        elif at and not hub.is_dir():
+            yield f"{f}: keep it {keep}"
+        elif at:
+            yield f"{f}: says where your hub is. Delete it when that folder is gone"
+        else:
+            yield f"{f}: ccx cannot read a hub from it. It may name another one, with records of its own: look in it before you delete it"
 
 
 def _records(p: Paths, hub: Path) -> str:
@@ -116,7 +123,8 @@ def _settings() -> Iterator[str]:
 
 def _projects(p: Paths) -> Iterator[str]:
     notes, copies, branches = set(), set(), set()
-    for folder in _worked_in(p):
+    worked_in, unread = _worked_in(p)
+    for folder in worked_in:
         with suppress(*UNREADABLE):
             top = firstchange.project(folder)
             within = [d for d in (folder, *folder.parents) if d.is_relative_to(top)]
@@ -126,18 +134,21 @@ def _projects(p: Paths) -> Iterator[str]:
             for place in (top.parent / SIBLING_WORKTREE_DIR / top.name, top / ".ccx" / "worktrees"):
                 if _names(place) != []:
                     copies.add(place)
-            if _branches(top / ".git"):
+            if _branches(holds.follow(top / ".git")[0]):
                 branches.add(top)
     if copies:
         yield ("separate working copies ccx made for jobs, maybe with work you have not taken over yet. Look first, then `git worktree "
                "remove` them in their project: " + _all(copies))
     if branches:
-        yield ('branches with the work of such jobs; `git branch --list "ccx/*"` shows them, `git branch -D NAME` deletes one, in: '
+        yield ('branches `ccx/...` that ccx made for jobs with a working copy of their own, maybe with work you have not taken over yet. Look '
+               'first (`git branch --list "ccx/*"`), then `git branch -D NAME` deletes one, in: '
                + _all(branches))
     if notes:
         inside = " (after what is said above: working copies are in some of them)" if any(c.parent in notes for c in copies) else ""
         yield (f"in the projects ccx knows of, its notes, hand-offs and lists, and what an undo moved aside; some of it may be in git. Delete "
                f"those you do not want{inside}, and the lines with `.ccx/` in the `.gitignore` beside them: " + _all(notes))
+    if unread:
+        yield f"there may be projects ccx cannot name now: {'; '.join(unread)}"
 
 
 def _branches(git: Path) -> bool:
@@ -149,16 +160,19 @@ def _branches(git: Path) -> bool:
     return False
 
 
-def _worked_in(p: Paths) -> set[Path]:
-    """The folders of the jobs in the ledger, the projects ccx has listed, and those the person let an AI change."""
-    found = set()
-    with suppress(*UNREADABLE):
-        found |= {x for r in ledger.rows(p) if isinstance(x := r.get("cwd"), str)}
-    with suppress(*UNREADABLE):
-        found |= {x for e in projects.load(p).get("projects", []) if isinstance(e, dict) and isinstance(x := e.get("path"), str)}
-    with suppress(*UNREADABLE):
-        found |= firstchange.agreed(p.hub)
-    return {Path(x) for x in found if x}
+def _worked_in(p: Paths) -> tuple[set[Path], list[str]]:
+    """The folders of the jobs in the ledger, the projects ccx has listed, and those the person let an AI change; what could not be read."""
+    found, unread = set(), []
+    for source in (lambda: (r.get("cwd") for r in ledger.rows(p)),
+                   lambda: (e.get("path") for e in projects.load(p).get("projects", []) if isinstance(e, dict)),
+                   lambda: firstchange.agreed(p.hub)):
+        try:
+            found |= {x for x in source() if x and isinstance(x, str)}
+        except FileNotFoundError:
+            continue
+        except UNREADABLE as e:
+            unread.append(str(e))
+    return {Path(x) for x in found}, unread
 
 
 def _program() -> Iterator[str]:

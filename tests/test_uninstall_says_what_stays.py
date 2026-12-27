@@ -146,6 +146,27 @@ def test_the_hub_of_the_variable_is_away(machine, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["uninstall", "--apply"]) == 0
     assert f"- {machine / 'usb'}: the hub that CCX_HUB names" in capsys.readouterr().out
+    f = config(machine, f"hub = {json.dumps(str(machine / 'usb'))}\n")
+    assert [x for x in leftover.left(Paths(machine / "usb")) if x.startswith(f"{f}: keep it until you have looked")]
+    config(machine, "hub = [\n")
+    assert "look in it before you delete it" in said(machine, "config.toml")
+
+
+def test_one_hub_by_two_names_is_one(machine, tmp_path):
+    try:
+        (tmp_path / "link").symlink_to(machine / ".ccx-hub", target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    config(machine, f"hub = {json.dumps(str(tmp_path / 'link'))}\n")
+    assert "says where your hub is" in said(machine, "config.toml")
+
+
+def test_projects_that_cannot_be_read_are_said_to_be_missing(machine):
+    p = hub(machine)
+    assert not [x for x in leftover.left(p) if "cannot name now" in x]
+    p.ledger.unlink(missing_ok=True)
+    p.ledger.mkdir(parents=True)
+    assert said(machine, "cannot name now")
 
 
 def test_a_damaged_record_hides_nothing_else(machine, tmp_path):
@@ -156,6 +177,7 @@ def test_a_damaged_record_hides_nothing_else(machine, tmp_path):
         f.write('{"run_id": "x", "cwd": ["x"]}\n')
     firstchange.agree(tmp_path / "code", hub=p.hub)
     (p.state / "may-change" / "bad.json").write_text('{"folder": ["x"]}', encoding="utf-8")
+    (p.state / "may-change" / "deep.json").write_text("[" * 200_000, encoding="utf-8")
     assert str(tmp_path / "code" / ".ccx") in said(machine, "in the projects ccx knows of")
 
 
@@ -170,7 +192,11 @@ def test_branches_are_named_also_when_the_working_copy_is_gone(machine, tmp_path
     subprocess.run([*git, "branch", "ccx/r1"], check=True)
     assert said(machine, "ccx/*").endswith(f": {code}")
     subprocess.run([*git, "pack-refs", "--all"], check=True)
-    assert said(machine, "ccx/*").endswith(f": {code}")
+    assert said(machine, "ccx/*").endswith(f": {code}") and "Look first" in said(machine, "ccx/*")
+    subprocess.run([*git, "worktree", "add", "-q", str(tmp_path / "linked")], check=True)
+    p.ledger.unlink()
+    job(p, tmp_path / "linked", "20261227-010102-bbbb")
+    assert str(tmp_path / "linked") in said(machine, "ccx/*")                             # its `.git` is a file
 
 
 def test_the_file_that_names_another_hub_says_so(machine):

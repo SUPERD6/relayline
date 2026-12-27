@@ -59,7 +59,7 @@ def agreed(hub: Path | None = None) -> set[str]:
     """The folders somebody said yes for; a file that cannot be read names none."""
     found = set()
     for f in _yes(hub).glob("*.json"):
-        with suppress(OSError, ValueError, AttributeError):
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
             if isinstance(top := json.loads(f.read_text(encoding="utf-8")).get("folder"), str):
                 found.add(top)
     return found
