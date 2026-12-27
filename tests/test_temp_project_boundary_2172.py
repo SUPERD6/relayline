@@ -1,8 +1,9 @@
 """#2172: a scratch project must never become part of a project above the test temp folder."""
+import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,15 +42,46 @@ def test_scratch_queue_stays_out_of_the_surrounding_project(tmp_path, monkeypatc
         case.tearDown()
 
 
-def test_pytest_refuses_an_explicit_base_in_a_project_before_clearing_it(tmp_path):
+def configure(base):
+    # Ask the guard directly: never let pytest try to clean a path under test.
+    import conftest
+    conftest.pytest_configure(SimpleNamespace(option=SimpleNamespace(basetemp=base), addinivalue_line=lambda *args: None))
+
+
+def test_pytest_refuses_an_explicit_base_in_a_project_before_clearing_it(tmp_path, monkeypatch):
     project.init(tmp_path)
     base = tmp_path / "scratch"
     base.mkdir()
     keep = base / "keep"
     keep.write_bytes(b"untouched")
-    probe = "tests/test_one_account_day.py::TestNoLimitWritten::test_a_piece_of_a_queue_has_not_failed_by_it"
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp", str(base), probe],
-                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding="utf-8")
-    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
-    assert "outside any checkout or ccx project" in result.stderr
+    with pytest.raises(pytest.UsageError, match="outside any checkout or ccx project"):
+        configure(str(base))
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(base))
+    with pytest.raises(pytest.UsageError, match="outside any checkout or ccx project"):
+        configure(None)
+    assert keep.read_bytes() == b"untouched"
+
+
+def test_explicit_base_collapses_dotdot_before_following_links(tmp_path, monkeypatch):
+    checkout, outside = tmp_path / "project", tmp_path / "outside"
+    base, target = checkout / "scratch", outside / "child"
+    base.mkdir(parents=True)
+    target.mkdir(parents=True)
+    project.init(checkout)
+    keep = base / "keep"
+    keep.write_bytes(b"untouched")
+    link = checkout / "link"
+    raw = link / ".." / "scratch"
+    if os.name == "nt":
+        # Model POSIX resolution: Windows already folds '..' before following the link.
+        resolve = Path.resolve
+        monkeypatch.setattr(Path, "resolve", lambda p, *a, **kw: outside / "scratch" if p == raw else resolve(p, *a, **kw))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    assert raw.resolve() == outside / "scratch"
+    assert Path(os.path.abspath(raw)) == base
+    with pytest.raises(pytest.UsageError, match="outside any checkout or ccx project"):
+        configure(str(raw))
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(raw))
+    configure(None)  # pytest resolves this option directly instead
     assert keep.read_bytes() == b"untouched"

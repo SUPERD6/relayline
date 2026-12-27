@@ -115,10 +115,15 @@ def _a_failed_test_keeps_its_folders(request, tmp_path):
         del _made[before:]
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
-    base = config.option.basetemp or os.environ.get("PYTEST_DEBUG_TEMPROOT")
-    if _test_temp and base and _test_temp.in_project(base):
-        raise pytest.UsageError(f"Choose a pytest temp folder outside any checkout or ccx project: {base}")
+    # TempPathFactory clears abspath(--basetemp). With link/.. that can be a different
+    # folder from resolving the original path. PYTEST_DEBUG_TEMPROOT uses resolve alone.
+    base = config.option.basetemp
+    candidates = (os.path.abspath(base), base) if base is not None else (os.environ.get("PYTEST_DEBUG_TEMPROOT"),)
+    for folder in candidates:
+        if _test_temp and folder and _test_temp.in_project(folder):
+            raise pytest.UsageError(f"Choose a pytest temp folder outside any checkout or ccx project: {folder}")
     config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
     config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
                                        "test beside it (scripts/test_part.py --workers)")
