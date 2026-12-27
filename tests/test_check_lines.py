@@ -279,6 +279,15 @@ class TestRefusedFirst(Env):
             self.assertEqual(out.returncode, 2)
         self.assertTrue(self.calls() and "look at t1" not in json.dumps(self.calls()))
 
+    def test_one_whose_reviewer_cannot_be_asked_is_told_the_same_way(self):
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": "t1", "to": "codex", "mode": "write", "tier": "T1", "minutes": 5, "brief": "look at t1",
+                                               "reviewer": "nobody"}]}), encoding="utf-8")
+        out = self.ccx("batch", str(plan))
+        self.assertIn('"refused": "reviewer"', out.stdout, out.stderr)
+        self.assertEqual(out.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
     def test_a_check_that_came_another_way(self):
         from ccx.config import Paths
         from ccx.delegate import Request, run

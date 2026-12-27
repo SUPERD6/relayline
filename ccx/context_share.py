@@ -623,7 +623,8 @@ def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
     if f is None:
         if reader is DSH and (kept := _dsh_sessions(root)) and dsh_lines(kept[0]) is None:          # nor where it was opened
             return {"ok": False, "file": str(kept[0]), "why": reader.cannot_decode}
-        return {"ok": False, "why": f"no {agent} session found that was opened in {root}; one from before the folder was renamed: --session ID"}
+        return {"ok": False, "why": f"no {agent} session {session} found" if session else
+                f"no {agent} session found that was opened in {root}; one from before the folder was renamed: --session ID"}
     evs = read_events(agent, f, skip_sub=not session)
     if evs is None:
         return {"ok": False, "file": str(f), "why": reader.cannot_decode}

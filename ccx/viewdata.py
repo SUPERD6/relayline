@@ -328,7 +328,7 @@ def doing(rd: Reader, d: Path, rec: dict, size: int = 80) -> str:
     last thing it "ran", "read" or "changed". "" between two attempts, during ccx's own check or a review, and when the
     log says nothing ccx understands. Read from what its program prints, not from the session it keeps: Codex starts
     commands from scripts, and only there says that one began (codex-cli 0.180.0, 2026-12-24)."""
-    from .transcript import COMMAND_SECRETS, redact
+    from .transcript import redact_all
     now, tried = rec.get("current"), rec.get("attempts") or []
     if rec.get("state") != "running" or not isinstance(now, dict) or not now.get("agent") or not isinstance(tried, list):
         return ""
@@ -347,7 +347,7 @@ def doing(rd: Reader, d: Path, rec: dict, size: int = 80) -> str:
     runs = [e for e in seen if e["kind"] == "command" and e.get("phase") in ("started", "updated") and str(e.get("call_id")) not in ended]
     last, word = (runs[-1], "running") if runs else (seen[-1], words[seen[-1]["kind"]])      # several at once: the newest
     text = _bare(str(last["text"])) if last["kind"] == "command" else str(last["text"])
-    return f"{word} {printed.one_line(redact(text, *COMMAND_SECRETS), size)}"
+    return f"{word} {printed.one_line(redact_all(text), size)}"
 
 
 def check_view(c: dict | None) -> dict | None:
