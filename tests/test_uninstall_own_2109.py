@@ -156,6 +156,33 @@ class TestUninstallOwn(Env):
         self.assertRegex(out, "no record.*" + re.escape(str(unnoted)))
         self.assertTrue(unnoted.exists())
 
+    def test_a_link_an_older_ccx_made_elsewhere_stays_and_what_it_put_aside_is_named(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link
+        old = self.work / "old" / "ccx" / "_skills"                                        # as a pip install has them
+        shutil.copytree(data_dir("skills"), old)
+        aside = self.p.state / "skill-backups" / "task-split-20260101000000"
+        aside.mkdir(parents=True)
+        link, other = self.p.skills / "task-split", self.home_codex / "skills" / "agent-delegate"
+        _link(old / "task-split", link)
+        _link(old / "agent-delegate", other)
+        out = self.uninstall()
+        self.assertTrue(link.exists() and other.exists() and aside.is_dir())
+        self.assertRegex(out, "no record.*" + re.escape(str(other)) + ".*" + re.escape(str(link)))
+        self.assertRegex(out, "put aside for it is " + re.escape(str(aside)))
+
+    def test_links_of_the_person_s_own_sync_are_not_called_unknown(self):
+        from ccx.sync import _link
+        layout = self.hub / "ccx" / "layout.toml"
+        layout.parent.mkdir(parents=True, exist_ok=True)
+        layout.write_text('[layout]\nexternal_sync = "tools/sync.py"\n', encoding="utf-8")
+        self.assertTrue(Paths(self.hub).layout.get("external_sync"))
+        mine = self.p.skills / "task-split"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        _link(mine, self.home_claude / "skills" / "task-split")
+        self.assertNotIn("no record", self.uninstall())
+
     def put_back(self, was):
         self.settings.write_bytes(was)
         self.sync()

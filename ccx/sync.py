@@ -903,8 +903,8 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             continue
         to, noted, in_hub = _target(link), made.get(str(link)), _norm(link.parent) == _norm(p.skills)
         to_own, as_made = _norm(to.parent) in own, bool(noted) and _norm(to) == _norm(Path(noted))
-        backups = (sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}"))
-                   if in_hub and to.name == link.name and (to_own or as_made) else [])          # as_made: ccx may stand elsewhere by now
+        kept = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub and to.name == link.name else []
+        backups = kept if to_own or as_made else []                                             # as_made: ccx may stand elsewhere by now
         if as_made or backups:
             plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
                     lambda link=link, b=backups[-1] if backups else None: remove(link, b))
@@ -914,9 +914,14 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
         else:
             others.append((link, to))
-            before = to.parent.name == "skills" and to.name == link.name and (bridge / to.name).is_dir()     # where ccx stood once
-            if to_own or before or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+            shared = _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}
+            before = (not shared and to.parent.name in ("skills", "_skills") and to.name == link.name       # where ccx may have stood once
+                      and (bridge / to.name).is_dir())
+            if to_own or before or not in_hub and not p.layout.get("external_sync") and shared:
                 unknown.append(str(link))
+            if before and kept:
+                plan.warnings.append(f"{link} leads to {to}, maybe where ccx was once; left there. The folder `skills install "
+                                     f"--replace` put aside for it is {kept[-1]}")
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
         gone |= {_norm(link) for link, _ in more}
@@ -926,8 +931,8 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
         plan.warnings.append("these links were not made by ccx, or it has no record of it, and lead to a skill link of ccx's that "
                              "goes away here; left there, they lead nowhere from then on, remove those you do not want: " + ", ".join(nowhere))
     if unknown:
-        plan.warnings.append("ccx has no record of who made these links to skills of ccx, of the hub or of the other tool "
-                             "(you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
+        plan.warnings.append("ccx has no record of who made these links to skills of ccx (or of a folder that looks like it), of the "
+                             "hub or of the other tool (you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
 
 
 def _comments_above(config: Path, name: str) -> tuple[str, str]:
@@ -1032,7 +1037,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     made, why = synced.record(p)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
-                             "is not known, so those stay, but for a skill link that `skills install --replace` put a folder aside for")
+                             "is not known, so those stay, but for a link to a skill of this ccx that `skills install --replace` put a folder aside for")
     _take_back_links(p, plan, made["links"])
     _take_back_mcp(p, plan, made["mcp"])
     for f, was in found.items() if apply else ():
