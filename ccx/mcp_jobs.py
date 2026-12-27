@@ -21,7 +21,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
@@ -1285,7 +1285,7 @@ class Jobs:
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                      "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
-                     "gone": "failed"}.get(rec.get("kind")):
+                     "gone": "failed", "main_moved": "blocked"}.get(rec.get("kind")):
             return state
         if rec.get("max_usd"):
             return "stopped"
@@ -1334,9 +1334,11 @@ class Jobs:
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400),
-            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
+            "problem": _cut(rec.get("error"), 700 if state == "blocked" else 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
+            "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
+                _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,

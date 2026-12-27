@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
+from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
 from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
 from .ledger import is_eval
@@ -178,6 +178,14 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                                   "not needed"])]}
     if kind == "review_failed":
         return _found(rid, rec.get("review") or {}, show)
+    if kind == "main_moved" and not rec["remote_main"].get("not_kept"):
+        if any(h["run_id"] == rid for h in holds.holds("main") if h.get("run_id")):
+            return None                              # the hold is on the list itself (waiting.py)
+        was = rec.get("main_moved_from") or "ok"             # the person looked: what the run itself asks for is left
+        return _asks({**rec, "kind": was, "ok": True, "error": None}, verdict, now, beat)
+    if kind == "main_moved":
+        moved = [x["branch"] for x in rec["remote_main"]["moved"] if x["here"]]
+        return {"kind": "decide", "what": "a_main_moved", "why": ["w_main_moved", {"branches": said(", ".join(moved))}], "buttons": [show]}
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
@@ -276,7 +284,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
-        apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
+        apart = None if str(rec.get("label") or "").startswith("q:") or rec.get("main_moved_from") else notin.project_of(rec)
         # done in part, or not reviewed yet: it goes in only after the person's own yes, so that one comes first
         land = [accept_btn(rid, apart)] if apart and res["status"] == "done" and seen != "owed" else []
         return {"kind": "review", "what": "a_review", "why": why,

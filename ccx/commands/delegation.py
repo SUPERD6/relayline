@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
+from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
@@ -1207,10 +1207,11 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
+          **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
-                *([f"Cap: {x['note']}" for x in (unpriced, late) if x]),
+                *([f"Cap: {x['note']}" for x in (unpriced, late) if x]), *([f"Pushing: {pushing}"] if pushing else []),
                 "Next: run the same command without --dry-run"])
     return 0
 

@@ -12,7 +12,7 @@ import contextlib
 from itertools import chain
 from pathlib import Path
 
-from . import firstchange, holds, intake, onlyperson, printed, putoff, queue, queuecopy, runroot, viewdata
+from . import firstchange, holds, intake, onlyperson, printed, putoff, queue, queuecopy, remotemain, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
 
@@ -124,6 +124,10 @@ def _hold(h):
                      h["why"], f"if you agree, type `{cmd}` in a terminal; it is asked once for a project. If not, leave it: it is gone "
                      f"from this list after {firstchange.DAYS} days", "held_first", _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look),
                 h["cwd"], h["file"])
+    if h["kind"] == remotemain.KIND and cmd:
+        return (_row("held", h["file"].stem[:16], f"commits were pushed from here to {holds.listed(h['names'])} while an AI worked", h["why"],
+                     f"look at them in {look}; when you know of them, type `{cmd}` in a terminal", "held_main", _time(h["file"]),
+                     of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
     do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else "start ccx again")
     return (_row("held", h.get("run_id") or h["file"].stem[:16], h["why"] + names, h["why"], do, "held" if cmd else "held_unwritten",
                  _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])

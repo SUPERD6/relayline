@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, lead, ledger, own_files
+from . import gitconfig, holds, lead, ledger, own_files, remotemain
 from .assessment import task_program
 from .config import Paths
 from .jsonfile import atomic_json, read_json
@@ -389,6 +389,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   "status": rec.get("status"), "usd": round(usd, 6), "cut_off": True,
                                   **({"missing_cost_n": unknown} if unknown else {})})
             gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+            remotemain.note(out["stages"][-1], rec)
     runs = rs["docs"]["runs"]
     if not rs["runs"].get("docs"):
         runs.clear()                                   # the stage never began (older records kept a place for it)

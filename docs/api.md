@@ -196,7 +196,7 @@ you get:
 | `asked` | `text`, may be missing | What was asked for, as it was said |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
 | `problem` | `text`, may be missing | Why it did not work |
-| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone |
+| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the remote's main branch that moved meanwhile or that nobody looked at, the note of an accept that is damaged or gone |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
@@ -812,7 +812,7 @@ What you should know before it starts. Words may be added.
 | `quota_low` | the one you want has little quota left |
 | `quota_out` | the one you want has none left |
 | `signed_out` | nobody is signed in, on this computer, to the one that would do it |
-| `first_change` | no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project |
+| `first_change` | no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project. AIs are told not to push; where it can, ccx also stops an ordinary git push, and it looks afterwards whether the remote's main branch moved. That is no wall |
 | `first_typed` | no AI has changed files in this project before, and starting it from here does not show that it is you who agrees: it waits until you have typed the line that `start` answers |
 | `no_undo` | it cannot be taken back afterwards |
 | `cost_unknown` | its cost cannot be told |

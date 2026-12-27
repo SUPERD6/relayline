@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
+from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, remotemain, roles
 from .assessment import review_word
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
@@ -1116,6 +1116,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if res.get("files_changed") and s.mode == "write":
             row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(row, rec)
         own_files.note(row, own_files.of_run(rec))
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"

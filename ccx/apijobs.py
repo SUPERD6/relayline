@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -743,6 +743,10 @@ class Facts:
             out += [self.told(line(x, 300)) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
             if rec.get("stay_in_folder", "on") != "on":
                 out.append(self.told("stay_in_folder is " + line(rec["stay_in_folder"], 300)))
+            remotemain.note(main := {}, rec)
+            if rec.get("kind") == remotemain.MOVED and rec.get("error") == self.rec.get("error"):        # `problem` says it
+                main.pop("needs_lead", None)
+            out += [self.told(line(x, 700)) for x in main.values()]
         return "\n".join(dict.fromkeys(out))
 
     def detail(self) -> dict:

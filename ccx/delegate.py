@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
+               recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -245,6 +245,12 @@ def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
     """#828: the run ends as stopped by `ccx stop` after the sub-agent: the check and review results stay in the record."""
     record.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "user_stopped", "error": record["error"]})
+
+
+def _main_stop(oc: Outcome, record: dict) -> Outcome:
+    """The remote's main branch was pushed to from here (remotemain.py): the person looks, and nothing does the work again."""
+    record.update(ok=False, main_moved_from=record.get("kind") or "ok", kind=remotemain.MOVED, error=remotemain.said(record))
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": remotemain.MOVED, "error": record["error"]})
 
 
 def _git_stop(oc: Outcome, record: dict) -> Outcome:
@@ -1722,6 +1728,7 @@ def link_fix(p: Paths, record: dict, fix: dict) -> dict:
     fix["review_of"], fix["first_review"] = run_id, record["review"]
     if left := [*wholejob.left_in(record), *(fix.get("work_left") or [])]:
         fix["work_left"] = left
+    remotemain.carry(record, fix)
     try:                               # the lead sees what the whole chain cost, not only its last run
         fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
                                                              or [fix["run_id"]])])
@@ -2181,6 +2188,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if git_config is None:
         record["git_config_not_compared"] = True
     repo_before = repofiles.before(cwd) if req.mode == "write" else None
+    main_watch = None                      # from the first start on: a run that starts nothing asks no remote
 
     def look_at_repo_settings() -> None:
         record.pop("repo_settings_not_compared", None)
@@ -2598,6 +2606,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
+        if req.mode == "write":
+            if main_watch is None:
+                main_watch = remotemain.Watch(cwd, cfg)
+                if line := main_watch.beforehand():
+                    print(f"ccx: {line}", file=sys.stderr, flush=True)
+            main_watch.env(child_env)
         from .credential_guard import protect
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env, p.state)
@@ -3340,6 +3354,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # record), or a check had run. The run is the person's to take back, not a success: no auto-merge, no fix
         # round. A review that did not run at all (no verdict) leaves the run as it was: ok plus stop_requested
         oc, check_passed = _mark_stopped(oc, record), None
+    if main_watch and main_watch.settle(run_id, record) and oc.ok and record.get("kind") in (None, "ok", "ok_self_checked", "review_issues"):
+        oc = _main_stop(oc, record)        # no fix round before the person looked either; what failed says so itself
     room.give()                    # nothing more is started: from here on ccx writes how it ended
     beat.outcome = oc
     res_now = oc.result or {}
@@ -3357,6 +3373,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["check"]["unchanged_tree"] = True
         if record.get("kind") in (None, "ok"):
             record["kind"] = "no_changes"
+        elif record["kind"] == remotemain.MOVED and record["main_moved_from"] == "ok":
+            record["main_moved_from"] = "no_changes"
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
@@ -3383,7 +3401,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                          and not record.get("max_usd")
                                          and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)

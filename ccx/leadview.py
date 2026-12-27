@@ -201,6 +201,10 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append(not_checked(res["read_guard_unchecked"]))
     if res.get("stay_in_folder"):
         notes.append("stay_in_folder is " + res["stay_in_folder"])
+    if res.get("remote_main"):                      # who did it is in the receipt, as far as that is known
+        notes.append("the remote's main branch moved meanwhile")
+    if res.get("remote_main_not_checked"):
+        notes.append(res["remote_main_not_checked"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -274,7 +278,7 @@ def receipt_status(res: dict) -> str | None:
 
 
 def receipt_outcome(res: dict) -> str:
-    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed"):
+    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved"):
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
@@ -316,6 +320,8 @@ def receipt_headline(res: dict) -> str:
         return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail") or res.get("open_issues"):
         return "REVIEW_ISSUES"
+    if res.get("kind") == "main_moved":            # the work may be right: the person looks
+        return "MAIN_MOVED"
     status = receipt_status(res)
     if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
         status = "running"
@@ -406,7 +412,8 @@ def line(res: dict) -> dict:
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
-              "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run"):
+              "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run",
+              "remote_main", "remote_main_not_checked"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

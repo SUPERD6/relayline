@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, staging, wholejob
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
 from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -552,6 +552,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        f"see `ccx show {record['run_id']}` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    remotemain.note(out, record)
     seen = own_files.of_run(record)
     if record.get("kind") == "check_broken":             # said above
         seen.pop("own_files_changed", None)

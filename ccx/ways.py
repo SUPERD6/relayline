@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import diskroom, gitconfig, jobcost, own_files
+from . import diskroom, gitconfig, jobcost, own_files, remotemain
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -125,7 +125,7 @@ def _tier(r: dict) -> str:
 # before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
-                  "check_broken", "check_baseline_failed", "no_changes", "no_answer",
+                  "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved",
                   "refused",        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
                   "stale_receipt",  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
                   "mcp")            # it named an MCP server it went without (learn.NOT_ABILITY)
@@ -466,6 +466,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {}),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(out["steps"][-1], rec)
         own_files.note(out["steps"][-1], own_files.of_run(rec))
         return rec
 

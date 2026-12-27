@@ -33,7 +33,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from . import diskroom, gitconfig, jobcost, plan_check
+from . import diskroom, gitconfig, jobcost, plan_check, remotemain
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
@@ -47,7 +47,7 @@ TAIL_CHARS = 1500            # of a failed check's output, in the follow-up
 NOT_DONE = ("check_failed", "check_broken", "check_baseline_failed", "no_changes", "review_issues", "review_failed")
 # the merged run's own verdict that no piece can pass on its own check: the review (after its fix round) or ccx
 # turned the whole diff down, or nothing changed
-HELD = ("check_broken", "no_changes", "review_issues", "review_failed")
+HELD = ("check_broken", "no_changes", "review_issues", "review_failed", "main_moved")
 # the run stopped for a reason another run would meet again: start nothing more, hand it back to the lead
 STOPPED = ("quota", "capacity", "auth", "user_stopped", "env", "timeout", "over_budget", "max_usd", "needs_write", "interrupted",
            "split", "model")
@@ -341,6 +341,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         fix_id = fix["run_id"]
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
+        remotemain.note(base, fix)
         git_held = bool(fix.get("git_held"))
         if git_held:                          # the group's receipt and record say it too, whoever caused it
             rec["git_held"] = fix["git_held"]

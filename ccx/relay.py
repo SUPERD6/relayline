@@ -307,7 +307,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
     child = None
-    from . import check_programs, gitconfig
+    from . import check_programs, gitconfig, remotemain
+    main_watch = remotemain.Watch(cwd, cfg)             # as `ccx run` does
+    main_watch.env(env)
+    seen: dict = {}
     from .workspace import full_tree
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
     tree = None
@@ -349,6 +352,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     if gitconfig.settle(git_config, cwd, None, out, by="a relayed session"):
         from . import relay_usage
         relay_usage.record(cwd, packet, target, run_path.with_suffix(".stdout.log"), out)
+        main_watch.settle(packet_id, seen)
+        remotemain.note(out, seen)
         out.update(state="git_held", message=gitconfig.said_held(out["git_held"]), ended_at=state.utc_now())
         state.atomic_json(run_path, out)
         return _printable({**out, "record": str(run_path)})
@@ -396,6 +401,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
             except Exception:
                 pass
             raise
+    if main_watch.settle(packet_id, seen) and out["state"] == "exited" and out["exit_code"] == 0 \
+            and out["verification"] not in ("fail", "broken"):       # what failed keeps its ending
+        out.update(state=remotemain.MOVED, message=remotemain.said(seen))
+    remotemain.note(out, seen)
     out["ended_at"] = state.utc_now()      # same format as started_at; only final-state writes carry it
     state.atomic_json(run_path, out)
     out["record"] = str(run_path)

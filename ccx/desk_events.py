@@ -54,7 +54,7 @@ def _needs_lead(rec, facts):
             or rec.get("repo_settings_stop") or rec.get("repo_settings_changed")
             or rec.get("repo_settings_not_compared")
             or rec.get("kind") in ("needs_lead", "needs_write", "check_baseline_failed", "check_broken",
-                                   "no_answer", "no_changes", "env", "review_failed")
+                                   "no_answer", "no_changes", "env", "review_failed", "main_moved")
             or facts.get("review") == "issues"
             or isinstance(check, dict) and check.get("sensitivity") == "insensitive"
             or isinstance(review, dict) and (

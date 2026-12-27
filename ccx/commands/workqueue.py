@@ -15,7 +15,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
+    own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
@@ -814,7 +814,7 @@ def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
     if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
                                "interrupted",
-                               "check_broken", "check_baseline_failed", "no_changes", "no_answer"):
+                               "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved"):
         return "decide"                 # something only the user or the lead can settle
     if not rec.get("ok") or rec.get("kind") in ("check_failed", "timeout", "error"):
         return "failed"
@@ -1104,6 +1104,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                     plan_check.mark_typed(p, root, kid, it["check"])
             out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+            remotemain.note(out, rec)
             return out
         attempt, why = _settle(rec, stopped)
         limited = _pressure(rec)
@@ -1133,6 +1134,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(out, rec)
         if seen := _look_first({**it, **fields}, rec):
             seen["needs_lead"] = "; ".join(x["needs_lead"] for x in (out, seen) if x.get("needs_lead"))
             out.update(seen)

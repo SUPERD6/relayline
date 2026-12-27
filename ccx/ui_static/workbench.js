@@ -423,6 +423,8 @@
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
         "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
       held_first:t("以后让 AI 改它的话，在终端输入（只问这一次）：","If AIs may change it from now on, type in a terminal (it is asked once):"),
+      held_main:t("先看看那几个提交是不是你想要的（在 "+a.look_at+"）。看过了，在终端输入：",
+        "See whether you want those commits (in "+a.look_at+"). When you have looked, type in a terminal:"),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
       queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
@@ -435,6 +437,7 @@
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
       held_first:t("有个 AI 想第一次改这个项目的文件","An AI wants to change files in this project for the first time"),
+      held_main:t("AI 干活期间，有提交从这个项目推上了远端主线","While an AI worked, commits were pushed from this project to the remote's main branch"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
