@@ -87,6 +87,7 @@ class Request:
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
     asks_person: bool = False       # the brief says that ccx asks the person (nod.ASK_HINT): a question ends the run
+    enough: Callable | None = None  # of a queue's piece (nod.enough): asked with the record before another AI goes on after one failed
     caps_agreed: bool = False       # the person's one-time yes (--grant) named the caps typed with it
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch

@@ -141,6 +141,10 @@ def _stuck(req: Request, oc, status: str | None, cheap: bool) -> bool:
     return status == "failed" or not oc.ok and oc.kind == "error"
 
 
+def _enough(req: Request, record: dict) -> bool:
+    return bool(req.enough and req.enough(record))
+
+
 class SessionBusy(RuntimeError):
     """Resuming a session in which another run is still working."""
 
@@ -1728,6 +1732,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    budget_usd=req.budget_usd, mcp=req.mcp,
                    step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
                    queue_run=req.queue_run, asks_person=req.asks_person,
+                   enough=req.enough and (lambda now: req.enough(now, record)),
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
                    merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
@@ -3152,7 +3157,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-            if (not chk["passed"] and not chk.get("broken") and (not only_baseline(chk) or insensitive_retry)
+            if (not chk["passed"] and not chk.get("broken") and not _enough(req, record) and (not only_baseline(chk) or insensitive_retry)
                     and (not cheap_dispatch or dispatch.may_escalate(
                         chk, _self_checked_now(p, record, cwd, chk), insensitive=insensitive_retry))):
                 if bg_review is not None:
@@ -3213,7 +3218,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 i += 1
                 continue
         beside = takeover.not_over(oc, ended, cfg) if takeover.fell_silent(oc) and not stop_file.exists() else None
-        stuck = not beside and _stuck(req, oc, status, cheap_dispatch)
+        stuck = not beside and _stuck(req, oc, status, cheap_dispatch) and not _enough(req, record)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
@@ -3227,8 +3232,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
-        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+        wide = None if stop_file.exists() or _enough(req, record) else takeover.way_on(cfg, to, oc, req.ephemeral)
+        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan) and not _enough(req, record):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
             stay = "; ".join(filter(None, (stays, beside)))
             left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)

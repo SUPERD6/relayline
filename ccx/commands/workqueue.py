@@ -34,7 +34,7 @@ from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
-from ..workspace import canonical, worktree_repo
+from ..workspace import canonical, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
@@ -972,7 +972,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
-        kw = nod.last_start(p, standing, it, kw, cfg)
+        kw = nod.last_start(p, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
@@ -1045,7 +1045,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if got is not None:
             got["warm"] = bool(warm)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
-                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing),
+                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), enough=nod.enough(it, cfg),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
@@ -2081,6 +2081,14 @@ def _run(a, root: Path) -> int:
     return code
 
 
+def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
+    """The check of a piece whose AI had ended when ccx was gone, run now: whether it is to be tried again hangs on that."""
+    check = plan_check.for_item(it, cfg, p, root)[0]
+    if check and nod.not_looked_at(last) and not (last.get("check") or {}).get("passed") and Path(str(last.get("cwd") or "?")).is_dir():
+        nod.looked_at(last, run_check(check, Path(last["cwd"]), log_dir=p.runs / last["run_id"], log_name="check.after",
+                                      stop_file=getattr(a, "stop_request", None)))
+
+
 def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
     typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
@@ -2163,9 +2171,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
-                    progress |= nod.cut(getattr(a, "nod", None), it, cfg)
-                if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress) and batch:
-                    batch.recovered(it, progress)
+                    _look_after_all(a, p, root, it, last, cfg)
+                    progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
+                if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
+                    if batch:
+                        batch.recovered(it, progress)
+                    if progress["status"] == "failed":
+                        done.append({"id": it["id"], "status": "failed", "run": run_id, "summary": progress["summary"],
+                                     **_retry_hint(it["id"], progress, cfg)})
     q = wq.load(root)
     left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run")))
