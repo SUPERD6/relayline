@@ -289,7 +289,7 @@ def _nod(a, root: Path) -> int:
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
     limit = wq.failure_limit(load_config(paths()))
-    _out({**said, "how": f"each is tried up to {limit} times and not again after the same error twice running; one that lacks "
+    _out({**said, "how": f"an AI is called at most {limit} times for each, a stronger model too, and not again after the same error twice running; one that lacks "
           "something only the person knows asks and waits, the others go on. It stays, also after a "
           "restart: a piece that is added or changed later, and all after a `ccx stop`, waits for a new `ccx q nod`; "
           "`ccx q nod --off` takes it back, and the queue goes on without asking",

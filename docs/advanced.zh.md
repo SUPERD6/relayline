@@ -107,8 +107,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 问题未答时，连 `ccx q done q1 --ok 0` 也会被拒绝。先用 `q decide` 回答，再用 `q done` 判定。
 
 `ccx q nod` 是对现在没做完的每一块一次点头，某一块自己拆出来的小块也算。之后 `ccx q run --bg` 一块块做下去，不再问；
-重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；最多试 `defaults.queue_failure_limit` 次（3 次），
-连着两次同一个错就停。每启动一次 AI 都算一次，一次运行里换更强的模型也算；碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
+重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；点没点头都一样，一块最多叫 AI `defaults.queue_failure_limit` 次（3 次），
+连着两次同一个错就停。AI 每做完一轮算一次，一次运行里换更强的模型、换另一家接着做也算，ccx 突然没了之前已经做完的那一轮也算（会先把它的检查补跑一遍，再决定还叫不叫 AI）；做到一半被打断的不算，碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
 `ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。在原来的对话里接着做的，还有最后那次再试，不会退回比它用过的更弱的型号。你开跑过、自己跑到头的单子，剩下的都在等回答
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
@@ -200,7 +200,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，自家最多换两次，再换别家 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |
-| `defaults.queue_failure_limit`（3） | 队列条目成功前累计失败次数。结果有 `retry` 时，下次 `ccx q run` 自动重试。手动接手前，先等队列停止，再用 `ccx q done ID --ok 0` 停掉自动重试（也会把已有运行记为做错）。停掉后不能用 `--retry` 放回队列，手动完成后用 `ccx q done <id> --ok 1`。未手动停止的条目达到上限后保持 `failed`，要再试一次用 `ccx q run --retry ID --force --reason "一行原因"`。用 `ccx stop` 停下的条目不算失败：保持 `blocked`（`why: stopped`），等它的条目也继续等，`q run` 和 `q resume` 都不会再启动它；要接着做就点名：`ccx q run --retry ID`（不用别的选项），在停下时的那个会话里接着做。这里的 `--force` 还会绕过 `routing.mode=off` 和 `self_first`。 | 实验性（只用假 CLI 测过） |
+| `defaults.queue_failure_limit`（3） | 一个条目最多叫几次 AI，做成之前一直累计：每做完一轮算一次，换更强的模型也算；连着两次同一个错马上停。结果有 `retry` 时，下次 `ccx q run` 自动重试。手动接手前，先等队列停止，再用 `ccx q done ID --ok 0` 停掉自动重试（也会把已有运行记为做错）。停掉后不能用 `--retry` 放回队列，手动完成后用 `ccx q done <id> --ok 1`。未手动停止的条目达到上限后保持 `failed`，要再试一次用 `ccx q run --retry ID --force --reason "一行原因"`。用 `ccx stop` 停下的条目不算失败：保持 `blocked`（`why: stopped`），等它的条目也继续等，`q run` 和 `q resume` 都不会再启动它；要接着做就点名：`ccx q run --retry ID`（不用别的选项），在停下时的那个会话里接着做。这里的 `--force` 还会绕过 `routing.mode=off` 和 `self_first`。 | 实验性（只用假 CLI 测过） |
 | `dispatch.cheap_first`（`false`） | 先用便宜档试，需要独立的 `--check`（[dispatch](dispatch.zh.md)） | 实验性 |
 | `lead.claude`（`opus`）、`lead.codex`（`gpt-6.1-sol`） | 主导用的模型，用于估算节省 | 普通功能 |
 | `lead.model_by_task`（`false`） | 新开主对话时按难度选模型（`[lead_by_task]`） | 已测不推荐（Unknown：每组 n=10，一轮） |

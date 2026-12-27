@@ -67,8 +67,8 @@ class TestEachStartIsATry(ListEnv):
         self.assertEqual([delegate.fix_request(replace(req, escalate=n), rec).escalate for n in (2, 1, True, False, None)], [1, 0, True, False, None])
         yes, cfg = object(), {"defaults": {"max_escalations": 2, "queue_failure_limit": 3}}
         kw = {"to": "claude", "model": "a", "effort": "low", "route": {"rung": "claude:a:low", "ladder": ["claude:b:low", "claude:c:high"]}}
-        self.assertEqual(nod.last_start(paths(), yes, {}, kw, cfg), {**kw, "escalate": 2})
-        now = nod.last_start(paths(), yes, {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
+        self.assertEqual(nod.last_start(paths(), {}, kw, cfg), {**kw, "escalate": 2})
+        now = nod.last_start(paths(), {"failures": 1, "tries": [{"rung": "claude:b:low"}]}, kw, cfg)
         self.assertEqual((now["model"], now["escalate"]), ("b", 1))
         plan = plan_mod._plan(delegate.Request(brief="b", **now), paths(), load_config(paths()), 1)
         self.assertEqual([x["rung"] for x in plan], ["claude:b:low", "claude:c:high"])      # as a fix round and an answer go on, too
@@ -83,9 +83,9 @@ class TestEachStartIsATry(ListEnv):
             req = delegate.Request(brief="b", to="claude", model=model, effort=effort, route={**route})
             self.assertEqual([x["rung"] for x in plan_mod._plan(req, paths(), cfg, 1)], up[n:n + 2])
         kw = {"to": "claude", "model": "haiku", "effort": "low", "route": route}
-        now = nod.last_start(paths(), object(), {"failures": 2, "tries": [{"rung": up[1]}]}, kw, cfg)
+        now = nod.last_start(paths(), {"failures": 2, "tries": [{"rung": up[1]}]}, kw, cfg)
         self.assertEqual((f"claude:{now['model']}:{now['effort']}", now["escalate"]), (up[1], 0))
-        self.assertEqual(nod.last_start(paths(), object(), {"failures": 2, "tries": [{"rung": "codex:x:low"}]}, kw, cfg), {**kw, "escalate": 0})
+        self.assertEqual(nod.last_start(paths(), {"failures": 2, "tries": [{"rung": "codex:x:low"}]}, kw, cfg), {**kw, "escalate": 0})
 
     def test_a_limit_after_a_try_does_not_wipe_it_out(self):
         for said, starts in ((lambda n: "the same", 2), (lambda n: f"broken {'abcdefgh'[n]}", 3)):

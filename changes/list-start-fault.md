@@ -21,3 +21,8 @@
   before its AI starts. In those seconds it started a second AI on the same step. The other way round too: `ccx run` and
   a `ccx batch` task for a step that `ccx task resume` is doing start nothing, unless with `--again` (`"again": true`),
   nor does `ccx resume` or `ccx run --after` of a run of that step.
+- `ccx q run`: an AI is called for one piece at most three times (`defaults.queue_failure_limit`), and not again after
+  the same error twice running, with a yes to the list or without. Without one, a run that went on with a stronger model
+  counted once, so a piece could call six. Rounds that had ended when ccx was killed were forgotten; now they count, and
+  the check that was cut off is run before anyone is called again. A run no longer goes on with a stronger model, or
+  one of another company, when that would be one too many or its check fails as it did the last time.
