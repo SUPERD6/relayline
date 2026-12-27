@@ -1246,6 +1246,23 @@ def downgrade(v: dict) -> dict:
     return out
 
 
+def fix_passed(p: Paths, fix: dict) -> bool:
+    """Did the review after this fix of a preset pipeline (wholejob.its_own) pass? The pipeline notes it in the record of the fix;
+    of one that was cut off before it could, the review is there all the same."""
+    from .jsonfile import read_json
+    from .wholejob import said
+    stage, again = fix["pipeline"], "review (again)"
+    if stage.get("passed"):
+        return True
+    rs = ((read_json(p.state / "ways" / str(stage.get("id")) / "pipeline.json")[0] or {}).get("progress")) or {}
+    ran, now = rs.get("runs") or {}, rs.get("running") or {}
+    rid = now.get("run_id") if now.get("stage") == again else ran.get(again)
+    if not rid or ran.get("build (fix)") != fix.get("run_id"):
+        return False
+    rec = ledger.look_record(p.runs / str(rid) / "run.json")[0] or {}
+    return rec.get("state") == "finished" and rec.get("ok") is True and said(rec) is not False and verdict(rec.get("result"))["verdict"] == "pass"
+
+
 def verdict(result: dict | None) -> dict:
     """The review's answer: verdict; issues (the [must] items, ISSUE_CHARS each: what the lead reads in compact and
     needs_lead); issues_full when one was longer (the same items up to ISSUE_FULL_CHARS each: what a fix round is

@@ -9,6 +9,7 @@ used is a problem, unless the person wrote a list of choices (or left the stage 
 then what was passed over is said; once running, a stage that does not pass stops the pipeline."""
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -614,6 +615,23 @@ def _prune_listings(folder: Path, rs: dict) -> None:
                 pass
 
 
+def _note_in(p: Paths, rec: dict, *keys: str) -> None:
+    """Write what the pipeline found, `keys` of `rec`, into the record of a run that has ended. The person may have judged it
+    while a review or a check was at work (`ccx verify`): that is on the disk only, and stays."""
+    from .ways import _save_record
+    rid = str(rec.get("run_id"))
+    with contextlib.ExitStack() as held:
+        for _ in range(8):                  # 2 s each when somebody has it: a verdict may hold it for more than 10 s
+            try:
+                held.enter_context(ledger.verdict_lock(p, rid))
+                break
+            except (OSError, ValueError):   # at last a folder that takes no locks: what was found is written all the same
+                pass
+        now = ledger.look_record(p.runs / rid / "run.json")[0] or rec
+        rec.update({k: v for k, v in now.items() if k not in keys})
+        _save_record(p, {**{k: v for k, v in now.items() if k not in keys}, **{k: rec[k] for k in keys if k in rec}})
+
+
 def _record(p: Paths, run_id: str) -> dict:
     return ledger.load_run(p, run_id)
 
@@ -828,7 +846,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
     from .assessment import why_stop
     from .leadview import receipt_headline, waits_for_the_person
     from .receipt import compact
-    from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
+    from .ways import _attempts, _diff, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:
         from .delegate import Request, run as delegate_run
@@ -1236,14 +1254,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
             build["review"] = made["review"]
-            _save_record(p, build)
+            _note_in(p, build, "review")
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
         elif v["verdict"] == "pass" and its_own(build):
-            build["pipeline"]["passed"] = True            # for whoever goes on from it: what it was sent to fix is fixed
-            now = ledger.look_record(p.runs / build["run_id"] / "run.json")[0]      # somebody may have judged it meanwhile
-            _save_record(p, {**(now or build), "pipeline": build["pipeline"]})
+            # for whoever goes on from it: what it was sent to fix is fixed
+            build["pipeline"]["passed"] = True
+            _note_in(p, build, "pipeline")
         save()
         return v
 
@@ -1390,7 +1408,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
             rec["kind_before_check"] = rec.get("kind")
             rec["kind"] = "check_broken" if said == "broken" else "check_failed"
-        _save_record(p, rec)
+        _note_in(p, rec, "check", "kind", "kind_before_check")
         row = row_of("docs")
         row["check"] = said
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))

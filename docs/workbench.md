@@ -109,7 +109,7 @@ stall has no record of that transition and may see the original ID again.
 | `running` | A running record with recent activity in the workbench. |
 | `said_done` | Reported done without independent verification, including `ok_self_checked`. |
 | `checked` | A recorded check passed, or a passing review explicitly records `independent: true` with no conflicting vendor flag. An unmarked review pass alone leaves completed work at `said_done`. No claim about approval, current files or merge. |
-| `needs_you` | An open question, a lead decision such as `review_failed`, or a queue item waiting for acceptance or permission. |
+| `needs_you` | An open question (of a queue item, a message, or a run that stopped to ask), a lead decision such as `review_failed`, or a queue item waiting for acceptance or permission. |
 | `stuck` | `stuck_reason`, `stuck_basis` and `stuck_since` (Unix seconds). A missing local process (`process_gone`) or 10 minutes without recent activity (`inactive`) uses the last sign of activity. A recorded failure (`failure`) or board turn limit (`board_limit`) uses the record timestamp. These are evidence times, not measured failure onset. |
 | `unknown` | Insufficient or conflicting records. A queued task alone proves no approval wait. |
 

@@ -361,7 +361,7 @@ ccx archive --restore <run>           # retry a partial restore with the same ru
                                       # for the run whose restore failed.
                                       # Sessions that never used the desktop still need no archive when the file is absent.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
-                                      # (with uncommitted changes they share the folder: commit first);
+                                      # (with uncommitted changes they share the folder and take turns: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
                                       # (`ccx q add --plan` does not keep per-task cwd / tier / model / effort / review, and warns)
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue

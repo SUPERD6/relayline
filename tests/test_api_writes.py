@@ -253,6 +253,10 @@ class TestStop(Writes):
                 self.assertIn("Not sure." if n else f"bash ({kid.pid})", got["failed"][0]["why"])
                 self.assertEqual(got["failed"][0]["yourself"], "look")
                 self.assertEqual(self.ask("stop", all=True, request_id=f"all{n}"), got)                # its answer got lost
+                if n:                                                      # words there are in English only are marked so, once
+                    for _ in range(2):
+                        zh = self.ask("stop", all=True, request_id="zh", lang="zh")
+                        self.assertEqual([x["why"].count("ccx 的原话（英文）") for x in zh["failed"]], [1])
         kid.kill()
         kid.wait()
         self.assertEqual(self.ask("stop", all=True, request_id="all0"), {"stopped": [], "stopping": [], "failed": []})
@@ -981,6 +985,12 @@ class TestAccept(Writes):
         self.assertEqual([x["path"] for x in self.ask("job", id=row["id"])["files"]], ["b.py", "c.py"])
         text = self.ask("text", id=row["id"], what="diff")["text"]
         self.assertEqual(("b.py" in text, "c.py" in text), (True, True))
+        file = max(self.p.runs.glob("*/undo.json"))              # how the last round left the copy cannot be told: nothing is left out
+        whole = file.read_bytes()
+        file.write_text(json.dumps({k: v for k, v in json.loads(whole).items() if k != "after"}), encoding="utf-8")
+        text = self.ask("text", id=row["id"], what="diff")["text"]
+        file.write_bytes(whole)
+        self.assertEqual(("b.py" in text, "not known how" in text), (True, True))
         row = self.goes_on(row, "", "2", mode="read")
         self.assertEqual((row["mode"], row["in_folder"], "accept" in row["can"]), ("write", "no", True))       # a question about it: the job is still one that changed files
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]

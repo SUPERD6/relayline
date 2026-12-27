@@ -51,8 +51,9 @@ def test_no_list_shows_a_password(project):  # noqa: F811
     _run(p, project, "fails", label="c", ok=False, kind="check_failed", check={"cmd": words("failed check"), "passed": False, "exit": 1})
     _run(p, project, "broken", label="b", ok=False, kind="check_broken", check={"cmd": words("broken check"), "broken": words("what broke"), "exit": 1})
     _run(p, project, "own", label="o", ok=False, kind="check_broken", check={"cmd": words("own check"), "broken": "b", "exit": 0, "own_files_changed": ["a.py"]})
-    asks = [needsyou._asks(ledger.load_run(p, r), None, time.time(), None) for r in ("failed", "error", "env", "found", "late", "fails", "broken", "own")]
-    assert [x["what"] for x in asks][3:] == ["a_review_failed", "a_late_issues", "a_check_failed", "a_check_broken", "a_own_files"]
+    _run(p, project, "asks", label="q", ok=False, result={"status": "blocked", "summary": "", "open_questions": [words("open question")]})
+    asks = [needsyou._asks(ledger.load_run(p, r), None, time.time(), None) for r in ("failed", "error", "env", "found", "late", "fails", "broken", "own", "asks")]
+    assert [x["what"] for x in asks][3:] == ["a_review_failed", "a_late_issues", "a_check_failed", "a_check_broken", "a_own_files", "a_asks"]
     desk = workbench.Desk(p, project, 7)
     rows = desk.snapshot()["tasks"]
     shown = {"now": _ccx(project, "now", "--all"), "now --json": _ccx(project, "now", "--json"), "q ls": _ccx(project, "q", "ls"), "q tree": _ccx(project, "q", "tree"),

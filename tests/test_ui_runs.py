@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from ccx import board, ledger, needsyou, quotaview, reqstats, ui, viewdata
+from ccx import queue as wq
 from ccx.config import Paths
 from ccx.workspace import canonical
 from test_ui import put_run
@@ -1196,3 +1197,30 @@ def test_headless_daily_role_multiline_mode_switch_and_budget_status(server, tmp
         assert "$0.5" in text
     finally:
         browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_piece_split_between_two_ais_can_be_opened_and_goes_on_being_refreshed(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "scratch_roots", lambda p: [])
+    srv, p, root = server
+    wq.add(root, "whole job", "a", to="codex")
+    wq.add(root, "its part", "b", parent="q1", to="claude")
+    wq.update(root, "q1", status="split")
+    put_run(p.hub, "split-one", root, to="claude", label="q:q2")
+    wq.update(root, "q2", status="done", run="split-one")
+    data = request(srv, "/api/data")[1]
+    at = next(f"#/{pr['id']}/{t['id']}" for pr in data["projects"] for t in pr["tasks"] if t["kind"] == "queue")
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
+    try:
+        b.evaluate("1")
+        b.call("Page.navigate", {"url": srv.url})
+        b.wait_for("!!document.querySelector('#nav')")
+        for title in ("whole job", "renamed once", "renamed twice"):           # each a refresh later
+            wq.update(root, "q1", title=title)
+            b.evaluate(f"location.hash = {at!r}; true")
+            b.wait_for(f"document.body.innerText.includes({title!r})")
+            assert not b.evaluate("!!document.querySelector('.banner')")
+        b.evaluate("document.querySelector('a.drill').click(); true")
+        b.wait_for("document.querySelector('#main .pr')?.innerText.includes('renamed twice')")
+    finally:
+        b.close()

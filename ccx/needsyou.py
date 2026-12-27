@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from . import jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
-from .assessment import files_before, late_problems, open_issues, review_of, review_shown
+from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -130,6 +130,19 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
                                           "handled by hand"])]}
 
 
+def answer_line(rec: dict) -> str:
+    """What the person types to answer the question of a run (assessment.asks), the answer in FILE, with a higher cap when its job has used up the one it had."""
+    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_cap(rec)])
+
+
+def raised_cap(rec: dict) -> list[str]:
+    """The option with a higher cap that going on needs, when the job has used up the one it had."""
+    try:
+        return jobcost.raised(rec)
+    except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
+        return []
+
+
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
@@ -185,6 +198,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                        "primary"),
                             _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
                                                    "the task was already met"])]}
+    if (asked := asks(rec)) and not leadview.waits_for_the_person(rec):          # it goes on with the answer, not when told to try again
+        return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": said(" ".join(asked))}],
+                "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
     if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
         more = jobcost.raised(rec) or ["--max-usd", "N"]
@@ -390,6 +406,6 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
-    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+    if not once and p.ledger not in rd.shut and all(map(rd.settled, files)):          # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n

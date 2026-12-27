@@ -28,6 +28,8 @@ with ccx.sessionguard._lock(p, name="archive.lock", timeout=1):
 import ccx.runroot
 ccx.runroot.project_root(sys.argv[1])
 assert 'ccx.ui' not in sys.modules, 'a lock or project_root loaded the UI'
+import ccx.now                                          # #1379: with what `ccx now` reads, none of what stops or queues work
+assert not {'ccx.stop', 'ccx.nod', 'ccx.modes'} & set(sys.modules), 'the card loaded what only acting needs'
 import ccx.console, ccx.desk_events, ccx.notify, ccx.now, ccx.workbench_actions     # the page's reader is in viewreader
 assert 'ccx.ui' not in sys.modules, 'reading for a page loaded the page'
 print("ok")

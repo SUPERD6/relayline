@@ -15,7 +15,6 @@ from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words, of_reviews, own_usd
 from .runroot import capped_piece
-from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before
 from .workspace import worktree_repo
 
@@ -362,6 +361,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
+            from .stop import stopped_hint          # here: pages and `ccx now` load this module for its sums alone (#1379)
             out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
                            env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
                            f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
@@ -719,6 +719,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
+        from .stop import stop_check_state
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
     elif not res.get("ok") and res.get("kind") not in ("check_failed", BASELINE_FAILED):
         head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
