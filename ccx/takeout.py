@@ -9,7 +9,7 @@ import os
 import time
 from pathlib import Path
 
-from . import accept, autonomy, events, folderhold, happened, lead, ledger, queue as wq, standby, unfinished, waitlist
+from . import accept, autonomy, events, folderhold, happened, lead, ledger, printed, queue as wq, standby, unfinished, waitlist
 from .config import load_config
 from .gitpaths import canonical
 from .jsonfile import read_json
@@ -45,7 +45,7 @@ def _put_back(root: Path, changed: list[str], more: list[str]) -> str:
     """How to have the project as it was before git stopped. `more`: files it wrote that it does not look after yet."""
     more = [x for x in more if x not in changed]
     return "; ".join([
-        *([f"`git -C \"{root}\" restore --source=HEAD --staged --worktree -- FILE` for each of them puts them back, when you changed "
+        *([f"`git -C {printed.folder(root)} restore --source=HEAD --staged --worktree -- FILE` for each of them puts them back, when you changed "
            f"nothing in them yourself (一个个放回去；要是你自己也改过就先别放): {few(changed)}"] if changed else []),
         *([f"these are new and not in git, delete them when they are not yours (多出来的，不是你自己的就删掉): {few(more)}"] if more else [])])
 
@@ -164,7 +164,7 @@ def do(p, root: Path, run_id: str, x: dict, todo: dict) -> tuple[str | None, str
             autonomy.keep_merge(p, x["run"], row)
     if on:
         return None, (f"not applied: the project was switched to {on[0]} just then, and git put the commit {new[:12]} there, "
-                      f"{autonomy.shown(x['into'])} was not changed (刚好切了分支，提交落到了别的地方): `git -C \"{root}\" "
+                      f"{autonomy.shown(x['into'])} was not changed (刚好切了分支，提交落到了别的地方): `git -C {printed.folder(root)} "
                       "reset --keep ORIG_HEAD` takes it off again when nothing came after it")
     if changed or more:
         return None, (f"not applied: git stopped on the way, the branch was not changed but these files were (git 做到一半停了，分支没动，"

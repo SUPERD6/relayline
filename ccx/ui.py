@@ -91,7 +91,7 @@ from . import agents, board, console, grants, keptgit, lead, leadview, ledger, n
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_of, review_shown
-from .config import Paths, claude_home, codex_home, display_snapshot, load_config
+from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
@@ -260,7 +260,7 @@ def _action_preview(argv: list[str]) -> str:
 
 def _manual_command(argv: list[str]) -> str | None:
     # Never silently change the project, destination or task to make it printable.
-    if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+    if any(printed.one_word(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
         return None
     return " ".join(_q(x) for x in argv)
 
@@ -2078,7 +2078,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     from .winproc import BACKGROUND, CREATE_NO_WINDOW
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
-    if background:
+    if background or hub_away(p):
         require_hub(p)
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
@@ -2678,6 +2678,10 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                itself = urlsplit(self.path).path.startswith("/api/v1/") and ui.api or urlsplit(self.path).path == "/api/attach" and ui.chat and not ui.inside
+                if not itself and (why := hub_away(ui.p)):               # (those two say so in their own words)
+                    self._drain()
+                    return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
                 if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
                     ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
@@ -2741,7 +2745,16 @@ class UI:
                 self._drained = True
                 data = self.rfile.read(n)
                 ui.beat(hidden=ui.hidden)
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why)
                 return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+            def _cannot(self, why: str, call: str = ""):
+                """An answer of the shared interface that is given before it is asked."""
+                from .apispec import load
+                rule = load()["calls"].get(call)
+                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
+                                            "error": {"code": "cannot", "say": why}}).encode())
 
             def _v1(self, name: str):
                 """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
@@ -2754,6 +2767,8 @@ class UI:
                 except (ValueError, TypeError, RecursionError):
                     return self._send(400, b'{"error":"bad_request"}')
                 ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why, name)
                 try:
                     ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
                     out = ui.api.call(name, asked)

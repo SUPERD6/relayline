@@ -148,7 +148,7 @@ you get:
 | `upto` | `text` | Where `changes` goes on from |
 | `unread` | `list:word:list`, may be missing | Something in these parts could not be read: what is there may not be all |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`.
 
 <a id="changes"></a>
 
@@ -173,7 +173,7 @@ you get:
 | `upto` | `text` | Send it next time |
 | `more` | `flag` | Ask again at once |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
 <a id="job"></a>
 

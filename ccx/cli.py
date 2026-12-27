@@ -9,7 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson
+from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson, printed
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -247,7 +247,7 @@ def _say_left_outside(a) -> None:
         if outer := left_outside(Path(getattr(a, "cwd", None) or os.getcwd()), what):
             print(f"ccx: note: this repository has nothing in its own {what} yet. Older ccx versions used the {what} "
                   f"of the project around it here, unless this repository had its own .ccx/context.md. If you used it from "
-                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {outer}, where it "
+                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {printed.folder(outer)}, where it "
                   "takes that) to go on with it",
                   file=sys.stderr, flush=True)
     except (OSError, ValueError):       # a folder gone, a name the terminal cannot print: the command itself still runs
