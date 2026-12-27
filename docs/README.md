@@ -11,6 +11,7 @@ bilingual in one file. This page moves, renames and removes nothing; it only poi
 | Page | What it is |
 |---|---|
 | [install](install.md) | Install step by step (what to type, what you should see), take it out again, the first commands, and a credential-free walkthrough from a clone |
+| [daily-use](daily-use.md) | The small print of daily use: what setup changes, the first run, tasks with special characters, stop and undo with every exception, switching leads, more demos |
 | [faq](faq.md) | Common questions, and how relayo differs from similarly named projects |
 | [advanced](advanced.md) | Every command, option and config key on one page, each labelled Shipped, Experimental or Measured |
 | [features](features.md) | What ccx does and how, feature by feature, with the limits of each |

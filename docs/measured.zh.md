@@ -292,7 +292,7 @@ aider polyglot 基准的 30 道 Python 题 × 1 轮，Sonnet medium 主导，隐
 
 <a id="other-experimental"></a>
 
-## README 表里的其他实验选项
+## 功能页那张表里的其他实验选项
 
 * **修复轮复审聚焦**（`[review] fix_rereview = "focus"`），2026-10-28：对 40 次修复轮复审做配对离线回放，每种各跑一遍，花 $0.70。
   **Fail**（回放门槛没过）：配对中位只省 2.4 秒，门槛是 10 秒；保住 9/10 次救回；记录的 33 条 must 里 focus 漏 24 条、full 重跑漏 21 条，

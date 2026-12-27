@@ -329,7 +329,7 @@ paired statistics do not support a reliable saving (the report's "The median and
 
 <a id="other-experimental"></a>
 
-## Other experimental options in the README table
+## Other experimental options in the feature page's table
 
 * **Focused fix-round re-review** (`[review] fix_rereview = "focus"`), 2026-10-28: a paired offline replay of 40
   fix-round reviews, one run each way, $0.70. **Fail** (replay gate not met): paired median saving 2.4 s against a 10 s

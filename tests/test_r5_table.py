@@ -100,13 +100,15 @@ def test_r6a_auto_wall_median_in_every_doc_is_recomputed_from_the_rows():
     med = statistics.median(auto)
     upper = sorted(auto)[len(auto) // 2]
     assert (med, upper) == (187.2, 201.1)  # they differ, which is why the docs must say which one
-    for name, pat in (("README.md", r"median wall (\d+\.\d+) s"), ("docs/features.md", r"median wall (\d+\.\d+) s"),
-                      ("README.zh.md", r"墙钟中位 (\d+\.\d+) 秒"), ("docs/features.zh.md", r"墙钟中位 (\d+\.\d+) 秒"),
+    for name, pat in (("docs/features.md", r"median wall (\d+\.\d+) s"),
+                      ("docs/features.zh.md", r"墙钟中位 (\d+\.\d+) 秒"),
                       ("docs/measured.md", r"median wall\s+of the auto arm (\d+\.\d+) s"),
                       ("docs/measured.zh.md", r"auto 组墙钟中位 (\d+\.\d+) 秒")):
         text = (ROOT / name).read_text(encoding="utf-8")
         found = re.findall(pat, text)
         assert found == [str(med)], (name, found)
+    for name in ("README.md", "README.zh.md"):  # the table of measured options is on the features page only
+        assert str(med) not in (ROOT / name).read_text(encoding="utf-8"), name
 
 
 def test_201_1_survives_only_in_the_correction_note_and_the_history():
