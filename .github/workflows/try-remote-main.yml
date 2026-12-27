@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
+        n: [1, 2, 3]
+        how: ["", "-n auto tests/test_relay.py tests/test_worktree_fetch.py"]    # alone; and one per core, with others at work
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -27,5 +28,4 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install -q pytest pytest-xdist
-      # odd: one after another; even: as the whole suite runs, one per core, with others at work beside it
-      - run: python -m pytest -q -rs ${{ matrix.n % 2 == 0 && '-n auto tests/test_relay.py tests/test_worktree_fetch.py' || '' }} tests/test_remote_main.py
+      - run: python -m pytest -q -rs --durations=5 ${{ matrix.how }} tests/test_remote_main.py
