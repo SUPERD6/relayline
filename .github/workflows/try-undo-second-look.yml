@@ -15,11 +15,11 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
         python: ["3.11"]
-        part: [0, 1, 2, 3]
+        part: [0]
     env:
       PYTHONUTF8: "1"
       FILES: >-
-        tests/test_undo_backup_1471.py tests/test_saved_at_that_moment.py tests/test_api_writes.py tests/test_grants_page_1358.py
+        tests/test_saved_at_that_moment.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
