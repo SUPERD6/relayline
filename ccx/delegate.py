@@ -395,6 +395,15 @@ def depth_guard(cfg: dict, p: Paths) -> None:
             "Do the work yourself or report it in open_questions.")
 
 
+def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
+    """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
+    --no-subagents means nobody else, also when that job is resumed."""
+    from .nested import levels_below
+    left, held = levels_below(cfg), (resumed or {}).get("held_to") or {}
+    alone = req.mode != "write" or not req.allow_subagents or held.get("allow_subagents") is False
+    return 0 if left and alone else left
+
+
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
     """The static undefined-name check of the functions this run changed (ccx/namecheck.py), run before the
     acceptance command (ms, not minutes). Sets record["namecheck"]. Mode fail and a hit: returns a failed check
@@ -2049,11 +2058,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
-    from .nested import levels_below
-    # a read run could otherwise start one that writes; --no-subagents means nobody else
-    below = levels_below(cfg)
-    if below and (req.mode != "write" or not req.allow_subagents):
-        below = 0
+    below = _levels(cfg, req, None if cont else prev)
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""
@@ -2494,7 +2499,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # clean: the Agent tool's definition only when --parallel asked for sub-agents (B3 item 4)
             perm += claude_slim_flags(cfg, req.mode, readmcp.own(req.mcp), agent_tool=req.allow_subagents and not foreign
                                       and (req.parallel or not clean_claude),
-                                      no_skills=bool(spec["lean"] or clean_claude or foreign))
+                                      no_skills=bool(spec["lean"] or clean_claude or foreign or not req.allow_subagents))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
         if cli == "codex" and foreign:

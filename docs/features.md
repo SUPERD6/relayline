@@ -2480,11 +2480,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
-- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2` lets it
-  hand parts on once more, and its task then says so: only with `ccx run`, and how many levels are left. A read run and
-  one with `--no-subagents` are still told not to. ccx opens nothing else for it: with the permissions as shipped, a
-  Claude sub-agent may not run `ccx` (add `Bash(ccx:*)` to `[permissions.claude] write`), and Codex's sandbox keeps `ccx run`
-  from ccx's own folder and the network. When it is refused, it is told to do the part itself.
+- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
+  (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
+  with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx
+  opens nothing else for it: with the permissions as shipped, a Claude sub-agent may not run `ccx` (add `Bash(ccx:*)`
+  to `[permissions.claude] write`), and Codex's sandbox keeps `ccx run` from ccx's own folder and the network. When it
+  is refused, it is told to do the part itself.
 - `ccx sync` is a dry run unless `--apply`:
   - Each changed file is backed up once a day.
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.

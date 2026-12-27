@@ -2,6 +2,7 @@
 told that it may not."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -57,6 +58,7 @@ def test_what_a_run_starts_claude_with():
     assert "Skill" not in got("read", req_kw=FULL)[1]
     argv, named = got(req_kw=FULL, subagent={"clean": True})
     assert "Skill" not in named and "--disable-slash-commands" in argv
+    assert "Skill" not in got(req_kw={**FULL, "allow_subagents": False})[1]                    # a skill can start one
     argv, named = got()                                                                       # the lean rung
     assert "Skill" not in named and "--disable-slash-commands" in argv
     argv, named = got(req_kw=FULL, tiers_extra="[claude_subagent]\nskills = false\n")
@@ -127,3 +129,17 @@ class TestASessionThatGoesOn(AdapterEnv):
             assert "same session" in now and NO_HAND_ON in now and "ccx run`" not in now
         tiers.write_text("", encoding="utf-8")
         assert NO_HAND_ON not in next_prompt("--mode", "write")                                 # as shipped: as it was
+
+    def test_a_job_resumed_keeps_what_it_was_held_to(self):
+        """Its session never began, so its whole opening text is written again."""
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text(OPEN.format(2), encoding="utf-8")
+        for flags in ([], ["--no-subagents"]):
+            out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "--mode", "write",
+                         *flags, "fix a.py")
+            f = self.hub / "ccx" / "runs" / out["run_id"] / "run.json"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "session_id": None}), encoding="utf-8")
+            self.j("resume", out["run_id"], "go on")
+            now = self.calls()[-1]["prompt"]
+            assert "[ccx sub-task] You are" in now and (NO_HAND_ON in now) == bool(flags), now[:400]
