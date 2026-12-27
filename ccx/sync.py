@@ -902,9 +902,10 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
         if not _is_link(link):
             continue
         to, noted, in_hub = _target(link), made.get(str(link)), _norm(link.parent) == _norm(p.skills)
-        to_own = _norm(to.parent) in own
-        backups = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub and to_own and to.name == link.name else []
-        if noted and _norm(to) == _norm(Path(noted)) or backups:
+        to_own, as_made = _norm(to.parent) in own, bool(noted) and _norm(to) == _norm(Path(noted))
+        backups = (sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}"))
+                   if in_hub and to.name == link.name and (to_own or as_made) else [])          # as_made: ccx may stand elsewhere by now
+        if as_made or backups:
             plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
                     lambda link=link, b=backups[-1] if backups else None: remove(link, b))
             if not backups:
@@ -913,7 +914,8 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
         else:
             others.append((link, to))
-            if to_own or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+            before = to.parent.name == "skills" and to.name == link.name and (bridge / to.name).is_dir()     # where ccx stood once
+            if to_own or before or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
                 unknown.append(str(link))
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
@@ -1030,7 +1032,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     made, why = synced.record(p)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
-                             "is not known, so those stay")
+                             "is not known, so those stay, but for a skill link that `skills install --replace` put a folder aside for")
     _take_back_links(p, plan, made["links"])
     _take_back_mcp(p, plan, made["mcp"])
     for f, was in found.items() if apply else ():

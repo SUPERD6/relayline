@@ -2,12 +2,17 @@
 nothing else. Fake CLIs that keep their servers in the files the real ones do."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
+from unittest import mock
 
 from test_ccx import Env
 
+from ccx.commands import install
 from ccx.config import Paths
 from ccx.sync import sync_all
 
@@ -132,6 +137,25 @@ class TestUninstallOwn(Env):
         self.assertIn(str(same), out)
         self.assertFalse(os.path.lexists(self.home_claude / "skills" / "agent-delegate"))
 
+    def test_the_folder_put_aside_comes_back_when_ccx_stands_elsewhere_by_now(self):
+        from ccx.config import data_dir
+        old = self.work / "old" / "skills"
+        shutil.copytree(data_dir("skills"), old)
+        own = self.p.skills / "agent-delegate"
+        own.mkdir(parents=True)
+        (own / "SKILL.md").write_text("mine", encoding="utf-8")
+        from ccx.sync import _link
+        unnoted = self.home_codex / "skills" / "task-split"
+        _link(old / "task-split", unnoted)
+        with mock.patch("ccx.commands.install.data_dir", lambda *a: old), contextlib.redirect_stdout(io.StringIO()):
+            install._skills_install(self.p, True, apply=True)
+        self.assertNotEqual((own / "SKILL.md").read_text(encoding="utf-8"), "mine")
+        out = self.uninstall()
+        self.assertEqual((own / "SKILL.md").read_text(encoding="utf-8"), "mine")
+        self.assertRegex(out, "restore .*skill-backups")
+        self.assertRegex(out, "no record.*" + re.escape(str(unnoted)))
+        self.assertTrue(unnoted.exists())
+
     def put_back(self, was):
         self.settings.write_bytes(was)
         self.sync()
@@ -144,6 +168,12 @@ class TestUninstallOwn(Env):
 
     def test_an_empty_list_of_hooks_is_put_back(self):
         self.put_back(b'{"hooks":{"SessionStart":[]},"language":"zh"}')
+
+    def test_nothing_but_empty_hooks_is_put_back(self):
+        self.put_back(b'{"hooks":{"UserPromptSubmit":[],"Stop":[]}}')
+
+    def test_an_empty_file_is_put_back(self):
+        self.put_back(b"")
 
     def test_a_record_that_cannot_be_read_takes_nothing_away(self):
         self.sync()

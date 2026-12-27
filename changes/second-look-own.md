@@ -5,10 +5,10 @@
 - `scripts/build_site.py` still replaces what it built in a folder of OneDrive, which is no link (#2102).
 - `ccx uninstall` takes away only the skill links ccx noted when it made them (`ccx skills install` now notes its own, too), and
   those for which `--replace` put a folder aside. A link of yours to one of ccx's skills, one that leads elsewhere by now and one
-  an older ccx made stay and are named, also one that leads nowhere once ccx's own link is gone. (#2109).
+  an older ccx made stay and are named, also one that leads nowhere once ccx's own link is gone (#2109).
 - Before another vendor's agent starts, the one before must be over itself, whatever the reason for the change: when a program
   of its own name still runs after 5 seconds nobody goes on, and the receipt names it; the same when ccx could not
   look at all programs. Nor does a later run go on with that job while it runs (`ccx resume`, `ccx task resume`, `--carry-on`,
   the queue). What it left running (a server) still
   keeps nobody from going on after a limit. Tried with fake CLIs only (#2064).
-- Kept: every command and option.
+- Kept: every command and option (none is touched in the parsers; tests/test_cli_help.py).
