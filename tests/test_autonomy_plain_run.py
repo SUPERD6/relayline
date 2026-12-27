@@ -341,6 +341,25 @@ def test_git_tops_skips_lines_that_are_not_paths(tmp_path):
     assert _tops_from("") == []
 
 
+def test_a_folder_that_was_another_projects_path_gets_no_leave_from_it(tmp_path):
+    level(tmp_path, "L0")
+    catalog(tmp_path)
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    cat = projects.load(paths())
+    for e in cat["projects"]:
+        if e["name"] == "desk-pet":
+            e["also_at"] = [str(alias)]
+    projects.save(paths(), cat)
+    autonomy.set_level(paths(), "L2", "desk-pet", True)
+    both_stop(tmp_path, alias, "config")
+    with pytest.raises(ValueError, match="no single project"):
+        autonomy.set_level(paths(), "L1", str(alias))
+    now = autonomy.level_for(str(alias), paths())
+    assert (now["level"], now["auto_merge"]) == ("L0", False) and now["project"] != "desk-pet"
+    assert autonomy.level_for("desk-pet", paths())["level"] == "L2"
+
+
 def test_a_catalog_entry_found_by_another_path_brings_its_own_project_file(tmp_path):
     level(tmp_path, "L2")
     catalog(tmp_path)

@@ -454,14 +454,14 @@ class Jobs:
         real = projects.by_folder(cat)
 
         def listed(place):                                 # the project may be a folder inside a listed one
-            return next((e for f in (place, *place.parents)
-                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), None)
+            return next(((e, str(f)) for f in (place, *place.parents)
+                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), (None, ""))
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
             if mode == "write" and firstchange.needed(place):
                 return _held(firstchange.stop(place))
-            entry, bound = listed(place), listed(self.project)
+            (entry, at), (bound, _) = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
@@ -472,6 +472,8 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
+            if entry and projects.leads_elsewhere(entry, at):              # another folder by now: its own level counts too
+                infos.append(autonomy.level_for(autonomy.in_folder(None, place), self.p, cfg))
             for info in (*autonomy.set_around(self.p, place, home), *infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)

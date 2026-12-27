@@ -293,7 +293,7 @@ def _called(p: Paths, e: dict | None, name: str | None, own: dict) -> str | None
     at = e and (e.get("worktree_of") or e.get("path"))
     if not at:
         return name
-    listed = _entry(p, str(at))
+    listed = named(projects.load(p), str(at))
     name = listed["name"] if listed else own.get("project") or name
     known = _entry(p, name) if name else None
     return name if (known["path"] == listed["path"] if known and listed else name and not known and not listed) else str(at)
@@ -341,20 +341,22 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         alone = in_folder(None, start)
         if hub_level(p, alone, None).get("level") == "L0":
             return level_for(alone, p, {})
-    entry = None
+    entry, astray = None, False
     for c in cands:
         try:
             entry = _entry(p, str(c))
         except Exception:
             entry = None
         if entry:
+            astray = projects.leads_elsewhere(entry, str(c))
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
-    for c in cands:
-        info = level_for(in_folder(entry, c), p, cfg)
-        if info["level"] == "L0":
-            return info
+    for of in (entry, None) if astray else (entry,):          # a folder of its own by now: that project can only hold it back
+        for c in cands:
+            info = level_for(in_folder(of, c), p, cfg)
+            if info["level"] == "L0":
+                return info
     return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
                       beside=dirs.common.parent if dirs.common else None)
 
