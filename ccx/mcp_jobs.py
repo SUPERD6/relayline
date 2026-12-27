@@ -678,6 +678,7 @@ class Jobs:
 
     def _still_waiting(self, row) -> dict:
         """Asked again each time: the person may have agreed since."""
+        self._has_its_hub()                                # what stands in its way is looked up there, and noted
         out = {"id": row["run_id"]}
         if row["withdrawn"]:
             return out | {"state": "stopped"}
@@ -1060,6 +1061,7 @@ class Jobs:
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
         while True:
+            self._has_its_hub()                            # it may be moved while a call waits
             again = not swept or time.monotonic() - swept > 20
             if again:
                 self._sweep()
@@ -1167,6 +1169,7 @@ class Jobs:
         """A job of this project, else the same answer as for one that does not exist."""
         if self._waits(rid):
             raise Rejected(f"{rid} has not started: see ccx_show")
+        self._has_its_hub()                                # else it would be called unknown
         try:
             if not self._ours(rid):
                 raise ValueError

@@ -36,6 +36,17 @@ def unnamed(test) -> None:
     test.file, test.hub = Path(test.env["CCX_CONFIG"]), home / ".ccx-hub"
 
 
+def put_away(folder: Path, to: Path) -> None:
+    """Windows refuses while a file in it is open: asked again for a moment."""
+    for left in range(20, -1, -1):
+        try:
+            return folder.rename(to)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
 class TestTheCommands(Env):
     def setUp(self):
         super().setUp()
@@ -211,7 +222,7 @@ class TestWhatCcxPassesOn(Env):
             threading.Thread(target=page.httpd.serve_forever, daemon=True).start()
             self.addCleanup(page.httpd.server_close)
             self.addCleanup(page.httpd.shutdown)
-        mine.rename(moved)
+        put_away(mine, moved)
         chat = ["ccx", "run", "--from", "user", "--cwd", str(self.work), "--mode", "read", "--", "look"]
         for text, said in ((f"hub = '{mine}'\n", str(mine)), (f"hub = '{moved}'\n", "start the program again"), ("", "start the program again")):
             with self.subTest(text):
@@ -243,7 +254,7 @@ class TestWhatCcxPassesOn(Env):
         waits.start()
         time.sleep(0.5)
         self.assertEqual(got, [])
-        mine.rename(self.work.parent / "moved")
+        put_away(mine, self.work.parent / "moved")
         waits.join(20)
         self.assertEqual(got[0]["error"]["code"], "cannot")
         self.assertIn(str(mine), got[0]["error"]["say"])
@@ -363,6 +374,22 @@ class TestConnected(JobsEnv):
         self.assertEqual(self.runs(), [])
         self.assertFalse(self.log.exists())
 
+    def test_a_job_that_waits_for_the_person_makes_no_new_hub_either(self):
+        unnamed(self)
+        mine = self.top / "mine"
+        mine.mkdir()
+        self.file.write_text(f"hub = '{mine}'\n")
+        self.env.update({"CCX_HUB": str(mine), "CCX_HUB_FROM": f"file:{mine}"})      # as ccx hands it on to what it starts
+        c = self.client("write")
+        asks = c.call("run", task="add half.py", to="claude")
+        self.assertEqual(asks["state"], "needs the person", asks)
+        waits = c.begin("show", id=asks["id"], wait=40)
+        time.sleep(0.5)
+        put_away(mine, self.top / "moved")
+        self.assertIn(mine.name, c.end(waits, fail=True)["error"])
+        self.assertIn(mine.name, c.call("show", fail=True, id=asks["id"])["error"])
+        self.assertFalse(mine.exists() or self.hub.exists())
+
     def test_nor_one_that_was_connected_when_the_hub_was_moved(self):
         unnamed(self)
         mine, moved = self.top / "mine", self.top / "moved"
@@ -371,7 +398,7 @@ class TestConnected(JobsEnv):
         c = self.client("write")
         waits = c.begin("show", since=c.call("show")["upto"], wait=20)
         time.sleep(0.5)
-        mine.rename(moved)
+        put_away(mine, moved)
         self.assertIn(mine.name, c.end(waits, fail=True)["error"])
         for text, said in ((f"hub = '{mine}'\n", mine.name), (f"hub = '{moved}'\n", "start the program again")):
             self.file.write_text(text)
