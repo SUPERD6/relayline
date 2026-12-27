@@ -285,11 +285,12 @@ class Does:
             f = after.get(jid)
             why = still.get(jid) or jid in waits and still.get("")
             if jid in new and said[new[jid]].get("why") != stop.NOT_RUNNING and not said[new[jid]].get("stopped"):
+                at = said[new[jid]].get("run_id") or new[jid]          # as in _left_behind
                 if said[new[jid]].get("requested"):
-                    ending[jid] = new[jid]
+                    ending[jid] = at
                     out["stopping"].append(jid)
                 else:
-                    both |= {jid} if new[jid] not in left else set()
+                    both |= {jid} if at not in left else set()
                     out["failed"].append({"job": jid, "why": self._told(said[new[jid]].get("why"), a) or self._say("not_stopped", a), "yourself": f"ccx stop {new[jid]}"})
             elif why or rid is None and jid in waits and f and f.running:            # ccx had gone on with it by then
                 both.add(jid)
@@ -721,7 +722,9 @@ class Does:
         try:
             decisions.decide(to[1], to[2], option or " ".join(own.split()))
         except ValueError as exc:
-            raise Refused("changed" if "conflict" in str(exc) else "cannot", self._told(exc, a)) from None
+            if str(exc) == "answer_conflict":              # somebody else answered it just now
+                raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
+            raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")
         q = self.reads.queues[to[1]]
         if list_on.news(to[1]):

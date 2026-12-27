@@ -1069,7 +1069,7 @@
     }
     const list = node ? node.children : tk.pieces;
     const base = [pr.id, tk.id].concat(chain.map(x => x.id));
-    for (const p of list) if (p.children) p.children.forEach(ch => { if (ch.worker && ch.worker !== p.worker) ch._from = p; });
+    for (const p of list) if (p.children) p.children.forEach(ch => { if (ch.worker && ch.worker !== p.worker) ch._from = {worker: p.worker, title: p.title}; });      /* not p itself: it holds ch, and `stableSig` writes it all out */
     const cols = columns(list);
     const s = stats(list);
     const sep = LANG === "zh" ? "、" : ", ";
@@ -1632,7 +1632,7 @@
   }
   /* Only a real change redraws the page; while a run goes on, its time and tokens are patched in place, so clicks,
      focus and scroll are left alone. */
-  const VOLATILE = new Set(["secs", "tokens", "beat", "generated", "last", "reading_age_min", "hours_left"]);
+  const VOLATILE = new Set(["secs", "tokens", "beat", "generated", "last", "reading_age_min", "hours_left", "_from"]);
   function stableSig(d) { return d ? JSON.stringify(d, (k, v) => VOLATILE.has(k) ? undefined : v) : ""; }
   function patchLive() {
     const live = $("side") && $("side").querySelector(".brand .live");

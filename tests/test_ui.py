@@ -66,6 +66,20 @@ class TestData(Env):
         self.p = Paths(self.hub)
         (self.work / ".git").mkdir()
 
+    def test_one_conversation_at_work_in_two_projects_is_two_tasks(self):
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        tree = linked_worktree(self.work, "side")
+        put_run(self.hub, "r-a", self.work, lead_session="lead1", ts=time.time() - 90)
+        put_run(self.hub, "r-b", other, lead_session="lead1", ts=time.time() - 80)
+        put_run(self.hub, "r-c", tree, lead_session="lead1", ts=time.time() - 70)         # a linked worktree is the same project
+
+        def runs(only=None):
+            return {pr["name"]: [(sorted(x["run_id"] for x in t["pieces"]), t["spent"]) for t in pr["tasks"]] for pr in ui.collect(self.p, only)["projects"]}
+        everything = runs()
+        self.assertEqual({k: [ids for ids, _ in v] for k, v in everything.items()}, {self.work.name: [["r-a", "r-c"]], "other": [["r-b"]]})
+        self.assertEqual({**runs(self.work), **runs(other)}, everything)
+
     def test_whole_page_from_fake_records(self):
         put_run(self.hub, "r-review", self.work, lead_session="lead1", brief="Add restock")
         put_run(self.hub, "r-nw", self.work, lead_session="lead1", mode="read", kind="needs_write", ok=True,

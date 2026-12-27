@@ -144,6 +144,7 @@ class TestBesideAList(NodEnv, Writes):
         look = self.ask("look")
         [need], [row] = look["needs"], look["jobs"]
         self.assertEqual(("ccx resume" in need["yourself"], "go_on" in row["can"]), (True, True))
+        self.assertTrue("FILE" in need["yourself"] and "in place of the dots" not in need["yourself"], need["yourself"])
 
     def test_a_piece_at_its_limit_goes_on_with_its_list(self):
         self.nobody_else()

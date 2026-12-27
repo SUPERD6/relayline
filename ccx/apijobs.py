@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
-from .assessment import check_status, files_before, open_issues, own_review, review_of, review_status
+from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
@@ -29,7 +29,7 @@ from .takeover_run import LEFT, hands
 from .transcript import COMMAND_SECRETS, redact, redact_agreed
 from .usage import _ts
 from .wholejob import files_of, is_side, parent, said, whole_of
-from .workspace import run_snapshot
+from .workspace import left_as_it_was, run_snapshot
 
 UNFINISHED = ("partial", "blocked", "failed", "stopped", "interrupted")
 NOT_BEGUN = ("needs_the_person", "not_started")
@@ -340,9 +340,7 @@ class Facts:
 
     def asks(self) -> list[str]:
         """What the AI at work asks: it has stopped until somebody answers."""
-        res = _dict(self.rec.get("result"))
-        asked = [clean(q) for q in _list(res.get("open_questions")) if str(q or "").strip()]
-        return asked if res.get("status") == "blocked" else []
+        return [clean(q) for q in asks(self.rec)]
 
     def _check(self) -> str:
         rec = self.of
@@ -522,11 +520,10 @@ class Facts:
         usd, unknown, priced = 0.0, 0, False
         for rec in (*self.job.runs, *self.job.asides):
             for a in ledger.attempts_of(rec):
-                if cost_unknown(a):
-                    unknown += 1
-                elif ledger.is_finite_num(a.get("ae_usd")):
+                number = ledger.is_finite_num(a.get("ae_usd"))
+                if number:                                 # of one cut off, too: that much it surely cost
                     usd, priced = usd + a["ae_usd"], True
-                elif a.get("ae_usd") is not None:          # no number: it cost something
+                if cost_unknown(a) or a.get("ae_usd") is not None and not number:         # no number: it cost something
                     unknown += 1
             for review in map(_dict, (rec.get("review"), rec.get("review_dropped"))):
                 if ledger.is_finite_num(review.get("usd")):
@@ -776,7 +773,7 @@ class Facts:
                       for r in self.job.runs if (v := _dict(r.get("review")))]
             return clean("\n\n".join("\n".join(map(str, x)) for x in rounds))
         from . import holds
-        from .review import changes
+        from .review import beside, changes
         cwd = Path(self.work["cwd"])
         first = next((r for r in self.parts if r.get("cwd") == self.work["cwd"]), self.work)          # all rounds that worked there
         if not cwd.is_dir():
@@ -785,8 +782,26 @@ class Facts:
             raise LookupError(self.told(holds.said(hold, "git")))
         try:
             snap = run_snapshot(self.p, first, stored=True)
+            here = [r for r in self.parts if r.get("cwd") == self.work["cwd"]] or [self.work]
+            lists = [handdown.files_of(self.p, r, self.job.root) for r in here]
+            its = {n for names, _ in lists for n in names}
+            # when git kept what each round left, what others changed since is not the job's
+            known = not self.running and all(not source and (names or r.get("mode") == "read" or r.get("diffstat") == "no changes") for r, (names, source) in zip(here, lists))
             with keptgit.kept(snap):
-                return clean(changes(cwd, snap)[1])
+                # new files outside its folder may be another's: in a copy of its own they are its, else they are only named
+                failed: list[str] = []
+                out = [n for n in beside(cwd, snap, failed) if not known or n in its]
+                own = out if worktree_repo(cwd) else []
+                text = clean(changes(cwd, snap, failed, also=own, only=its if known else None)[1])
+                ends = [run_snapshot(self.p, r, stored=True) for r in here] if known else [None]
+                # edited between two rounds: what others wrote then is in the change
+                between = any(s and s.get("chain_broken") and not s.get("chain_gap") for s in ends[1:])
+                same = self.running or (None if between else left_as_it_was(cwd, ends[-1]))
+            if failed:                                     # a part of it would pass for the whole
+                raise ValueError(failed[0])
+            if text and not same:
+                text = self.say("diff_edited" if known and same is False else "diff_unsure") + "\n" + text
+            return text if own or not out else self.say("diff_beside", files=clean(", ".join(out[:20]) + (" …" if len(out) > 20 else ""))) + "\n" + text
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc
 

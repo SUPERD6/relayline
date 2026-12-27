@@ -72,6 +72,17 @@ class TestCut(unittest.TestCase):
         self.assertLess(len(out), 600)
         self.assertIn("cut: more in the full log", out)
 
+    def test_a_diff_without_patches_is_not_called_empty(self):
+        for flag, text in (("--name-only", "x.py\ny.md\n"), ("--name-status", "M\tx.py\nD\ty.md\n"),
+                           ("--stat", " x.py | 3 ++-\n y.md | 2 +-\n 2 files changed, 3 insertions(+), 2 deletions(-)\n")):
+            for kind in ("auto", "diff"):
+                out, _ = summarize.cut(text, ["git", "diff", flag], kind)
+                self.assertEqual(out.splitlines(), text.splitlines())
+        many = "\n".join(f"src/error_{i}.py" for i in range(40))                    # each name is wanted, not those that look like an error
+        self.assertEqual(summarize.cut(many, ["git", "diff", "--name-only"])[0], many)
+        self.assertTrue(summarize.cut("", ["git", "diff"])[0].startswith("0 files changed"))
+        self.assertIn("not a git repository", summarize.cut("fatal: not a git repository", ["git", "diff"])[0])
+
 
 class TestCli(Env):
     def test_runs_keeps_full_log_and_exit_code(self):

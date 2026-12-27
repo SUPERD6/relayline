@@ -301,8 +301,7 @@ verdict after 12 h when ccx's own check and any review passed (a sub-agent's sel
 (`ccx undo --apply --wrong` records it as wrong in the same step). Your verdict always overrides it, so give one
 whenever you actually looked. It moves no file: a `--worktree` run that is wanted goes into the project with
 `ccx q accept <run_id>` (the answer's `not_in_project`), one that is not with `--dismiss`. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
-(and splitting, if `--minutes` was given) learn "not done right" for that run. `ccx show <id> --full` only when
-the compact result is not enough. "Which job changed this file?": `ccx show <file>` (say it when it says maybe).
+(and splitting, if `--minutes` was given) learn "not done right" for that run. "Which job changed this file?": `ccx show <file>` (say it when it says maybe).
 
 ## 5. Switching leads
 
