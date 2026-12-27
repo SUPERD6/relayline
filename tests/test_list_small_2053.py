@@ -52,7 +52,7 @@ class TestWhereAPieceGoesOn(ListEnv):
 
     def copy_deleted(self, *args):
         one, two = self.two(one=[wrote(hang=120), wrote(write={"one.py": "1\n"})], two=[wrote(hang=120), wrote(write={"two.py": "1\n"})])
-        recs = self.killed(one, two)
+        recs = self.killed(one, two, first_calls=("one", "two"))
         for rec in recs:
             end_own(rec["pid"], rec.get("pid_start"))
         shutil.rmtree(recs[0]["cwd"])

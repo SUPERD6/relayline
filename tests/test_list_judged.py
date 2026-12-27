@@ -250,17 +250,31 @@ class TestStillAtWork(ListEnv):
             self.q("nod")
         return slow, self.killed(slow, wrote="half.py")[0]
 
-    def killed(self, *ids, wrote=""):
+    def killed(self, *ids, wrote="", first_calls=()):
         """`ccx q run` ends once the AI of each of these pieces is at work; their records."""
         run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work,
                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
         def begun():
             recs = [ledger.look_record(paths().runs / str(self.item(i).get("live")) / "run.json")[0] or {} for i in ids]
-            return (self.work / wrote).exists() and all(r.get("session_id") and r.get("pid") for r in recs) and recs
-        recs = wait_for(begun, 60)
-        run.kill()
-        run.wait(timeout=30)
+            if not (self.work / wrote).exists() or not all(r.get("session_id") and r.get("pid") for r in recs):
+                return None
+            # The session starts before the fake counts the first answer. A restart must take the next one (#2209).
+            if not first_calls:
+                return recs
+            for word, rec in zip(first_calls, recs, strict=True):
+                try:
+                    calls = self.asked(word)
+                except (OSError, json.JSONDecodeError):
+                    return None                            # still writing the call
+                if not calls or calls[0]["sid"] != rec["session_id"]:
+                    return None
+            return recs
+        try:
+            recs = wait_for(begun, 60)
+        finally:
+            run.kill()
+            run.wait(timeout=30)
         self.assertTrue(recs, "they never got to work")
         return recs
 
@@ -341,7 +355,7 @@ class TestStillAtWork(ListEnv):
                      new=[wrote(write={"new.py": "1\n"}, hang=8)])
         one, two = self.writes("one"), self.writes("two")
         self.q("nod")
-        recs = self.killed(one, two)
+        recs = self.killed(one, two, first_calls=("one", "two"))
         end_own(recs[0]["pid"], recs[0].get("pid_start"))
         (self.work / "mine.py").write_text("1\n", encoding="utf-8")         # no copy for a new one
         new = self.writes("new")
