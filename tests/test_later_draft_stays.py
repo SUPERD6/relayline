@@ -481,11 +481,11 @@ def test_a_word_is_composed_to_its_end_before_say_more_closes(chat):
     write(b, "#words", "yes")
     b.evaluate("document.querySelector('#job [data-f=sendform]').click()")
     b.wait_for("held.length===1")
-    b.evaluate("(()=>{const f=window.fetch;window.fetch=(u,o)=>u.endsWith('/look')?new Promise(d=>window.look=()=>d(f(u,o))):f(u,o);window.look=null;held[0].go()})()")
-    b.wait_for("!!window.look")                                    # the answer is there, the page reads what there is now
+    b.evaluate("(()=>{const f=window.fetch;window.fetch=(u,o)=>u.endsWith('/look')&&window.looks?new Promise(d=>looks.push(()=>d(f(u,o)))):f(u,o);window.looks=[];held[0].go()})()")
+    b.wait_for("looks.length>0")                                   # the answer is there, the page reads what there is now
     b.evaluate("(()=>{const w=document.querySelector('#words');w.focus();w.setSelectionRange(9,9)})()")
     b.call("Input.imeSetComposition", {"text": "ni", "selectionStart": 2, "selectionEnd": 2})
-    b.evaluate("(look(),new Promise(r=>setTimeout(r,600)))")
+    b.evaluate("((l=>{window.looks=null;l.forEach(go=>go())})(looks),new Promise(r=>setTimeout(r,600)))")
     assert b.evaluate("document.querySelector('#words')?.value") == "yesni"
     b.call("Input.insertText", {"text": "你"})
     b.wait_for("!document.querySelector('#words')")

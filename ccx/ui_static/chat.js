@@ -330,7 +330,7 @@
     if (done.confirm) confirm = {...done.confirm, job: done.job?.id};
     else if (done.say) toast(done.say);
     await load();
-    const typing = form || $("say").value;              // something else is being written: it is not left for this one
+    const typing = $("say").value || form && (drafts[formKey(form)] || document.activeElement === $("words"));              // something else is being written: it is not left for this one
     if (done.job && !stay && !typing && jobId !== done.job.id) await show(done.job.id); else draw();
   }
 
