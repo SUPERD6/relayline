@@ -492,10 +492,13 @@ def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
         _say(e, failed)
         return False
     try:
-        cli = cli_version(agent)
         key = f"{agent}:{model}"
+        # Older and custom skills may need the version even without a mark.
+        marked = key in (st.get("unavailable") or {})
+        skip_probe = not marked and getattr(tr.unavailable, "requires_mark", False) is True
+        cli = "" if skip_probe else cli_version(agent)
         off = _off(p, tr, st, agent, model, failed, cli=cli)
-        if key in (st.get("unavailable") or {}) and not off:
+        if marked and not off:
             with state_lock(tr.state_path()):
                 st = tr.load_state()
                 st["unavailable"].pop(key, None)

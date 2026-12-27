@@ -239,16 +239,40 @@ class TestModelNotAvailable(SkillCopy):
         for where in (rec["route"]["routing_error"], out["route"]["routing_error"], err):
             self.assertIn("boom in mark_unavailable", where)
 
+    def test_only_a_matching_mark_needs_the_cli_version(self):
+        self.install("")
+        tr = learn.module(self.p, "routing")
+        state = tr.load_state()
+        tr.mark_unavailable(state, "codex", LUNA, cli="codex 1.0")
+        tr.save_state(state)
+        key = f"codex:{LUNA}"
+        with mock.patch.object(learn, "cli_version", return_value="codex 1.0") as version:
+            self.assertFalse(learn.is_unavailable(self.p, "codex", "different-model"))
+            self.assertFalse(learn.is_unavailable(self.p, "different-agent", LUNA))
+            version.assert_not_called()
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+            version.assert_called_once_with("codex")
+            version.return_value = ""
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+            self.assertIn(key, tr.load_state()["unavailable"])
+            version.return_value = "codex 2.0"
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
+            self.assertNotIn(key, tr.load_state()["unavailable"])
+            version.reset_mock()
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
+            version.assert_not_called()
+
     def test_a_model_with_no_mark_is_used_and_the_skill_asked_once(self):
         self.install(BROKEN)
         tr = learn.module(self.p, "routing")
         err = io.StringIO()
         told = mock.patch.object(learn, "cli_version", return_value="codex 1.0")    # cached: another test may have left ""
-        told.start()
+        version = told.start()
         self.addCleanup(told.stop)
         with redirect_stderr(err):
             self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
         self.assertEqual(self.made("unavailable"), 1)
+        version.assert_called_once_with("codex")
         self.assertIn("boom in unavailable", err.getvalue())
         tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": 0, "cli": ""}}})
         with redirect_stderr(err):
