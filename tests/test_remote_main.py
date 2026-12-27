@@ -305,6 +305,33 @@ class TestWhatMoved(Project):
             self.assertTrue(watch.settle("r", record))
         self.assertEqual(record["remote_main"], {"moved": [{"branch": "origin/main", "from": None, "to": self.tip(), "here": True}]})
 
+    def test_a_job_given_up_while_the_first_answer_is_waited_for_starts_no_ai(self):
+        asked, answers = (Path(self.tmp.name) / x for x in ("asked", "answers"))
+        git(self.repo, "config", "remote.origin.uploadpack", f"touch '{asked.as_posix()}'; i=0; "
+            f"while ! test -e '{answers.as_posix()}' && test $i -lt 600; do sleep 0.1; i=$((i+1)); done; git-upload-pack")
+        for more in (["--abandon"], ["--wait", "0"]):
+            with self.subTest(more):
+                self.did.unlink(missing_ok=True)
+                (self.repo / "new.py").unlink(missing_ok=True)
+                asked.unlink(missing_ok=True)
+                answers.unlink(missing_ok=True)
+                self.env.update(DOES="git|status", FAKE_WRITE="new.py=x = 1")
+                job = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "run", "--to", "claude", "--mode", "write", "--review", "off", "add new.py"],
+                                       cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                try:
+                    until = time.monotonic() + 60
+                    while not asked.exists() and time.monotonic() < until and job.poll() is None:
+                        time.sleep(0.02)
+                    rid = max(d.name for d in (self.hub / "ccx" / "runs").iterdir() if (d / "run.json").exists())
+                    given_up = self.ccx("stop", rid, *more)
+                finally:
+                    answers.touch()
+                    out = job.communicate(timeout=60)[0].decode("utf-8", "replace")
+                rec = json.loads((self.hub / "ccx" / "runs" / rid / "run.json").read_text(encoding="utf-8"))
+                self.assertFalse(self.did.exists(), out + given_up.stdout)
+                self.assertFalse((self.repo / "new.py").exists())
+                self.assertEqual((rec["state"], rec.get("pid")), ("abandoned" if more == ["--abandon"] else "stopped", None), out)
+
     def test_a_fix_round_keeps_what_was_seen_before_it(self):
         first = {"remote_main": {"moved": [{"branch": "origin/main", "from": "a", "to": "b", "here": False}], "not_checked": ["x"]}}
         for fix in ({}, {"remote_main": {"moved": [], "not_checked": ["x", "y"]}}):

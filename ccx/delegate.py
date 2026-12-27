@@ -1725,6 +1725,12 @@ def _write_record(run_dir: Path, record: dict) -> None:
         ledger.write_record(run_dir, record)
 
 
+def _is_known(p: Paths, run_id: str, run_dir: Path, pid: int) -> bool:
+    """False: the run was closed (`ccx stop --abandon`, the sweep) in the moment in which this sub-agent started. That record does not
+    name it, so nobody could find it to stop it, and whoever closed the run saw none at work."""
+    return not (run_dir / "final.lock").exists() or ledger.load_run(p, run_id).get("pid") == pid
+
+
 def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     """The run was closed by another writer (`ccx stop`, the sweep) while its own ccx was alive: that writer's record
     and ledger row stand. Returns the record as it is now."""
@@ -2406,7 +2412,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
     defer_review = checks.defer_review or could_skip or bool(walking)       # the reviewer reads how the steps went
 
-    def on_start(pid: int) -> None:
+    def on_start(pid: int) -> bool:
         # what `ccx stop` needs: the child's process tree, and whether this ccx process is still there to close it
         record.update(pid=pid, ccx_pid=os.getpid(), host=socket.gethostname(), child=Path(inv.argv[0]).name)
         # #1045: who those two numbers are now, so a later reader can tell a number another process took over
@@ -2417,6 +2423,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             else:
                 record.pop(key, None)
         write_on_the_way()
+        return _is_known(p, run_id, run_dir, pid)
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()

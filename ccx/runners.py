@@ -1206,17 +1206,18 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
     or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
-    `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
+    `on_start(pid)` gets the child's pid at once, and False from it ends the child again; `stop_file` appearing (`ccx stop`) stops the
+    run the same way.
     Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
     whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
     running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
     then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
-    process: the outcome is user_stopped at once (#1046)."""
+    process: the outcome is user_stopped at once (#1046). So does a final.lock beside it: the run was closed meanwhile (`--abandon`)."""
     import threading
     import time
-    if stop_file and stop_file.exists():
+    if stop_file and (stop_file.exists() or (stop_file.parent / "final.lock").exists()):
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
     if inv.last_message_file:
@@ -1277,7 +1278,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
         if on_start:
             try:
-                on_start(proc.pid)
+                if on_start(proc.pid) is False:
+                    stopped.append(("user_stopped", "stopped by `ccx stop`"))
+                    _stop()
             except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                 pass
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),

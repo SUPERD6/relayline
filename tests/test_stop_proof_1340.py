@@ -292,6 +292,34 @@ class TestStopRace(StopEnv):
         self.assertEqual(out["state"], "abandoned")
         self.assertNotIn("session_id", self.record(self.rid))
 
+    def test_abandon_in_the_moment_the_agent_starts_leaves_none_that_nobody_can_find(self):
+        """Closed after the last look and before the agent's number was written down; one that is on the record already works on."""
+        from ccx.stop import stop
+        real, began = delegate.execute, []
+
+        def execute(*a, on_start, **kw):
+            def started(pid):
+                began.append(pid)
+                known = on_start(pid) if after else None
+                rid = next(d.name for d in Paths(self.hub).runs.iterdir() if d.name not in done)
+                self.assertEqual(stop(Paths(self.hub), rid, abandon=True)["state"], "abandoned")
+                return known if after else on_start(pid)
+            return real(*a, on_start=started, **kw)
+
+        req = delegate.Request(to="codex", caller="claude", brief="change x", cwd=self.work,
+                               tier="T1", mode="write", review="off", fallback=False, escalate=False)
+        done = set()
+        for after in (False, True):
+            with self.subTest(after), mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS": "hang", "FAKE_HANG_S": "3" if after else "90"}), \
+                    mock.patch.object(delegate, "execute", execute):
+                at = time.monotonic()
+                rec = delegate.run(req, Paths(self.hub))
+                took = time.monotonic() - at
+                self.assertFalse(runners.pid_alive(began[-1]))
+                self.assertEqual((rec["state"], rec.get("pid")), ("abandoned", began[-1] if after else None))
+                self.assertTrue(took >= 3 if after else took < 60, took)
+                done.add(rec["run_id"])
+
     def test_abandon_during_final_checks_skips_learning_and_snapshot(self):
         def abandon(req, p, cfg, record, cwd):
             result = self.ccx("stop", record["run_id"], "--abandon")

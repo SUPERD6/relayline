@@ -691,7 +691,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (not after Ctrl-C, which leaves no such note).
 
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
-     to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
+     to stop or checking for exit; one that has not started yet does not start any more. Its own ccx can still enforce timeout and cost limits. You can later use
      plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
 
      Once the sub-agent is done, how a stop ends the run depends on how far ccx got (#828):
