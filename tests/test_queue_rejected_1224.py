@@ -42,6 +42,7 @@ class RejectEnv(AcceptEnv):
         rec = self.rec(run_id)
         rec.pop("verdict", None)
         rec.update({"run_id": new_id, "resumed_from": run_id, "continued": False,
+                    "resume_chain": int(rec.get("resume_chain") or 0) + 1,        # 0 is a message answered in its session
                     "ts": float(rec.get("ts") or 0) + later, **fields})
         d = self.hub / "ccx" / "runs" / new_id
         d.mkdir(parents=True)
@@ -195,6 +196,7 @@ class TestTheNewestRunDecides(RejectEnv):
         out = self.resume(run, **env)
         new = json.loads(out.stdout)["run_id"]
         self.assertEqual((self.rec(new)["resumed_from"], self.items()[a]["run"]), (run, run))
+        self.assertEqual(self.rec(new)["resume_chain"], 1)       # what `redo` writes for it
         return a, b, run, new
 
     def test_a_redo_that_passed_lifts_the_old_rejection(self):
