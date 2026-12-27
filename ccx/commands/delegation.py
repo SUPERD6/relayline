@@ -830,14 +830,18 @@ def step_held(p, task: str, step, cwd, rid: str | None, *, again: bool = False, 
 
 
 @contextmanager
-def _step_of(p, prev: dict, *, look: bool = False):
-    """The same for `ccx resume` of a run that was given out for a step."""
+def _step_of(p, prev: dict, req=None):
+    """The same for `ccx resume` of a run that was given out for a step. `req`: what is to run, else only a look."""
     from ..delegate import SessionBusy
     from ..same_task import Going
     with ExitStack() as held:
         if prev.get("task") and prev.get("step"):
+            rid = os.environ.get("CCX_RUN_ID")
+            if req and not rid:                  # drawn now, so that whoever is turned away is told whom to wait for
+                rid = req.run_id = ledger.new_run_id(p)
+                held.callback(lambda: _drop_empty(p, rid))
             try:
-                held.enter_context(step_held(p, prev["task"], prev["step"], prev.get("cwd"), os.environ.get("CCX_RUN_ID"), look=look))
+                held.enter_context(step_held(p, prev["task"], prev["step"], prev.get("cwd"), rid, look=not req))
             except Going as e:
                 raise SessionBusy(f"`ccx task resume {prev['task']}` is going on with step {prev['step']}, which this run was for"
                                   + (f": wait for it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
@@ -922,10 +926,12 @@ def _run_task(a, admission, held) -> int:
         going, own_id = _still_going(p, a, held)
         if going:
             return 0
-        if a.task and a.step:
+        of = before or {}                        # with --after it is a run of that one's step
+        if (task := a.task or of.get("task")) and (step := a.step or of.get("step")):
             from ..same_task import Going
             try:                                 # under --bg a look only: the detached child holds it
-                held.enter_context(step_held(p, a.task, a.step, a.cwd, own_id or os.environ.get("CCX_RUN_ID"), again=a.again, look=a.bg))
+                held.enter_context(step_held(p, task, step, a.cwd or of.get("cwd"), own_id or os.environ.get("CCX_RUN_ID"),
+                                             again=a.again, look=a.bg))
             except Going as e:
                 _being_done(p, a, e)
                 return 0
@@ -1868,7 +1874,7 @@ def _cmd_resume(a, admission=None) -> int:
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         from . import carry_on
-        with carry_on.resumed(p, a, prev, only_look=True), _step_of(p, prev, look=True):
+        with carry_on.resumed(p, a, prev, only_look=True), _step_of(p, prev):
             pass
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         jobcost.look(p, prev, caps(a, load_config(p)))
@@ -1896,7 +1902,7 @@ def _cmd_resume(a, admission=None) -> int:
     try:
         with carry_on.resumed(p, a, before := _resumed(p, a)):
             _ask_the_person(p, a, load_config(p), before, before.get("mode"))
-            with _step_of(p, before):
+            with _step_of(p, before, req):
                 rec = run(req, p)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))

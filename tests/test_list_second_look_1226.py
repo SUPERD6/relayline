@@ -307,9 +307,26 @@ class TestAStepThatIsBeingPrepared(Busy):
         with patch.dict(os.environ, self.env), same_task.hold(paths(), delegation._step_key(task, 1, self.work)) as note:
             note("r2")
             r = self.ccx("resume", f.parent.name, "go on")
-        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-        self.assertIn("`ccx show r2 --wait`", r.stdout + r.stderr)
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn("`ccx show r2 --wait`", r.stdout + r.stderr)
+            for how in ([], ["--bg"]):
+                r = self.ccx("run", "--after", f.parent.name, "--from", "claude", *how, "go on")
+                self.assertEqual(json.loads(r.stdout).get("same_task"), "r2", r.stdout + r.stderr)
+        self.assertEqual([d.name for d in f.parent.parent.iterdir() if not any(d.iterdir())], [])
         self.assertEqual(list(self.top.glob("seen-*")), [])
+
+    def test_a_resumed_run_of_it_says_which_run_it_is(self):
+        task, _ = self.cut_off()
+        first = next((self.hub / "ccx" / "runs").glob("*/run.json")).parent.name
+        at_work = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "resume", first, "go on"], cwd=self.work, env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.started.append(at_work)
+        self.working()
+        r = self.ccx("task", "resume", task)
+        run = next(d.name for d in (self.hub / "ccx" / "runs").iterdir() if d.name != first and (d / "run.json").exists())
+        self.assertIn(f"right now, run {run}", r.stdout + r.stderr)
+        self.go_file.touch()
+        self.assertEqual(at_work.wait(timeout=60), 0)
 
     def test_the_second_of_two_parts_is_seen_when_the_first_has_ended(self):
         task, _ = self.cut_off()
