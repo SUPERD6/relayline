@@ -309,7 +309,6 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     child = None
     from . import check_programs, gitconfig, remotemain
     main_watch = remotemain.Watch(cwd, cfg)             # as `ccx run` does
-    main_watch.env(env)
     seen: dict = {}
     from .workspace import full_tree
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
@@ -317,6 +316,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     try:
         with contextlib.suppress(OSError):      # e.g. no room for its temporary index: only a label depends on it
             tree = full_tree(cwd, out["git_timeout_seconds"], tracked_only=True)
+        main_watch.env(env)                             # in here: it can take seconds, and Ctrl+C then leaves nothing half begun
         # #774: with what was changed and not committed yet, so that isn't laid at the new writer's door
         start = check_programs.begin(cwd, tree or current["head"])
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
