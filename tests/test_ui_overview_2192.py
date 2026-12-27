@@ -103,28 +103,36 @@ def test_async_navigation_keeps_the_heading_only_until_the_user_moves(browser):
     for move in (False, True):
         if move:
             b.call("Page.reload")
-            b.wait_for("!window.held && !!document.querySelector('#waiting > a')")
+            b.wait_for("!window.hold && !!document.querySelector('#waiting > a')")
         b.evaluate("""(() => {
           const real = window.fetch;
-          window.held = [];
+          window.hold = prefix => {
+            const gate = window.gate = {prefix, arrived:false};
+            gate.wait = new Promise(resolve => gate.release = resolve);
+          };
           window.fetch = async (path, opts) => {
+            const current = window.gate;
             const response = await real(path, opts);
-            if (['/api/conv/', '/api/tokens?', '/api/runs?'].some(p => path.startsWith(p)))
-              await new Promise(resolve => held.push(resolve));
+            if (current && path.startsWith(current.prefix)) {
+              current.arrived = true;
+              await current.wait;
+            }
+            if (!current && path.startsWith('/api/conv/')) window.convPolled = true;
             return response;
           };
         })()""")
-        for link, ready, first in (
-            ('#waiting > a[href^="#/conv/"]', '#saytext', 'main a[href^="/runs/"]'),
-            ('#nav-more a[href="#/tokens"]', '#tokproj', '[data-tperiod]'),
-            ('#nav-more a[href="/#/runs"]', '.run-table tbody a', '[data-runfilter=project]'),
+        for link, endpoint, ready, first in (
+            ('#waiting > a[href^="#/conv/"]', '/api/conv/', '#saytext', 'main a[href^="/runs/"]'),
+            ('#nav-more a[href="#/tokens"]', '/api/tokens?', '#tokproj', '[data-tperiod]'),
+            ('#nav-more a[href="/#/runs"]', '/api/runs?', '.run-table tbody a', '[data-runfilter=project]'),
         ):
+            b.evaluate(f"hold('{endpoint}')")
             b.navigate(link)
-            b.wait_for("held.length && document.activeElement.matches('main h1')")
+            b.wait_for("gate.arrived && document.activeElement.matches('main h1')")
             assert not b.evaluate(f"!!document.querySelector('{ready}')")
             if move:
                 b.tab_to("#search")
-            b.evaluate("held.splice(0).forEach(release => release())")
+            b.evaluate("gate.release(); window.gate = null")
             b.wait_for(f"!!document.querySelector('{ready}')")
             if move:
                 assert b.evaluate("document.activeElement.id") == "search", link
@@ -135,6 +143,7 @@ def test_async_navigation_keeps_the_heading_only_until_the_user_moves(browser):
                     link, b.evaluate("document.activeElement.outerHTML.slice(0, 150)"))
                 if ready == "#saytext":
                     b.tab_to("#saytext")  # after the demo's run notices
+                    b.wait_for("window.convPolled")  # this later read must not block the next page
             b.navigate(OVERVIEW)
             b.wait_for("!!document.querySelector('#waiting > a')")
 
@@ -153,10 +162,22 @@ def test_menu_escape_respects_the_editor_and_composition(browser):
     b.key("Escape", 27)
     assert b.evaluate("document.activeElement.id === 'saytext' && document.activeElement.value === 'unsent draft'")
     b.evaluate("document.querySelector('#search').focus()")
-    b.evaluate("document.activeElement.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
+    b.evaluate("""(() => {
+      const s = window.originalSearch = document.activeElement;
+      s.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      s.value = '组词';
+      s.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true, inputType:'insertCompositionText'}));
+    })()""")
     b.key("Escape", 27)
+    assert b.evaluate("originalSearch.isConnected && document.activeElement === originalSearch")
+    assert b.evaluate("originalSearch.value === '组词' && document.querySelector('#nav-menu[aria-expanded=true]') !== null")
+    assert b.evaluate("document.querySelectorAll('#nav .proj').length") == 2
     assert b.evaluate("document.activeElement.id") == "search"
+    b.evaluate("originalSearch.value = 'shop-api'")
     b.evaluate("document.activeElement.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))")
+    assert b.evaluate("document.activeElement.id === 'search' && document.activeElement.value === 'shop-api'")
+    assert b.evaluate("document.querySelectorAll('#nav .proj').length") == 1
+    assert b.evaluate("document.querySelector('#nav .proj').textContent.includes('shop-api')")
     b.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, isComposing:true}))")
     assert b.evaluate("document.activeElement.id") == "search"
     b.evaluate("document.activeElement.addEventListener('keydown', e => e.preventDefault(), {once:true})")

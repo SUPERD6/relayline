@@ -153,7 +153,14 @@
     $("side").classList.toggle("expanded", open);
     $("nav-menu").setAttribute("aria-expanded", String(open));
   }
+  function updateSearch(input) {
+    if (narrow.matches && input.value !== query) toggleMenu(true);
+    query = input.value;
+    renderSide(route().r);
+  }
   function renderSide(route) {
+    // Also defer sidebar redraws from late responses until the IME has finished with this node.
+    if (composing?.isConnected && composing.id === "search") return;
     const side = $("side"), open = side.classList.contains("expanded");
     const all = [];
     for (const pr of (D && D.projects) || []) for (const tk of pr.tasks) all.push(...acts(tk.pieces));
@@ -671,7 +678,10 @@
   /* While an input method composes a word nothing is redrawn or taken out of its box: that would break it off. */
   let composing = null;
   document.addEventListener("compositionstart", e => { composing = e.target; });
-  document.addEventListener("compositionend", () => { composing = null; });
+  document.addEventListener("compositionend", e => {
+    composing = null;
+    if (e.target.id === "search") updateSearch(e.target);
+  });
   const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function post(path, body) {
     let r, j = {};
@@ -1689,7 +1699,7 @@
     }
   });
   document.addEventListener("input", (e) => {
-    if (e.target.id === "search") { query = e.target.value; if (narrow.matches) toggleMenu(true); const {r} = route(); renderSide(r); }
+    if (e.target.id === "search" && !e.isComposing && composing !== e.target) updateSearch(e.target);
     if (e.target.id === "usdin" && ACT) ACT.usd = e.target.value;
     if (e.target.id === "saytext") {
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
