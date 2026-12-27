@@ -66,7 +66,7 @@ def page(server, tmp_path, monkeypatch):
 
 def rows(srv):
     path = grants.ledger_path(srv.p)
-    with grants.ledger_lock(path):
+    with grants.ledger_lock(path, 30):          # a ccx that the page started may hold it while it reads its target (#2165)
         return grants.read_rows(path)
 
 
