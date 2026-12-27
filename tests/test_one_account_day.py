@@ -447,8 +447,6 @@ class TestHeld(Day):
         # A live writer can make a backdated directory current again. Stop it
         # before exercising the fallback to the directory's own timestamp.
         self.p.ledger.unlink(missing_ok=True)
-        f.write_text("{", encoding="utf-8")
-        self.assertEqual(self.left()[0], 0)
         stat = Path.stat
 
         def closed(path, *args, **kwargs):
@@ -456,12 +454,14 @@ class TestHeld(Day):
                 raise PermissionError()
             return stat(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "stat", closed):
+        with self._refuse_record(f), mock.patch.object(Path, "stat", closed):
             self.assertEqual(self.left("dsh")[0], 0)
             was = f.parent.stat().st_mtime
             os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)
             self.assertAlmostEqual(self.left("dsh")[0], 1)
             os.utime(f.parent, (was, was))
+        f.write_text("{", encoding="utf-8")
+        self.assertEqual(self.left()[0], 0)
         r = self.ccx(*self.argv("dsh"))
         self.assertIn(f"the record of run {rid} cannot be read", r.stdout + r.stderr)
         self.assertNotIn("raise it", r.stdout + r.stderr)                            # a higher cap would not help
@@ -469,8 +469,12 @@ class TestHeld(Day):
             os.utime(x, (time.time() - 86400 * 1.5,) * 2)
         self.assertEqual(self.left(), (1, ""))                                       # not today's money
 
+    def _refuse_record(self, f):
+        look = ledger.look_record
+        return mock.patch("ccx.ledger.look_record", side_effect=lambda x, *a: (None, ledger.REFUSED) if x == f else look(x, *a))
+
     def _check_live_record(self, rid, f):
-        with mock.patch("ccx.ledger.look_record", side_effect=lambda x, *a, _look=ledger.look_record: (None, ledger.REFUSED) if x == f else _look(x, *a)):
+        with self._refuse_record(f):
             for who in THREE:
                 rest, why = self.left(who)
                 self.assertEqual((rest, f"the record of run {rid} cannot be read" in why), (0, True), why)
