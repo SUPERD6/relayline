@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
@@ -358,13 +358,12 @@ def changed_after(p, root: Path, it: dict) -> str | None:
 
 
 def as_it_ended(p, root: Path, it: dict) -> None:
-    """filemoves.as_it_ended for the worktree of this piece. Of one that comes in as an earlier commit of it that does not matter."""
-    from . import filemoves
+    """leftcopy.as_it_ended for the worktree of this piece. Of one that comes in as an earlier commit of it that does not matter."""
     wt, run = Path(it["worktree"]), it.get("run")
     if own_end(p, root, it) == (None, None, None):
         chain = autonomy.run_chain(p, _rec(p, run) or {}, run) if run else None
         runs = _runs_in(p, wt, chain) if chain else None
-        filemoves.as_it_ended(p, wt, _rec(p, max(runs)) if runs else None)
+        leftcopy.as_it_ended(p, wt, _rec(p, max(runs)) if runs else None)
 
 
 def _run_start(p, it: dict) -> check_programs.Start | None:
