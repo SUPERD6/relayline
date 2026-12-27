@@ -959,6 +959,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         if "from_branch" in it and not it.get("resume"):
+            if m["mode"] == "read" and it.get("part"):
+                # The parent's inferred write mode does not grant its read-only part permission to write.
+                why = f"read-only part cannot use from_branch {it['from_branch']!r}, which requires a write worktree"
+                wq.update(root, it["id"], status="blocked", summary=why)
+                return {"id": it["id"], "status": "blocked", "why": why}
             try:
                 branch_start(root, it["from_branch"], mode=m["mode"], worktree=worktree)
             except ValueError as e:

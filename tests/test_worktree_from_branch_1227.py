@@ -3,9 +3,19 @@ import json
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, nod, same_task, workspace
+from ccx import automerge, autonomy, nod, queue as wq, same_task, workspace
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
+from test_remote_main import COMMIT, Project
+
+
+class TestProtectedBranch(Project):
+    def test_protects_the_remote_default_even_when_named_develop(self):
+        git(self.repo, "push", "-q", "origin", "main:develop")
+        git(self.origin, "symbolic-ref", "HEAD", "refs/heads/develop")
+        _, rec = self.work_on(f"{COMMIT}other:git|push|origin|HEAD:develop",
+                              "--worktree", "--from-branch", "origin/develop", code=2)
+        assert [x["branch"] for x in rec["remote_main"]["moved"]] == ["origin/develop"]
 
 
 class TestFromBranch(AcceptEnv):
@@ -57,10 +67,19 @@ class TestFromBranch(AcceptEnv):
         assert git(wt, "rev-parse", "HEAD") == info["base_sha"] == self.start
         assert git(self.work, "rev-parse", "HEAD") == self.original
 
-    def test_dispatch_uses_local_tracking_ref_without_contacting_remote(self):
+    def test_branch_moving_after_preflight_does_not_start_a_different_tree(self):
+        preview = workspace.branch_start(self.work, "topic/next")
+        git(self.work, "branch", "-f", "topic/next", self.original)
+        with self.assertRaisesRegex(ValueError, "changed after preflight"):
+            workspace.make_worktree(self.work, "moved", from_branch="topic/next", branch_preview=preview)
+        assert not git(self.work, "branch", "--list", "ccx/*")
+
+    def test_dispatch_checks_the_remote_without_fetching(self):
         remote = self.work.parent / "empty.git"
         git(self.work, "init", "-q", "--bare", str(remote))
         git(self.work, "remote", "add", "team", str(remote))
+        git(self.work, "push", "-q", "team", "work:develop")
+        git(remote, "symbolic-ref", "HEAD", "refs/heads/develop")
         git(self.work, "branch", "--set-upstream-to=team/next", "work")
         trace = self.work.parent / "git-trace"
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write",
@@ -68,9 +87,71 @@ class TestFromBranch(AcceptEnv):
                      env={"GIT_TRACE": trace.as_posix()})
         rec = self.rec(out["run_id"])
         assert rec["base_sha"] == self.start
-        assert rec["remote_main"]["not_checked"] == ["team"]
+        assert rec["remote_main"] == {"moved": []}
         said = trace.read_text(encoding="utf-8")
-        assert "worktree add" in said and "git fetch" not in said and "ls-remote" not in said
+        assert "worktree add" in said and "git fetch" not in said and "ls-remote" in said
+
+    def test_preflight_and_check_use_the_source_files_and_exact_command(self):
+        git(self.work, "switch", "-q", "topic/next")
+        tests = self.work / "tests"
+        tests.mkdir()
+        (tests / "test_source.py").write_text("from pathlib import Path\nassert Path('inherited.txt').is_file()\n",
+                                             encoding="utf-8")
+        (tests / "test_source_old.py").write_text("raise AssertionError('wrong test')\n", encoding="utf-8")
+        (tests / "test_feature.py").write_text("def test_it(): pass\n", encoding="utf-8")
+        git(self.work, "add", "tests")
+        git(self.work, "commit", "-qm", "checks on the selected branch")
+        git(self.work, "switch", "-q", "work")
+        tests.mkdir()
+        (tests / "test_source_old.py").write_text("pass\n", encoding="utf-8")
+        self.j("run", "--dry-run", "--to", "codex", "--tier", "T1", "--mode", "write", "--worktree",
+               "--from-branch", "topic/next", "--check", "python -m pytest tests/test_feature.py::test_it",
+               "--preflight-files", "Summarise inherited.txt. Edit shared.txt")
+        check = "python tests/test_source.py"
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write",
+                     "--review", "off", "--worktree", "--from-branch", "topic/next", "--check", check,
+                     "--preflight-files", "--strict-brief", "Read inherited.txt. Edit shared.txt")
+        rec = self.rec(out["run_id"])
+        assert rec["check_cmd"] == rec["check"]["cmd"] == check
+        assert rec["check"]["passed"] and not rec.get("brief_warnings")
+
+    def test_preflight_refuses_files_only_in_the_original_checkout(self):
+        (self.work / "only_here.txt").write_text("local", encoding="utf-8")
+        (self.work / "tests").mkdir()
+        (self.work / "tests/test_here.py").write_text("pass", encoding="utf-8")
+        args = ("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--worktree",
+                "--from-branch", "team/next", "--preflight-files", "--dry-run")
+        r = self.ccx(*args, "--check", "python tests/test_here.py", "edit shared.txt")
+        assert r.returncode == 3 and "tests/test_here.py" in json.loads(r.stdout)["error"], r.stdout + r.stderr
+        for check, brief in (("git diff --quiet -- only_here.txt", "edit shared.txt"),
+                             ("git diff --quiet -- inherited.txt", "Read only_here.txt. Edit shared.txt")):
+            r = self.ccx(*args, "--check", check, brief)
+            assert r.returncode == 2 and "only_here.txt" in json.loads(r.stdout)["error"], r.stdout + r.stderr
+        assert not self.calls() and not git(self.work, "branch", "--list", "ccx/*")
+
+    def test_split_read_piece_is_blocked_without_stopping_other_writers(self):
+        parent = self.q("add", "edit shared.txt", "--from-branch", "topic/next", "--to", "codex",
+                        "--check", 'python -c "print(1)"')["id"]
+        parts = [{"title": brief, "brief": brief, "deps": []}
+                 for brief in ("Read only: inspect inherited.txt", "edit shared.txt for the topic")]
+        read, write = wq.add_split(self.work, wq.load(self.work)["items"][parent], parts)
+        result = self.q("run", "--max", "1")
+        items = wq.load(self.work)["items"]
+        assert "stopped" not in result and items[read]["status"] == "blocked"
+        assert any(r["id"] == read and r["status"] == "blocked" and "topic/next" in r["why"] for r in result["results"])
+        assert items[read]["from_branch"] == "topic/next" and "read" in items[read]["summary"]
+        assert not items[read].get("run") and not items[read].get("mode")
+        assert self.rec(items[write]["run"])["base_sha"] == self.start
+        assert not self.q("run", "--once")["results"]
+
+    def test_dirty_batch_points_to_the_selected_branch(self):
+        (self.work / "shared.txt").write_text("unfinished\n", encoding="utf-8")
+        self.plan({"tasks": [{"id": "one", "brief": "edit shared.txt", "mode": "write", "review": "off",
+                              "to": "codex", "tier": "T1", "from_branch": "topic/next"}]})
+        batch = self.j("batch", str(self.work / "plan.json"), "--from", "user")
+        note = batch["stale_base"]
+        assert note["ids"] == ["one"] and "from_branch" in note["why"] and "commit first" not in note["why"]
+        assert (self.work / "shared.txt").read_text() == "unfinished\n"
 
     def test_identity_and_queue_approval_are_branch_specific(self):
         item = {"brief": "edit shared.txt", "mode": "write", "worktree": True}

@@ -19,6 +19,7 @@ class Request:
     worktree: bool = False
     worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
     from_branch: str | None = field(default=None, kw_only=True)  # explicit local or remote-tracking worktree base
+    branch_preview: dict | None = field(default=None, kw_only=True)  # ref and commit used for file preflight
     escalate: bool | int | None = None
     label: str = ""
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);

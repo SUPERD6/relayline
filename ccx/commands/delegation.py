@@ -34,7 +34,7 @@ from ..runners import proc_start
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import branch_start, canonical, missing_test_paths
+from ..workspace import branch_has_path, branch_start, canonical, missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -284,16 +284,20 @@ def _child_extras(proc, log: Path, deadline: float) -> dict:
     return {k: doc[k] for k in _CHILD_EXTRAS if isinstance(doc, dict) and k in doc}
 
 
-def _check_names_real_tests(check: str | None, cwd: Path) -> str | None:
+def _check_names_real_tests(check: str | None, cwd: Path, *, branch: dict | None = None) -> str | None:
     """Stop before any sub-agent is paid when --check names test files that are not there (pytest exit 4 later).
-    A missing tests/X.py is swapped for the files tests/X_*.py that exist (a guessed short name; listed one by one, not
+    A named branch needs an exact path at its commit. Otherwise a missing tests/X.py is swapped for the files
+    tests/X_*.py that exist (a guessed short name; listed one by one, not
     a glob, so it works on Windows), else for its one near-identical match (a typo), with a one-line notice on stderr;
     otherwise the error lists the test files that do exist, so the lead can fix the check in one retry.
     A check of several lines that could not all be run is refused here too."""
     refuse_unless_every_line_runs(check)
-    miss = missing_test_paths(check or "", cwd)
+    miss = missing_test_paths(check or "", cwd, base_sha=branch["base_sha"] if branch else None)
     if not miss:
         return check
+    if branch:
+        raise ValueError(f"--check names test files missing from {branch['base_ref']} at {branch['base_sha'][:12]}: "
+                         + ", ".join(m["path"] for m in miss))
     if all(m["prefix"] or len(m["sure"]) == 1 for m in miss):
         for m in miss:
             use = " ".join(m["prefix"] or m["sure"])
@@ -906,7 +910,7 @@ def _run_task(a, admission, held) -> int:
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check
-    if a.check:
+    if a.check and getattr(a, "from_branch", None) is None:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
@@ -934,9 +938,13 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    folder = Path(a.cwd or os.getcwd())
+    branch = None
     if getattr(a, "from_branch", None) is not None:
-        a._branch_preview = branch_start(Path(a.cwd or os.getcwd()), a.from_branch,
-                                         mode=apply_mode(_run_spec(a, text))["mode"], worktree=a.worktree)
+        a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
+                                                  worktree=a.worktree)
+        if a.check:
+            _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
         _self_check(p, cfg, a)  # no tool probes for an invalid branch
     # what the project's role files ask for and this run does not do: said here, before --bg detaches
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
@@ -963,7 +971,8 @@ def _run_task(a, admission, held) -> int:
         pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
     # what the person wrote now: a file named in a conversation of before may well be gone
     brief_warnings = briefcheck.check(carried["words"] if carried else text, apply_mode(_run_spec(a, text))["mode"],
-                                     Path(a.cwd or os.getcwd()), a.check, named_files=bool(pre))
+                                     folder, a.check, named_files=bool(pre),
+                                     path_exists=(lambda path: branch_has_path(folder, branch["base_sha"], path)) if branch else None)
     # The foreground dispatcher already printed these; keep them in the detached child's record only.
     if not os.environ.get("CCX_RUN_ID"):
         briefcheck.emit(brief_warnings)
@@ -1169,7 +1178,7 @@ def _run_task(a, admission, held) -> int:
     if proj:
         text = f"{proj['header']}\n\n{text}"
     req = Request(brief=text, user_task=_user_task(a) if before else user_task,
-                  from_branch=getattr(a, "from_branch", None),
+                  from_branch=getattr(a, "from_branch", None), branch_preview=branch,
                   worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
@@ -2212,7 +2221,11 @@ def cmd_batch(a) -> int:
     extra = {"done_before": before, **({"done_once": {"ids": done_once, "why": TWINS_WHY}} if twins else {}),
              **({"shared_folder": {"ids": shared, "why": TURNS_WHY}} if shared else {})}
     if stale:
-        extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
+        why = STALE_WHY
+        if any("from_branch" in t and state(t) == (True, False) for t in req_tasks):
+            why = ("these worktrees exclude uncommitted changes in the project. For tasks with from_branch, "
+                   "choose a branch that contains the changes they need")
+        extra["stale_base"] = {"ids": stale, "why": why}
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
     if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
         extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}

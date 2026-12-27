@@ -1876,7 +1876,8 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path,
     if not req.worktree or req.mode != "write" or prev:
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
-    wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch)
+    wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
+                       branch_preview=req.branch_preview)
     if note:
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
@@ -2703,7 +2704,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
         if req.mode == "write":
-            main_watch = main_watch or remotemain.begin(cwd, cfg, local_only=req.from_branch is not None)
+            main_watch = main_watch or remotemain.begin(cwd, cfg)
             main_watch.env(child_env)
         from .credential_guard import protect
         try:

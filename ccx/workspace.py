@@ -170,6 +170,18 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     return {"worktree_base": "branch", "base_ref": ref.decode("utf-8"), "base_sha": sha.decode("ascii")}
 
 
+def branch_has_path(cwd: Path, sha: str, value: str) -> bool:
+    """Relative inputs will be read at the new worktree's root, even when invoked in a subdirectory."""
+    path = Path(os.path.normpath(value))
+    if path.is_absolute():
+        return path.exists()
+    if path.anchor or ".." in path.parts:
+        return False
+    spec = f"{sha}:{path.as_posix()}" if path.parts else f"{sha}:"
+    return subprocess.run([git_exe(cwd), "cat-file", "-e", spec], cwd=cwd, env=_local_git_env(),
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def base_preview(cwd: str | Path, base: str | None = None) -> dict:
     """What a worktree started now would be based on, from local refs only (no fetch): for the parent of
     `ccx run --bg --worktree`, which tells the person before detaching (the detached child fetches and warns again,
@@ -250,7 +262,7 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
 
 
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
-                  base: str | None = None, from_branch: str | None = None) -> Path:
+                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None) -> Path:
     """A new worktree on branch ccx/<run_id> in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
     `from_branch` instead pins an existing local or remote-tracking branch without fetching.
@@ -271,6 +283,8 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         if base is not None:
             raise ValueError("choose either --base or --from-branch")
         info = branch_start(root, from_branch)
+        if branch_preview is not None and info != branch_preview:
+            raise ValueError(f"branch {from_branch!r} changed after preflight; check the branch and retry")
         start = info["base_sha"]
     else:
         if base is None:
@@ -471,7 +485,7 @@ def _typo_of(want: str, have: str) -> bool:
     return wd == hd and abs(len(wn) - len(hn)) <= 2 and difflib.SequenceMatcher(None, wn, hn).ratio() >= 0.85
 
 
-def missing_test_paths(cmd: str, cwd: Path) -> list[dict]:
+def missing_test_paths(cmd: str, cwd: Path, *, base_sha: str | None = None) -> list[dict]:
     """`tests/....py` paths the check names that do not exist under cwd, each with close matches, so a check that
     could never pass (a guessed file name) stops before a sub-agent is paid to satisfy it."""
     known = None
@@ -479,6 +493,11 @@ def missing_test_paths(cmd: str, cwd: Path) -> list[dict]:
     for tok in _TOKEN.findall(cmd or ""):
         path = tok.strip("\"'").split("::")[0]
         if not re.match(r"^(\./)?tests[/\\].*\.py$", path) or any(c in path for c in "*?"):
+            continue
+        if base_sha:
+            # Never substitute a different test from the caller's checkout into a named-branch run.
+            if not branch_has_path(cwd, base_sha, path):
+                out.append({"path": path, "close": [], "sure": [], "prefix": []})
             continue
         if (cwd / path).exists():
             continue

@@ -2294,13 +2294,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
   branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
   with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
-  The push guard stays on. For this dispatch ccx checks local push records only and lists remotes under
-  `remote_main.not_checked`. This does not put the agent itself offline.
+  The push guard and the usual read-only remote main branch checks still apply. A run can therefore contact
+  remotes even though choosing the starting point never fetches. For `ccx run`, file preflight checks relative
+  paths in the selected commit. A test named in `--check` needs its exact path there. ccx runs the original
+  command in the worktree and refuses to start if the branch changed after preflight.
   A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
   disambiguate. Tags, symbolic refs and revision expressions are not starting branches.
   `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
   In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
-  `"worktree": true`. The name is checked before dispatch and resolved when creating the worktree. The run
+  `"worktree": true`. If automatic splitting produces a read-only part, the queue marks that part blocked and
+  keeps its branch and permissions. Independent work can continue. The run
   records `worktree_base: "branch"`, the full `base_ref` and the pinned commit `base_sha`. Inspection and undo
   use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
 
