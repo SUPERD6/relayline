@@ -302,8 +302,8 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
             job = jobs[r["run_id"]]
             spans = _at_work(job)
             agent = str(r.get("caller") or "claude")
-            lead = (_lead(p, agent, spans[0][0], now, r.get("lead_session"), subs, compressed, memo,
-                          times.get(agent, ()), r["run_id"])
+            lead = (_lead(p, agent, spans[0][0], now, r.get("lead_session"), subs, compressed=compressed, memo=memo,
+                          times=times.get(agent, ()), me=r["run_id"])
                     if spans and ledger.is_finite_num(r.get("ts")) else
                     {"tokens": 0, "usd": 0.0, "unmeasured": "no start time in its ledger row"})
             work = [x for x in job if not str(x.get("label") or "").startswith("review:")]

@@ -109,7 +109,7 @@ class TestThroughTheCommands(Env):
         self.assertIsNone(s["totals"]["cps"])
         self.assertEqual([x["runs_usage_unread"] for x in s["streams"] if "runs_usage_unread" in x], [1])
         page = report.render_html(s)
-        self.assertEqual(page.count('<div class="v">unknown</div>'), 2)            # total spend, sub-agent spend
+        self.assertEqual(page.count('<div class="v">unknown</div>'), 3)            # total spend, sub-agent spend, Codex credits
         self.assertEqual(page.count('<td class="r">unknown</td>'), 8)      # the run (2), its stream (4 kinds, dollars), the day
         self.assertNotIn("$0", page.split("</script>")[-1].split("Success rate")[0])
         day = daily.build(p, now=time.time())
@@ -178,7 +178,7 @@ def test_the_report_in_quota_units_does_not_say_0_dollars_either(tmp_path):
     page = report.render_html(s)
     assert "API-equivalent USD unknown" in page and "AE$ unknown" in page
     assert "1 runs (1 not read, not in units/success)" in page
-    assert page.count('<div class="v">unknown</div>') == 2                      # the quota units: from the same tokens
+    assert page.count('<div class="v">unknown</div>') == 3                      # the quota units: from the same tokens
     assert page.count('<td class="r">unknown</td>') == 10                       # ... of its day, stream and row too
 
 
