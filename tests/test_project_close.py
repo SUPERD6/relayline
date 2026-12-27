@@ -1022,18 +1022,21 @@ def test_inside_link_run_ownership_across_shared_and_missing_paths(proj):
         assert owners(peer) == (set(), set())
 
 
-def test_inside_link_at_repo_top_counts_a_run_only_for_the_requesting_subproject(proj, monkeypatch):
+@pytest.mark.parametrize("beside", [False, True], ids=["external", "sibling"])
+def test_inside_link_at_repo_top_counts_a_run_only_for_the_requesting_subproject(proj, monkeypatch, beside):
     from ccx import delegate
     from ccx.request import Request
 
     root, p = proj
     monkeypatch.chdir(root)
     sub, peer, store = root / "tools", root / "peer", root.parent / "store"
+    if beside:
+        store = root.parent / workspace.SIBLING_WORKTREE_DIR / root.name
     for folder in (sub, peer):
         project.init(folder)
     src = sub / "src"
     src.mkdir()
-    store.mkdir()
+    store.mkdir(parents=True)
     _link_folder(root / ".ccx" / "worktrees", store)
     req = Request("codex", "test", cwd=src, worktree=True)
     with mock.patch.object(workspace, "load_config", return_value={"worktree": {"location": "inside", "fetch": False}}):

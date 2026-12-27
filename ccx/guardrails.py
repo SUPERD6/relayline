@@ -529,18 +529,21 @@ def belongs(cwd: Path, root: Path, *, asked_in: str | None = None) -> bool:
 
 def _ownership(cwd: Path, root: Path, asked_in: str | None) -> bool | None:
     """None: possibly a linked worktree of ours, but not enough evidence to put this run away."""
-    beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
-    if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
+    if not _same_or_inside(cwd, root):
+        # An external link can point at the usual sibling store. In that case the
+        # requesting subproject still wins over the repository's directory name.
+        beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
         try:
             top, inside = readscope.held((_inside_store, root), lambda: _inside_store(root))
         except (OSError, RuntimeError):  # e.g. a circular link on Python 3.11
+            inside = None
+        if inside is not None and inside in cwd.parents and not inside.is_relative_to(top):
+            try:
+                return _linked_owner(cwd, root, top, inside, asked_in)
+            except (OSError, RuntimeError, ValueError):
+                return None
+        if not _same_or_inside(cwd, beside):
             return False
-        if inside not in cwd.parents or inside.is_relative_to(top):
-            return False
-        try:
-            return _linked_owner(cwd, root, top, inside, asked_in)
-        except (OSError, RuntimeError, ValueError):
-            return None
     # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
     at = gitpaths.worktree_repo(cwd)
     if not (at and _same_or_inside(at, root)):
