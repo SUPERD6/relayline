@@ -1885,7 +1885,7 @@ def cmd_resume(a) -> int:
                   "error": "the background job has no first record yet, so the brief was not saved",
                   "next": f"retry ccx resume {a.run_id} --when-done with the same brief once the run appears"})
             return 3
-        if prev.get("state") == "running":
+        if follow_ups.busy(p, prev):
             cfg = load_config(p)
             return follow_ups.enqueue(p, a, prev, cfg, caps(a, cfg), _brief(a))
         del a.follow_up                         # exactly an ordinary resume, including any verified grant

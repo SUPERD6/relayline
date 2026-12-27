@@ -926,6 +926,8 @@ The same pending request gets the same ID. When the run is already over, the com
 Plain `ccx resume` still refuses a busy run.
 If `--bg` just returned and the first record is missing, `queued: false` and `retryable: true` mean
 the brief was not saved. Retry with the same text when the run appears.
+While an automatic review fix runs, its ID and the original run ID refer to one queue. A retry that
+would open a new conversation stops before sending the queued text.
 
 - See the turns and any reason for waiting in `ccx show RUN` or the project's `ccx q ls` (`--long` for JSON).
   Cancel an unsent turn with `ccx resume RUN --cancel-follow-up q1`, using the ID shown for that turn.

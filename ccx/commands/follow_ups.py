@@ -13,7 +13,7 @@ from .. import (autonomy, available, firstchange, jobcost, lead, ledger, listwak
 from ..assessment import why_stop
 from ..config import hub_env, load_config
 from ..delegate import depth_guard
-from ..fixrounds import POLL_SEC, follow_chain
+from ..fixrounds import POLL_SEC, fix_round, fix_round_due, follow_chain
 from ..receipt import compact
 from ..request import Request
 from ..runroot import project_root
@@ -22,7 +22,32 @@ from ..verdicts import how_it_ended
 from .common import answer_out, detach
 
 
-def _anchor(q, rid):
+def busy(p, rec):
+    last, rid = follow_chain(p, rec)
+    return last.get("state") == "running" or (fix_round_due(p, last) and recover.being_closed(p.runs / rid))
+
+
+def _origin(p, rec):
+    """A live review fix already has resumed_from and review_round, before it gets review_of."""
+    seen = set()
+    while rec.get("review_round") or rec.get("review_of"):
+        rid = rec["run_id"]
+        parent = rec.get("resumed_from") or rec.get("review_of")
+        if not parent or parent in seen or parent == rid or Path(parent).name != parent or parent == "..":
+            raise ValueError("invalid review fix chain")
+        seen.add(rid)
+        prev = ledger.load_run(p, parent)
+        if (prev.get("run_id") != parent or (fix_round(p, prev) or {}).get("run_id") != rid
+                or any(prev.get(k) != rec.get(k) for k in ("cwd", "mode", "session_id", "to"))):
+            raise ValueError("the review fix does not continue the original conversation")
+        rec = prev
+    return rec
+
+
+def _anchor(q, rid, p=None):
+    # A known anchor still permits cancellation after its run folder is gone. Otherwise resolve a fix ID.
+    if p is not None and not _line(q, rid):
+        rid = _origin(p, ledger.load_run(p, rid))["run_id"]
     return next((it["anchor"] for it in q["items"].values() if rid in (it.get("run"), it.get("last"))), rid)
 
 
@@ -37,7 +62,7 @@ def shown(p, *, rid=None, root=None):
         if not q["items"]:
             return []
         project = project_root(str(root)) if root is not None else None
-        items = _line(q, _anchor(q, rid)) if rid else [
+        items = _line(q, _anchor(q, rid, p)) if rid else [
             it for it in q["items"].values() if Path(it["project"]) == project
             and it["status"] not in ("done", "cancelled")]
         return masked([{k: it[k] for k in ("id", "anchor", "brief", "status", "why", "run", "last") if k in it}
@@ -68,6 +93,9 @@ def enqueue(p, a, prev, cfg, caps, brief):
         raise ValueError(f"{', '.join(sorted(extra))} cannot be queued: wait and resume in person")
     if prev.get("run_id") != a.run_id or not standby.own(prev) or prev.get("mode") not in ("read", "write"):
         raise ValueError("--when-done needs an ordinary saved job, outside a pipeline, project queue or parent run")
+    prev = _origin(p, prev)
+    if not standby.own(prev):
+        raise ValueError("the original job is not a standalone run")
     depth_guard(cfg, p)
     stop.dispatch_guard(p)
     if os.environ.get("CCX_RUN_ID") or os.environ.get("CCX_PARENT_RUN"):
@@ -79,13 +107,13 @@ def enqueue(p, a, prev, cfg, caps, brief):
     for key in ("caps_named", "caps_given"):        # same representation as on disk for queue.new_item(once=True)
         caps[key] = list(caps[key])
     target = _identity(prev)
-    fields = dict(project=str(project_root(prev["cwd"])), target=target, source=a.run_id,
+    fields = dict(project=str(project_root(prev["cwd"])), target=target, source=prev["run_id"],
                   settings=queue.request_digest(cfg), caps=caps, caller=a.caller or lead.lead_identity())
     fields["hold"] = _project_hold(p, cfg, prev, fields["project"])
     added = {}
 
     def submit(q):
-        item = queue.new_item(q, brief[:60], brief, once=True, anchor=_anchor(q, a.run_id), **fields)
+        item = queue.new_item(q, brief[:60], brief, once=True, anchor=_anchor(q, prev["run_id"]), **fields)
         added.update(item)
         if not item.get("already_queued"):
             # A session ID can first appear while the same request is in flight. Keep it as a dispatch
@@ -122,7 +150,7 @@ def manage(p, a, resume, waiter_factory):
     if a.brief or a._explicit - {"--cancel-follow-up", "--drain-follow-ups"}:
         raise ValueError("give only the run id and the follow-up action")
     q = queue.follow_ups(p)
-    anchor = _anchor(q, a.run_id)
+    anchor = _anchor(q, a.run_id, p)
     if not _line(q, anchor):
         raise ValueError("no queued follow-ups for this run")
     if hasattr(a, "cancel_follow_up"):
