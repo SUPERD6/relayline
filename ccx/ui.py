@@ -703,7 +703,7 @@ def _rules(rd: Reader, e: dict) -> list[dict]:
     def look():
         now = e
         with suppress(OSError):                # a folder that cannot be looked at now: those of the last scan
-            now = projects.with_rules_now(e, e["path"])
+            now = projects.with_rules_now(e, e["path"], projects.load(rd.p))
         return [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]} for r in projects.approval_rules(now, 6)]
     return rd.every(f"rules:{e['path']}", MONTH_EVERY_S, look)
 

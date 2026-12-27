@@ -1017,6 +1017,17 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], out.get("rules")), ("needs the person", ["- Ask the owner for approval before any change."]), out)
         self.assertEqual(self.runs(), [])
 
+    def test_the_rules_of_the_folders_around_a_worktree_count_for_it(self):
+        side = self.top / "group" / "side"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "side", str(side)], check=True)
+        (side.parent / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change here.\n", encoding="utf-8")
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write")
+        for jobs.project, want in ((side, ["- Ask the owner for approval before any change here."]), (self.repo, None)):
+            with mock.patch.dict(os.environ, self.env):
+                jobs.p = Paths(self.hub)
+                self.assertEqual((jobs._consent("read", None) or {}).get("rules"), want)
+
     def test_the_rules_of_a_folder_inside_a_listed_project_count_for_it(self):
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
         part = self.repo / "part"
