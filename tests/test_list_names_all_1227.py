@@ -133,7 +133,8 @@ class TestStartTargets(Calls):
                 assert [x["id"] for x in rows] == [self.pid, self.aid]
                 assert rows[1]["open"] == 0 and rows[1]["last_at"] < rows[0]["last_at"]
                 assert self.ask("plan", wish=wish, open=rows[0]["id"])["plan"]["project"] == before[0]
-                assert self.ask("plan", wish=wish, project=self.aid)["plan"]["project"]["folder"] == str(self.a)
+                # The plan returns the resolved path even when TEMP used a Windows 8.3 alias.
+                assert self.ask("plan", wish=wish, project=self.aid)["plan"]["project"]["folder"] == str(self.a.resolve())
 
     def test_an_old_queue_answer_cannot_use_a_start_as_its_target(self):
         from ccx import projects, queue
