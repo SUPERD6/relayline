@@ -730,4 +730,4 @@ class Does:
         if list_on.news(to[1]):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        return self._done(need.get("job"), caller, a, "answer_waits" if list_on.held_up(to[1]) else "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

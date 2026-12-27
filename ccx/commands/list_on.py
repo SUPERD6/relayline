@@ -50,12 +50,21 @@ def news(root: Path, **more: str) -> bool:
         if runner(root):
             listwake.news_file(p, root).touch()             # it may be about to end, or do a single piece: `afterwards`
             return True if runner(root) else afterwards(root)       # it has looked for that file already
-        if (e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg)
-                and not listwake.elsewhere(root, e)):
+        if e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg):
+            if listwake.held_up(root, e, left_alone(root)):
+                listwake.wait(p, root, e)
+                return False
             came = {"at": time.time(), "why": "news", "n": 1, "session": e.get("session"), "said": e.get("said")}
             start(p, root, e, came, {"lone": True}, **more)
             return True
     return False
+
+
+def held_up(root: Path) -> str | None:
+    """After `news` said no: does the list wait for its branch? When it goes on, in words."""
+    with contextlib.suppress(Exception):
+        return listwake.held_up(root, listwake.begun(paths(), root), left_alone(root))
+    return None
 
 
 def not_allowed() -> list[Path]:

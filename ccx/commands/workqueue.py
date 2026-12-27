@@ -20,7 +20,7 @@ from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
-from ..config import load_config, paths, require_hub
+from ..config import LimitWrong, load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
@@ -36,7 +36,7 @@ from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_che
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
-from .list_on import BG, afterwards, left_alone, news
+from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
 
@@ -83,6 +83,8 @@ def _cmd_q(a) -> int:
         said = decisions.shown(decisions.decide(root, a.id, a.answer))
         if news(root):
             said["next"] = "nothing to do: the list goes on by itself with this answer"
+        elif moved := held_up(root):
+            said["next"] = f"nothing to do now: the list goes on {moved}"
         elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
@@ -255,7 +257,7 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
              "agreed": agreed if came or getattr(a, "agreed_later", False) else {}}
     yes.capped = agreed if personcheck.asks() else None
-    a.watch = listwake.Watch(p, root, again, came, bool(a.once))
+    a.watch = listwake.Watch(p, root, again, came, bool(a.once), left_alone(root))
     yes.elsewhere = a.watch.elsewhere
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
@@ -1163,7 +1165,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, diskroom.NotStarted)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -1180,6 +1182,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
+            if isinstance(e, LimitWrong):
+                return {**_not_here(it, why, "setting"), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}

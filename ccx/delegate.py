@@ -328,8 +328,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     """keep: the check passed (or was not run anew), so the review's outcome goes into the record. Otherwise the
     review is stopped and whatever it found is dropped, as when it never ran."""
     t, shadow = bg["thread"], bg["shadow"]
+    if bg.get("settled"):                 # what it cost is counted once
+        return
     if keep:
         t.join()
+        bg["settled"] = True
         for k in ("review", "edited_tests", "max_usd", "review_test_mode", "review_skip"):
             if k in shadow:
                 record[k] = shadow[k]
@@ -341,6 +344,7 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     while t.is_alive() and time.time() < end:
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
+    bg["settled"] = True
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
     if t.is_alive():                      # one that does not stop: what it comes to is not known, those before it are
         rv = cost_of(bg["asked"], bg["req"])
@@ -1288,7 +1292,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         return record
     room.mark()
     run_id, run_dir, why = record["run_id"], room.dir, f"{diskroom.FULL} ({e})"
-    if beat.review and beat.review["thread"].is_alive():
+    if beat.review:
         _finish_review(beat.review, record, p, keep=False)
     cur = record.pop("current", None) or {}
     if not beat.closing and (run_dir / "final.lock").exists():

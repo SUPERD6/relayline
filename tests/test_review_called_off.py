@@ -75,7 +75,9 @@ def test_one_that_does_not_stop_is_of_unknown_cost(tmp_path, monkeypatch):
         while len(asked) < 2 and bg["thread"].is_alive():
             bg["thread"].join(0.05)
         delegate._finish_review(bg, record, paths(), keep=False, wait=0.2)
-        assert record["review_dropped"] == {"usd": 0.4, "tokens": 40, "usd_unknown": 1, "used_unknown": 1}
+        for _ in range(2):                  # asked again when a disk is full: counted once
+            assert record["review_dropped"] == {"usd": 0.4, "tokens": 40, "usd_unknown": 1, "used_unknown": 1}
+            delegate._finish_review(bg, record, paths(), keep=False, wait=0.2)
     finally:
         hangs.set()
         bg["thread"].join(20)

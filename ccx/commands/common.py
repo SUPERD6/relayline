@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
+from ..config import warn_once
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..jsonfile import atomic_json
@@ -252,8 +253,11 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
-            out.append(ag)
+        try:
+            if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
+                out.append(ag)
+        except ValueError as e:                  # its limit is written wrong: the others may work
+            warn_once(f"{e}. {ag} is left out")
     return out
 
 

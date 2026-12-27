@@ -608,14 +608,16 @@ class TheList(Alarmed):
         self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
         self.assertIsNone(self.windows.waker, "it does not wake the computer for that")
         for said in (self.ccx("q", "ls")[1], self.ccx("q", "ls", "--long")[1]["go_on"]):
-            self.assertIn(f"branch mine is checked out, and the list stopped on branch {was}", said)
+            self.assertIn(f"by itself only once branch {was} is checked out again (now: branch mine)", said)
         self.change(at=time.time() - 60)
         self.alarm()
         self.assertEqual((self.resumed, len(self.lists())), ([], 1), "it still waits")
         self.git("checkout", "-q", was)
+        self.assertRegex(self.ccx("q", "ls")[1], r"goes on by itself at \d")
         self.change(at=time.time() - 60)
         self.alarm()
         self.assertEqual((self.status(two), self.asked("two"), self.windows.none()), ("done", 2, True))
+        self.assertIn("the branch its list waited for", self.ccx("q", "ls", "--long")[1]["last_run"]["went_on"])
 
     def test_a_person_goes_on_with_it_on_any_branch_and_then_it_is_that_one(self):
         (one, two, three), _ = self.writers(one=[DONE], two=[LIMIT, LIMIT, DONE], three=[DONE])
@@ -641,7 +643,7 @@ class TheList(Alarmed):
         with mock.patch.object(workqueue, "_budget_stop", budget_stop):
             self.alarm()
         self.assertEqual((self.status(two), self.asked("two"), self.asked("one")), ("todo", 0, min(look, 2)))
-        self.assertIn(f"the list stopped on branch {was}", self.lists()[self.key]["held"])
+        self.assertIn(f"only once branch {was} is checked out again", self.lists()[self.key]["held"])
         self.git("checkout", "-q", was)
         self.limit_is_back() if self.status(one) == "todo" else self.change(at=time.time() - 60)
         self.alarm()
@@ -661,6 +663,54 @@ class TheList(Alarmed):
         self.change(at=None, cut=time.time() - 60)
         self.alarm()
         self.assertEqual((self.resumed, self.asked("two"), len(self.lists())), ([], 1, 1))
+
+    def answered_elsewhere(self):
+        """A piece asked, another branch was checked out, and the person answered. (the piece, its branch, what ccx said)"""
+        ask = {"status": "blocked", "summary": "Which port?", "open_questions": ["Which port?"]}
+        (one,), _ = self.writers(one=[ask, DONE])
+        was = self.branch()
+        self.git("checkout", "-q", "-b", "mine")
+        asked = wq.load(self.work)["items"][one]["questions"][-1]["id"]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CCX_NO_ALARM", None)
+            return one, was, self.ccx("q", "decide", asked, "--answer", "8080")[1]
+
+    def test_an_answer_that_comes_on_another_branch_waits_for_its_own(self):
+        one, was, said = self.answered_elsewhere()
+        self.assertIn(f"the list goes on only once branch {was} is checked out again", said["next"])
+        self.assertEqual((self.resumed, self.asked("one"), len(self.lists())), ([], 1, 1))
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.resumed, len(self.lists())), ([], 1))
+        self.git("checkout", "-q", was)
+        self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.status(one), self.asked("one"), self.windows.none()), ("done", 2, True))
+
+    def test_with_the_switch_off_the_answer_says_that_it_waits(self):
+        self.ccx("config", "set", "run.go_on", "false")
+        _, was, said = self.answered_elsewhere()
+        self.assertIn(f"only once branch {was} is checked out again", said["next"])
+        self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_one_that_only_reads_does_not_take_the_list_to_the_other_branch(self):
+        (_, two), _ = self.waiting("--max", "1", one=[DONE], two=[LIMIT, LIMIT, DONE])
+        was = self.lists()[self.key]["branch"]
+        self.git("checkout", "-q", "-b", "mine")
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.asked("two"), self.lists()[self.key]["branch"]), (2, was))
+
+    def test_a_piece_the_level_of_the_project_leaves_alone_holds_nobody_up(self):
+        self.answers(one=[LIMIT, DONE])
+        one = self.add("one")
+        self.ccx("q", "add", "two", "--brief", "change <two>", "--to", "claude", "--mode", "write", "--check", "exit 0")
+        self.ccx("q", "nod")
+        q = wq.load(self.work)
+        self.assertTrue(nod.standing(q).writes(q))
+        self.assertFalse(nod.standing(q, lambda: True).writes(q))
+        self.assertTrue(one)
 
     def test_what_only_reads_goes_on_on_any_branch(self):
         (_, two), _ = self.waiting("--max", "1")

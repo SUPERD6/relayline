@@ -45,7 +45,7 @@ def cmd_selftest(a) -> int:
             req = Request(to=ag, brief="Read hello.py and report in one sentence what add() returns. "
                           "Do not edit anything.", mode="read", cwd=Path(d), caller="user", escalate=False,
                           fallback=False, label=f"selftest-{ag}", model=spec["model"], effort=spec["effort"],
-                          ephemeral=True, provider=provider)     # leaves no session in the tools' history
+                          ephemeral=True, provider=provider)     # leaves no session in the tools' history, unless a cap needs it
             t0 = time.time()
             try:
                 rec = run(req, p)

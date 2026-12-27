@@ -70,6 +70,7 @@ def alone(record: dict) -> dict:
     out, came, on = {}, record.get("went_on"), record.get("go_on")
     if isinstance(came, dict):
         why = {"quota": "a usage limit was back", "again": "the last start brought nothing on, so it was tried again",
+               "branch": "the branch its list waited for was checked out again",
                "news": "what its list waited for had come (an answer, or a review)"}.get(
             came.get("why"), "the computer had gone down under it")
         n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""

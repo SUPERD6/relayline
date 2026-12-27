@@ -553,6 +553,10 @@ def billing_table(cfg: dict, agent: str) -> dict | None:
     return own
 
 
+class LimitWrong(ValueError):
+    """A limit of real money in the settings is no amount: nothing it holds starts until that is right."""
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
@@ -576,7 +580,7 @@ def day_usd(name: str, value) -> float:
     except (TypeError, ValueError, OverflowError):
         usd = float("nan")
     if not 0 <= usd <= MOST_DAILY_USD:
-        raise ValueError(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
+        raise LimitWrong(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
     return usd
 
 
@@ -592,7 +596,7 @@ def unknown_run_usd(cfg: dict, agent: str) -> float:
         return 0.0
     usd = ((cfg.get("pay_per_token") or {}).get(agent) or {}).get("unknown_run_usd", cap)
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 <= usd < float("inf"):
-        raise ValueError(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
+        raise LimitWrong(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
     return float(usd)
 
 

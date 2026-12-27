@@ -1613,8 +1613,8 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1, also for a provider you added without one; from 0 to 10000: with anything else nothing
-billed per token starts, and ccx says which setting it is; the same for `paid_daily_usd`). Every `[providers.*]` entry counts as billed per token, one that
+(default $1, also for a provider you added without one; from 0 to 10000: with anything else nothing starts
+with that agent, or for `paid_daily_usd` with any that is billed per token; ccx and `ccx doctor` say which setting it is). Every `[providers.*]` entry counts as billed per token, one that
 uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
 `daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
