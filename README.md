@@ -101,8 +101,8 @@ only if the run left `README.md` untouched; ccx runs it itself.
 
 `ccx setup` changes files outside your project (hooks, a marked block in each tool's rules, links to the skills, MCP servers,
 its own folder `~/.ccx-hub`). After your yes it prints each change, and it backs up each file before it edits it; MCP servers are
-added by the tools' own commands, without a copy. How to see the list first, and how to take it all out again (your records in `~/.ccx-hub` stay until you delete them), is on the
-[install page](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#take-it-out). If the shell says `ccx` is not found, write
+added by the tools' own commands, without a copy. The install page has how to [see the list first](https://github.com/SUPERD6/relayo/blob/main/docs/install.md) and how to [take it all out again](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#take-it-out)
+(your records in `~/.ccx-hub` stay until you delete them). If the shell says `ccx` is not found, write
 `python -m ccx` instead. [What setup changes, and the first run line by line](https://github.com/SUPERD6/relayo/blob/main/docs/daily-use.md).
 
 Then the job ccx is for, a chore with a check that says whether it is done (in your project, with your test command; the test file the `--check` names must already exist, or ccx stops before starting the sub-agent):
