@@ -142,15 +142,17 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     others = [x for x in times if x[4] != me and x[0] <= end_ts and x[1] >= start_ts]
     evs = sessions.events(agent, start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
                           memo=memo)[0]
-    why = next((r for d, r in skipped if session and session in str(d) and r != UNKNOWN_FORM), None)
-    if why is None and any(s and sessions.lost(agent, a, b, subs, s, compressed=compressed, memo=memo)
-                           for a, b, _, s, _ in mine):
-        why = UNKNOWN_FORM                 # in this window, by the lead or a sub-agent of its own (#1564)
-    if why is None and agent == "claude" and any(s and not usage.session_files(s) for s in {x[3] for x in mine}):
-        why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
-    if why:
-        return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
-                "unmeasured": f"{why}: lead conversation {session}"}
+    for a, b, _, own, _ in mine:
+        if not own:
+            continue
+        why = next((r for d, r in skipped if own in str(d) and r != UNKNOWN_FORM), None)
+        if why is None and sessions.lost(agent, a, b, subs, own, compressed=compressed, memo=memo):
+            why = UNKNOWN_FORM             # in this window, by the lead or a sub-agent of its own (#1564)
+        if why is None and agent == "claude" and not usage.session_files(own):
+            why = "files gone"             # e.g. a temporary scratchpad's conversation, deleted with it
+        if why:
+            return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
+                    "unmeasured": f"{why}: lead conversation {own}"}
     tok, usd, n, seen = 0, 0.0, 0, set()
     from .context import request_usd, turn_tokens
     for e in evs:
@@ -187,19 +189,21 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
 
 def _at_work(job: list[dict]) -> list[tuple]:
     """When the runs and reviews of a job were at work, with what overlaps made one: [(start, end, when the lead began it,
-    in which conversation)]. A review and what follows at once (a fix round) ccx began: they are part of what the lead
+    in which conversation, which tool that lead is)]. A review and what follows at once (a fix round) ccx began: they are part of what the lead
     began before, which another task may have come after."""
     from .ledger import is_finite_num
     out: list[tuple] = []
     for r in sorted((r for r in job if is_finite_num(r.get("ts"))), key=lambda r: r["ts"]):
         a = r["ts"]
         b = a + sum(r[k] for k in ("seconds", "check_seconds") if is_finite_num(r.get(k)))
-        last = out[-1] if out else (a, a, a, r.get("lead_session"))
-        same = a <= last[1] + SOON_S or str(r.get("label") or "").startswith("review:")
+        who = str(r.get("caller") or "claude")
+        last = out[-1] if out else (a, a, a, r.get("lead_session"), who)
+        same = a <= last[1] + SOON_S and who == last[4] or str(r.get("label") or "").startswith("review:")
         if out and a <= last[1]:
             out[-1] = (last[0], max(b, last[1]), *last[2:])
         else:
-            out.append((a, b, *(last[2:] if same else (a, r.get("lead_session") or last[3]))))
+            own = r.get("lead_session") or (last[3] if who == last[4] else None)
+            out.append((a, b, *(last[2:] if same else (a, own, who))))
     return out
 
 
@@ -211,19 +215,23 @@ def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: flo
     out: dict[str, list[tuple]] = {}
     for rid, job in jobs.items():
         lead = next((r for r in job if r["run_id"] == rid), job[0])
-        out.setdefault(str(lead.get("caller") or "claude"), []).extend(
-            (a, min(b + TAIL_S, now), *of, rid) for a, b, *of in _at_work(job))
+        for a, b, at, own, who in _at_work(job):
+            for tool in {str(lead.get("caller") or "claude"), who}:          # another lead may have gone on with it
+                out.setdefault(tool, []).append((a, min(b + TAIL_S, now), at, own, rid))
     for r in rows:
         if r.get("type") == "selfrun":
             a, b = _self_time(r)
             out.setdefault(str(r.get("agent")), []).append((a, b, a, r.get("lead_session"), str(r.get("ab_id"))))
         elif r.get("type") == "trialtag" and is_finite_num(r.get("first")) and is_finite_num(r.get("last")):
-            out.setdefault(str(r.get("agent")), []).append(
-                (r["first"], r["last"], r["first"], r.get("session"), f"tag:{r.get('session')}:{r.get('since')}"))
+            out.setdefault(str(r.get("agent")), []).append((r["first"], r["last"], r["first"], r.get("session"), _tag_id(r)))
     for s in _open_samples(p):
         if is_finite_num(s.get("ts")):
             out.setdefault(str(s.get("caller")), []).append((s["ts"], now, s["ts"], s.get("lead_session"), str(s.get("id"))))
     return out
+
+
+def _tag_id(r: dict) -> str:
+    return f"tag:{r.get('session')}:{r.get('since')}"
 
 
 def _self_time(r: dict) -> tuple[float, float]:
@@ -249,10 +257,10 @@ def left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
     return _mixed(times.get(str(r.get("agent")), ()), *_self_time(r), r.get("lead_session"), str(r.get("ab_id")))
 
 
-def _mixed(times: list[tuple], start: float, end: float, session: str | None, me: str = "") -> str | None:
+def _mixed(times: list[tuple], start: float, end: float, session: str | None, me: str) -> str | None:
     """Said when another task was begun from start to end, maybe in this conversation: what it used has the turns of both."""
     return next(("another task was begun in its time" for _, _, at, s, x in times
-                 if start < at <= end and x != me and (s is None or session in (None, s))), None)
+                 if x != me and (start, me) < (at, x) and at <= end and (s is None or session in (None, s))), None)
 
 
 def _tag_left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
@@ -260,7 +268,7 @@ def _tag_left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
     if not r.get("by_request"):
         return OLD_PRICE
     if is_finite_num(r.get("first")) and is_finite_num(r.get("last")):
-        return _mixed(times.get(str(r.get("agent")), ()), r["first"], r["last"], r.get("session"))
+        return _mixed(times.get(str(r.get("agent")), ()), r["first"], r["last"], r.get("session"), _tag_id(r))
     return None
 
 

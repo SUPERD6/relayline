@@ -385,7 +385,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             if lower is not None and not e.get("open"):
                 down.append(e["ae"] - lower)
                 continue
-        unknown_down += bool(e.get("open") or rung and rung != ladder[-1])
+        unknown_down += bool(e.get("open") or e["ae"] and (not rung or rung != ladder[-1]))
     down_saving = None if not down and (unknown_down or not lead_turns) else round(sum(down), 2)
 
     # A/B: measured self-runs vs delegated runs of similar difficulty

@@ -289,9 +289,35 @@ class TestTrial(ReportEnv):
         self.assertEqual(trial.samples(p, t)[0]["lead_usd"], 0.11)
         self.j("trial", "tag", "--session", "lead-1", "--since", iso(now - 4900))
         self.assertEqual([(s["lead_usd"], s.get("unmeasured")) for s in trial.samples(p, t)], [(0.01, None), (0.1, None)])
-        # a conversation tagged as one the lead did itself, with a task handed out from it, has the turns of both
+        # the whole of it, tagged too, has the turns of both
         self.j("trial", "tag", "--arm", "self", "--session", "lead-1", "--kind", "code", "--b", "4")
         self.assertEqual(trial.samples(p, t)[-1]["unmeasured"], "another task was begun in its time")
+
+    def test_a_tagged_conversation_with_another_task_in_it_is_left_out(self):
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        self.own("lead-1", now - 5000, (0, 100_000), (300, 200_000))
+        self.j("trial", "tag", "--session", "lead-1")
+        self.assertEqual([(s["lead_usd"], s.get("unmeasured")) for s in trial.samples(p, t)], [(0.11, None)])
+        self.j("trial", "tag", "--session", "lead-1", "--since", iso(now - 6000))                 # the same turns, twice
+        self.assertEqual(sorted(bool(s.get("unmeasured")) for s in trial.samples(p, t)), [False, True])
+        ledger.append_event(p, {"run_id": "r1", "ts": now - 4900, "seconds": 60, "caller": "claude", "to": "codex",
+                                "status": "done", "lead_session": "lead-1"})
+        self.assertEqual([s.get("unmeasured") for s in trial.samples(p, t)], ["another task was begun in its time"] * 2)
+
+    def test_another_lead_that_goes_on_with_a_task_has_its_turns_there(self):
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        row = {"bucket": "code:b4", "seconds": 60, "to": "codex", "status": "done", "ae_usd": 0.05}
+        ledger.append_event(p, {**row, "run_id": "r0", "ts": now - 8000, "caller": "codex", "lead_session": "cx", "session_id": "s0"})
+        ledger.append_event(p, {**row, "run_id": "r1", "ts": now - 5000, "caller": "claude", "lead_session": "lead-1",
+                                "trial": t["id"], "session_id": "s1"})
+        self.own("lead-1", now - 5000, (300, 200_000))
+        self.assertEqual(trial.samples(p, t)[0]["lead_usd"], 0.1)
+        ledger.append_event(p, {**row, "run_id": "f0", "ts": now - 4800, "caller": "claude", "lead_session": "lead-1",
+                                "resume_chain": 1, "sessions": ["r0"], "session_id": "r0"})
+        got, = trial.samples(p, t)
+        self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.0, None))
 
     def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
         from unittest import mock
@@ -317,6 +343,7 @@ class TestTrial(ReportEnv):
         self.assertEqual(part["totals"]["lead_one_rung_down_open"], 1)
         self.assertRegex(report.render_html(part), r"one model rung down would have cost \S+ \+ unknown less")
         self.assertEqual(summary("claude-haiku-5-5")["totals"]["lead_one_rung_down_saving"], 0)         # the lowest already
+        self.assertEqual(summary("claude-opus-5-5", "claude-fable-5-1")["totals"]["lead_one_rung_down_open"], 1)   # no rung
         # a helper of the lead whose cost is not known is no cheap task
         helpers = [{**ev, "role": "builtin", "parent": "s", "session": m, "model": m} for m in ("claude-opus-5-5", "claude-unheard-of-9")]
         with mock.patch.object(usage, "lead_events", return_value=(helpers, [])):
