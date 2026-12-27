@@ -816,7 +816,7 @@ def step_held(p, task: str, step, cwd, rid: str | None, *, again: bool = False, 
     the whole step, it does not (same_task.Going), but `again`, and what that one's own sub-agent gives out. `look`: only that."""
     from .. import same_task
     with ExitStack() as held:
-        for part in () if look else PARTS:       # before the look: of two that begin at once one sees the other, or both do
+        for part in () if look else PARTS:       # before the look, so that one of two that begin at once sees the other
             with suppress(same_task.Going):
                 held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd, part), rid, inside=True))
                 break
@@ -1554,8 +1554,9 @@ def _cmd_task(a, held) -> int:
     try:
         note = held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root)))
         for part in PARTS:
-            with same_task.hold(p, _step_key(a.task, nxt["n"], root, part)):
-                pass                             # a look: a run that begins from now on sees this one
+            # a look: a run that begins from now on sees this one. At once: one that has begun is not to wait for this one's no
+            with same_task.hold(p, _step_key(a.task, nxt["n"], root, part), at_once=True):
+                pass
     except same_task.Going as e:
         raise ValueError(f"somebody is going on with step {nxt['n']} of {a.task} right now"
                          + (f", run {e.run_id}: `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None

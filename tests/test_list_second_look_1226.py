@@ -5,6 +5,7 @@ import os
 import random
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -314,6 +315,20 @@ class TestAStepThatIsBeingPrepared(Busy):
                 self.assertEqual(json.loads(r.stdout).get("same_task"), "r2", r.stdout + r.stderr)
         self.assertEqual([d.name for d in f.parent.parent.iterdir() if not any(d.iterdir())], [])
         self.assertEqual(list(self.top.glob("seen-*")), [])
+
+    def test_one_that_has_begun_is_not_pushed_out_by_who_asks_to_go_on(self):
+        """Who only looks lets go of the step at once, also when the run has not said its name yet: else both are turned away."""
+        task, more = self.cut_off()
+        with patch.dict(os.environ, self.env), same_task.hold(paths(), delegation._step_key(task, 1, self.work, 1)):
+            asks = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "task", "resume", task], cwd=self.work, env=self.env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.started.append(asks)
+            with patch.object(same_task, "WAIT_S", 0.7):                  # less than a run waits, more than a look takes
+                while asks.poll() is None:
+                    with same_task.hold(paths(), delegation._step_key(task, 1, self.work)):
+                        pass
+                    time.sleep(0.02)
+        self.assertNotEqual(asks.returncode, 0)
 
     def test_a_resumed_run_of_it_says_which_run_it_is(self):
         task, _ = self.cut_off()
