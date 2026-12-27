@@ -179,7 +179,7 @@ class Does:
             elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
-            held = self.plans.held(jobs, [r["run_id"] for r in f.job.runs])
+            held = self.plans.held(f.job.runs)
             was_off = f.work.get("review_mode") == "off"
             if held is None and was_off and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at

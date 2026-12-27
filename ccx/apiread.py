@@ -17,7 +17,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .decisions import describe, shown
 from .lang import say
@@ -72,7 +72,7 @@ class Seen:
     form = FORM
 
     def __init__(self, p):
-        self.file, self.patience = p.state / "api.db", 10.0          # seconds, when another process writes to it
+        self.file, self.patience = p.state / joblimits.SEEN, 10.0          # seconds, when another process writes to it
 
     @contextlib.contextmanager
     def hurry(self):

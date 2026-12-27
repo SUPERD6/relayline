@@ -135,6 +135,7 @@ records = [
     "handoff_items",
     "handoff_receipt_store",
     "handoff_store",
+    "joblimits",
     "learn",
     "ledger",
     "ledger_repair",

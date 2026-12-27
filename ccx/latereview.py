@@ -27,7 +27,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
+from . import diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config
@@ -235,6 +235,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
     reviews it, `rung`; NotNow's `waiting` and `by_hand`, should they turn out not to be). NotNow when neither can."""
     from .agents import find_bin
     from .review import at_full_effort, named_reviewer, reviewers
+    cfg = joblimits.within(cfg, rec.get("job_limits"))
     seen = dict(rec)                                     # reading who wrote may add a mark to it
     writers = implementation_writers(None, seen, cfg)
     if rec.get("reviewer"):
@@ -282,6 +283,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
+    cfg = joblimits.within(cfg, rec.get("job_limits"))
     parts, waiting, nobody = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):

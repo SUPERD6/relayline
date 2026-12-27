@@ -587,6 +587,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
     also = [r for r in also if per_token(cfg, str(r).split(":")[0])] if cheapest else list(also)
     for rung in filter(None, rungs + also):
+        if str(rung).split(":")[0] in (rc.get("takes_no_part") or ()):          # as the person said of this job (joblimits.py)
+            continue
         if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
             agent, _, rest = str(rung).partition(":")
@@ -776,6 +778,7 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
         if vendor(agent, cfg) == worker_vendor and installed(agent) and not not_proven(agent) \
+                and agent not in ((cfg.get("review") or {}).get("takes_no_part") or ()) \
                 and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
@@ -1480,7 +1483,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             cands, passed_over = with_room_first(p, cfg, cands)
             said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
-    nobody = "no reviewer from another vendor installed" if not unlisted else (
+    nobody = ("no reviewer from another vendor installed" if not rc.get("takes_no_part") else
+              f"nobody can review it but {', '.join(rc['takes_no_part'])}, who is to take no part in this job") if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
     if late:
