@@ -48,7 +48,7 @@ _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")   
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
 _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-          r"|(?i:bearer)\s+(?:[A-Za-z0-9._]|-(?!----BEGIN)|[~+/](?!(?i:bearer))){20,}={0,2}"
+          r"|(?i:bearer)\s+(?!ABSK[A-Za-z0-9+/]{40})[A-Za-z0-9._-]{20,}"
           r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
           r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
           # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
