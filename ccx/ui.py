@@ -353,7 +353,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note")      # whole lines of the confirm box
+UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note", "staged_lost_note")      # whole lines of the confirm box
 
 
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
@@ -452,6 +452,8 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
                           + (f". What to do: {left['next']}" if left else ""))
     if not out.get("plan"):
         raise LookupError("there is nothing to merge for this piece: reload")
+    if since := next((s["changed_after"] for s in out["plan"] if s.get("changed_after")), None):         # by hand, maybe: then a terminal is the place
+        raise LookupError(f"{since}. Look at it, and when it is right, in a terminal: {_action_preview(argv)}")
 
 
 def _earlier(rd: Reader) -> wholejob.Earlier:
@@ -3212,6 +3214,8 @@ class UI:
             raise LookupError("undo plan changed: preview again")
         if not self._same_work_folders(job):
             raise LookupError("content changed: preview again")
+        if argv[1:3] == ["q", "accept"]:                       # what the box was shown for may have been changed since
+            merge_preview(self.p, argv)
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):
