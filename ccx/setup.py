@@ -59,8 +59,9 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, what the first one that writes will ask, and, for a tool that ships no model while the tiers table gives it none and that
-    cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
+    """The suggested first delegation, and what the first one that writes will ask. For a tool that ships no model while the
+    tiers table gives it none and that cannot run on the account's own, also the line saying how to give one: the command
+    alone would stop at "no model"."""
     from .agents import has_model, model_hint, own_model
     from .config import load_config
     to = first_target(agents)
