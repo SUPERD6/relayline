@@ -1261,7 +1261,8 @@ class TestJobs(JobsEnv):
     def test_a_start_and_a_withdrawal_at_the_same_time(self):
         """Whichever comes first counts: never `stopped` for a job that then runs."""
         self._waits_for_the_person()
-        with mock.patch.dict(os.environ, self.env, clear=True):
+        # its AI does not come to an end by itself: a slow withdrawal would find a job that is done, and rightly say so
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "120"}, clear=True):
             a, b = self._jobs(), self._jobs()
             ask = {"task": "add half.py", "to": "codex", "request_id": "r"}
             rid = a.call("ccx_run", ask)["id"]
