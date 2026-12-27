@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _test_temp import isolate_temp
+
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
 sys.path.insert(0, str(ROOT))
@@ -57,6 +59,7 @@ class Env(unittest.TestCase):
     ccx_entrypoint = FAKES / "ccx_wait.py"
 
     def setUp(self):
+        isolate_temp()  # also when run by unittest without conftest.py
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.hub, self.home_codex, self.home_claude = t / "hub", t / "codex", t / "claude"

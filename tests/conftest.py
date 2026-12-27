@@ -11,6 +11,15 @@ import tempfile
 
 import pytest
 
+try:    # eval scripts copy this file alone to older checkouts
+    import _test_temp
+except ModuleNotFoundError as e:
+    if e.name != "_test_temp":
+        raise
+    _test_temp = None
+else:
+    _test_temp.isolate_temp()  # before imports create folders, and before pytest chooses its tmp_path base
+
 os.environ["CCX_NO_LOCATE"] = "1"
 # #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
 # as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
@@ -107,6 +116,9 @@ def _a_failed_test_keeps_its_folders(request, tmp_path):
 
 
 def pytest_configure(config):
+    base = config.option.basetemp or os.environ.get("PYTEST_DEBUG_TEMPROOT")
+    if _test_temp and base and _test_temp.in_project(base):
+        raise pytest.UsageError(f"Choose a pytest temp folder outside any checkout or ccx project: {base}")
     config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
     config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
                                        "test beside it (scripts/test_part.py --workers)")
