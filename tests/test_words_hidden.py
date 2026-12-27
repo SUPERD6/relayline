@@ -263,9 +263,10 @@ def test_what_the_other_ways_keep(tmp_path):
 
 def test_a_long_file_name_and_what_git_said_are_masked_before_the_cut(monkeypatch):
     from types import SimpleNamespace
-    from ccx import latereview, printed
+    from ccx import latereview, pipeline, printed
     name = "x" * 170 + f" --password {PASS}-correct-horse-battery-staple"
     assert "hunter" not in printed.file_name(name) and len(printed.file_name(name)) <= 200
+    assert "ghp" not in printed.file_name("x" * 180 + ".ghp_" + "A" * 36) and "ghp" not in pipeline._few(["x" * 100 + ".ghp_" + "A" * 36])[0]
     assert "eyJ" not in printed.file_name("x" * 100 + " eyJ" + "A" * 20 + ".eyJ" + "B" * 40 + "." + "C" * 43)
     monkeypatch.setattr(latereview.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=name))
     with pytest.raises(RuntimeError, match="cannot be read") as e:
