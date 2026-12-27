@@ -384,7 +384,9 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
-               if partial and ok else {})}
+               if partial and ok else
+               {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
+               if ok and record.get("left_out") else {})}
 
 
 def dismiss(p: Paths, run_id: str, note: str = "") -> dict:

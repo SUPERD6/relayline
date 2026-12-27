@@ -136,7 +136,9 @@ def _broken(raw: bytes) -> bool:
 NOT_DONE = {"reported blocked": "it says it could not do it", "reported partial": "it says only a part is done",
             "reported failed": "it says it did not work", "check failed": "the check of its work did not pass",
             "check broken": "the check of its work could not run", "turned down": "it was looked at and not accepted",
-            "taken back": "its changes were put back with ccx undo", "not known": "the record of the work before it cannot be read"}
+            "taken back": "its changes were put back with ccx undo", "not known": "the record of the work before it cannot be read",
+            "review issues": "the review of its work found problems", "review failed": "its work did not pass the review",
+            "no changes": "it changed nothing", "no answer": "it ended without an answer"}
 
 
 def _state(kind: str | None, record: dict, check: dict) -> str:
@@ -151,6 +153,8 @@ def _state(kind: str | None, record: dict, check: dict) -> str:
         if check.get("passed") is False:
             return "check broken" if check.get("broken") or check.get("status") == "check_broken" else "check failed"
         return "turned down" if judged(record) is False else "finished"
+    if record.get("state") == "finished" and (said := str(record.get("kind")).replace("_", " ")) in NOT_DONE:
+        return "finished" if judged(record) else said
     return "unknown" if record.get("state") == "running" and not kind else "failed"
 
 
@@ -191,7 +195,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if work is not record and pack["from"]["state"] == "finished":
         pack["from"] = since
     elif work is not record:
-        pack["asked"] = {**since, "said": _line(_dict(record.get("result")).get("summary"), SIZES["said"])}
+        pack["asked"] = {**since, "mode": record.get("mode"), "said": _line(_dict(record.get("result")).get("summary"), SIZES["said"])}
     text = task if task is not None else task_text(p, record)
     if text:
         pack["task"] = _block(text, SIZES["task"])
@@ -218,7 +222,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
         for k in ("stale", "none_ran"):
             if check.get(k):
                 pack["check"][k] = True
-    rv = review_of(whole(p, record))
+    rv = review_of(whole(p, work))                         # a question or a message since has no review, and settles none
     issues = rv.get("issues_full") or rv.get("issues")
     if rv.get("verdict") not in (None, "not-run", "skipped"):
         by = rv.get("by")
@@ -261,7 +265,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     asked = _dict(pack.get("asked"))
     if asked:
         by = " ".join(str(asked[k]) for k in ("agent", "model") if asked.get(k)) or "an agent"
-        parts.append(("asked", f"Asked about it since, which did no more of it: {by} ({asked.get('state', 'unknown')})"
+        parts.append(("asked", f"Asked about it since{'' if asked.get('mode') == 'write' else ', which did no more of it'}: {by} ({asked.get('state', 'unknown')})"
                       + (f", who said: \"{asked['said']}\"" if asked.get("said") else "")))
     if where:
         parts.append(("where", "Folder: " + ", ".join(f"{k} {v}" for k, v in where.items() if k not in ("cwd", "root"))

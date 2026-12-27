@@ -168,6 +168,8 @@ def _piece(p, it: dict, root: Path, runs: dict) -> str:
     unsure = "whether it was redone since is NOT KNOWN; " if it.get("run") and (it["id"] not in runs or runs[it["id"]].error) else ""
     mine = _runs_of(p, it, runs)
     rid, rec = mine[0] if mine else (it.get("run"), None)
+    if works := rec and rec.get("state") != "running" and wholejob.works_of(p, rec)[0]:      # a question asked since is no newer state of it
+        rid, rec = works[0].get("run_id") or rid, works[0]
     said = str(_result(rec).get("summary") or it.get("summary") or "")
     undone, names, source = _left(p, mine, root)
     lines = [f"{it['id']} {_line(it.get('title'), TITLE)}" + (f" (run {rid})" if rec else ""),

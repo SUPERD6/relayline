@@ -503,6 +503,15 @@ def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
     assert (b["ok"], b["kind"], b["spun_off"]) == (False, "unverified", True) and "ccx show R2" in b["hint"]
 
 
+def test_nor_when_only_the_last_look_at_a_piece_ran_no_test(monkeypatch):
+    fake = _Fake(monkeypatch, [False, False, False, False, NOTHING], [(None, "")] * 3)
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: usual(r, p) | ({} if r.resume_run else {"mode": "write", "check": {"cmd": "c", "passed": True, "exit": 0}}))
+    out = merge.finish(rec("M"), [req("a", check="c"), req("b", check="d")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["ok"], a["kind"], a["spun_off"]) == (False, "unverified", True) and b["ok"]
+
+
 def test_a_run_without_a_result_leaves_unchecked_pieces_not_run(monkeypatch):
     out, fake = _finish(monkeypatch, rec("M", "error", ok=False, result=False), [req("a"), req("b")])
     assert [r["piece_state"] for r in out["results"]] == ["not_run", "not_run"] and fake.started == []

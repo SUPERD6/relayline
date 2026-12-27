@@ -98,6 +98,32 @@ def test_work_that_the_person_put_aside_is_not_merged_by_itself(tmp_path, monkey
     assert (record_of(run_id).get("verdict") or {}).get("ok") is (True if judged else None)
 
 
+@pytest.mark.parametrize("since", ["nothing", "a yes", "another folder"])
+def test_work_put_aside_and_gone_on_with_is_not_merged_by_itself(tmp_path, since):
+    repo, run_id = repo_with_run(tmp_path)
+    p, before = paths(), git(repo, "rev-parse", "HEAD")
+    cwd = record_of(run_id)["cwd"]
+    ledger.write_record(p.runs / "earlier", {"run_id": "earlier", "mode": "write", "state": "finished", "ok": True, "ts": 1,
+                                             "cwd": cwd if since != "another folder" else str(repo), "dismissed": {"ts": 2}})
+    changed_record(run_id, mode="write", resumed_from="earlier", resume_chain=1)
+    if since == "a yes":
+        verdicts.verify(p, run_id, True, "that is good")
+    out = automerge.merge(p, run_id, L2, apply=True)
+    said = any("run earlier, whose work it goes on with, was put aside" in x for x in out["why_not"])
+    assert said == (since == "nothing"), out                              # (no review saw all of the job here, which is said too)
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_a_yes_said_again_tells_that_it_stays_out(tmp_path):
+    _, run_id = repo_with_run(tmp_path)
+    p = paths()
+    changed_record(run_id, mode="write")
+    (p.runs / run_id / "events.jsonl").write_text("", encoding="utf-8")
+    assert "note" not in verdicts.verify(p, run_id, True, "looks right")
+    verdicts.dismiss(p, run_id, "not after all")
+    assert f"ccx q accept {run_id}" in verdicts.verify(p, run_id, True, "it is right")["note"] and record_of(run_id)["left_out"]
+
+
 def test_a_verdict_and_the_merge_wait_for_each_other(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     before = git(repo, "rev-parse", "HEAD")
@@ -114,8 +140,15 @@ def test_a_verdict_and_the_merge_wait_for_each_other(tmp_path, monkeypatch):
             told.append(str(e))
         return real(*a, **k)
     monkeypatch.setattr(autonomy, "merge_branch", slow)
+    keep = autonomy.keep_merge                                               # nor before it is written down that it is in
+    monkeypatch.setattr(autonomy, "keep_merge", lambda *a: (slow_word(), keep(*a)))
+
+    def slow_word():
+        with pytest.raises(ValueError, match="retry"):
+            verdicts.verify(paths(), run_id, False, "too late")
+        told.append("")
     assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
-    assert "retry" in told[0]                                                # the person hears that it was not written
+    assert "retry" in told[0] and len(told) == 2                             # the person hears that it was not written
     verdicts.verify(paths(), run_id, False, "it is wrong")                    # and can say it once the merge is done
 
 

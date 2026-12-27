@@ -340,6 +340,22 @@ class TestText(unittest.TestCase):
         self.assertIn("> state: no record of a run that can be read: NOT CHECKED here; the lead accepted it\n> said: done by hand", got)
         self.assertEqual(got.count("no record of a run"), 2)
 
+    def test_a_question_asked_since_is_no_newer_state_of_it(self):
+        def plain(text):
+            return re.sub(r"ccx-ref \w+", "ccx-ref", text)
+        self.piece("q1", {"mode": "write", "ts": 1.0, "ok": False, "kind": "check_failed", "check": {"cmd": "x", "passed": False},
+                          "result": {"status": "done", "summary": "THE WORK"}}, worktree="/w/tree")
+        self.piece("q2", deps=["q1"])
+        alone = plain(self.told("q2"))
+        self.assertIn("not in this folder but in /w/tree", alone)
+        first = json.loads((self.p.runs / "r-q1" / "run.json").read_text(encoding="utf-8"))
+        d = self.p.runs / "r-asked"
+        d.mkdir()
+        for more in ({}, {"verdict": {"ok": True, "ts": 3.0}}, {"mode": "write", "resume_chain": 0}):
+            (d / "run.json").write_text(json.dumps({**first, "run_id": "r-asked", "resumed_from": "r-q1", "ts": 2.0, "ok": True, "kind": None,
+                                                    "check": None, "mode": "read", "result": {"status": "done", "summary": "AN ANSWER"}, **more}), encoding="utf-8")
+            self.assertEqual(plain(self.told("q2")), alone)
+
     def test_a_change_that_is_not_in_this_folder_is_said_to_be_elsewhere(self):
         self.piece("q1", {"mode": "write", "result": {"status": "done", "summary": "x"}}, worktree="/w/tree", verdict=True)
         self.piece("q2", deps=["q1"])

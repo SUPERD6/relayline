@@ -402,11 +402,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if not (own.get("check") or {}).get("passed") or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()]):
                 continue
             again = _check(checks, pieces[n]["check_cmd"], pieces)
-            if again["passed"]:
+            if again["passed"] and not shows_nothing(again):
                 continue
-            own.update(check=again, kind="check_broken" if again.get("own_files_changed") else "check_failed")
+            own.update(check=again)
+            if not again["passed"]:
+                own["kind"] = "check_broken" if again.get("own_files_changed") else "check_failed"
             with contextlib.suppress(Exception):           # bookkeeping; the results below still say it
-                ledger.write_record(p.runs / own["run_id"], {**ledger.load_run(p, own["run_id"]), "check": own["check"], "kind": own["kind"]})
+                ledger.write_record(p.runs / own["run_id"], {**ledger.load_run(p, own["run_id"]), "check": own["check"], "kind": own.get("kind")})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
     if git_held or rec.get("git_held"):

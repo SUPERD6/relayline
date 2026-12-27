@@ -1106,6 +1106,9 @@ ASKED = {"mode": "read"}
     ({"result": {"status": "partial"}}, "reported partial"), ({"result": {"status": "blocked"}}, "reported blocked"),
     ({"result": {"status": "failed"}}, "reported failed"), ({"check": {"cmd": "pytest", "passed": False, "tail": "2 failed"}}, "check failed"),
     ({"verdict": {"ok": False, "ts": 9, "note": "no tests"}}, "turned down"), ({"result": {"status": "partial"}, "verdict": {"ok": True, "ts": 1.5}}, "reported partial"),
+    ({"ok": False, "kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review issues"),
+    ({"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review failed"),
+    ({"ok": False, "kind": "no_changes"}, "no changes"), ({"ok": False, "kind": "no_answer"}, "no answer"),
     ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
 @pytest.mark.parametrize("since", [(ASKED,), (ASKED, ASKED), ({"resume_chain": 0},), (ASKED | {"verdict": {"ok": True, "ts": 9}},)],
                          ids=["asked", "asked twice", "a message", "the answer was accepted"])
@@ -1115,6 +1118,7 @@ def test_an_answer_about_the_work_does_not_finish_it(tmp_path, work, state, sinc
     assert (got["from"]["state"], got["from"]["agent"], got["asked"]["agent"]) == (state, "a1", f"a{last}")
     assert text.startswith(relaypack.HEADER) and "Done by" not in text and f'who said: "words of {last}"' in text
     assert ("question 1?" in text) == (state != "quota") and f"question {last}?" not in text
+    assert ("a.py:1 wrong" in text) == ("review" in work)
     if state != "quota":
         assert 'Its last words: "words of 1"' in text and "What was left open (unless answered since):" in text
 
@@ -1125,6 +1129,12 @@ def test_work_that_is_done_stays_done_after_a_question(tmp_path):
         assert text.startswith(relaypack.DONE) and "\nDone by: a2 (finished)" in text and "asked" not in got and "open" not in got
     got, text = a_job(tmp_path / "again", {"result": {"status": "partial"}}, ASKED, {}, ASKED)      # it was finished on the way
     assert "\nDone by: a4 (finished)" in text and "question" not in text
+
+
+def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
+    bad = {"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}
+    assert a_job(tmp_path, bad | {"verdict": {"ok": True, "ts": 9}})[0]["from"]["state"] == "finished"
+    assert "which did no more of it" not in a_job(tmp_path / "2", {}, {"resume_chain": 0, "result": {"status": "blocked"}})[1]
 
 
 def test_a_question_that_waits_or_broke_off_hides_no_other(tmp_path):

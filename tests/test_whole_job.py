@@ -120,10 +120,19 @@ class TestAQuestionAfterTheReview(Whole):
         self.assertEqual(again["ok"], True)
 
     def test_verify_of_the_question(self):
-        asked = self.ask_about(self.work_with_problems()["run_id"])
-        self.ccx("verify", asked["run_id"], "--ok", "1")
-        self.assertEqual(needsyou.waiting_runs(self.p), {})
-        self.assertNotIn("Stuck or failed", self.ccx("now").stdout)
+        """A yes to an answer is none to the work it was about: that one still waits, until somebody says something of it."""
+        for ok in "10":
+            work = self.work_with_problems()["run_id"]
+            waited = needsyou.waiting_runs(self.p)
+            asked = self.ask_about(work)
+            self.ccx("verify", asked["run_id"], "--ok", ok, "--note", "n")
+            self.assertEqual(set(needsyou.waiting_runs(self.p)), set(waited))
+            self.assertIn("Stuck or failed", self.ccx("now").stdout)
+            self.ccx("verify", self.ask_about(asked["run_id"])["run_id"], "--ok", "1")
+            self.assertEqual(set(needsyou.waiting_runs(self.p)), set(waited))
+            for run in waited:
+                self.ccx("verify", run, "--ok", "1")
+            self.assertEqual(needsyou.waiting_runs(self.p), {})
 
     def test_a_later_correction_may_write(self):
         """"Change it again" after a question: the job is one that changes files, so what is sent is no question."""
