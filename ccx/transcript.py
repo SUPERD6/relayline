@@ -47,9 +47,10 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
+_BEARER = r"(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
 _ABSK = r"ABSK[A-Za-z0-9+/]{40,}={0,2}"
 _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-          r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
+          r"|" + _BEARER +
           r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
           r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
           # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
@@ -62,10 +63,12 @@ _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[
           # what renews a ChatGPT sign-in: with a digit and a capital, so not a long name in code
           r"|rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,})")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-_KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
+_PEM_WHOLE = _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
+_KEY = _PLAIN + "|" + _PEM_WHOLE
 KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
-# looked for by themselves as well: a name before a key of several lines, or "bearer" before this one, takes only its beginning
-_ALONE = KEYS, _Later(_AT + _ABSK)
+# looked for by themselves as well: a name before the first two (`token: Bearer …`), or "bearer" before the third, takes only
+# their beginning. (What is before that one is looked at from behind its first letters: such a pattern is found at once.)
+_ALONE = _Later(_PEM_WHOLE), _Later(_BEARER), _Later(r"ABSK(?:(?<![A-Za-z0-9]ABSK)|(?<=\\[nrt]ABSK)|(?<=\\u[0-9a-fA-F]{4}ABSK))" + _ABSK[4:])
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
@@ -74,7 +77,7 @@ _ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
 _HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
-_KEYS_OF_ONE_LINE = _Later(_PLAIN), _ALONE[1]
+_KEYS_OF_ONE_LINE = _Later(_PLAIN), _ALONE[2]
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
@@ -155,7 +158,8 @@ def _in_words() -> tuple[_Later, ...]:
     value = rf"{of_a_key[:-1]}|{chinese})"                                             # a password; nobody has a key in Chinese alone
     no_digit = r"""[^"'\n0-9]{0,200}"""
     new_line = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"                                # as _AT: how JSON writes one
-    option, word = rf"(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
+    # here and below `(?=…)` with the letters it can begin with comes first: in a long text that saves half the time
+    option, word = rf"(?=-)(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
     stop = rf"""(?=[.:)\]}}]*(?:[\s"',;|{end}]|$))"""                                  # the word before it is all there is
     is_type = rf"(?!(?:str|int|bool|bytes|float|none|null|undefined|true|false){stop})"
     next_word = (r"(?!(?:options?|flags?|arguments?|args?|param(?:eter)?s?|values?|settings?|fields?|support|required|optional|mandatory|is|are|was|"
@@ -169,16 +173,16 @@ def _in_words() -> tuple[_Later, ...]:
     a_pass = r"(?-i:(?<=_)PASS)|(?<![a-z0-9])(?:db|sql|smtp|imap|mail|root|user|admin|ftp|ssh|redis|mongo|postgres|pg|rabbitmq)_pass(?![a-z])"
     folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
     return tuple(_Later(x, re.I) for x in (
-        folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
+        r"(?=[acpst]|(?-i:[A-Z]_KEY))" + folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
         rf"[=\uff1d]{is_type}{value}",
         *(rf"{option}(?=--?[\w-]{{0,40}}(?:{names})(?:[ \t]*[=\uff1d](?:[ \t]+{next_word})?|[ \t]+(?![=\uff1d]){next_word}){v})"
           for names, v in ((r"(?<!by)pass(?:word|wd|phrase)?|secret", value), ("token|key", of_a_key))),
-        rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
+        rf"(?=[dms]){word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
+        rf"""(?=a){word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
-        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
+        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", "(?=c)" + word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
         # in a tag of the person's own, which stays
         r"<(?P<tag>[\w.-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?))>"
@@ -186,13 +190,13 @@ def _in_words() -> tuple[_Later, ...]:
         rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)""", rf"""(?<=://)[^\s/@:"'`{_MARKS}]*:[^\s/@"'`{_MARKS}]+{_WIDE_LOGIN}(?=@[!-~])""", _NAME_IN_QUOTES,
         # as JSON has it, but no message about one (`"no_token": "Sign in again"`, `"password": "密码"`); after a colon as Chinese
         # is typed or Markdown has it, and Chinese after a colon: not a token, which is counted
-        rf"""(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd|{a_pass})|secret|(?P<t>token)|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
+        rf"""(?=[acdfimprstu])(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd|{a_pass})|secret|(?P<t>token)|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
         rf"""(?:(?P<e>\\?)(?P<q>["'])(?!{types}(?P=e)(?P=q))(?(w)(?!(?:{_ABOUT_IT}){no_digit}["']|{no_digit}(?:密码|口令|错误|不正确|\bpasswords?\b(?=[^"'\n]*\s)|\s(?=[^"'\n]*\bpasswords?\b)){no_digit}["'])|(?![^"'\n]*\s|{no_digit}[\u3400-\u9fff]{no_digit}["']))|(?(t)(?!)|(?=\d{{4,}}(?![\w.]))))"""
         r"""(?P<v>(?(q)(?:(?!(?P=e)(?P=q))(?:\\.|[^\\\n]))+|\d+))(?(q)(?=(?P=e)(?P=q)))""",
         rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:=\uff1a\uff1d]\**[ \t]*(?P<v>{with_digit}{wide})""",
         # `d`: Markdown around the name, as in a list of parameters, or a key or `=`: a word of letters alone behind it is about the
         # thing, but for a password that ends its line. A key is no name of a variable and no file
-        rf"""(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
+        rf"""(?=[acdfimprstu])(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
         rf"""(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}(?(d)(?=[^\s"',;|{end}]{{0,200}}(?:[0-9!@#$%^&+=]|(?(k)(?!)|[ \t]*(?:$|[\r\n]|\\n))))(?(t)(?=[^\s"',;|{end}]{{0,200}}[a-z])))"""
         rf"""(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})"""))
 

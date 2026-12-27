@@ -283,6 +283,11 @@ def test_a_key_of_several_lines_goes_whole_behind_a_name_too(before):
         assert "MIIE" not in mask(said) and mask(said).endswith("then"), mask(said)
 
 
+def test_a_token_goes_also_when_its_scheme_is_the_first_word_behind_the_name():
+    for mask in (redact, redact_words, redact_agreed, redact_all):
+        assert "q7W8" not in mask("the api_key: Bearer q7W8e9R0t1Y2u3I4o5P6a7 is old")
+
+
 def test_a_bearer_token_with_signs_and_padding_goes_whole():
     said = "password=abcdef，bearer ABSK" + "a1B2" * 5 + "+" + "c3D4e" * 5 + "/x== then"
     for mask in (redact, redact_words, redact_agreed, redact_all, without_keys):
