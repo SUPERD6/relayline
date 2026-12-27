@@ -1384,7 +1384,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"] = {"verdict": "not-run", "reason": asked, "error": cause}
         return
     res = record.get("result") or {}
-    edited = rv.edited_tests(diff)
+    from .coverage import edited_here, on_self_checked, self_checked
+    edited = edited_here(diff, (record.get("check") or {}).get("cmd") or req.check, cwd, Path((snap or {}).get("repo") or cwd))
     before = edited_before(record)            # by the conversation it carries on: as little to go by as its own
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)
         record["edited_tests"] = edited
@@ -1393,7 +1394,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     weak = False
     chk = record.get("check") or {}
     covers = chk.get("covers")
-    from .coverage import on_self_checked, self_checked
     # P0-8: a check that passed only on tests this run wrote or changed: reviewed against the task text whatever
     # the daily cap or `weak` say ([escalate] on_self_checked = review | rung; off = only the label). `--review off`
     # and [review] mode = off still win: then no review runs at all

@@ -3415,9 +3415,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # test files it ran and which of them this run changed or wrote (display only)
             diff, ed = None, record.get("edited_tests") or []
             try:
-                from .review import changes, edited_tests
+                from .review import changes
                 diff = changes(cwd, snap)[1]
-                ed = ed or edited_tests(diff)
+                ed = ed or coverage.edited_here(diff, chk.get("cmd"), cwd, Path(snap.get("repo") or cwd))
             except Exception:  # noqa: BLE001 — weak evidence only
                 pass
             if want_cov and diff is not None:
@@ -3589,13 +3589,14 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
     """Whether every test file the check just ran is one this run wrote or changed (coverage.summarize, P0-8);
     Unknown is conservative for cheap dispatch; the ordinary path retains its prior behavior."""
     try:
-        from .review import changes, edited_tests
+        from .review import changes
         snap = run_snapshot(p, record)
         if not snap or not chk.get("cmd") or chk.get("reason") == "namecheck":
             return independent
         diff = changes(cwd, snap)[1]
-        covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
-                                                        edited_tests(diff), coverage.new_tests(diff),
+        repo = Path(snap.get("repo") or cwd)
+        covers = coverage.summarize(chk["cmd"], cwd, repo,
+                                                        coverage.edited_here(diff, chk["cmd"], cwd, repo), coverage.new_tests(diff),
                                                         coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
                                                         nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))

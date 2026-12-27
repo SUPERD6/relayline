@@ -315,6 +315,20 @@ class TestAWholeRun(Env):
         assert out["edited_tests"] == ["pyproject.toml"] and out["ok"] is True       # shown, not failed
         assert out["review"]["reason"] == "existing tests edited: pyproject.toml (test settings)"
 
+    def test_so_it_is_with_a_test_that_got_a_name_the_project_does_not_go_by(self):
+        old = "".join(f"def test_{n}():\n    assert {n} + 1 == {n + 1}\n" for n in range(9))
+        git(self.work, "init", "-q")
+        for name, text in {"pytest.ini": API, "a.py": "x = 1\n", "test_api_a.py": old, "test_api_b.py": "def test_b():\n    pass\n"}.items():
+            (self.work / name).write_text(text, encoding="utf-8")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-qm", "init")
+        env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n;{self.work / 'test_old.py'}={old}", "FAKE_DELETE": str(self.work / "test_api_a.py"),
+               "FAKE_COMMIT": "tidy"}                      # then git calls it a new name, not a file that is gone
+        out = json.loads(self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "write", "--no-fallback",
+                                  "--check", f'"{sys.executable}" -m pytest -q -p no:cacheprovider', "change x to 2 in a.py", env=env).stdout)
+        assert out["check"]["passed"] is True and out["edited_tests"] == ["test_api_a.py"]
+        assert out["review"]["reason"] == "existing tests edited: test_api_a.py"
+
 
 @pytest.mark.parametrize("cmd,settings,changed", [
     ("pytest -q", "pytest.ini", True), ("pytest tests", "tests/.pytest.ini", True),
@@ -327,3 +341,50 @@ def test_the_check_ran_on_a_changed_basis(tmp_path, cmd, settings, changed):
     assert bool(cov.get("basis_changed")) is changed
     assert not coverage.summarize(cmd, tmp_path, tmp_path, [settings], ["tests/test_a.py"]).get("own_tests_only") is None
     assert not cov.get("self_authored")                      # settings are not a test the agent wrote
+
+
+API = "[pytest]\npython_files = test_api_*.py\n"
+
+
+@pytest.mark.parametrize("files, check, old, new, seen", [
+    ({"pytest.ini": API}, "pytest -q", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({"pytest.ini": API}, "pytest -q", "tests/test_api_a.py", "tests/test_api_b.py", False),
+    ({"pytest.ini": API}, None, "tests/test_api_a.py", "tests/test_old.py", True),                      # no check that says it
+    ({"pytest.ini": API}, "make test", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({"pyproject.toml": "[tool.pytest.ini_options]\npython_files = ['test_api_*.py']\n"}, "pytest", "test_api_a.py", "test_old.py", True),
+    ({"setup.cfg": "[tool:pytest]\npython_files =\n    test_api_*.py\n    test_db_*.py\n"}, "pytest", "test_db_a.py", "test_old.py", True),
+    ({"tox.ini": API}, "pytest", "test_api_a.py", "test_old.py", True),
+    ({"sub/pytest.ini": API}, "cd sub && pytest", "sub/test_api_a.py", "sub/test_old.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "tests/old_a.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "attic/check_a.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "tests/check_b.py", False),
+    ({"pytest.ini": "[pytest]\npython_files = *.py\n"}, "pytest", "src/a.py", "src/b.py", False),
+    ({"pytest.ini": "[pytest\nbroken"}, "pytest", "test_api_a.py", "test_old.py", False),
+    ({}, "pytest -o python_files='test_api_*.py'", "test_api_a.py", "test_old.py", True),
+    ({}, "pytest tests/test_api_*.py", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest tests/test_api_*.py", "tests/test_api_a.py", "tests/test_api_b.py", False),
+    ({}, "pytest -k api", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest -k 'not slow'", "tests/test_a.py", "tests/test_slow_a.py", True),
+    ({}, "pytest -k 'not slow'", "tests/test_a.py", "tests/test_b.py", False),
+    ({"pytest.ini": "[pytest]\naddopts = -k api\n"}, "pytest", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest --ignore=tests/test_old.py tests", "tests/test_a.py", "tests/test_old.py", True),
+    ({}, "pytest --ignore-glob='*_old.py' tests", "tests/test_a.py", "tests/test_a_old.py", True),
+    ({}, "pytest --deselect tests/test_old.py", "tests/test_a.py", "tests/test_old.py", True),
+    ({}, "python -m unittest discover -s tests -p 'test_api*.py'", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest", "tests/test_a.py", "tests/test_b.py", False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/api*.test.js'] }\n"}, "npm test", "src/api.test.js", "src/old.test.js", True),
+    ({"package.json": '{"jest": {"testRegex": "api"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", True),
+    ({"vitest.config.ts": "export default { test: { include: ['src/api*.test.ts'] } }\n"}, "npx vitest run", "src/api.test.ts", "src/old.test.ts", True),
+    ({"package.json": '{"scripts": {"test": "jest"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", False),
+    ({}, "npx jest api", "src/api.test.js", "src/old.test.js", True)])
+def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, check, old, new, seen):
+    from ccx.coverage import edited_here
+    git(tmp_path, "init", "-q")
+    for name, text in {**files, old: "".join(f"line {i}\n" for i in range(30))}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "mv", old, new)
+    assert edited_here(git(tmp_path, "diff", "HEAD"), check, tmp_path, tmp_path) == ([old] if seen else [])
