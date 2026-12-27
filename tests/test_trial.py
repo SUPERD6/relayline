@@ -309,15 +309,23 @@ class TestTrial(ReportEnv):
         from ccx import ledger
         p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
         row = {"bucket": "code:b4", "seconds": 60, "to": "codex", "status": "done", "ae_usd": 0.05}
-        ledger.append_event(p, {**row, "run_id": "r0", "ts": now - 8000, "caller": "codex", "lead_session": "cx", "session_id": "s0"})
+        ledger.append_event(p, {**row, "run_id": "r0", "ts": now - 8000, "caller": "codex", "lead_session": "cx",
+                                "sessions": ["r0"], "session_id": "r0"})
         ledger.append_event(p, {**row, "run_id": "r1", "ts": now - 5000, "caller": "claude", "lead_session": "lead-1",
-                                "trial": t["id"], "session_id": "s1"})
+                                "trial": t["id"], "sessions": ["r1"], "session_id": "r1"})
         self.own("lead-1", now - 5000, (300, 200_000))
         self.assertEqual(trial.samples(p, t)[0]["lead_usd"], 0.1)
         ledger.append_event(p, {**row, "run_id": "f0", "ts": now - 4800, "caller": "claude", "lead_session": "lead-1",
                                 "resume_chain": 1, "sessions": ["r0"], "session_id": "r0"})
         got, = trial.samples(p, t)
         self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.0, None))
+        # begun by a person in a terminal, and gone on with by the lead much later: in no conversation at first
+        self.own("lead-1", now - 5000, (100, 100_000))
+        ledger.append_event(p, {**row, "run_id": "u1", "ts": now - 4950, "caller": "user", "sessions": ["u1"], "session_id": "u1"})
+        ledger.append_event(p, {**row, "run_id": "u2", "ts": now - 2000, "caller": "claude", "lead_session": "lead-1",
+                                "resume_chain": 1, "sessions": ["u1"], "session_id": "u1"})
+        got, = trial.samples(p, t)
+        self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.01, None))
 
     def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
         from unittest import mock

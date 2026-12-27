@@ -499,8 +499,9 @@ def test_cache_breaks_say_how_many_requests_could_not_be_read():
     f = session(meta(), turn(), count(info={"total_token_usage": zero}),
                 *[count(info={"total_token_usage": times(60), "latest_token_usage": times(60)})] * 2)       # one line, twice
     assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 1
-    f = session(meta(), turn(), *[count(FORMS["output renamed"])] * 2)
-    assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 1
+    for form in (count(FORMS["output renamed"]), count(usage_info={"total_token_usage": times(60)})):
+        f = session(meta(), turn(), form, form)
+        assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 1
 
 
 GOOD_LIMITS = {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 2_000_000_000}, "secondary": None}

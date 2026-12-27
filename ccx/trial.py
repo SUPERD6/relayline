@@ -189,8 +189,8 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
 
 def _at_work(job: list[dict]) -> list[tuple]:
     """When the runs and reviews of a job were at work, with what overlaps made one: [(start, end, when the lead began it,
-    in which conversation, which tool that lead is)]. A review and what follows at once (a fix round) ccx began: they are part of what the lead
-    began before, which another task may have come after."""
+    in which conversation, which tool that lead is)]. A review and what follows at once (a fix round) ccx began: they are
+    part of what the lead began before, which another task may have come after."""
     from .ledger import is_finite_num
     out: list[tuple] = []
     for r in sorted((r for r in job if is_finite_num(r.get("ts"))), key=lambda r: r["ts"]):
@@ -216,7 +216,8 @@ def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: flo
     for rid, job in jobs.items():
         lead = next((r for r in job if r["run_id"] == rid), job[0])
         for a, b, at, own, who in _at_work(job):
-            for tool in {str(lead.get("caller") or "claude"), who}:          # another lead may have gone on with it
+            # another lead may have gone on with it; begun in a terminal, it is in no lead's conversation
+            for tool in {who, str(lead.get("caller") or "claude") if own else who}:
                 out.setdefault(tool, []).append((a, min(b + TAIL_S, now), at, own, rid))
     for r in rows:
         if r.get("type") == "selfrun":

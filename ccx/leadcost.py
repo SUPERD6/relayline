@@ -451,7 +451,7 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
         elif t == "compacted":
             pending.append("the conversation was compacted")
         elif t == "event_msg" and (count := codex_log.token_count(pl)):
-            line = count[0] or count[1] or (pl.get("info") if count[1] == {} else None)      # None: quota only
+            line = count[0] or count[1] or (pl.get("info") or pl if count[1] == {} else None)     # None: quota only
             again = line is not None and line == said
             unread += count[1] == {} and not again
             said = line or said
